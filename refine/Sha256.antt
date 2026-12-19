@@ -1,0 +1,1541 @@
+-- SHA-256: rattle-ssz's `pair` (specs/Lib.antt) is EthLib's `EthLib.Cryptography.Hash.Sha256.hash`
+-- on every 64-byte input. `pair` is the model that src/sha256.rt and the 8-lane path in
+-- src/packed/hash.rt implement.
+--
+-- The theorems, at the end of the file:
+--   hash_is_pair          for every `ByteArray` m of 64 bytes,
+--                         bytes_of (hash m) ≡ pair (take 32 (bytes_of m)) (drop 32 (bytes_of m))
+--   hash_of_64            the same as an equation between `ByteArray`s
+--   pair_is_hash          for every two 32-byte roots,
+--                         pair l r ≡ bytes_of (hash (of_bytes (l ++ r)))
+--   compress_is_compress  the compression functions agree on any state and any block
+--   lanes_are_sha256, results_are_sha256
+--                         each lane of the 8-lane path is that hash
+-- The map between the two sides is `bytes_of : ByteArray → List ℕ` and
+-- `of_bytes : List ℕ → ByteArray`. By `bytes_of_bytes`, `of_bytes_of`, `bytes_of_small` and
+-- `bytes_of_length` it is a bijection onto lists of bytes that keeps the length.
+--
+-- How it goes. Lean's operations on ℕ, `UInt32`, `UInt8` and `UInt64` are stated over antt's
+-- native ℕ (`val`, `val8`). The round and the schedule word agree word for word (`val_round`,
+-- `val_schedule`). `expand` satisfies the schedule's recurrence (`schedule_recurrence`), which
+-- `Window.next` computes sixteen words at a time (`val_next`, `next_slice`). So the compression
+-- functions agree (`val_compress`). The padding is stated for any size (`val_pad`); at 64 bytes
+-- its second block is `pad_block`. No term here computes `2 ^ 32` in unary: each such step is a
+-- path from a lemma.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use
+    bit_and, bit_or, bit_xor, shift_left-mul, shift_right-div, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌,
+    ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian, rotate_right
+from Rattle.ssz.specs use
+    ByteRoot, Bytes, Jobs, Table, at, bytes_concat, bytes_replicate_zero, column, compress,
+    constants, digest, expand, feed, fetch, iv, job, message, pad_block, pair, results, rounds, row,
+    schedule_word, step, zero_pair_answer
+from ml.Base.Data use Bool-rec
+from ml.Base.Iter use Coded
+from ml.Base.Nat use
+    Nat-add, Nat-beq, Nat-ble, Nat-div, Nat-mod_core, Nat-mul, Nat-pow, Nat-shift_left,
+    Nat-shift_right, Nat-sub
+from ml.Base.NatLaws use
+    Nat-add_native, Nat-mul_native, Nat-pow_native, Nat-shift_left_native, Nat-shift_right_native,
+    Nat-sub_native, ble_of_le, drop_proof, le_of_ble, lt_of_not_ble
+use ml.Base.Notation as ML
+from ml.Base.Prop use El
+from ml.EthLib.Cryptography.Hash.Padding use padding_zeros
+use ml.EthLib.Cryptography.Hash.Sha256 as E
+from ml.EthLib.Cryptography.Hash.Sha256 use
+    EthLib-Cryptography-Hash-Sha256-ch, EthLib-Cryptography-Hash-Sha256-chain,
+    EthLib-Cryptography-Hash-Sha256-hash, EthLib-Cryptography-Hash-Sha256-iv,
+    EthLib-Cryptography-Hash-Sha256-k, EthLib-Cryptography-Hash-Sha256-maj,
+    EthLib-Cryptography-Hash-Sha256-pad, EthLib-Cryptography-Hash-Sha256-rotr, State, Window,
+    Window-next, big_sigma0, big_sigma1, initial, round, small_sigma0, small_sigma1, word_bits
+from ml.Init.Data.Bool use Bool-xor
+from ml.Init.Data.ByteArray.Basic use ByteArray-get
+from ml.Init.Data.List.Basic use List-replicate
+from ml.Init.Data.Nat.Bitwise.Basic use Nat-land, Nat-lor, Nat-test_bit, Nat-xor
+from ml.Init.Data.Nat.Bitwise.Lemmas use
+    Nat-test_bit-eq-decide-div-mod-eq, Nat-test_bit-xor, Nat-test_bit_and, Nat-test_bit_or
+from ml.Init.Data.UInt.Basic use
+    UInt32-complement, UInt32-land, UInt32-lor, UInt32-shift_left, UInt32-shift_right, UInt32-xor,
+    UInt64-mul, UInt64-shift_right
+from ml.Init.Data.UInt.BasicAux use
+    UInt32-add, UInt32-of_nat, UInt32-sub, UInt64-of_nat, UInt64-to_nat, UInt64-to_u_int8,
+    UInt8-to_nat, UInt8-to_u_int32
+from ml.Init.Data.UInt.Bitwise use UInt32-to_nat-shift_left, UInt32-to_nat-shift_right
+from ml.Init.Data.UInt.Lemmas use UInt32-to_nat-of_nat', UInt8-of_nat-to_nat
+from ml.Init.Data.Vector.Basic use Vector-inst_get_elem_nat_lt
+use ml.Init.Prelude as P
+from ml.Init.Prelude use
+    Bool-Reflectsᵖ, Bool-and, Bool-or, ByteArray, ByteArray-size, Fin, List-append, List-concat,
+    List-cons-con, List-get, List-length, List-nil-con, Nat-ble-eq_true_of_le, Nat-dec_le,
+    Nat-le_of_ble-eq_true, Nat-mod, UInt32, UInt32-coded, UInt32-to_nat, UInt64, UInt8, UInt8-coded,
+    UInt8-of_nat, inst_le_nat, inst_lt_nat
+from native.Bits use
+    bit_and-eq-zero, bit_not_of_lt, bit_or-eq-add, bit_or_comm, bit_xor-two-pow-sub-one,
+    bit_xor_comm, eq_of_test_bit-eq, mul-two-pow-bit_or, mul-two-pow-lt-two-pow, test_bit,
+    test_bit-bit_and, test_bit-bit_or, test_bit-bit_xor, test_bit_def
+from native.Bool use eqb
+from native.List use
+    drop, drop_left, get_or-append, get_or-append_right, get_or-drop, get_or-set-ne,
+    get_or-set_same, get_or-take, length, length-append, length-replicate, length-set, replicate,
+    take, take_left
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, beq, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lean's operations on ℕ are the native ones
+
+mod_go : (x y : ℕ) (b : Bool)
+    → Nat-ble y (suc x) ≡ b
+    → Bool-rec {motive = λ _. ℕ} (suc x) (Nat-mod_core (suc x) y) b ≡ suc x % y
+mod_go x y false e = sym (mod-eq_of_lt (lt_of_not_ble y (suc x) e))
+mod_go x y true e = refl
+
+pub mod_native : (a b : ℕ) → Nat-mod a b ≡ a % b
+mod_native zero b = omega
+mod_native (suc x) b =
+    sym (
+      drop_proof (λ t. Bool-Reflectsᵖ t (inst_le_nat.le b (suc x))) (suc x) (Nat-mod_core (suc x) b)
+        (Nat-ble b (suc x)) (Nat-dec_le b (suc x)).reflects_decide.out)
+    ∙ mod_go x b (Nat-ble b (suc x)) refl
+
+beq_one : (a : ℕ) → a < 2 → Nat-beq a 1 ≡ eqb a 1
+beq_one zero _ = refl
+beq_one (suc zero) _ = refl
+beq_one (suc (suc a)) h = absurd omega
+
+pub test_bit_native : (n i : ℕ) → Nat-test_bit n i ≡ test_bit n i
+test_bit_native n i =
+    Nat-test_bit-eq-decide-div-mod-eq i n
+    ∙ ap (λ p. Nat-beq (Nat-mod (n / p) 2) 1) (Nat-pow_native 2 i)
+    ∙ ap (λ x. Nat-beq x 1) (mod_native (n / 2 ^ i) 2)
+    ∙ beq_one (n / 2 ^ i % 2) omega
+    ∙ sym (test_bit_def n i)
+
+xor_bool : (p q : Bool) → Bool-xor p q ≡ not (beq p q)
+xor_bool false false = refl
+xor_bool false true = refl
+xor_bool true false = refl
+xor_bool true true = refl
+
+and_bool : (p q : Bool) → Bool-and p q ≡ (p && q)
+and_bool false _ = refl
+and_bool true _ = refl
+
+or_bool : (p q : Bool) → Bool-or p q ≡ (p || q)
+or_bool false _ = refl
+or_bool true _ = refl
+
+pub xor_native : (a b : ℕ) → Nat-xor a b ≡ bit_xor a b
+xor_native a b = eq_of_test_bit-eq _ _ λ i.
+    sym (test_bit_native (Nat-xor a b) i)
+    ∙ Nat-test_bit-xor a b i
+    ∙ ap₂ Bool-xor (test_bit_native a i) (test_bit_native b i)
+    ∙ xor_bool (test_bit a i) (test_bit b i)
+    ∙ sym (test_bit-bit_xor a b i)
+
+pub and_native : (a b : ℕ) → Nat-land a b ≡ bit_and a b
+and_native a b = eq_of_test_bit-eq _ _ λ i.
+    sym (test_bit_native (Nat-land a b) i)
+    ∙ Nat-test_bit_and a b i
+    ∙ ap₂ Bool-and (test_bit_native a i) (test_bit_native b i)
+    ∙ and_bool (test_bit a i) (test_bit b i)
+    ∙ sym (test_bit-bit_and a b i)
+
+pub or_native : (a b : ℕ) → Nat-lor a b ≡ bit_or a b
+or_native a b = eq_of_test_bit-eq _ _ λ i.
+    sym (test_bit_native (Nat-lor a b) i)
+    ∙ Nat-test_bit_or a b i
+    ∙ ap₂ Bool-or (test_bit_native a i) (test_bit_native b i)
+    ∙ or_bool (test_bit a i) (test_bit b i)
+    ∙ sym (test_bit-bit_or a b i)
+
+-- ---- Lean's order on ℕ is the native one
+
+lt_out : (a b : ℕ) → ML.◌<◌ {0} {α = ℕ} ⦃i = inst_lt_nat⦄ a b → a < b
+lt_out a b h = le_of_ble (suc a) b (Nat-ble-eq_true_of_le (suc a) b (record { out = h.out }))
+
+-- ---- words: a `UInt32` is its value below 2 ^ 32
+
+abbrev pub val : UInt32 → ℕ
+val w = UInt32-to_nat w
+
+pub val_lt : (w : UInt32) → val w < 2 ^ 32
+val_lt w =
+    subst (λ p. val w < p) (Nat-pow_native 2 32)
+      (lt_out (val w) (Nat-pow 2 32) w.to_bit_vec.to_fin.is_lt)
+
+pub val_of_nat : (n : ℕ) → val (UInt32-of_nat n) ≡ n % 2 ^ 32
+val_of_nat n =
+    UInt32-to_nat-of_nat' n ∙ mod_native n (Nat-pow 2 32) ∙ ap (λ p. n % p) (Nat-pow_native 2 32)
+
+pub val_add : (a b : UInt32) → val (UInt32-add a b) ≡ (val a + val b) % 2 ^ 32
+val_add a b =
+    mod_native (Nat-add (val a) (val b)) (Nat-pow 2 32)
+    ∙ ap₂ (λ x p. x % p) (Nat-add_native (val a) (val b)) (Nat-pow_native 2 32)
+    ∙ ap (λ x. x % 2 ^ 32) omega
+
+pub val_xor : (a b : UInt32) → val (UInt32-xor a b) ≡ bit_xor (val a) (val b)
+val_xor a b = xor_native (val a) (val b)
+
+pub val_and : (a b : UInt32) → val (UInt32-land a b) ≡ bit_and (val a) (val b)
+val_and a b = and_native (val a) (val b)
+
+pub val_or : (a b : UInt32) → val (UInt32-lor a b) ≡ bit_or (val a) (val b)
+val_or a b = or_native (val a) (val b)
+
+xor_ones : (v : ℕ) → v < 2 ^ 32 → bit_xor (2 ^ 32 - 1) v ≡ 2 ^ 32 - 1 - v
+xor_ones v h =
+    bit_xor_comm (2 ^ 32 - 1) v
+    ∙ ap (λ x. bit_xor x (2 ^ 32 - 1)) (sym (mod-eq_of_lt h))
+    ∙ bit_xor-two-pow-sub-one 32 v
+    ∙ bit_not_of_lt 32 v h
+
+pub val_not : (a : UInt32) → val (UInt32-complement a) ≡ 2 ^ 32 - 1 - val a
+val_not a =
+    xor_native (Nat-sub (Nat-pow 2 32) 1) (val a)
+    ∙ ap (λ x. bit_xor x (val a))
+        (Nat-sub_native (Nat-pow 2 32) 1 ∙ ap (λ p. p - 1) (Nat-pow_native 2 32))
+    ∙ xor_ones (val a) (val_lt a)
+
+pub val_sub : (a b : UInt32) → val (UInt32-sub a b) ≡ (2 ^ 32 - val b + val a) % 2 ^ 32
+val_sub a b =
+    mod_native (Nat-add (Nat-sub (Nat-pow 2 32) (val b)) (val a)) (Nat-pow 2 32)
+    ∙ ap₂ (λ x p. x % p) (Nat-add_native (Nat-sub (Nat-pow 2 32) (val b)) (val a))
+        (Nat-pow_native 2 32)
+    ∙ ap (λ x. (val a + x) % 2 ^ 32)
+        (Nat-sub_native (Nat-pow 2 32) (val b) ∙ ap (λ p. p - val b) (Nat-pow_native 2 32))
+    ∙ ap (λ x. x % 2 ^ 32) omega
+
+-- a shift by a word: Lean reduces the amount modulo 32
+amount : (b : UInt32) (k : ℕ) → val b ≡ k → k < 32 → Nat-mod (val b) 32 ≡ k
+amount b k e h = mod_native (val b) 32 ∙ omega
+
+pub val_shr :
+    (a b : UInt32) (k : ℕ) → val b ≡ k → k < 32 → val (UInt32-shift_right a b) ≡ val a / 2 ^ k
+val_shr a b k e h =
+    UInt32-to_nat-shift_right a b
+    ∙ ap (λ m. Nat-shift_right (val a) m) (amount b k e h)
+    ∙ Nat-shift_right_native (val a) k
+    ∙ shift_right-div (val a) k
+
+pub val_shl : (a b : UInt32) (k : ℕ)
+    → val b ≡ k
+    → k < 32
+    → val (UInt32-shift_left a b) ≡ val a * 2 ^ k % 2 ^ 32
+val_shl a b k e h =
+    UInt32-to_nat-shift_left a b
+    ∙ ap (λ m. Nat-mod (Nat-shift_left (val a) m) (Nat-pow 2 32)) (amount b k e h)
+    ∙ mod_native (Nat-shift_left (val a) k) (Nat-pow 2 32)
+    ∙ ap₂ (λ x p. x % p) (Nat-shift_left_native (val a) k ∙ shift_left-mul (val a) k)
+        (Nat-pow_native 2 32)
+
+-- `k` is the amount and `j` is `32 - k`; at numerals `omega` proves the three facts about `n`
+rot : (n k j : ℕ)
+    → n / 2 ^ k < 2 ^ j
+    → n * 2 ^ j % 2 ^ 32 ≡ n % 2 ^ k * 2 ^ j
+    → n % 2 ^ k * 2 ^ j + n / 2 ^ k ≡ rotate_right 32 n k
+    → bit_or (n / 2 ^ k) (n * 2 ^ j % 2 ^ 32) ≡ rotate_right 32 n k
+rot n k j h1 h2 h3 =
+    bit_or_comm (n / 2 ^ k) (n * 2 ^ j % 2 ^ 32)
+    ∙ ap (λ x. bit_or x (n / 2 ^ k)) h2
+    ∙ mul-two-pow-bit_or j (n % 2 ^ k) (n / 2 ^ k) h1
+    ∙ h3
+
+pub val_rotr_parts : (x : UInt32) (k j : ℕ)
+    → 0 < k
+    → 0 < j
+    → k + j ≡ 32
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat k))
+      ≡ bit_or (val x / 2 ^ k) (val x * 2 ^ j % 2 ^ 32)
+val_rotr_parts x k j pos pos' sum =
+    val_or (UInt32-shift_right x (UInt32-of_nat k))
+      (UInt32-shift_left x (UInt32-sub word_bits (UInt32-of_nat k)))
+    ∙ ap₂ bit_or (val_shr x (UInt32-of_nat k) k (val_of_nat k ∙ omega) omega) (
+        val_shl x (UInt32-sub word_bits (UInt32-of_nat k)) j
+          (val_sub word_bits (UInt32-of_nat k)
+            ∙ ap₂ (λ a b. (2 ^ 32 - b + a) % 2 ^ 32) (val_of_nat 32) (val_of_nat k)
+            ∙ omega)
+          omega)
+
+rot2 : (x : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 2)) ≡ rotate_right 32 (val x) 2
+rot2 x =
+    val_rotr_parts x 2 30 omega omega omega
+    ∙ rot (val x) 2 30 (omega (val_lt x)) omega (omega (val_lt x))
+
+rot13 : (x : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 13)) ≡ rotate_right 32 (val x) 13
+rot13 x =
+    val_rotr_parts x 13 19 omega omega omega
+    ∙ rot (val x) 13 19 (omega (val_lt x)) omega (omega (val_lt x))
+
+rot22 : (x : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 22)) ≡ rotate_right 32 (val x) 22
+rot22 x =
+    val_rotr_parts x 22 10 omega omega omega
+    ∙ rot (val x) 22 10 (omega (val_lt x)) omega (omega (val_lt x))
+
+rot6 : (x : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 6)) ≡ rotate_right 32 (val x) 6
+rot6 x =
+    val_rotr_parts x 6 26 omega omega omega
+    ∙ rot (val x) 6 26 (omega (val_lt x)) omega (omega (val_lt x))
+
+rot11 : (x : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 11)) ≡ rotate_right 32 (val x) 11
+rot11 x =
+    val_rotr_parts x 11 21 omega omega omega
+    ∙ rot (val x) 11 21 (omega (val_lt x)) omega (omega (val_lt x))
+
+rot25 : (x : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 25)) ≡ rotate_right 32 (val x) 25
+rot25 x =
+    val_rotr_parts x 25 7 omega omega omega
+    ∙ rot (val x) 25 7 (omega (val_lt x)) omega (omega (val_lt x))
+
+rot7 : (x : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 7)) ≡ rotate_right 32 (val x) 7
+rot7 x =
+    val_rotr_parts x 7 25 omega omega omega
+    ∙ rot (val x) 7 25 (omega (val_lt x)) omega (omega (val_lt x))
+
+rot18 : (x : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 18)) ≡ rotate_right 32 (val x) 18
+rot18 x =
+    val_rotr_parts x 18 14 omega omega omega
+    ∙ rot (val x) 18 14 (omega (val_lt x)) omega (omega (val_lt x))
+
+rot17 : (x : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 17)) ≡ rotate_right 32 (val x) 17
+rot17 x =
+    val_rotr_parts x 17 15 omega omega omega
+    ∙ rot (val x) 17 15 (omega (val_lt x)) omega (omega (val_lt x))
+
+rot19 : (x : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 19)) ≡ rotate_right 32 (val x) 19
+rot19 x =
+    val_rotr_parts x 19 13 omega omega omega
+    ∙ rot (val x) 19 13 (omega (val_lt x)) omega (omega (val_lt x))
+
+xor3 : (a b c : UInt32)
+    → val (UInt32-xor (UInt32-xor a b) c) ≡ bit_xor (bit_xor (val a) (val b)) (val c)
+xor3 a b c = val_xor (UInt32-xor a b) c ∙ ap (λ x. bit_xor x (val c)) (val_xor a b)
+
+pub val_big_sigma0 : (x : UInt32)
+    → val (big_sigma0 x)
+      ≡ bit_xor
+          (bit_xor (rotate_right 32 (val x) 2) (rotate_right 32 (val x) 13))
+          (rotate_right 32 (val x) 22)
+val_big_sigma0 x =
+    xor3 (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 2))
+      (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 13))
+      (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 22))
+    ∙ λ i. bit_xor (bit_xor (rot2 x i) (rot13 x i)) (rot22 x i)
+
+pub val_big_sigma1 : (x : UInt32)
+    → val (big_sigma1 x)
+      ≡ bit_xor
+          (bit_xor (rotate_right 32 (val x) 6) (rotate_right 32 (val x) 11))
+          (rotate_right 32 (val x) 25)
+val_big_sigma1 x =
+    xor3 (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 6))
+      (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 11))
+      (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 25))
+    ∙ λ i. bit_xor (bit_xor (rot6 x i) (rot11 x i)) (rot25 x i)
+
+pub val_small_sigma0 : (x : UInt32)
+    → val (small_sigma0 x)
+      ≡ bit_xor (bit_xor (rotate_right 32 (val x) 7) (rotate_right 32 (val x) 18)) (val x / 8)
+val_small_sigma0 x =
+    xor3 (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 7))
+      (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 18))
+      (UInt32-shift_right x (UInt32-of_nat 3))
+    ∙ λ i.
+        bit_xor (bit_xor (rot7 x i) (rot18 x i))
+          (val_shr x (UInt32-of_nat 3) 3 (val_of_nat 3) omega i)
+
+pub val_small_sigma1 : (x : UInt32)
+    → val (small_sigma1 x)
+      ≡ bit_xor (bit_xor (rotate_right 32 (val x) 17) (rotate_right 32 (val x) 19)) (val x / 1024)
+val_small_sigma1 x =
+    xor3 (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 17))
+      (EthLib-Cryptography-Hash-Sha256-rotr x (UInt32-of_nat 19))
+      (UInt32-shift_right x (UInt32-of_nat 10))
+    ∙ λ i.
+        bit_xor (bit_xor (rot17 x i) (rot19 x i))
+          (val_shr x (UInt32-of_nat 10) 10 (val_of_nat 10) omega i)
+
+pub val_ch : (x y z : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-ch x y z)
+      ≡ bit_xor (bit_and (val x) (val y)) (bit_and (2 ^ 32 - 1 - val x) (val z))
+val_ch x y z =
+    val_xor (UInt32-land x y) (UInt32-land (UInt32-complement x) z)
+    ∙ ap₂ bit_xor (val_and x y)
+        (val_and (UInt32-complement x) z ∙ ap (λ t. bit_and t (val z)) (val_not x))
+
+pub val_maj : (x y z : UInt32)
+    → val (EthLib-Cryptography-Hash-Sha256-maj x y z)
+      ≡ bit_xor
+          (bit_xor (bit_and (val x) (val y)) (bit_and (val x) (val z)))
+          (bit_and (val y) (val z))
+val_maj x y z = xor3 (UInt32-land x y) (UInt32-land x z) (UInt32-land y z) ∙ λ i.
+    bit_xor (bit_xor (val_and x y i) (val_and x z i)) (val_and y z i)
+
+-- ---- the message schedule and the round, word for word
+
+pub val_schedule : (a b c d : UInt32)
+    → val (UInt32-add (UInt32-add (UInt32-add a (small_sigma0 b)) c) (small_sigma1 d))
+      ≡ schedule_word (val a) (val b) (val c) (val d)
+val_schedule a b c d =
+    val_add (UInt32-add (UInt32-add a (small_sigma0 b)) c) (small_sigma1 d)
+    ∙ ap₂ (λ p q. (p + q) % 2 ^ 32)
+        (val_add (UInt32-add a (small_sigma0 b)) c
+          ∙ ap (λ p. (p + val c) % 2 ^ 32)
+              (val_add a (small_sigma0 b) ∙ ap (λ q. (val a + q) % 2 ^ 32) (val_small_sigma0 b)))
+        (val_small_sigma1 d)
+    ∙ omega
+
+abbrev pub st : State → List ℕ
+st s = [ val s.a, val s.b, val s.c, val s.d, val s.e, val s.f, val s.g, val s.h ]
+
+t1_val : (e f g h k w : UInt32)
+    → val (
+        UInt32-add
+          (UInt32-add
+            (UInt32-add (UInt32-add h (big_sigma1 e)) (EthLib-Cryptography-Hash-Sha256-ch e f g))
+            k)
+          w)
+      ≡ ((((val h
+                      + bit_xor
+                          (bit_xor (rotate_right 32 (val e) 6) (rotate_right 32 (val e) 11))
+                          (rotate_right 32 (val e) 25))
+                    % 2 ^ 32
+                  + bit_xor (bit_and (val e) (val f)) (bit_and (2 ^ 32 - 1 - val e) (val g)))
+                % 2 ^ 32
+              + val k)
+            % 2 ^ 32
+          + val w)
+        % 2 ^ 32
+t1_val e f g h k w =
+    val_add
+      (UInt32-add
+        (UInt32-add (UInt32-add h (big_sigma1 e)) (EthLib-Cryptography-Hash-Sha256-ch e f g)) k)
+      w
+    ∙ ap (λ p. (p + val w) % 2 ^ 32)
+        (val_add
+            (UInt32-add (UInt32-add h (big_sigma1 e)) (EthLib-Cryptography-Hash-Sha256-ch e f g)) k
+          ∙ ap (λ p. (p + val k) % 2 ^ 32)
+              (val_add (UInt32-add h (big_sigma1 e)) (EthLib-Cryptography-Hash-Sha256-ch e f g)
+                ∙ ap₂ (λ p q. (p + q) % 2 ^ 32)
+                    (val_add h (big_sigma1 e) ∙ ap (λ q. (val h + q) % 2 ^ 32) (val_big_sigma1 e))
+                    (val_ch e f g)))
+
+pub val_round :
+    (s : State) (k w : UInt32) → st (round s k w) ≡ step (st s) ((val k + val w) % 2 ^ 32)
+val_round s k w =
+    let t1 =
+      UInt32-add
+        (UInt32-add
+          (UInt32-add (UInt32-add s.h (big_sigma1 s.e))
+            (EthLib-Cryptography-Hash-Sha256-ch s.e s.f s.g))
+          k)
+        w in
+    let t2 = UInt32-add (big_sigma0 s.a) (EthLib-Cryptography-Hash-Sha256-maj s.a s.b s.c) in
+    let pt2 : val t2
+        ≡ (bit_xor (bit_xor (rotate_right 32 (val s.a) 2) (rotate_right 32 (val s.a) 13))
+              (rotate_right 32 (val s.a) 22)
+            + bit_xor (bit_xor (bit_and (val s.a) (val s.b)) (bit_and (val s.a) (val s.c)))
+                (bit_and (val s.b) (val s.c)))
+          % 2 ^ 32 =
+      val_add (big_sigma0 s.a) (EthLib-Cryptography-Hash-Sha256-maj s.a s.b s.c)
+      ∙ ap₂ (λ p q. (p + q) % 2 ^ 32) (val_big_sigma0 s.a) (val_maj s.a s.b s.c) in
+    let pa : val (UInt32-add t1 t2) ≡ at (step (st s) ((val k + val w) % 2 ^ 32)) 0 =
+      val_add t1 t2 ∙ ap₂ (λ p q. (p + q) % 2 ^ 32) (t1_val s.e s.f s.g s.h k w) pt2 ∙ omega in
+    let pe : val (UInt32-add s.d t1) ≡ at (step (st s) ((val k + val w) % 2 ^ 32)) 4 =
+      val_add s.d t1 ∙ ap (λ q. (val s.d + q) % 2 ^ 32) (t1_val s.e s.f s.g s.h k w) ∙ omega in
+    λ i. [ pa i, val s.a, val s.b, val s.c, pe i, val s.e, val s.f, val s.g ]
+
+-- ---- the schedule: `expand` fills words 16 to 63, each from four earlier ones
+
+pub expand_length : (w : List ℕ) (n : ℕ) → length (expand w n) ≡ length w
+unfolding expand
+expand_length w zero = refl
+expand_length w (suc n) = length-set (expand w n) (16 + n) _ ∙ expand_length w n
+
+expand_step : (w : List ℕ) (n i : ℕ) → i < 16 + n → at (expand w (suc n)) i ≡ at (expand w n) i
+unfolding expand
+expand_step w n i h = get_or-set-ne (expand w n) (16 + n) i _ 0 λ e. omega
+
+expand_keep : (w : List ℕ) (m n i : ℕ) → i < 16 + n → at (expand w (n + m)) i ≡ at (expand w n) i
+expand_keep w zero n i h = let e : n + 0 ≡ n = omega in ap (λ k. at (expand w k) i) e
+expand_keep w (suc m) n i h =
+    let e : n + suc m ≡ suc (n + m) = omega in
+    ap (λ k. at (expand w k) i) e ∙ expand_step w (n + m) i omega ∙ expand_keep w m n i h
+
+expand_new : (w : List ℕ) (n : ℕ)
+    → 16 + n < length w
+    → at (expand w (suc n)) (16 + n)
+      ≡ schedule_word
+          (at (expand w n) n)
+          (at (expand w n) (n + 1))
+          (at (expand w n) (n + 9))
+          (at (expand w n) (n + 14))
+unfolding expand
+expand_new w n h =
+    let a : 16 + n - 16 ≡ n = omega in
+    let b : 16 + n - 15 ≡ n + 1 = omega in
+    let c : 16 + n - 7 ≡ n + 9 = omega in
+    let d : 16 + n - 2 ≡ n + 14 = omega in
+    get_or-set_same (expand w n) (16 + n) _ 0 (omega (expand_length w n)) ∙ λ i.
+    schedule_word (at (expand w n) (a i)) (at (expand w n) (b i)) (at (expand w n) (c i))
+      (at (expand w n) (d i))
+
+-- FIPS 180-4 section 6.2.2 step 1, as a recurrence on the finished schedule
+pub schedule_recurrence : (w : List ℕ)
+    → length w ≡ 64
+    → (n : ℕ) → n < 48
+    → at (expand w 48) (16 + n)
+      ≡ schedule_word
+          (at (expand w 48) n)
+          (at (expand w 48) (n + 1))
+          (at (expand w 48) (n + 9))
+          (at (expand w 48) (n + 14))
+schedule_recurrence w len n h =
+    let p : 48 ≡ suc n + (47 - n) = omega in
+    let q : 48 ≡ n + (48 - n) = omega in
+    let late : (i : ℕ) → i < 16 + suc n → at (expand w 48) i ≡ at (expand w (suc n)) i =
+      λ i b. ap (λ k. at (expand w k) i) p ∙ expand_keep w (47 - n) (suc n) i b in
+    let early : (i : ℕ) → i < 16 + n → at (expand w n) i ≡ at (expand w 48) i =
+      λ i b. sym (ap (λ k. at (expand w k) i) q ∙ expand_keep w (48 - n) n i b) in
+    late (16 + n) omega ∙ expand_new w n omega ∙ λ i.
+    schedule_word (early n omega i) (early (n + 1) omega i) (early (n + 9) omega i)
+      (early (n + 14) omega i)
+
+pub schedule_low : (w : List ℕ) (i : ℕ) → i < 16 → at (expand w 48) i ≡ at w i
+unfolding expand
+schedule_low w i h = expand_keep w 48 0 i omega
+
+-- ---- sixteen words of the schedule at a time
+
+abbrev pub win : Window → List ℕ
+win w = [ val w.w0, val w.w1, val w.w2, val w.w3, val w.w4, val w.w5, val w.w6, val w.w7, val w.w8,
+    val w.w9, val w.w10, val w.w11, val w.w12, val w.w13, val w.w14, val w.w15 ]
+
+-- the next sixteen words from sixteen, as `Window.next` computes them
+abbrev pub nxt : List ℕ → List ℕ
+nxt v =
+    let n0 = schedule_word (at v 0) (at v 1) (at v 9) (at v 14) in
+    let n1 = schedule_word (at v 1) (at v 2) (at v 10) (at v 15) in
+    let n2 = schedule_word (at v 2) (at v 3) (at v 11) n0 in
+    let n3 = schedule_word (at v 3) (at v 4) (at v 12) n1 in
+    let n4 = schedule_word (at v 4) (at v 5) (at v 13) n2 in
+    let n5 = schedule_word (at v 5) (at v 6) (at v 14) n3 in
+    let n6 = schedule_word (at v 6) (at v 7) (at v 15) n4 in
+    let n7 = schedule_word (at v 7) (at v 8) n0 n5 in
+    let n8 = schedule_word (at v 8) (at v 9) n1 n6 in
+    let n9 = schedule_word (at v 9) (at v 10) n2 n7 in
+    let n10 = schedule_word (at v 10) (at v 11) n3 n8 in
+    let n11 = schedule_word (at v 11) (at v 12) n4 n9 in
+    let n12 = schedule_word (at v 12) (at v 13) n5 n10 in
+    let n13 = schedule_word (at v 13) (at v 14) n6 n11 in
+    let n14 = schedule_word (at v 14) (at v 15) n7 n12 in
+    let n15 = schedule_word (at v 15) n0 n8 n13 in
+    [ n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15 ]
+
+sched : (a b c d : UInt32) (a' b' c' d' : ℕ)
+    → val a ≡ a'
+    → val b ≡ b'
+    → val c ≡ c'
+    → val d ≡ d'
+    → val (UInt32-add (UInt32-add (UInt32-add a (small_sigma0 b)) c) (small_sigma1 d))
+      ≡ schedule_word a' b' c' d'
+sched a b c d a' b' c' d' pa pb pc pd =
+    val_schedule a b c d ∙ λ i. schedule_word (pa i) (pb i) (pc i) (pd i)
+
+pub val_next : (w : Window) → win (Window-next w) ≡ nxt (win w)
+val_next w =
+    let s0 =
+      UInt32-add (UInt32-add (UInt32-add w.w0 (small_sigma0 w.w1)) w.w9) (small_sigma1 w.w14) in
+    let m0 = schedule_word (val w.w0) (val w.w1) (val w.w9) (val w.w14) in
+    let p0 : val s0 ≡ m0 =
+      sched w.w0 w.w1 w.w9 w.w14 (val w.w0) (val w.w1) (val w.w9) (val w.w14) refl refl refl refl in
+    let s1 =
+      UInt32-add (UInt32-add (UInt32-add w.w1 (small_sigma0 w.w2)) w.w10) (small_sigma1 w.w15) in
+    let m1 = schedule_word (val w.w1) (val w.w2) (val w.w10) (val w.w15) in
+    let p1 : val s1 ≡ m1 =
+      sched w.w1 w.w2 w.w10 w.w15 (val w.w1) (val w.w2) (val w.w10) (val w.w15) refl refl refl
+        refl in
+    let s2 =
+      UInt32-add (UInt32-add (UInt32-add w.w2 (small_sigma0 w.w3)) w.w11) (small_sigma1 s0) in
+    let m2 = schedule_word (val w.w2) (val w.w3) (val w.w11) m0 in
+    let p2 : val s2 ≡ m2 =
+      sched w.w2 w.w3 w.w11 s0 (val w.w2) (val w.w3) (val w.w11) m0 refl refl refl p0 in
+    let s3 =
+      UInt32-add (UInt32-add (UInt32-add w.w3 (small_sigma0 w.w4)) w.w12) (small_sigma1 s1) in
+    let m3 = schedule_word (val w.w3) (val w.w4) (val w.w12) m1 in
+    let p3 : val s3 ≡ m3 =
+      sched w.w3 w.w4 w.w12 s1 (val w.w3) (val w.w4) (val w.w12) m1 refl refl refl p1 in
+    let s4 =
+      UInt32-add (UInt32-add (UInt32-add w.w4 (small_sigma0 w.w5)) w.w13) (small_sigma1 s2) in
+    let m4 = schedule_word (val w.w4) (val w.w5) (val w.w13) m2 in
+    let p4 : val s4 ≡ m4 =
+      sched w.w4 w.w5 w.w13 s2 (val w.w4) (val w.w5) (val w.w13) m2 refl refl refl p2 in
+    let s5 =
+      UInt32-add (UInt32-add (UInt32-add w.w5 (small_sigma0 w.w6)) w.w14) (small_sigma1 s3) in
+    let m5 = schedule_word (val w.w5) (val w.w6) (val w.w14) m3 in
+    let p5 : val s5 ≡ m5 =
+      sched w.w5 w.w6 w.w14 s3 (val w.w5) (val w.w6) (val w.w14) m3 refl refl refl p3 in
+    let s6 =
+      UInt32-add (UInt32-add (UInt32-add w.w6 (small_sigma0 w.w7)) w.w15) (small_sigma1 s4) in
+    let m6 = schedule_word (val w.w6) (val w.w7) (val w.w15) m4 in
+    let p6 : val s6 ≡ m6 =
+      sched w.w6 w.w7 w.w15 s4 (val w.w6) (val w.w7) (val w.w15) m4 refl refl refl p4 in
+    let s7 = UInt32-add (UInt32-add (UInt32-add w.w7 (small_sigma0 w.w8)) s0) (small_sigma1 s5) in
+    let m7 = schedule_word (val w.w7) (val w.w8) m0 m5 in
+    let p7 : val s7 ≡ m7 = sched w.w7 w.w8 s0 s5 (val w.w7) (val w.w8) m0 m5 refl refl p0 p5 in
+    let s8 = UInt32-add (UInt32-add (UInt32-add w.w8 (small_sigma0 w.w9)) s1) (small_sigma1 s6) in
+    let m8 = schedule_word (val w.w8) (val w.w9) m1 m6 in
+    let p8 : val s8 ≡ m8 = sched w.w8 w.w9 s1 s6 (val w.w8) (val w.w9) m1 m6 refl refl p1 p6 in
+    let s9 = UInt32-add (UInt32-add (UInt32-add w.w9 (small_sigma0 w.w10)) s2) (small_sigma1 s7) in
+    let m9 = schedule_word (val w.w9) (val w.w10) m2 m7 in
+    let p9 : val s9 ≡ m9 = sched w.w9 w.w10 s2 s7 (val w.w9) (val w.w10) m2 m7 refl refl p2 p7 in
+    let s10 =
+      UInt32-add (UInt32-add (UInt32-add w.w10 (small_sigma0 w.w11)) s3) (small_sigma1 s8) in
+    let m10 = schedule_word (val w.w10) (val w.w11) m3 m8 in
+    let p10 : val s10 ≡ m10 =
+      sched w.w10 w.w11 s3 s8 (val w.w10) (val w.w11) m3 m8 refl refl p3 p8 in
+    let s11 =
+      UInt32-add (UInt32-add (UInt32-add w.w11 (small_sigma0 w.w12)) s4) (small_sigma1 s9) in
+    let m11 = schedule_word (val w.w11) (val w.w12) m4 m9 in
+    let p11 : val s11 ≡ m11 =
+      sched w.w11 w.w12 s4 s9 (val w.w11) (val w.w12) m4 m9 refl refl p4 p9 in
+    let s12 =
+      UInt32-add (UInt32-add (UInt32-add w.w12 (small_sigma0 w.w13)) s5) (small_sigma1 s10) in
+    let m12 = schedule_word (val w.w12) (val w.w13) m5 m10 in
+    let p12 : val s12 ≡ m12 =
+      sched w.w12 w.w13 s5 s10 (val w.w12) (val w.w13) m5 m10 refl refl p5 p10 in
+    let s13 =
+      UInt32-add (UInt32-add (UInt32-add w.w13 (small_sigma0 w.w14)) s6) (small_sigma1 s11) in
+    let m13 = schedule_word (val w.w13) (val w.w14) m6 m11 in
+    let p13 : val s13 ≡ m13 =
+      sched w.w13 w.w14 s6 s11 (val w.w13) (val w.w14) m6 m11 refl refl p6 p11 in
+    let s14 =
+      UInt32-add (UInt32-add (UInt32-add w.w14 (small_sigma0 w.w15)) s7) (small_sigma1 s12) in
+    let m14 = schedule_word (val w.w14) (val w.w15) m7 m12 in
+    let p14 : val s14 ≡ m14 =
+      sched w.w14 w.w15 s7 s12 (val w.w14) (val w.w15) m7 m12 refl refl p7 p12 in
+    let s15 = UInt32-add (UInt32-add (UInt32-add w.w15 (small_sigma0 s0)) s8) (small_sigma1 s13) in
+    let m15 = schedule_word (val w.w15) m0 m8 m13 in
+    let p15 : val s15 ≡ m15 = sched w.w15 s0 s8 s13 (val w.w15) m0 m8 m13 refl p0 p8 p13 in
+    λ i. [ p0 i, p1 i, p2 i, p3 i, p4 i, p5 i, p6 i, p7 i, p8 i, p9 i, p10 i, p11 i, p12 i, p13 i,
+      p14 i, p15 i ]
+
+-- sixteen consecutive entries of a list, from `n`; `Nat-add n k` is `k` successors of `n`
+abbrev pub slice : List ℕ → ℕ → List ℕ
+slice e n =
+    at e (Nat-add n 0)
+    ∷ at e (Nat-add n 1)
+    ∷ at e (Nat-add n 2)
+    ∷ at e (Nat-add n 3)
+    ∷ at e (Nat-add n 4)
+    ∷ at e (Nat-add n 5)
+    ∷ at e (Nat-add n 6)
+    ∷ at e (Nat-add n 7)
+    ∷ at e (Nat-add n 8)
+    ∷ at e (Nat-add n 9)
+    ∷ at e (Nat-add n 10)
+    ∷ at e (Nat-add n 11)
+    ∷ at e (Nat-add n 12)
+    ∷ at e (Nat-add n 13)
+    ∷ at e (Nat-add n 14)
+    ∷ at e (Nat-add n 15)
+    ∷ []
+
+schedule_up : (w : List ℕ)
+    → length w ≡ 64
+    → (n : ℕ) → n < 48
+    → schedule_word
+        (at (expand w 48) n)
+        (at (expand w 48) (Nat-add n 1))
+        (at (expand w 48) (Nat-add n 9))
+        (at (expand w 48) (Nat-add n 14))
+      ≡ at (expand w 48) (Nat-add n 16)
+schedule_up w len n h =
+    let a : Nat-add n 1 ≡ n + 1 = omega in
+    let b : Nat-add n 9 ≡ n + 9 = omega in
+    let c : Nat-add n 14 ≡ n + 14 = omega in
+    let d : 16 + n ≡ Nat-add n 16 = omega in
+    (λ i.
+      schedule_word (at (expand w 48) n) (at (expand w 48) (a i)) (at (expand w 48) (b i))
+        (at (expand w 48) (c i)))
+    ∙ sym (schedule_recurrence w len n h)
+    ∙ ap (λ k. at (expand w 48) k) d
+
+one_word : (a b c d a' b' c' d' x : ℕ)
+    → a ≡ a'
+    → b ≡ b'
+    → c ≡ c'
+    → d ≡ d'
+    → schedule_word a' b' c' d' ≡ x
+    → schedule_word a b c d ≡ x
+one_word a b c d a' b' c' d' x pa pb pc pd r = (λ i. schedule_word (pa i) (pb i) (pc i) (pd i)) ∙ r
+
+pub next_slice : (w : List ℕ)
+    → length w ≡ 64
+    → (n : ℕ) → n < 33
+    → nxt (slice (expand w 48) n) ≡ slice (expand w 48) (Nat-add n 16)
+next_slice w len n h =
+    let e = expand w 48 in
+    let m0 =
+      schedule_word (at e (Nat-add n 0)) (at e (Nat-add n 1)) (at e (Nat-add n 9))
+        (at e (Nat-add n 14)) in
+    let p0 : m0 ≡ at e (Nat-add n 16) =
+      one_word (at e (Nat-add n 0)) (at e (Nat-add n 1)) (at e (Nat-add n 9)) (at e (Nat-add n 14))
+        (at e (Nat-add n 0)) (at e (Nat-add n 1)) (at e (Nat-add n 9)) (at e (Nat-add n 14))
+        (at e (Nat-add n 16)) refl refl refl refl (schedule_up w len (Nat-add n 0) omega) in
+    let m1 =
+      schedule_word (at e (Nat-add n 1)) (at e (Nat-add n 2)) (at e (Nat-add n 10))
+        (at e (Nat-add n 15)) in
+    let p1 : m1 ≡ at e (Nat-add n 17) =
+      one_word (at e (Nat-add n 1)) (at e (Nat-add n 2)) (at e (Nat-add n 10)) (at e (Nat-add n 15))
+        (at e (Nat-add n 1)) (at e (Nat-add n 2)) (at e (Nat-add n 10)) (at e (Nat-add n 15))
+        (at e (Nat-add n 17)) refl refl refl refl (schedule_up w len (Nat-add n 1) omega) in
+    let m2 = schedule_word (at e (Nat-add n 2)) (at e (Nat-add n 3)) (at e (Nat-add n 11)) m0 in
+    let p2 : m2 ≡ at e (Nat-add n 18) =
+      one_word (at e (Nat-add n 2)) (at e (Nat-add n 3)) (at e (Nat-add n 11)) m0
+        (at e (Nat-add n 2)) (at e (Nat-add n 3)) (at e (Nat-add n 11)) (at e (Nat-add n 16))
+        (at e (Nat-add n 18)) refl refl refl p0 (schedule_up w len (Nat-add n 2) omega) in
+    let m3 = schedule_word (at e (Nat-add n 3)) (at e (Nat-add n 4)) (at e (Nat-add n 12)) m1 in
+    let p3 : m3 ≡ at e (Nat-add n 19) =
+      one_word (at e (Nat-add n 3)) (at e (Nat-add n 4)) (at e (Nat-add n 12)) m1
+        (at e (Nat-add n 3)) (at e (Nat-add n 4)) (at e (Nat-add n 12)) (at e (Nat-add n 17))
+        (at e (Nat-add n 19)) refl refl refl p1 (schedule_up w len (Nat-add n 3) omega) in
+    let m4 = schedule_word (at e (Nat-add n 4)) (at e (Nat-add n 5)) (at e (Nat-add n 13)) m2 in
+    let p4 : m4 ≡ at e (Nat-add n 20) =
+      one_word (at e (Nat-add n 4)) (at e (Nat-add n 5)) (at e (Nat-add n 13)) m2
+        (at e (Nat-add n 4)) (at e (Nat-add n 5)) (at e (Nat-add n 13)) (at e (Nat-add n 18))
+        (at e (Nat-add n 20)) refl refl refl p2 (schedule_up w len (Nat-add n 4) omega) in
+    let m5 = schedule_word (at e (Nat-add n 5)) (at e (Nat-add n 6)) (at e (Nat-add n 14)) m3 in
+    let p5 : m5 ≡ at e (Nat-add n 21) =
+      one_word (at e (Nat-add n 5)) (at e (Nat-add n 6)) (at e (Nat-add n 14)) m3
+        (at e (Nat-add n 5)) (at e (Nat-add n 6)) (at e (Nat-add n 14)) (at e (Nat-add n 19))
+        (at e (Nat-add n 21)) refl refl refl p3 (schedule_up w len (Nat-add n 5) omega) in
+    let m6 = schedule_word (at e (Nat-add n 6)) (at e (Nat-add n 7)) (at e (Nat-add n 15)) m4 in
+    let p6 : m6 ≡ at e (Nat-add n 22) =
+      one_word (at e (Nat-add n 6)) (at e (Nat-add n 7)) (at e (Nat-add n 15)) m4
+        (at e (Nat-add n 6)) (at e (Nat-add n 7)) (at e (Nat-add n 15)) (at e (Nat-add n 20))
+        (at e (Nat-add n 22)) refl refl refl p4 (schedule_up w len (Nat-add n 6) omega) in
+    let m7 = schedule_word (at e (Nat-add n 7)) (at e (Nat-add n 8)) m0 m5 in
+    let p7 : m7 ≡ at e (Nat-add n 23) =
+      one_word (at e (Nat-add n 7)) (at e (Nat-add n 8)) m0 m5 (at e (Nat-add n 7))
+        (at e (Nat-add n 8)) (at e (Nat-add n 16)) (at e (Nat-add n 21)) (at e (Nat-add n 23)) refl
+        refl p0 p5 (schedule_up w len (Nat-add n 7) omega) in
+    let m8 = schedule_word (at e (Nat-add n 8)) (at e (Nat-add n 9)) m1 m6 in
+    let p8 : m8 ≡ at e (Nat-add n 24) =
+      one_word (at e (Nat-add n 8)) (at e (Nat-add n 9)) m1 m6 (at e (Nat-add n 8))
+        (at e (Nat-add n 9)) (at e (Nat-add n 17)) (at e (Nat-add n 22)) (at e (Nat-add n 24)) refl
+        refl p1 p6 (schedule_up w len (Nat-add n 8) omega) in
+    let m9 = schedule_word (at e (Nat-add n 9)) (at e (Nat-add n 10)) m2 m7 in
+    let p9 : m9 ≡ at e (Nat-add n 25) =
+      one_word (at e (Nat-add n 9)) (at e (Nat-add n 10)) m2 m7 (at e (Nat-add n 9))
+        (at e (Nat-add n 10)) (at e (Nat-add n 18)) (at e (Nat-add n 23)) (at e (Nat-add n 25)) refl
+        refl p2 p7 (schedule_up w len (Nat-add n 9) omega) in
+    let m10 = schedule_word (at e (Nat-add n 10)) (at e (Nat-add n 11)) m3 m8 in
+    let p10 : m10 ≡ at e (Nat-add n 26) =
+      one_word (at e (Nat-add n 10)) (at e (Nat-add n 11)) m3 m8 (at e (Nat-add n 10))
+        (at e (Nat-add n 11)) (at e (Nat-add n 19)) (at e (Nat-add n 24)) (at e (Nat-add n 26)) refl
+        refl p3 p8 (schedule_up w len (Nat-add n 10) omega) in
+    let m11 = schedule_word (at e (Nat-add n 11)) (at e (Nat-add n 12)) m4 m9 in
+    let p11 : m11 ≡ at e (Nat-add n 27) =
+      one_word (at e (Nat-add n 11)) (at e (Nat-add n 12)) m4 m9 (at e (Nat-add n 11))
+        (at e (Nat-add n 12)) (at e (Nat-add n 20)) (at e (Nat-add n 25)) (at e (Nat-add n 27)) refl
+        refl p4 p9 (schedule_up w len (Nat-add n 11) omega) in
+    let m12 = schedule_word (at e (Nat-add n 12)) (at e (Nat-add n 13)) m5 m10 in
+    let p12 : m12 ≡ at e (Nat-add n 28) =
+      one_word (at e (Nat-add n 12)) (at e (Nat-add n 13)) m5 m10 (at e (Nat-add n 12))
+        (at e (Nat-add n 13)) (at e (Nat-add n 21)) (at e (Nat-add n 26)) (at e (Nat-add n 28)) refl
+        refl p5 p10 (schedule_up w len (Nat-add n 12) omega) in
+    let m13 = schedule_word (at e (Nat-add n 13)) (at e (Nat-add n 14)) m6 m11 in
+    let p13 : m13 ≡ at e (Nat-add n 29) =
+      one_word (at e (Nat-add n 13)) (at e (Nat-add n 14)) m6 m11 (at e (Nat-add n 13))
+        (at e (Nat-add n 14)) (at e (Nat-add n 22)) (at e (Nat-add n 27)) (at e (Nat-add n 29)) refl
+        refl p6 p11 (schedule_up w len (Nat-add n 13) omega) in
+    let m14 = schedule_word (at e (Nat-add n 14)) (at e (Nat-add n 15)) m7 m12 in
+    let p14 : m14 ≡ at e (Nat-add n 30) =
+      one_word (at e (Nat-add n 14)) (at e (Nat-add n 15)) m7 m12 (at e (Nat-add n 14))
+        (at e (Nat-add n 15)) (at e (Nat-add n 23)) (at e (Nat-add n 28)) (at e (Nat-add n 30)) refl
+        refl p7 p12 (schedule_up w len (Nat-add n 14) omega) in
+    let m15 = schedule_word (at e (Nat-add n 15)) m0 m8 m13 in
+    let p15 : m15 ≡ at e (Nat-add n 31) =
+      one_word (at e (Nat-add n 15)) m0 m8 m13 (at e (Nat-add n 15)) (at e (Nat-add n 16))
+        (at e (Nat-add n 24)) (at e (Nat-add n 29)) (at e (Nat-add n 31)) refl p0 p8 p13
+        (schedule_up w len (Nat-add n 15) omega) in
+    λ i. [ p0 i, p1 i, p2 i, p3 i, p4 i, p5 i, p6 i, p7 i, p8 i, p9 i, p10 i, p11 i, p12 i, p13 i,
+      p14 i, p15 i ]
+
+-- ---- Lean's lists and arrays, read as lists of numbers
+
+lt_in : (a b : ℕ) → a < b → ML.◌<◌ {0} {α = ℕ} ⦃i = inst_lt_nat⦄ a b
+lt_in a b h = record { out = (Nat-le_of_ble-eq_true (suc a) b (ble_of_le h)).out }
+
+abbrev pub lmap : {A : Type 0} (f : A → ℕ) → P.List {0} A → List ℕ
+lmap f List-nil-con = []
+lmap f (List-cons-con x xs) = f x ∷ lmap f xs
+
+pub lmap_length : {A : Type 0} (f : A → ℕ) (xs : P.List {0} A) → length (lmap f xs) ≡ List-length xs
+lmap_length f List-nil-con = refl
+lmap_length f (List-cons-con x xs) = ap suc (lmap_length f xs)
+
+pub lmap_get :
+    {A : Type 0} ⦃c : Coded {0} A⦄ (f : A → ℕ) (xs : P.List {0} A) (i : ℕ)
+    (h : ML.◌<◌ {0} {α = ℕ} ⦃i = inst_lt_nat⦄ i (List-length xs))
+    → f (List-get {0} {α = A} ⦃cα = c⦄ xs (record { val = i; is_lt = h })) ≡ at (lmap f xs) i
+lmap_get f List-nil-con i h = absurd (omega (lt_out i 0 h))
+lmap_get f (List-cons-con x xs) zero h = refl
+lmap_get f (List-cons-con x xs) (suc i) h =
+    lmap_get f xs i (lt_in i (List-length xs) (omega (lt_out (suc i) (suc (List-length xs)) h)))
+
+-- ---- the constants
+
+pub k_values : lmap val EthLib-Cryptography-Hash-Sha256-k.to_array.to_list ≡ constants
+k_values = λ i. [ val_of_nat 0x428a2f98 i, val_of_nat 0x71374491 i, val_of_nat 0xb5c0fbcf i,
+    val_of_nat 0xe9b5dba5 i, val_of_nat 0x3956c25b i, val_of_nat 0x59f111f1 i,
+    val_of_nat 0x923f82a4 i, val_of_nat 0xab1c5ed5 i, val_of_nat 0xd807aa98 i,
+    val_of_nat 0x12835b01 i, val_of_nat 0x243185be i, val_of_nat 0x550c7dc3 i,
+    val_of_nat 0x72be5d74 i, val_of_nat 0x80deb1fe i, val_of_nat 0x9bdc06a7 i,
+    val_of_nat 0xc19bf174 i, val_of_nat 0xe49b69c1 i, val_of_nat 0xefbe4786 i,
+    val_of_nat 0x0fc19dc6 i, val_of_nat 0x240ca1cc i, val_of_nat 0x2de92c6f i,
+    val_of_nat 0x4a7484aa i, val_of_nat 0x5cb0a9dc i, val_of_nat 0x76f988da i,
+    val_of_nat 0x983e5152 i, val_of_nat 0xa831c66d i, val_of_nat 0xb00327c8 i,
+    val_of_nat 0xbf597fc7 i, val_of_nat 0xc6e00bf3 i, val_of_nat 0xd5a79147 i,
+    val_of_nat 0x06ca6351 i, val_of_nat 0x14292967 i, val_of_nat 0x27b70a85 i,
+    val_of_nat 0x2e1b2138 i, val_of_nat 0x4d2c6dfc i, val_of_nat 0x53380d13 i,
+    val_of_nat 0x650a7354 i, val_of_nat 0x766a0abb i, val_of_nat 0x81c2c92e i,
+    val_of_nat 0x92722c85 i, val_of_nat 0xa2bfe8a1 i, val_of_nat 0xa81a664b i,
+    val_of_nat 0xc24b8b70 i, val_of_nat 0xc76c51a3 i, val_of_nat 0xd192e819 i,
+    val_of_nat 0xd6990624 i, val_of_nat 0xf40e3585 i, val_of_nat 0x106aa070 i,
+    val_of_nat 0x19a4c116 i, val_of_nat 0x1e376c08 i, val_of_nat 0x2748774c i,
+    val_of_nat 0x34b0bcb5 i, val_of_nat 0x391c0cb3 i, val_of_nat 0x4ed8aa4a i,
+    val_of_nat 0x5b9cca4f i, val_of_nat 0x682e6ff3 i, val_of_nat 0x748f82ee i,
+    val_of_nat 0x78a5636f i, val_of_nat 0x84c87814 i, val_of_nat 0x8cc70208 i,
+    val_of_nat 0x90befffa i, val_of_nat 0xa4506ceb i, val_of_nat 0xbef9a3f7 i,
+    val_of_nat 0xc67178f2 i ]
+
+pub k_at : (t : ℕ) (h : El (inst_lt_nat.lt t 64))
+    → val (
+        (Vector-inst_get_elem_nat_lt {0} {α = UInt32} ⦃cα = UInt32-coded⦄ {n = 64}).get_elem
+          EthLib-Cryptography-Hash-Sha256-k t h)
+      ≡ at constants t
+k_at t h =
+    lmap_get ⦃c = UInt32-coded⦄ val EthLib-Cryptography-Hash-Sha256-k.to_array.to_list t
+      (record { out = h })
+    ∙ ap (λ l. at l t) k_values
+
+-- ---- sixteen rounds on one window
+
+one_round : (s : State) (k w : UInt32) (v : List ℕ) (kv wv : ℕ)
+    → st s ≡ v
+    → val k ≡ kv
+    → val w ≡ wv
+    → st (round s k w) ≡ step v ((kv + wv) % 2 ^ 32)
+one_round s k w v kv wv ps pk pw = val_round s k w ∙ λ i. step (ps i) ((pk i + pw i) % 2 ^ 32)
+
+pub val_rounds :
+    (s : State) (w : Window) (t : ℕ)
+    (inside : ML.◌≤◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄ (Nat-add t 16) 64) (s0 e : List ℕ)
+    → st s ≡ rounds s0 constants e t
+    → win w ≡ slice e t
+    → st (E.rounds s w t inside) ≡ rounds s0 constants e (Nat-add t 16)
+unfolding rounds
+val_rounds s w t inside s0 e hs hw =
+    let get =
+      (Vector-inst_get_elem_nat_lt {0} {α = UInt32} ⦃cα = UInt32-coded⦄ {n = 64}).get_elem
+        EthLib-Cryptography-Hash-Sha256-k in
+    let r0 = s in
+    let q0 : st r0 ≡ rounds s0 constants e t = hs in
+    let h0 = (E.rounds-proof_2 t inside).out in
+    let r1 = round r0 (get (Nat-add t 0) h0) w.w0 in
+    let q1 : st r1 ≡ rounds s0 constants e (Nat-add t 1) =
+      one_round r0 (get (Nat-add t 0) h0) w.w0 (rounds s0 constants e (Nat-add t 0))
+        (at constants (Nat-add t 0)) (at e (Nat-add t 0)) q0 (k_at (Nat-add t 0) h0)
+        (ap (λ l. at l 0) hw) in
+    let h1 = (E.rounds-proof_4 t inside).out in
+    let r2 = round r1 (get (Nat-add t 1) h1) w.w1 in
+    let q2 : st r2 ≡ rounds s0 constants e (Nat-add t 2) =
+      one_round r1 (get (Nat-add t 1) h1) w.w1 (rounds s0 constants e (Nat-add t 1))
+        (at constants (Nat-add t 1)) (at e (Nat-add t 1)) q1 (k_at (Nat-add t 1) h1)
+        (ap (λ l. at l 1) hw) in
+    let h2 = (E.rounds-proof_6 t inside).out in
+    let r3 = round r2 (get (Nat-add t 2) h2) w.w2 in
+    let q3 : st r3 ≡ rounds s0 constants e (Nat-add t 3) =
+      one_round r2 (get (Nat-add t 2) h2) w.w2 (rounds s0 constants e (Nat-add t 2))
+        (at constants (Nat-add t 2)) (at e (Nat-add t 2)) q2 (k_at (Nat-add t 2) h2)
+        (ap (λ l. at l 2) hw) in
+    let h3 = (E.rounds-proof_8 t inside).out in
+    let r4 = round r3 (get (Nat-add t 3) h3) w.w3 in
+    let q4 : st r4 ≡ rounds s0 constants e (Nat-add t 4) =
+      one_round r3 (get (Nat-add t 3) h3) w.w3 (rounds s0 constants e (Nat-add t 3))
+        (at constants (Nat-add t 3)) (at e (Nat-add t 3)) q3 (k_at (Nat-add t 3) h3)
+        (ap (λ l. at l 3) hw) in
+    let h4 = (E.rounds-proof_10 t inside).out in
+    let r5 = round r4 (get (Nat-add t 4) h4) w.w4 in
+    let q5 : st r5 ≡ rounds s0 constants e (Nat-add t 5) =
+      one_round r4 (get (Nat-add t 4) h4) w.w4 (rounds s0 constants e (Nat-add t 4))
+        (at constants (Nat-add t 4)) (at e (Nat-add t 4)) q4 (k_at (Nat-add t 4) h4)
+        (ap (λ l. at l 4) hw) in
+    let h5 = (E.rounds-proof_12 t inside).out in
+    let r6 = round r5 (get (Nat-add t 5) h5) w.w5 in
+    let q6 : st r6 ≡ rounds s0 constants e (Nat-add t 6) =
+      one_round r5 (get (Nat-add t 5) h5) w.w5 (rounds s0 constants e (Nat-add t 5))
+        (at constants (Nat-add t 5)) (at e (Nat-add t 5)) q5 (k_at (Nat-add t 5) h5)
+        (ap (λ l. at l 5) hw) in
+    let h6 = (E.rounds-proof_14 t inside).out in
+    let r7 = round r6 (get (Nat-add t 6) h6) w.w6 in
+    let q7 : st r7 ≡ rounds s0 constants e (Nat-add t 7) =
+      one_round r6 (get (Nat-add t 6) h6) w.w6 (rounds s0 constants e (Nat-add t 6))
+        (at constants (Nat-add t 6)) (at e (Nat-add t 6)) q6 (k_at (Nat-add t 6) h6)
+        (ap (λ l. at l 6) hw) in
+    let h7 = (E.rounds-proof_16 t inside).out in
+    let r8 = round r7 (get (Nat-add t 7) h7) w.w7 in
+    let q8 : st r8 ≡ rounds s0 constants e (Nat-add t 8) =
+      one_round r7 (get (Nat-add t 7) h7) w.w7 (rounds s0 constants e (Nat-add t 7))
+        (at constants (Nat-add t 7)) (at e (Nat-add t 7)) q7 (k_at (Nat-add t 7) h7)
+        (ap (λ l. at l 7) hw) in
+    let h8 = (E.rounds-proof_18 t inside).out in
+    let r9 = round r8 (get (Nat-add t 8) h8) w.w8 in
+    let q9 : st r9 ≡ rounds s0 constants e (Nat-add t 9) =
+      one_round r8 (get (Nat-add t 8) h8) w.w8 (rounds s0 constants e (Nat-add t 8))
+        (at constants (Nat-add t 8)) (at e (Nat-add t 8)) q8 (k_at (Nat-add t 8) h8)
+        (ap (λ l. at l 8) hw) in
+    let h9 = (E.rounds-proof_20 t inside).out in
+    let r10 = round r9 (get (Nat-add t 9) h9) w.w9 in
+    let q10 : st r10 ≡ rounds s0 constants e (Nat-add t 10) =
+      one_round r9 (get (Nat-add t 9) h9) w.w9 (rounds s0 constants e (Nat-add t 9))
+        (at constants (Nat-add t 9)) (at e (Nat-add t 9)) q9 (k_at (Nat-add t 9) h9)
+        (ap (λ l. at l 9) hw) in
+    let h10 = (E.rounds-proof_22 t inside).out in
+    let r11 = round r10 (get (Nat-add t 10) h10) w.w10 in
+    let q11 : st r11 ≡ rounds s0 constants e (Nat-add t 11) =
+      one_round r10 (get (Nat-add t 10) h10) w.w10 (rounds s0 constants e (Nat-add t 10))
+        (at constants (Nat-add t 10)) (at e (Nat-add t 10)) q10 (k_at (Nat-add t 10) h10)
+        (ap (λ l. at l 10) hw) in
+    let h11 = (E.rounds-proof_24 t inside).out in
+    let r12 = round r11 (get (Nat-add t 11) h11) w.w11 in
+    let q12 : st r12 ≡ rounds s0 constants e (Nat-add t 12) =
+      one_round r11 (get (Nat-add t 11) h11) w.w11 (rounds s0 constants e (Nat-add t 11))
+        (at constants (Nat-add t 11)) (at e (Nat-add t 11)) q11 (k_at (Nat-add t 11) h11)
+        (ap (λ l. at l 11) hw) in
+    let h12 = (E.rounds-proof_26 t inside).out in
+    let r13 = round r12 (get (Nat-add t 12) h12) w.w12 in
+    let q13 : st r13 ≡ rounds s0 constants e (Nat-add t 13) =
+      one_round r12 (get (Nat-add t 12) h12) w.w12 (rounds s0 constants e (Nat-add t 12))
+        (at constants (Nat-add t 12)) (at e (Nat-add t 12)) q12 (k_at (Nat-add t 12) h12)
+        (ap (λ l. at l 12) hw) in
+    let h13 = (E.rounds-proof_28 t inside).out in
+    let r14 = round r13 (get (Nat-add t 13) h13) w.w13 in
+    let q14 : st r14 ≡ rounds s0 constants e (Nat-add t 14) =
+      one_round r13 (get (Nat-add t 13) h13) w.w13 (rounds s0 constants e (Nat-add t 13))
+        (at constants (Nat-add t 13)) (at e (Nat-add t 13)) q13 (k_at (Nat-add t 13) h13)
+        (ap (λ l. at l 13) hw) in
+    let h14 = (E.rounds-proof_30 t inside).out in
+    let r15 = round r14 (get (Nat-add t 14) h14) w.w14 in
+    let q15 : st r15 ≡ rounds s0 constants e (Nat-add t 15) =
+      one_round r14 (get (Nat-add t 14) h14) w.w14 (rounds s0 constants e (Nat-add t 14))
+        (at constants (Nat-add t 14)) (at e (Nat-add t 14)) q14 (k_at (Nat-add t 14) h14)
+        (ap (λ l. at l 14) hw) in
+    let h15 = (E.rounds-proof_32 t inside).out in
+    let r16 = round r15 (get (Nat-add t 15) h15) w.w15 in
+    let q16 : st r16 ≡ rounds s0 constants e (Nat-add t 16) =
+      one_round r15 (get (Nat-add t 15) h15) w.w15 (rounds s0 constants e (Nat-add t 15))
+        (at constants (Nat-add t 15)) (at e (Nat-add t 15)) q15 (k_at (Nat-add t 15) h15)
+        (ap (λ l. at l 15) hw) in
+    q16
+
+-- ---- bytes: a `UInt8` is its value below 256, and a `ByteArray` is the list of its bytes' values
+
+abbrev pub val8 : UInt8 → ℕ
+val8 b = UInt8-to_nat b
+
+pub val8_lt : (b : UInt8) → val8 b < 256
+val8_lt b =
+    subst (λ p. val8 b < p) (Nat-pow_native 2 8)
+      (lt_out (val8 b) (Nat-pow 2 8) b.to_bit_vec.to_fin.is_lt)
+
+abbrev pub bytes_of : ByteArray → List ℕ
+bytes_of b = lmap val8 b.data'.to_list
+
+pub byte_at :
+    (b : ByteArray) (i : ℕ) (h : ML.◌<◌ {0} {α = ℕ} ⦃i = inst_lt_nat⦄ i (ByteArray-size b))
+    → val8 (ByteArray-get b i h) ≡ at (bytes_of b) i
+byte_at b i h = lmap_get ⦃c = UInt8-coded⦄ val8 b.data'.to_list i h
+
+or_bytes : (a b c d : ℕ)
+    → a < 256
+    → b < 256
+    → c < 256
+    → d < 256
+    → bit_or (bit_or (bit_or (a * 2 ^ 24) (b * 2 ^ 16)) (c * 2 ^ 8)) d
+      ≡ a * 256 ^ 3 + (b * 256 ^ 2 + (c * 256 ^ 1 + (d * 256 ^ 0 + 0)))
+or_bytes a b c d ha hb hc hd =
+    let p : bit_or (a * 2 ^ 24) (b * 2 ^ 16) ≡ a * 2 ^ 24 + b * 2 ^ 16 =
+      bit_or-eq-add (a * 2 ^ 24) (b * 2 ^ 16)
+        (bit_and-eq-zero 24 (a * 2 ^ 24) (b * 2 ^ 16) omega omega) in
+    let q : bit_or (a * 2 ^ 24 + b * 2 ^ 16) (c * 2 ^ 8) ≡ a * 2 ^ 24 + b * 2 ^ 16 + c * 2 ^ 8 =
+      bit_or-eq-add (a * 2 ^ 24 + b * 2 ^ 16) (c * 2 ^ 8)
+        (bit_and-eq-zero 16 (a * 2 ^ 24 + b * 2 ^ 16) (c * 2 ^ 8) omega omega) in
+    let r : bit_or (a * 2 ^ 24 + b * 2 ^ 16 + c * 2 ^ 8) d
+        ≡ a * 2 ^ 24 + b * 2 ^ 16 + c * 2 ^ 8 + d =
+      bit_or-eq-add (a * 2 ^ 24 + b * 2 ^ 16 + c * 2 ^ 8) d
+        (bit_and-eq-zero 8 (a * 2 ^ 24 + b * 2 ^ 16 + c * 2 ^ 8) d omega omega) in
+    ap (λ x. bit_or (bit_or x (c * 2 ^ 8)) d) p ∙ ap (λ x. bit_or x d) q ∙ r ∙ omega
+
+fits : (v k : ℕ) → v < 256 → k < 25 → v * 2 ^ k % 2 ^ 32 ≡ v * 2 ^ k
+fits v k h b = mod-eq_of_lt (mul-two-pow-lt-two-pow 8 k 32 v h omega)
+
+shl_byte : (b : UInt8) (k : ℕ)
+    → k < 25
+    → val (UInt32-shift_left (UInt8-to_u_int32 b) (UInt32-of_nat k)) ≡ val8 b * 2 ^ k
+shl_byte b k h =
+    val_shl (UInt8-to_u_int32 b) (UInt32-of_nat k) k (val_of_nat k ∙ omega) omega
+    ∙ fits (val8 b) k (val8_lt b) h
+
+pub val_big32 : (b0 b1 b2 b3 : UInt8)
+    → val (E.big32 b0 b1 b2 b3) ≡ of_big_endian [ val8 b0, val8 b1, val8 b2, val8 b3 ]
+val_big32 b0 b1 b2 b3 =
+    let s0 = UInt32-shift_left (UInt8-to_u_int32 b0) (UInt32-of_nat 24) in
+    let s1 = UInt32-shift_left (UInt8-to_u_int32 b1) (UInt32-of_nat 16) in
+    let s2 = UInt32-shift_left (UInt8-to_u_int32 b2) (UInt32-of_nat 8) in
+    let p0 : val s0 ≡ val8 b0 * 2 ^ 24 = shl_byte b0 24 omega in
+    let p1 : val s1 ≡ val8 b1 * 2 ^ 16 = shl_byte b1 16 omega in
+    let p2 : val s2 ≡ val8 b2 * 2 ^ 8 = shl_byte b2 8 omega in
+    val_or (UInt32-lor (UInt32-lor s0 s1) s2) (UInt8-to_u_int32 b3)
+    ∙ ap (λ x. bit_or x (val8 b3))
+        (val_or (UInt32-lor s0 s1) s2 ∙ ap (λ x. bit_or x (val s2)) (val_or s0 s1))
+    ∙ (λ i. bit_or (bit_or (bit_or (p0 i) (p1 i)) (p2 i)) (val8 b3))
+    ∙ or_bytes (val8 b0) (val8 b1) (val8 b2) (val8 b3) (val8_lt b0) (val8_lt b1) (val8_lt b2)
+        (val8_lt b3)
+
+-- four bytes from `i`, the first one most significant
+abbrev pub rd : List ℕ → ℕ → ℕ
+rd b i = of_big_endian (at b i ∷ at b (Nat-add i 1) ∷ at b (Nat-add i 2) ∷ at b (Nat-add i 3) ∷ [])
+
+-- the sixteen words of the block of 64 bytes from `s`
+abbrev pub words : List ℕ → ℕ → List ℕ
+words b s = [ rd b (Nat-add s 0), rd b (Nat-add s 4), rd b (Nat-add s 8), rd b (Nat-add s 12),
+    rd b (Nat-add s 16), rd b (Nat-add s 20), rd b (Nat-add s 24), rd b (Nat-add s 28),
+    rd b (Nat-add s 32), rd b (Nat-add s 36), rd b (Nat-add s 40), rd b (Nat-add s 44),
+    rd b (Nat-add s 48), rd b (Nat-add s 52), rd b (Nat-add s 56), rd b (Nat-add s 60) ]
+
+word_of :
+    (bytes : ByteArray) (start : ℕ)
+    (whole : ML.◌≤◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄ (Nat-add start 64) (ByteArray-size bytes))
+    (j : Fin 16)
+    → val (
+        E.big32
+          (ByteArray-get bytes
+            (Nat-add start (Nat-mul 4 j.val))
+            (E.Window-of_block-proof_2 bytes start whole j))
+          (ByteArray-get bytes
+            (Nat-add (Nat-add start (Nat-mul 4 j.val)) 1)
+            (E.Window-of_block-proof_4 bytes start whole j))
+          (ByteArray-get bytes
+            (Nat-add (Nat-add start (Nat-mul 4 j.val)) 2)
+            (E.Window-of_block-proof_6 bytes start whole j))
+          (ByteArray-get bytes
+            (Nat-add (Nat-add start (Nat-mul 4 j.val)) 3)
+            (E.Window-of_block-proof_8 bytes start whole j)))
+      ≡ rd (bytes_of bytes) (Nat-add start (Nat-mul 4 j.val))
+word_of bytes start whole j =
+    let i = Nat-add start (Nat-mul 4 j.val) in
+    let h0 = E.Window-of_block-proof_2 bytes start whole j in
+    let h1 = E.Window-of_block-proof_4 bytes start whole j in
+    let h2 = E.Window-of_block-proof_6 bytes start whole j in
+    let h3 = E.Window-of_block-proof_8 bytes start whole j in
+    val_big32 (ByteArray-get bytes i h0) (ByteArray-get bytes (Nat-add i 1) h1)
+      (ByteArray-get bytes (Nat-add i 2) h2) (ByteArray-get bytes (Nat-add i 3) h3)
+    ∙ λ k. of_big_endian [ byte_at bytes i h0 k, byte_at bytes (Nat-add i 1) h1 k,
+        byte_at bytes (Nat-add i 2) h2 k, byte_at bytes (Nat-add i 3) h3 k ]
+
+abbrev fin16 : (j : ℕ) → j < 16 → Fin 16
+fin16 j h = record { val = j; is_lt = lt_in j 16 h }
+
+pub val_of_block :
+    (bytes : ByteArray) (start : ℕ)
+    (whole : ML.◌≤◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄ (Nat-add start 64) (ByteArray-size bytes))
+    → win (E.Window-of_block bytes start whole) ≡ words (bytes_of bytes) start
+val_of_block bytes start whole = λ i. [ word_of bytes start whole (fin16 0 omega) i,
+    word_of bytes start whole (fin16 1 omega) i, word_of bytes start whole (fin16 2 omega) i,
+    word_of bytes start whole (fin16 3 omega) i, word_of bytes start whole (fin16 4 omega) i,
+    word_of bytes start whole (fin16 5 omega) i, word_of bytes start whole (fin16 6 omega) i,
+    word_of bytes start whole (fin16 7 omega) i, word_of bytes start whole (fin16 8 omega) i,
+    word_of bytes start whole (fin16 9 omega) i, word_of bytes start whole (fin16 10 omega) i,
+    word_of bytes start whole (fin16 11 omega) i, word_of bytes start whole (fin16 12 omega) i,
+    word_of bytes start whole (fin16 13 omega) i, word_of bytes start whole (fin16 14 omega) i,
+    word_of bytes start whole (fin16 15 omega) i ]
+
+-- ---- one block: `Sha256.compress` is `compress`, for any state and any block
+
+feed_word : (h r : UInt32) → val (UInt32-add r h) ≡ (val h + val r) % 2 ^ 32
+feed_word h r =
+    let c : val r + val h ≡ val h + val r = omega in val_add r h ∙ ap (λ x. x % 2 ^ 32) c
+
+pub val_feed : (h r : State)
+    → st (
+        E.State-mk
+          (UInt32-add r.a h.a)
+          (UInt32-add r.b h.b)
+          (UInt32-add r.c h.c)
+          (UInt32-add r.d h.d)
+          (UInt32-add r.e h.e)
+          (UInt32-add r.f h.f)
+          (UInt32-add r.g h.g)
+          (UInt32-add r.h h.h))
+      ≡ feed (st h) (st r) 8
+unfolding feed
+val_feed h r = λ i. [ feed_word h.a r.a i, feed_word h.b r.b i, feed_word h.c r.c i,
+    feed_word h.d r.d i, feed_word h.e r.e i, feed_word h.f r.f i, feed_word h.g r.g i,
+    feed_word h.h r.h i ]
+
+le_in : (a b : ℕ) → a ≤ b → ML.◌≤◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄ a b
+le_in a b h = Nat-le_of_ble-eq_true a b (ble_of_le h)
+
+pub val_compress :
+    (h : State) (bytes : ByteArray) (start : ℕ)
+    (whole : ML.◌≤◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄ (Nat-add start 64) (ByteArray-size bytes))
+    (w : List ℕ)
+    → length w ≡ 64
+    → words (bytes_of bytes) start ≡ slice w 0
+    → st (E.compress h bytes start whole) ≡ compress (st h) w
+unfolding rounds
+val_compress h bytes start whole w len hw =
+    let e = expand w 48 in
+    let low : slice w 0 ≡ slice e 0 = λ i. [ sym (schedule_low w 0 omega) i,
+      sym (schedule_low w 1 omega) i, sym (schedule_low w 2 omega) i,
+      sym (schedule_low w 3 omega) i, sym (schedule_low w 4 omega) i,
+      sym (schedule_low w 5 omega) i, sym (schedule_low w 6 omega) i,
+      sym (schedule_low w 7 omega) i, sym (schedule_low w 8 omega) i,
+      sym (schedule_low w 9 omega) i, sym (schedule_low w 10 omega) i,
+      sym (schedule_low w 11 omega) i, sym (schedule_low w 12 omega) i,
+      sym (schedule_low w 13 omega) i, sym (schedule_low w 14 omega) i,
+      sym (schedule_low w 15 omega) i ] in
+    let w0 = E.Window-of_block bytes start whole in
+    let c0 : win w0 ≡ slice e 0 = val_of_block bytes start whole ∙ hw ∙ low in
+    let w1 = Window-next w0 in
+    let c1 : win w1 ≡ slice e 16 = val_next w0 ∙ ap nxt c0 ∙ next_slice w len 0 omega in
+    let w2 = Window-next w1 in
+    let c2 : win w2 ≡ slice e 32 = val_next w1 ∙ ap nxt c1 ∙ next_slice w len 16 omega in
+    let w3 = Window-next w2 in
+    let c3 : win w3 ≡ slice e 48 = val_next w2 ∙ ap nxt c2 ∙ next_slice w len 32 omega in
+    let i0 = le_in (Nat-add 0 16) 64 omega in
+    let i1 = le_in (Nat-add 16 16) 64 omega in
+    let i2 = le_in (Nat-add 32 16) 64 omega in
+    let i3 = le_in (Nat-add 48 16) 64 omega in
+    let r1 = E.rounds h w0 0 i0 in
+    let d1 : st r1 ≡ rounds (st h) constants e 16 = val_rounds h w0 0 i0 (st h) e refl c0 in
+    let r2 = E.rounds r1 w1 16 i1 in
+    let d2 : st r2 ≡ rounds (st h) constants e 32 = val_rounds r1 w1 16 i1 (st h) e d1 c1 in
+    let r3 = E.rounds r2 w2 32 i2 in
+    let d3 : st r3 ≡ rounds (st h) constants e 48 = val_rounds r2 w2 32 i2 (st h) e d2 c2 in
+    let r4 = E.rounds r3 w3 48 i3 in
+    let d4 : st r4 ≡ rounds (st h) constants e 64 = val_rounds r3 w3 48 i3 (st h) e d3 c3 in
+    val_feed h r4 ∙ ap (λ v. feed (st h) v 8) d4
+
+-- ---- padding (FIPS 180-4 section 5.1.1), for a message of any size
+
+pub val8_of_nat : (n : ℕ) → val8 (UInt8-of_nat n) ≡ n % 256
+val8_of_nat n = mod_native n (Nat-pow 2 8) ∙ ap (λ p. n % p) (Nat-pow_native 2 8)
+
+abbrev v64 : UInt64 → ℕ
+v64 w = UInt64-to_nat w
+
+v64_of_nat : (n : ℕ) → v64 (UInt64-of_nat n) ≡ n % 2 ^ 64
+v64_of_nat n = mod_native n (Nat-pow 2 64) ∙ ap (λ p. n % p) (Nat-pow_native 2 64)
+
+v64_mul : (a b : UInt64) → v64 (UInt64-mul a b) ≡ v64 b * v64 a % 2 ^ 64
+v64_mul a b =
+    mod_native (Nat-mul (v64 a) (v64 b)) (Nat-pow 2 64)
+    ∙ ap₂ (λ x p. x % p) (Nat-mul_native (v64 a) (v64 b)) (Nat-pow_native 2 64)
+
+v64_amount :
+    (b : UInt64) (k : ℕ) → v64 b ≡ k → k < 64 → Nat-mod (v64 b) (v64 (UInt64-of_nat 64)) ≡ k
+v64_amount b k e h =
+    mod_native (v64 b) (v64 (UInt64-of_nat 64)) ∙ ap₂ (λ x y. x % y) e (v64_of_nat 64) ∙ omega
+
+v64_shr : (a b : UInt64) (k : ℕ) → v64 b ≡ k → k < 64 → v64 (UInt64-shift_right a b) ≡ v64 a / 2 ^ k
+v64_shr a b k e h =
+    ap (λ m. Nat-shift_right (v64 a) m) (v64_amount b k e h)
+    ∙ Nat-shift_right_native (v64 a) k
+    ∙ shift_right-div (v64 a) k
+
+byte64 : (s : UInt64) (x : ℕ) → v64 s ≡ x → val8 (UInt64-to_u_int8 s) ≡ x / 1 % 256
+byte64 s x e =
+    let one : x % 256 ≡ x / 1 % 256 = omega in
+    mod_native (v64 s) (Nat-pow 2 8) ∙ ap₂ (λ a p. a % p) e (Nat-pow_native 2 8) ∙ one
+
+byte64_at : (s : UInt64) (x k : ℕ)
+    → v64 s ≡ x
+    → k < 64
+    → val8 (UInt64-to_u_int8 (UInt64-shift_right s (UInt64-of_nat k))) ≡ x / 2 ^ k % 256
+byte64_at s x k e h =
+    mod_native (v64 (UInt64-shift_right s (UInt64-of_nat k))) (Nat-pow 2 8)
+    ∙ ap₂ (λ a p. a % p)
+        (v64_shr s (UInt64-of_nat k) k (v64_of_nat k ∙ omega) h ∙ ap (λ a. a / 2 ^ k) e)
+        (Nat-pow_native 2 8)
+
+-- the length in bits as eight bytes, the most significant first; it wraps at 2 ^ 64 as Lean's does
+pub val_length_bytes : (n : ℕ) → bytes_of (E.length_bytes n) ≡ big_endian 8 (8 * n % 2 ^ 64)
+unfolding E.length_bytes
+val_length_bytes n =
+    let bits = UInt64-mul (UInt64-of_nat n) (UInt64-of_nat 8) in
+    let x = 8 * n % 2 ^ 64 in
+    let e : v64 bits ≡ x =
+      v64_mul (UInt64-of_nat n) (UInt64-of_nat 8)
+      ∙ ap₂ (λ a b. a * b % 2 ^ 64) (v64_of_nat 8) (v64_of_nat n)
+      ∙ omega in
+    λ i. [ byte64_at bits x 56 e omega i, byte64_at bits x 48 e omega i,
+      byte64_at bits x 40 e omega i, byte64_at bits x 32 e omega i, byte64_at bits x 24 e omega i,
+      byte64_at bits x 16 e omega i, byte64_at bits x 8 e omega i, byte64 bits x e i ]
+
+pub lmap_append : {A : Type 0} ⦃c : Coded {0} A⦄ (f : A → ℕ) (xs ys : P.List {0} A)
+    → lmap f (List-append {0} {α = A} ⦃cα = c⦄ xs ys) ≡ lmap f xs ++ lmap f ys
+lmap_append f List-nil-con ys = refl
+lmap_append f (List-cons-con x xs) ys = ap (λ t. f x ∷ t) (lmap_append f xs ys)
+
+pub lmap_concat : {A : Type 0} ⦃c : Coded {0} A⦄ (f : A → ℕ) (xs : P.List {0} A) (y : A)
+    → lmap f (List-concat {0} {α = A} ⦃cα = c⦄ xs y) ≡ lmap f xs ++ [ f y ]
+lmap_concat f List-nil-con y = refl
+lmap_concat f (List-cons-con x xs) y = ap (λ t. f x ∷ t) (lmap_concat f xs y)
+
+pub lmap_replicate : {A : Type 0} ⦃c : Coded {0} A⦄ (f : A → ℕ) (n : ℕ) (y : A)
+    → lmap f (List-replicate {0} {α = A} ⦃cα = c⦄ n y) ≡ replicate n (f y)
+unfolding replicate
+lmap_replicate f zero y = refl
+lmap_replicate f (suc n) y = ap (λ t. f y ∷ t) (lmap_replicate f n y)
+
+pub val_pad : (m : ByteArray)
+    → bytes_of (EthLib-Cryptography-Hash-Sha256-pad m)
+      ≡ bytes_of m
+        ++ (128
+            ∷ (replicate (padding_zeros 64 8 (ByteArray-size m)) 0
+                ++ big_endian 8 (8 * ByteArray-size m % 2 ^ 64)))
+val_pad m =
+    let xs = m.data'.to_list in
+    let n = ByteArray-size m in
+    let z = padding_zeros 64 8 n in
+    let zs = List-replicate {0} {α = UInt8} ⦃cα = UInt8-coded⦄ z (UInt8-of_nat 0) in
+    let ls = (E.length_bytes n).data'.to_list in
+    let head = List-concat {0} {α = UInt8} ⦃cα = UInt8-coded⦄ xs (UInt8-of_nat 128) in
+    let len = big_endian 8 (8 * n % 2 ^ 64) in
+    lmap_append ⦃c = UInt8-coded⦄ val8 (List-append {0} {α = UInt8} ⦃cα = UInt8-coded⦄ head zs) ls
+    ∙ ap (λ t. t ++ lmap val8 ls) (lmap_append ⦃c = UInt8-coded⦄ val8 head zs)
+    ∙ (λ i.
+        (lmap_concat ⦃c = UInt8-coded⦄ val8 xs (UInt8-of_nat 128) i
+          ++ lmap_replicate ⦃c = UInt8-coded⦄ val8 z (UInt8-of_nat 0) i)
+        ++ val_length_bytes n i)
+    ∙ (λ i. ((bytes_of m ++ [ val8_of_nat 128 i ]) ++ replicate z (val8_of_nat 0 i)) ++ len)
+    ∙ append_assoc (bytes_of m ++ [ 128 ]) (replicate z 0) len
+    ∙ append_assoc (bytes_of m) [ 128 ] (replicate z 0 ++ len)
+
+-- ---- a message of 64 bytes: the second block is constant
+
+abbrev pub pad_tail : List ℕ
+pad_tail = 128 ∷ (replicate 55 0 ++ big_endian 8 512)
+
+pub val_pad_64 : (m : ByteArray)
+    → ByteArray-size m ≡ 64
+    → bytes_of (EthLib-Cryptography-Hash-Sha256-pad m) ≡ bytes_of m ++ pad_tail
+val_pad_64 m size =
+    val_pad m
+    ∙ ap
+        (λ n.
+          bytes_of m
+          ++ (128 ∷ (replicate (padding_zeros 64 8 n) 0 ++ big_endian 8 (8 * n % 2 ^ 64))))
+        size
+
+pub first_words :
+    (m t : List ℕ) → length m ≡ 64 → words (m ++ t) 0 ≡ slice (message (take 32 m) (drop 32 m) 8) 0
+unfolding message replicate
+first_words m t len =
+    let left : (k : ℕ) → k < 32 → at (m ++ t) k ≡ at (take 32 m) k =
+      λ k h. get_or-append m t 0 k omega ∙ sym (get_or-take 32 m k 0 h) in
+    let right : (k : ℕ) → k < 32 → at (m ++ t) (32 + k) ≡ at (drop 32 m) k =
+      λ k h. get_or-append m t 0 (32 + k) omega ∙ sym (get_or-drop 32 m k 0) in
+    λ i. [ of_big_endian [ left 0 omega i, left 1 omega i, left 2 omega i, left 3 omega i ],
+      of_big_endian [ left 4 omega i, left 5 omega i, left 6 omega i, left 7 omega i ],
+      of_big_endian [ left 8 omega i, left 9 omega i, left 10 omega i, left 11 omega i ],
+      of_big_endian [ left 12 omega i, left 13 omega i, left 14 omega i, left 15 omega i ],
+      of_big_endian [ left 16 omega i, left 17 omega i, left 18 omega i, left 19 omega i ],
+      of_big_endian [ left 20 omega i, left 21 omega i, left 22 omega i, left 23 omega i ],
+      of_big_endian [ left 24 omega i, left 25 omega i, left 26 omega i, left 27 omega i ],
+      of_big_endian [ left 28 omega i, left 29 omega i, left 30 omega i, left 31 omega i ],
+      of_big_endian [ right 0 omega i, right 1 omega i, right 2 omega i, right 3 omega i ],
+      of_big_endian [ right 4 omega i, right 5 omega i, right 6 omega i, right 7 omega i ],
+      of_big_endian [ right 8 omega i, right 9 omega i, right 10 omega i, right 11 omega i ],
+      of_big_endian [ right 12 omega i, right 13 omega i, right 14 omega i, right 15 omega i ],
+      of_big_endian [ right 16 omega i, right 17 omega i, right 18 omega i, right 19 omega i ],
+      of_big_endian [ right 20 omega i, right 21 omega i, right 22 omega i, right 23 omega i ],
+      of_big_endian [ right 24 omega i, right 25 omega i, right 26 omega i, right 27 omega i ],
+      of_big_endian [ right 28 omega i, right 29 omega i, right 30 omega i, right 31 omega i ] ]
+
+pub second_words : (m t : List ℕ) → length m ≡ 64 → words (m ++ t) 64 ≡ words t 0
+second_words m t len =
+    let tail : (k : ℕ) → k < 64 → at (m ++ t) (64 + k) ≡ at t k = λ k h.
+      let e : 64 + k - length m ≡ k = omega in
+      get_or-append_right m t 0 (64 + k) omega ∙ ap (λ j. at t j) e in
+    λ i. [ of_big_endian [ tail 0 omega i, tail 1 omega i, tail 2 omega i, tail 3 omega i ],
+      of_big_endian [ tail 4 omega i, tail 5 omega i, tail 6 omega i, tail 7 omega i ],
+      of_big_endian [ tail 8 omega i, tail 9 omega i, tail 10 omega i, tail 11 omega i ],
+      of_big_endian [ tail 12 omega i, tail 13 omega i, tail 14 omega i, tail 15 omega i ],
+      of_big_endian [ tail 16 omega i, tail 17 omega i, tail 18 omega i, tail 19 omega i ],
+      of_big_endian [ tail 20 omega i, tail 21 omega i, tail 22 omega i, tail 23 omega i ],
+      of_big_endian [ tail 24 omega i, tail 25 omega i, tail 26 omega i, tail 27 omega i ],
+      of_big_endian [ tail 28 omega i, tail 29 omega i, tail 30 omega i, tail 31 omega i ],
+      of_big_endian [ tail 32 omega i, tail 33 omega i, tail 34 omega i, tail 35 omega i ],
+      of_big_endian [ tail 36 omega i, tail 37 omega i, tail 38 omega i, tail 39 omega i ],
+      of_big_endian [ tail 40 omega i, tail 41 omega i, tail 42 omega i, tail 43 omega i ],
+      of_big_endian [ tail 44 omega i, tail 45 omega i, tail 46 omega i, tail 47 omega i ],
+      of_big_endian [ tail 48 omega i, tail 49 omega i, tail 50 omega i, tail 51 omega i ],
+      of_big_endian [ tail 52 omega i, tail 53 omega i, tail 54 omega i, tail 55 omega i ],
+      of_big_endian [ tail 56 omega i, tail 57 omega i, tail 58 omega i, tail 59 omega i ],
+      of_big_endian [ tail 60 omega i, tail 61 omega i, tail 62 omega i, tail 63 omega i ] ]
+
+pub tail_words : words pad_tail 0 ≡ slice pad_block 0
+unfolding replicate
+tail_words = refl
+
+message_length : (l r : List ℕ) → length (message l r 8) ≡ 64
+unfolding message replicate
+message_length l r = refl
+
+pad_block_length : length pad_block ≡ 64
+unfolding replicate
+pad_block_length = refl
+
+-- ---- the initial hash value, the chain over two blocks, and the digest
+
+iv_values : lmap val EthLib-Cryptography-Hash-Sha256-iv.to_array.to_list ≡ iv
+iv_values = λ i. [ val_of_nat 0x6a09e667 i, val_of_nat 0xbb67ae85 i, val_of_nat 0x3c6ef372 i,
+    val_of_nat 0xa54ff53a i, val_of_nat 0x510e527f i, val_of_nat 0x9b05688c i,
+    val_of_nat 0x1f83d9ab i, val_of_nat 0x5be0cd19 i ]
+
+iv_at : (t : ℕ) (h : El (inst_lt_nat.lt t 8))
+    → val (
+        (Vector-inst_get_elem_nat_lt {0} {α = UInt32} ⦃cα = UInt32-coded⦄ {n = 8}).get_elem
+          EthLib-Cryptography-Hash-Sha256-iv t h)
+      ≡ at iv t
+iv_at t h =
+    lmap_get ⦃c = UInt32-coded⦄ val EthLib-Cryptography-Hash-Sha256-iv.to_array.to_list t
+      (record { out = h })
+    ∙ ap (λ l. at l t) iv_values
+
+pub val_initial : st initial ≡ iv
+val_initial = λ i. [ iv_at 0 (E.initial-proof_2).out i, iv_at 1 (E.initial-proof_4).out i,
+    iv_at 2 (E.initial-proof_6).out i, iv_at 3 (E.initial-proof_8).out i,
+    iv_at 4 (E.initial-proof_10).out i, iv_at 5 (E.initial-proof_12).out i,
+    iv_at 6 (E.initial-proof_14).out i, iv_at 7 (E.initial-proof_16).out i ]
+
+abbrev Step : Type 0
+Step =
+    State
+    → (bytes : ByteArray) (start : ℕ)
+    → El (inst_le_nat.le (Nat-add start 64) (ByteArray-size bytes))
+    → State
+
+pub chain_two :
+    (step : Step) (bytes : ByteArray) (count start : ℕ)
+    (a : ML.◌≤◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄
+      (Nat-add start (Nat-mul 64 count))
+      (ByteArray-size bytes))
+    (h : State)
+    → count ≡ 2
+    → (b0 : El (inst_le_nat.le (Nat-add start 64) (ByteArray-size bytes)))
+      (b1 : El (inst_le_nat.le (Nat-add (Nat-add start 64) 64) (ByteArray-size bytes)))
+    → EthLib-Cryptography-Hash-Sha256-chain step bytes count start a h
+      ≡ step (step h bytes start b0) bytes (Nat-add start 64) b1
+chain_two step bytes zero start a h two b0 b1 = absurd omega
+chain_two step bytes (suc zero) start a h two b0 b1 = absurd omega
+chain_two step bytes (suc (suc zero)) start a h two b0 b1 = refl
+chain_two step bytes (suc (suc (suc n))) start a h two b0 b1 = absurd omega
+
+digest_byte :
+    (w : UInt32) (k : ℕ) → k < 32 → val8 (E.byte_at w (UInt32-of_nat k)) ≡ val w / 2 ^ k % 256
+digest_byte w k h =
+    mod_native (val (UInt32-shift_right w (UInt32-of_nat k))) (Nat-pow 2 8)
+    ∙ ap₂ (λ a p. a % p) (val_shr w (UInt32-of_nat k) k (val_of_nat k ∙ omega) h)
+        (Nat-pow_native 2 8)
+
+pub val_digest : (h : State) → bytes_of (E.digest h) ≡ digest (st h) 8
+unfolding E.digest digest replicate
+val_digest h = λ i. [ digest_byte h.a 24 omega i, digest_byte h.a 16 omega i,
+    digest_byte h.a 8 omega i, digest_byte h.a 0 omega i, digest_byte h.b 24 omega i,
+    digest_byte h.b 16 omega i, digest_byte h.b 8 omega i, digest_byte h.b 0 omega i,
+    digest_byte h.c 24 omega i, digest_byte h.c 16 omega i, digest_byte h.c 8 omega i,
+    digest_byte h.c 0 omega i, digest_byte h.d 24 omega i, digest_byte h.d 16 omega i,
+    digest_byte h.d 8 omega i, digest_byte h.d 0 omega i, digest_byte h.e 24 omega i,
+    digest_byte h.e 16 omega i, digest_byte h.e 8 omega i, digest_byte h.e 0 omega i,
+    digest_byte h.f 24 omega i, digest_byte h.f 16 omega i, digest_byte h.f 8 omega i,
+    digest_byte h.f 0 omega i, digest_byte h.g 24 omega i, digest_byte h.g 16 omega i,
+    digest_byte h.g 8 omega i, digest_byte h.g 0 omega i, digest_byte h.h 24 omega i,
+    digest_byte h.h 16 omega i, digest_byte h.h 8 omega i, digest_byte h.h 0 omega i ]
+
+-- ---- SHA-256 of 64 bytes
+
+pad_tail_length : length pad_tail ≡ 64
+unfolding replicate
+pad_tail_length = refl
+
+below : (n : ℕ) → n ≡ 128 → (k : ℕ) → k ≤ 128 → ML.◌≤◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄ k n
+below n e k h = le_in k n omega
+
+-- EthLib's SHA-256 of any 64 bytes is `pair` of their halves.
+pub hash_is_pair : (m : ByteArray)
+    → ByteArray-size m ≡ 64
+    → bytes_of (EthLib-Cryptography-Hash-Sha256-hash m)
+      ≡ pair (take 32 (bytes_of m)) (drop 32 (bytes_of m))
+hash_is_pair m size =
+    let p = EthLib-Cryptography-Hash-Sha256-pad m in
+    let b = bytes_of m in
+    let l = take 32 b in
+    let r = drop 32 b in
+    let len : length b ≡ 64 = lmap_length val8 m.data'.to_list ∙ size in
+    let pb : bytes_of p ≡ b ++ pad_tail = val_pad_64 m size in
+    let tail_length : length pad_tail ≡ 64 = pad_tail_length in
+    let psize : ByteArray-size p ≡ 128 =
+      sym (lmap_length val8 p.data'.to_list)
+      ∙ ap length pb
+      ∙ length-append b pad_tail
+      ∙ ap₂ (λ x y. x + y) len tail_length in
+    let b0 = below (ByteArray-size p) psize 64 omega in
+    let b1 = below (ByteArray-size p) psize 128 omega in
+    let step : Step = λ h bytes start whole. E.compress h bytes start (record { out = whole }) in
+    let h1 = E.compress initial p 0 b0 in
+    let h2 = E.compress h1 p 64 b1 in
+    let c1 : st h1 ≡ compress iv (message l r 8) =
+      val_compress initial p 0 b0 (message l r 8) (message_length l r)
+        (ap (λ x. words x 0) pb ∙ first_words b pad_tail len)
+      ∙ ap (λ s. compress s (message l r 8)) val_initial in
+    let c2 : st h2 ≡ compress (compress iv (message l r 8)) pad_block =
+      val_compress h1 p 64 b1 pad_block pad_block_length
+        (ap (λ x. words x 64) pb ∙ second_words b pad_tail len ∙ tail_words)
+      ∙ ap (λ s. compress s pad_block) c1 in
+    let count : Nat-div (ByteArray-size p) 64 ≡ 2 = ap (λ n. n / 64) psize in
+    ap (λ h. bytes_of (E.digest h))
+      (chain_two step p (Nat-div (ByteArray-size p) 64) 0
+        (E.EthLib-Cryptography-Hash-Sha256-hash-proof_2 m) initial count b0.out b1.out)
+    ∙ val_digest h2
+    ∙ ap (λ s. digest s 8) c2
+
+-- ---- the map between byte lists and `ByteArray`: `bytes_of` and `of_bytes` are inverse on bytes
+
+abbrev pub to_ml : List ℕ → P.List {0} UInt8
+to_ml [] = List-nil-con
+to_ml (x ∷ xs) = List-cons-con (UInt8-of_nat x) (to_ml xs)
+
+abbrev pub of_bytes : List ℕ → ByteArray
+of_bytes xs = record { data' = record { to_list = to_ml xs } }
+
+pub bytes_of_bytes : (xs : List ℕ) → Bytes xs → bytes_of (of_bytes xs) ≡ xs
+bytes_of_bytes [] _ = refl
+bytes_of_bytes (x ∷ xs) (small, rest) =
+    let e : x % 256 ≡ x = mod-eq_of_lt small in
+    λ i. (val8_of_nat x ∙ e) i ∷ bytes_of_bytes xs rest i
+
+unmap : (xs : P.List {0} UInt8) → to_ml (lmap val8 xs) ≡ xs
+unmap List-nil-con = refl
+unmap (List-cons-con x xs) = λ i. List-cons-con (UInt8-of_nat-to_nat x i) (unmap xs i)
+
+pub of_bytes_of : (m : ByteArray) → of_bytes (bytes_of m) ≡ m
+of_bytes_of m = λ i. record { data' = record { to_list = unmap m.data'.to_list i } }
+
+all_bytes : (xs : P.List {0} UInt8) → Bytes (lmap val8 xs)
+all_bytes List-nil-con = tt
+all_bytes (List-cons-con x xs) = (val8_lt x, all_bytes xs)
+
+pub bytes_of_small : (m : ByteArray) → Bytes (bytes_of m)
+bytes_of_small m = all_bytes m.data'.to_list
+
+pub bytes_of_length : (m : ByteArray) → length (bytes_of m) ≡ ByteArray-size m
+bytes_of_length m = lmap_length val8 m.data'.to_list
+
+-- ---- the theorems
+
+-- The compression function of FIPS 180-4 section 6.2.2, for any state and any block of any array.
+pub compress_is_compress :
+    (h : State) (bytes : ByteArray) (start : ℕ)
+    (whole : ML.◌≤◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄ (Nat-add start 64) (ByteArray-size bytes))
+    → st (E.compress h bytes start whole)
+      ≡ compress (st h) (words (bytes_of bytes) start ++ replicate 48 0)
+unfolding replicate
+compress_is_compress h bytes start whole =
+    val_compress h bytes start whole (words (bytes_of bytes) start ++ replicate 48 0) refl refl
+
+-- EthLib's SHA-256 of any 64 bytes, as a `ByteArray`.
+pub hash_of_64 : (m : ByteArray)
+    → ByteArray-size m ≡ 64
+    → EthLib-Cryptography-Hash-Sha256-hash m
+      ≡ of_bytes (pair (take 32 (bytes_of m)) (drop 32 (bytes_of m)))
+hash_of_64 m size =
+    sym (of_bytes_of (EthLib-Cryptography-Hash-Sha256-hash m)) ∙ ap of_bytes (hash_is_pair m size)
+
+-- `pair` of any two 32-byte roots is EthLib's SHA-256 of their 64 bytes.
+pub pair_is_hash : (l r : List ℕ)
+    → ByteRoot l
+    → ByteRoot r
+    → pair l r ≡ bytes_of (EthLib-Cryptography-Hash-Sha256-hash (of_bytes (l ++ r)))
+pair_is_hash l r (ll, bl) (lr, br) =
+    let m = of_bytes (l ++ r) in
+    let back : bytes_of m ≡ l ++ r = bytes_of_bytes (l ++ r) (bytes_concat l r bl br) in
+    let size : ByteArray-size m ≡ 64 =
+      sym (bytes_of_length m) ∙ ap length back ∙ length-append l r ∙ ap₂ (λ x y. x + y) ll lr in
+    let left : take 32 (bytes_of m) ≡ l =
+      ap (take 32) back ∙ ap (λ n. take n (l ++ r)) (sym ll) ∙ take_left l r in
+    let right : drop 32 (bytes_of m) ≡ r =
+      ap (drop 32) back ∙ ap (λ n. drop n (l ++ r)) (sym ll) ∙ drop_left l r in
+    sym (hash_is_pair m size ∙ ap₂ pair left right)
+
+-- ---- the 8-lane path
+
+-- `pairs` in src/sha256.rt ensures the premise for its batch, and `extract` returns
+-- `digest (column batch j) 8`.
+-- So each lane's root is EthLib's SHA-256 of that lane's 64 bytes.
+pub lanes_are_sha256 : (left right batch : List (List ℕ))
+    → ((j : ℕ) → j < 8 → digest (column batch j) 8 ≡ pair (row left j) (row right j))
+    → (j : ℕ) → j < 8
+    → ByteRoot (row left j)
+    → ByteRoot (row right j)
+    → digest (column batch j) 8
+      ≡ bytes_of (EthLib-Cryptography-Hash-Sha256-hash (of_bytes (row left j ++ row right j)))
+lanes_are_sha256 left right batch lanes j lt bl br =
+    lanes j lt ∙ pair_is_hash (row left j) (row right j) bl br
+
+results_at : (vs : Table) (js : Jobs) (k : ℕ)
+    → k < length js
+    → row (results vs js) k ≡ pair (fetch vs (job js k).0) (fetch vs (job js k).1)
+results_at vs [] k lt = absurd omega
+results_at vs (j ∷ js) zero lt = refl
+results_at vs (j ∷ js) (suc k) lt = results_at vs js k omega
+
+-- `batch` and `evaluate` in src/packed/hash.rt return `results values jobs`: root `k` is EthLib's
+-- SHA-256 of job `k`'s 64 bytes.
+pub results_are_sha256 : (vs : Table) (js : Jobs) (k : ℕ)
+    → k < length js
+    → ByteRoot (fetch vs (job js k).0)
+    → ByteRoot (fetch vs (job js k).1)
+    → row (results vs js) k
+      ≡ bytes_of (EthLib-Cryptography-Hash-Sha256-hash (of_bytes
+          (fetch vs (job js k).0 ++ fetch vs (job js k).1)))
+results_are_sha256 vs js k lt bl br =
+    results_at vs js k lt ∙ pair_is_hash (fetch vs (job js k).0) (fetch vs (job js k).1) bl br
+
+-- A check on the statement: EthLib's SHA-256 of 64 zero bytes is the well-known f5a5fd42…, from
+-- `zero_pair_answer`.
+pub zero_block_answer :
+    bytes_of (EthLib-Cryptography-Hash-Sha256-hash (of_bytes (replicate 32 0 ++ replicate 32 0)))
+    ≡ [ 0xf5, 0xa5, 0xfd, 0x42, 0xd1, 0x6a, 0x20, 0x30, 0x27, 0x98, 0xef, 0x6e, 0xd3, 0x09, 0x97,
+        0x9b, 0x43, 0x00, 0x3d, 0x23, 0x20, 0xd9, 0xf0, 0xe8, 0xea, 0x98, 0x31, 0xa9, 0x27, 0x59,
+        0xfb, 0x4b ]
+zero_block_answer =
+    let zero : ByteRoot (replicate 32 0) = (length-replicate 32 0, bytes_replicate_zero 32) in
+    sym (pair_is_hash (replicate 32 0) (replicate 32 0) zero zero) ∙ zero_pair_answer

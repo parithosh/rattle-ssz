@@ -1,0 +1,428 @@
+-- Our Merkle model (Rattle.ssz.specs) against EthLib's, through a map from byte lists to ByteArray.
+-- Every theorem that mentions the hash takes `PairIsSha` as a parameter, so each is conditional on it.
+use ml.Init.Prelude as P
+from ml.Init.Prelude use ByteArray, UInt8, UInt8-of_nat, UInt8-coded
+from ml.Init.Data.ByteArray.Bootstrap use ByteArray-append
+from ml.Init.Data.UInt.BasicAux use UInt8-to_nat
+from ml.Init.Data.UInt.Lemmas use UInt8-of_nat-to_nat
+from ml.EthLib.Cryptography.Hash.Sha256 use EthLib-Cryptography-Hash-Sha256-hash
+from ml.EthLib.Serialization.Ssz.Merkle.Tree use combine
+from ml.EthLib.Serialization.Ssz.Merkle.Verify use climb_branch, verify_merkle_proof
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_bit
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Verify use climb_branch-cons
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Gindex use gindex_bit_parity
+from ml.Base.Nat use Nat-shift_right, Nat-beq, Nat-add, Nat-ble, Nat-pow, Nat-mul
+from ml.Base.NatLaws use lt_of_not_ble, le_of_ble, ble_of_le, Nat-pow_native
+use ml.Base.Notation as M
+from ml.Base.Cases use path-prop
+from ml.Base.Codes use ℕ_coded
+from ml.Base.Explicit use ⊤ᵖ_intro, ⊥ᵖ_elim, Trueᵖ, Falseᵖ
+from ml.Init.Data.Nat.Log2 use Nat-log2
+from ml.Init.Data.List.Basic use List-Mem-unfold, List-inst_membership, List-range
+from ml.Init.Data.List.Lemmas use List-mem-cons
+from ml.Init.Data.UInt.Lemmas use UInt8-to_nat-of_nat
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.ClaimChecks use log2_small, log2_half
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Authentication use verify_merkle_proof-eq_true_iff, calculate_merkle_root_unchecked-eq-ok_iff
+from ml.EthLib.Serialization.Ssz.Merkle.Chunk use bytes_per_chunk
+from ml.Base.Classes use Membership-mem
+from ml.Base.Explicit use ≡ᵖ_intro
+from ml.Base.NatLaws use Nat-add_native
+from ml.Init.Data.Vector.Basic use Vector
+from ml.EthLib.Serialization.Ssz.Merkle.Branch use is_valid_merkle_branch
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Branch use is_valid_merkle_branch_iff_verify_merkle_proof
+from Prim.Native.Nat use ◌+◌
+from ml.Base.NatLaws use Nat-mul_native
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_sibling, get_branch_indices
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Gindex use gindex_sibling_even, gindex_sibling_odd, gindex_length_of_two
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.ClaimChecks use path_of, path_of-cons, path_of_small
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Verify use get_branch_indices-eq
+from ml.Init.Data.List.Lemmas use List-map-map
+from Rattle.ssz.specs use Tree, root, lookup, lookup_one, Present, HasRoot, WellTree, Root32Tree, root32_walk, root_byte_root
+from Rattle.ssz.specs use Collision, split_pair, branch_same_length, at_root, sibling_index, live_parent
+from std.Option use Option, some, none
+from native.List use length
+from std.Logic use ∥∥₁_elim, ◌↔◌
+from Prim.Native.Nat use ◌<◌, ◌≤◌, ◌^◌
+from ml.Base.Explicit use Eqᵖ, El, Ω
+from native.Nat use mod-eq_of_lt, pow-le-pow_right
+from native.Bool use eqb
+from std.Bool use Bool, cond, true, false
+from Prim.Native.Nat use zero, suc, ◌%◌
+from Rattle.ssz.specs use pair, ByteRoot, ByteRoots, Bytes, Branch, parent_hash, parent_hash_byte_root
+from Prim.Native.Nat use ℕ, ◌/◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+
+-- Our byte lists hold naturals; EthLib's hold UInt8. A natural is read modulo 256.
+abbrev pub octets : List ℕ → P.List {0} UInt8
+octets [] = P.List-nil-con
+octets (b ∷ bs) = P.List-cons-con (UInt8-of_nat b) (octets bs)
+
+abbrev pub bytes : List ℕ → ByteArray
+bytes bs = record { data' = record { to_list = octets bs } }
+
+abbrev pub naturals : P.List {0} UInt8 → List ℕ
+naturals P.List-nil-con = []
+naturals (P.List-cons-con b bs) = UInt8-to_nat b ∷ naturals bs
+
+abbrev pub nats : ByteArray → List ℕ
+nats b = naturals b.data'.to_list
+
+abbrev pub chunks : List (List ℕ) → P.List {0} ByteArray
+chunks [] = P.List-nil-con
+chunks (x ∷ xs) = P.List-cons-con (bytes x) (chunks xs)
+
+pub octets_append : (a b : List ℕ) → P.List-append {0} {α = UInt8} ⦃cα = UInt8-coded⦄ (octets a) (octets b) ≡ octets (a ++ b)
+octets_append [] b = refl
+octets_append (x ∷ a) b = ap (P.List-cons-con (UInt8-of_nat x)) (octets_append a b)
+
+pub bytes_append : (a b : List ℕ) → ByteArray-append (bytes a) (bytes b) ≡ bytes (a ++ b)
+bytes_append a b = ap (λ l. record { data' = record { to_list = l } }) (octets_append a b)
+
+pub octets_naturals : (l : P.List {0} UInt8) → octets (naturals l) ≡ l
+octets_naturals P.List-nil-con = refl
+octets_naturals (P.List-cons-con b bs) = λ i. P.List-cons-con (UInt8-of_nat-to_nat b i) (octets_naturals bs i)
+
+pub bytes_nats : (b : ByteArray) → bytes (nats b) ≡ b
+bytes_nats b = ap (λ l. record { data' = record { to_list = l } }) (octets_naturals b.data'.to_list)
+
+-- The hypothesis that worker A discharges: our SHA-256 of two 32-byte nodes is EthLib's, read back as naturals.
+abbrev pub PairIsSha : Type 0
+PairIsSha = (l r : List ℕ) → ByteRoot l → ByteRoot r →
+    pair l r ≡ nats (EthLib-Cryptography-Hash-Sha256-hash (bytes (l ++ r)))
+
+pub combine_pair : PairIsSha → (l r : List ℕ) → ByteRoot l → ByteRoot r → combine (bytes l) (bytes r) ≡ bytes (pair l r)
+combine_pair sha l r bl br =
+    ap EthLib-Cryptography-Hash-Sha256-hash (bytes_append l r)
+    ∙ sym (bytes_nats (EthLib-Cryptography-Hash-Sha256-hash (bytes (l ++ r))))
+    ∙ ap bytes (sym (sha l r bl br))
+
+-- The node a branch climbs to from `x` at generalized index `j`, one sibling per level.
+abbrev pub ascend : ℕ → List ℕ → List (List ℕ) → List ℕ
+ascend j x [] = x
+ascend j x (y ∷ ys) = ascend (j / 2) (parent_hash j x y) ys
+
+-- Lean's `ite` reads only the Boolean of its decision.
+ite_reflected {ℓ} : {A : Type ℓ} (c : Ω) (d : Bool) (r : El (P.Bool-Reflectsᵖ d c)) (t e : A) →
+    P.ite {ℓ} {α = A} c ⦃h = record { decide = d; reflects_decide = record { out = r } }⦄ t e ≡ cond d t e
+ite_reflected c true r t e = refl
+ite_reflected c false r t e = refl
+
+pub ite_decide {ℓ} : {A : Type ℓ} (c : Ω) (h : P.Decidable c) (t e : A) →
+    P.ite {ℓ} {α = A} c ⦃h = h⦄ t e ≡ cond h.decide t e
+ite_decide c h t e = ite_reflected c h.decide h.reflects_decide.out t e
+
+pub ite_bool {ℓ} : {A : Type ℓ} (b : Bool) (t e : A) →
+    P.ite {ℓ} {α = A} (Eqᵖ {0} Bool b true) ⦃h = P.inst_decidable_eq_bool b true⦄ t e ≡ cond b t e
+ite_bool true t e = refl
+ite_bool false t e = refl
+
+pub mod_native : (a b : ℕ) → P.Nat-mod a b ≡ a % b
+mod_native zero b = omega
+mod_native (suc t) b =
+    ite_decide ((P.inst_le_nat).le b (suc t)) (P.Nat-dec_le b (suc t)) (suc t % b) (suc t) ∙ go (Nat-ble b (suc t)) refl
+  where
+    go : (c : Bool) → Nat-ble b (suc t) ≡ c → cond c (suc t % b) (suc t) ≡ suc t % b
+    go true e = refl
+    go false e = sym (mod-eq_of_lt (lt_of_not_ble b (suc t) e))
+
+pub odd_bit : (j : ℕ) → Nat-beq (P.Nat-mod j 2) 1 ≡ cond (eqb (j % 2) 0) false true
+odd_bit j =
+    let cases : (j % 2 ≡ 0) ⊎ (j % 2 ≡ 1) = omega in
+    elim cases [ inl even ↦ rw (mod_native j 2, even) refl | inr odd ↦ rw (mod_native j 2, odd) refl ]
+
+pick : (e : Bool) (p q : ByteArray) (u v : List ℕ) → q ≡ bytes u → p ≡ bytes v →
+    cond (cond e false true) p q ≡ bytes (cond e u v)
+pick true p q u v hq hp = hq
+pick false p q u v hq hp = hp
+
+-- EthLib joins a node with its sibling on the side the index bit names; ours, on the side its parity names.
+pub join_side : PairIsSha → (i level : ℕ) (x y : List ℕ) → ByteRoot x → ByteRoot y →
+    let bit = gindex_bit i level in
+    P.ite {0} {α = ByteArray} (Eqᵖ {0} Bool bit true) ⦃h = P.inst_decidable_eq_bool bit true⦄
+        (combine (bytes y) (bytes x)) (combine (bytes x) (bytes y))
+    ≡ bytes (parent_hash (Nat-shift_right i level) x y)
+join_side sha i level x y bx by =
+    let j = Nat-shift_right i level in
+    let bit = gindex_bit i level in
+    ite_bool bit (combine (bytes y) (bytes x)) (combine (bytes x) (bytes y))
+    ∙ ap (λ b. cond b (combine (bytes y) (bytes x)) (combine (bytes x) (bytes y))) (gindex_bit_parity i level ∙ odd_bit j)
+    ∙ pick (eqb (j % 2) 0) (combine (bytes y) (bytes x)) (combine (bytes x) (bytes y)) (pair x y) (pair y x)
+        (combine_pair sha x y bx by) (combine_pair sha y x by bx)
+
+pub climb_ascend : PairIsSha → (i level : ℕ) (x : List ℕ) (ys : List (List ℕ)) → ByteRoot x → ByteRoots ys →
+    climb_branch i level (bytes x) (chunks ys) ≡ bytes (ascend (Nat-shift_right i level) x ys)
+climb_ascend sha i level x [] bx _ = refl
+climb_ascend sha i level x (y ∷ ys) bx (by, bys) =
+    let j = Nat-shift_right i level in
+    climb_branch-cons i level (bytes x) (bytes y) (chunks ys)
+    ∙ ap (λ node. climb_branch i (Nat-add level 1) node (chunks ys)) (join_side sha i level x y bx by)
+    ∙ climb_ascend sha i (Nat-add level 1) (parent_hash j x y) ys (parent_hash_byte_root j x y) bys
+
+-- EthLib's order on ℕ against the native one.
+abbrev pub Le : ℕ → ℕ → Type 0
+Le a b = M.◌≤◌ {0} {α = ℕ} ⦃i = P.inst_le_nat⦄ a b
+
+pub le_in : {a b : ℕ} → a ≤ b → Le a b
+le_in {a} {b} h = P.Nat-le_of_ble-eq_true a b (ble_of_le h)
+
+pub le_out : {a b : ℕ} → Le a b → a ≤ b
+le_out {a} {b} h = le_of_ble a b (P.Nat-ble-eq_true_of_le a b h)
+
+pub octets_length : (a : List ℕ) → P.List-length {0} {α = UInt8} (octets a) ≡ length a
+octets_length [] = refl
+octets_length (x ∷ a) = ap suc (octets_length a)
+
+pub chunks_length : (ys : List (List ℕ)) → P.List-length {0} {α = ByteArray} (chunks ys) ≡ length ys
+chunks_length [] = refl
+chunks_length (y ∷ ys) = ap suc (chunks_length ys)
+
+abbrev pub Member : P.List {0} ByteArray → ByteArray → Type 0
+Member l node = Membership-mem {0, 0} {α = ByteArray} {γ = P.List {0} ByteArray} ⦃i = List-inst_membership {0} {α = ByteArray}⦄ l node
+
+abbrev pub Sized : ByteArray → Type 0
+Sized node = P.ByteArray-size node ≡ bytes_per_chunk
+
+abbrev empty_or_not : P.List {0} ByteArray → Ω
+empty_or_not P.List-nil-con = Falseᵖ
+empty_or_not (P.List-cons-con _ _) = Trueᵖ
+
+pub member_nil : (node : ByteArray) → Member P.List-nil-con node → ⊥
+member_nil node m = ⊥ᵖ_elim (List-Mem-unfold {0} {α = ByteArray} node P.List-nil-con m.out empty_or_not (λ _. ⊤ᵖ_intro) (λ _ _ _. ⊤ᵖ_intro))
+
+pub chunks_sized : (ys : List (List ℕ)) → ByteRoots ys → (node : ByteArray) → Member (chunks ys) node → Sized node
+chunks_sized [] _ node m = absurd (member_nil node m)
+chunks_sized (y ∷ ys) (by, bys) node m =
+    let split = (List-mem-cons {0} ByteArray P.ByteArray-coded (bytes y) (chunks ys) node).0 m in
+    ∥∥₁_elim split (path-prop ℕ ℕ_coded (P.ByteArray-size node) bytes_per_chunk)
+        (λ c. elim c [ inl same ↦ rw (same) (octets_length y ∙ by.0) | inr later ↦ chunks_sized ys bys node later ])
+
+pub byte_back : (b : ℕ) → b < 256 → UInt8-to_nat (UInt8-of_nat b) ≡ b
+byte_back b small =
+    let width : Nat-pow 2 8 ≡ 2 ^ 8 = Nat-pow_native 2 8 in
+    UInt8-to_nat-of_nat b ∙ mod_native b (Nat-pow 2 8) ∙ ap (λ w. b % w) width ∙ mod-eq_of_lt (omega only small)
+
+pub nats_bytes : (a : List ℕ) → Bytes a → nats (bytes a) ≡ a
+nats_bytes [] _ = refl
+nats_bytes (b ∷ bs) (small, rest) = λ i. byte_back b small i ∷ nats_bytes bs rest i
+
+-- The map is injective on lists of bytes, so an equation between ByteArrays is one between our lists.
+pub bytes_injective : (a b : List ℕ) → Bytes a → Bytes b → bytes a ≡ bytes b → a ≡ b
+bytes_injective a b ba bb same = sym (nats_bytes a ba) ∙ ap nats same ∙ nats_bytes b bb
+
+pub ascend_byte_root : (j : ℕ) (x : List ℕ) (ys : List (List ℕ)) → ByteRoot x → ByteRoots ys → ByteRoot (ascend j x ys)
+ascend_byte_root j x [] bx _ = bx
+ascend_byte_root j x (y ∷ ys) bx (by, bys) = ascend_byte_root (j / 2) (parent_hash j x y) ys (parent_hash_byte_root j x y) bys
+
+-- Our branch relation, as EthLib measures it: the depth of the index and the node the climb reaches.
+pub branch_climbs : (i : ℕ) (x : List ℕ) (ys : List (List ℕ)) (r : List ℕ) → Branch i x ys r →
+    (0 < i) × (length ys ≡ Nat-log2 i) × (ascend i x ys ≡ r)
+branch_climbs i x [] r (one, same) = (omega, sym (log2_small i (le_in omega)), same)
+branch_climbs i x (y ∷ ys) r (gt, rest) =
+    let up = branch_climbs (i / 2) (parent_hash i x y) ys r rest in
+    (omega, ap suc up.1 ∙ log2_half i (le_in omega), up.2)
+
+pub climbs_branch : (i : ℕ) (x : List ℕ) (ys : List (List ℕ)) (r : List ℕ) →
+    0 < i → length ys ≡ Nat-log2 i → ascend i x ys ≡ r → Branch i x ys r
+climbs_branch i x [] r pos deep same =
+    let split : (i ≡ 1) ⊎ (1 < i) = omega in
+    elim split [ inl one ↦ (one, same) | inr gt ↦ absurd (omega only (deep, log2_half i (le_in omega))) ]
+climbs_branch i x (y ∷ ys) r pos deep same =
+    let split : (i ≡ 1) ⊎ (1 < i) = omega in
+    elim split [ inl one ↦ absurd (omega only (deep, log2_small i (le_in omega)))
+               | inr gt ↦ (gt, climbs_branch (i / 2) (parent_hash i x y) ys r omega (omega only (deep, log2_half i (le_in omega))) same) ]
+
+-- Item 2, single proofs. `(1 < i) × Branch i x ys r` is the right side of Proof::verify's contract.
+-- EthLib's verifier accepts exactly then, on 32-byte nodes and a root that is a list of bytes.
+pub branch_refines : PairIsSha → (i : ℕ) (x : List ℕ) (ys : List (List ℕ)) (r : List ℕ) →
+    ByteRoot x → ByteRoots ys → Bytes r →
+    ((1 < i) × Branch i x ys r) ↔
+    (verify_merkle_proof (bytes x) (chunks ys) i (bytes r) ≡ P.Except-ok-con true)
+branch_refines sha i x ys r bx bys br =
+    let outer = verify_merkle_proof-eq_true_iff (bytes x) (chunks ys) i (bytes r) in
+    let inner = calculate_merkle_root_unchecked-eq-ok_iff (bytes x) (bytes r) (chunks ys) i in
+    let climb = climb_ascend sha i 0 x ys bx bys in
+    ( λ ours.
+        let up = branch_climbs i x ys r ours.1 in
+        outer.1 (octets_length x ∙ bx.0, (chunks_sized ys bys,
+            inner.1 (le_in {a = 2} {b = i} (omega only ours.0), (chunks_length ys ∙ up.1, climb ∙ ap bytes up.2))))
+    , λ theirs.
+        let parts = outer.0 theirs in
+        let shape = inner.0 parts.1.1 in
+        let two : 2 ≤ i = le_out shape.0 in
+        let reached = bytes_injective (ascend i x ys) r (ascend_byte_root i x ys bx bys).1 br (sym climb ∙ shape.1.1) in
+        (omega only two, climbs_branch i x ys r (omega only two) (sym (chunks_length ys) ∙ shape.1.0) reached) )
+
+-- EthLib's fixed-width node: the same bytes, with the proof that there are 32.
+abbrev pub chunk : (x : List ℕ) → ByteRoot x → Vector {0} UInt8 32
+chunk x bx = record { to_array = record { to_list = octets x };
+    size_to_array = ≡ᵖ_intro {0} ℕ (P.List-length {0} {α = UInt8} (octets x)) 32 (octets_length x ∙ bx.0) }
+
+abbrev pub vectors : (ys : List (List ℕ)) → ByteRoots ys → P.List {0} (Vector {0} UInt8 32)
+vectors [] _ = P.List-nil-con
+vectors (y ∷ ys) (by, bys) = P.List-cons-con (chunk y by) (vectors ys bys)
+
+pub vectors_chunks : (ys : List (List ℕ)) (bys : ByteRoots ys) →
+    P.List-map {0, 0} {α = Vector {0} UInt8 32} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (λ node. record { data' = node.to_array }) (vectors ys bys) ≡ chunks ys
+vectors_chunks [] _ = refl
+vectors_chunks (y ∷ ys) (by, bys) = ap (P.List-cons-con (bytes y)) (vectors_chunks ys bys)
+
+abbrev pub Lt : ℕ → ℕ → Type 0
+Lt a b = M.◌<◌ {0} {α = ℕ} ⦃i = P.inst_lt_nat⦄ a b
+
+pub lt_in : {a b : ℕ} → a < b → Lt a b
+lt_in {a} {b} h = record { out = (le_in {a = suc a} {b = b} (omega only h)).out }
+
+-- Item 2, by depth and index: the leaf `index` of the `2 ^ depth` leaves is the node `2 ^ depth + index`.
+pub valid_branch_refines : PairIsSha → (depth index : ℕ) (x : List ℕ) (ys : List (List ℕ)) (r : List ℕ) →
+    (bx : ByteRoot x) (bys : ByteRoots ys) (br : ByteRoot r) → 0 < depth → index < 2 ^ depth →
+    Branch (2 ^ depth + index) x ys r ↔
+    (is_valid_merkle_branch (chunk x bx) (vectors ys bys) depth index (chunk r br) ≡ true)
+valid_branch_refines sha depth index x ys r bx bys br positive below =
+    let g = 2 ^ depth + index in
+    let same : Nat-add (Nat-pow 2 depth) index ≡ g =
+        Nat-add_native (Nat-pow 2 depth) index ∙ ap (λ w. index + w) (Nat-pow_native 2 depth) ∙ omega in
+    let below' : Lt index (Nat-pow 2 depth) = rw (Nat-pow_native 2 depth) (lt_in below) in
+    let theirs = is_valid_merkle_branch_iff_verify_merkle_proof (chunk x bx) (chunk r br) (vectors ys bys) depth index (lt_in positive) below' in
+    let ours = branch_refines sha g x ys r bx bys br.1 in
+    let verdict : (verify_merkle_proof (bytes x) (P.List-map {0, 0} {α = Vector {0} UInt8 32} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (λ node. record { data' = node.to_array }) (vectors ys bys)) (Nat-add (Nat-pow 2 depth) index) (bytes r) ≡ P.Except-ok-con true)
+        ↔ (verify_merkle_proof (bytes x) (chunks ys) g (bytes r) ≡ P.Except-ok-con true) =
+        rw (vectors_chunks ys bys, same) ((λ a. a), (λ a. a)) in
+    let big : 1 < g = omega only (positive, pow-le-pow_right {n = 2} omega {i = 1} {j = depth} omega) in
+    ( λ accepted. theirs.1 (verdict.1 (ours.0 (big, accepted)))
+    , λ valid. (ours.1 (verdict.0 (theirs.0 valid))).1 )
+
+-- The sibling of an index, as EthLib writes it (xor 1) and as we do (by parity).
+pub sibling_native : (g : ℕ) → gindex_sibling g ≡ sibling_index g
+sibling_native g =
+    let cases : (g % 2 ≡ 0) ⊎ (g % 2 ≡ 1) = omega in
+    let twice = Nat-mul_native 2 (g / 2) in
+    let more = Nat-add_native (Nat-mul 2 (g / 2)) 1 in
+    elim cases
+      [ inl even ↦ (gindex_sibling_even g (mod_native g 2 ∙ even)).1 ∙ grind only (twice, more, even)
+      | inr odd ↦ (gindex_sibling_odd g (mod_native g 2 ∙ odd)).1 ∙ grind only (twice, odd) ]
+
+-- The siblings of a branch are the tree's own nodes beside the path from `i` to the root.
+abbrev pub Beside : Tree → ℕ → List (List ℕ) → Type 0
+Beside t i [] = i ≡ 1
+Beside t i (y ∷ ys) = (1 < i) × HasRoot (lookup t (sibling_index i)) y × Beside t (i / 2) ys
+
+-- Two branches for one index and root carry the same leaf and the same siblings, or exhibit a collision.
+pub branch_unique : (i : ℕ) (x : List ℕ) (ys : List (List ℕ)) (a : List ℕ) (bs : List (List ℕ)) (h : List ℕ) →
+    ByteRoot x → ByteRoots ys → ByteRoot a → ByteRoots bs →
+    Branch i x ys h → Branch i a bs h → ((x ≡ a) × (ys ≡ bs)) ⊎ Collision
+branch_unique i x [] a [] h _ _ _ _ left right = inl (left.1 ∙ sym right.1, refl)
+branch_unique i x (y ∷ ys) a (b ∷ bs) h bx (by, bys) ba (bb, bbs) left right =
+    let px = parent_hash i x y in let pa = parent_hash i a b in
+    let step = branch_unique (i / 2) px ys pa bs h
+        (parent_hash_byte_root i x y) bys (parent_hash_byte_root i a b) bbs left.1 right.1 in
+    elim step
+      [ inr col ↦ inr col
+      | inl same ↦
+          let cases : (i % 2 ≡ 0) ⊎ (i % 2 ≢ 0) = omega in
+          let peq = same.0 in
+          elim cases
+            [ inl even ↦ elim (split_pair x y a b bx by ba bb (grind only (peq, even)))
+                [ inl both ↦ inl (both.0, λ k. both.1 k ∷ same.1 k) | inr col ↦ inr col ]
+            | inr odd ↦ elim (split_pair y x b a by bx bb ba (grind only (peq, odd)))
+                [ inl both ↦ inl (both.1, λ k. both.0 k ∷ same.1 k) | inr col ↦ inr col ] ] ]
+branch_unique i x [] a (b ∷ bs) h _ _ _ _ left right =
+    absurd (omega only (branch_same_length i x [] a (b ∷ bs) h left right))
+branch_unique i x (y ∷ ys) a [] h _ _ _ _ left right =
+    absurd (omega only (branch_same_length i x (y ∷ ys) a [] h left right))
+
+-- Every reachable node has a branch whose siblings are the tree's own nodes.
+pub present_beside_fuel : (fuel : ℕ) (t : Tree) (i : ℕ) (n : Tree) →
+    WellTree t → Root32Tree t → 0 < i → i < suc fuel → Present t i n →
+    (bs : List (List ℕ)) × ByteRoots bs × Branch i (root n) bs (root t) × Beside t i bs
+present_beside_fuel zero t i n _ _ pos lt _ = absurd omega
+present_beside_fuel (suc fuel) t i n well r32 pos lt found =
+    let one_or : (i ≡ 1) ⊎ (1 < i) = omega in
+    elim one_or
+      [ inl is_one ↦ ([], refl, (is_one, grind (lookup_one t)), is_one)
+      | inr gt ↦
+          let rel = live_parent t i (root n) well gt grind in
+          let j = sibling_index i in
+          let sib_some : (s : Tree) × Present t j s = grind in
+          let sib = sib_some.0 in
+          let parent_some : (p : Tree) × Present t (i / 2) p =
+              let ph = rel.1 (root sib) grind in grind in
+          let parent = parent_some.0 in
+          let up = present_beside_fuel fuel t (i / 2) parent well r32 omega omega parent_some.1 in
+          let rsib : ByteRoot (root sib) = root_byte_root sib (grind (root32_walk j t j r32, sib_some.1)) in
+          let peq : root parent ≡ parent_hash i (root n) (root sib) =
+              let ph = rel.1 (root sib) grind in grind in
+          let beside : HasRoot (lookup t j) (root sib) = grind only (sib_some.1) in
+          (root sib ∷ up.0, (rsib, up.1), (gt, grind only (peq, up.2)), (gt, beside, up.3)) ]
+
+pub present_beside : (t : Tree) (i : ℕ) (n : Tree) →
+    WellTree t → Root32Tree t → 0 < i → Present t i n →
+    (bs : List (List ℕ)) × ByteRoots bs × Branch i (root n) bs (root t) × Beside t i bs
+present_beside t i n well r32 pos found = present_beside_fuel i t i n well r32 pos omega found
+
+-- EthLib reads a tree as a function from generalized indices to nodes. This is ours, read that way.
+abbrev pub tree_node : Tree → ℕ → ByteArray
+tree_node t g = bytes (at_root t g)
+
+has_root_at : (p : Option Tree) (y : List ℕ) → HasRoot p y → elim p [ none ↦ [] | some n ↦ root n ] ≡ y
+has_root_at none y bad = absurd bad
+has_root_at (some n) y same = same
+
+abbrev pub branch_nodes : Tree → ℕ → P.List {0} ByteArray
+branch_nodes t i = P.List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (tree_node t)
+    (P.List-map {0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄ gindex_sibling (path_of i))
+
+pub beside_nodes : (t : Tree) (i : ℕ) (ys : List (List ℕ)) → Beside t i ys → chunks ys ≡ branch_nodes t i
+beside_nodes t i [] one = rw (path_of_small i (le_in (omega only one))) refl
+beside_nodes t i (y ∷ ys) (gt, here, rest) =
+    let j = sibling_index i in
+    let head : bytes y ≡ tree_node t (gindex_sibling i) =
+        ap bytes (sym (has_root_at (lookup t j) y here)) ∙ ap (tree_node t) (sym (sibling_native i)) in
+    rw (path_of-cons i (le_in (omega only gt))) (λ k. P.List-cons-con (head k) (beside_nodes t (i / 2) ys rest k))
+
+-- EthLib's branch indices of a node below the root: the sibling of each node on its path, from the bottom up.
+pub branch_indices : (i : ℕ) → 1 < i →
+    get_branch_indices i ≡ P.Except-ok-con (P.List-map {0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄ gindex_sibling (path_of i))
+branch_indices i gt = rw (gindex_length_of_two i (le_in (omega only gt))) refl
+
+has_root_some : (p : Option Tree) (y : List ℕ) → HasRoot p y → (n : Tree) × (p ≡ some n) × (root n ≡ y)
+has_root_some none y bad = absurd bad
+has_root_some (some n) y same = (n, refl, same)
+
+-- Item 2, Node::prove. The premise in the last line is the `Some` case of its contract.
+-- Its siblings are the tree's nodes at EthLib's branch indices, or the two branches exhibit a SHA-256 collision:
+-- the contract fixes the siblings only through the root they hash to.
+pub prove_agrees : (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) →
+    WellTree t → Root32Tree t → ByteRoots siblings →
+    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) →
+    (chunks siblings ≡ branch_nodes t i) ⊎ Collision
+prove_agrees t i leaf siblings well r32 bys (gt, found, accepted) =
+    let (n, present, same) = has_root_some (lookup t i) leaf found in
+    let (bs, bbs, actual, beside) = present_beside t i n well r32 (omega only gt) present in
+    let rn : ByteRoot (root n) = root_byte_root n (grind only (root32_walk i t i r32, present)) in
+    let mine : Branch i (root n) siblings (root t) = rw (same) accepted in
+    elim (branch_unique i (root n) siblings (root n) bs (root t) rn bys rn bbs mine actual)
+      [ inl eq ↦ inl (ap chunks eq.1 ∙ beside_nodes t i bs beside) | inr col ↦ inr col ]
+
+-- The same, for whatever list EthLib's `getBranchIndices` answers: `buildProof` reads the nodes at that list.
+pub prove_agrees_at : (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) (gs : P.List {0} ℕ) →
+    WellTree t → Root32Tree t → ByteRoots siblings →
+    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) →
+    get_branch_indices i ≡ P.Except-ok-con gs →
+    (chunks siblings ≡ P.List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (tree_node t) gs) ⊎ Collision
+prove_agrees_at t i leaf siblings gs well r32 bys contract built =
+    let spelled = (get_branch_indices-eq i gs built).0 in
+    let joined = List-map-map ℕ ℕ_coded ℕ ℕ_coded ℕ gindex_sibling (Nat-shift_right i) (List-range (Nat-log2 i)) in
+    let same : gs ≡ P.List-map {0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄ gindex_sibling (path_of i) = spelled ∙ sym joined in
+    elim (prove_agrees t i leaf siblings well r32 bys contract)
+      [ inl eq ↦ inl (eq ∙ ap (P.List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (tree_node t)) (sym same))
+      | inr col ↦ inr col ]
+
+-- And EthLib's verifier accepts what Node::prove returns, against the root of the tree.
+pub prove_verifies : PairIsSha → (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) →
+    Root32Tree t → ByteRoot leaf → ByteRoots siblings →
+    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) →
+    verify_merkle_proof (bytes leaf) (chunks siblings) i (bytes (root t)) ≡ P.Except-ok-con true
+prove_verifies sha t i leaf siblings r32 bl bys (gt, found, accepted) =
+    (branch_refines sha i leaf siblings (root t) bl bys (root_byte_root t r32).1).0 (gt, accepted)
