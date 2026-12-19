@@ -1,0 +1,126 @@
+#![dialect(Rust)]
+
+ghost { use Rattle.ssz.specs.Typed };
+use crate::{Error, Node, Root, Schema, Value, sha256::pair};
+
+/// A container or a vector/list of composite elements. Each editable slot
+/// occupies its own subtree (basic vector/list elements share packed chunks).
+pub struct Rooted<'a> {
+    schema: &'a Schema,
+    value: Value,
+    tree: Node,
+    ghost shape: { value ≡ specs.sequence (specs.values (Typed.contents value)) },
+    ghost ready: { Typed.Ready schema.now (Typed.contents value) },
+    ghost cached: { tree ≡ specs.build_tree schema.now value false [] },
+}
+
+impl Schema {
+    #[total]
+    pub fn rooted(&self, value: Value) -> Result<Rooted<'_>, Error>
+        ensures { let ok = Typed.Supported self.now value in elim result [ Ok r ↦ ok × (r.schema.now ≡ self.now) × (r.value ≡ value) × (r.tree ≡ specs.build_tree self.now value false []) | Err e ↦ (ok → ⊥) ] }
+    {
+        if !matches!(self, Self::Container(_) | Self::Vector(_, _) | Self::List(_, _)) || self.basic_width().is_some() {
+            return Err(Error::Schema);
+        }
+        if !matches!(&value, Value::Sequence(_)) { return Err(Error::Type); }
+        match self.tree(&value) {
+            Ok(tree) => Ok(Rooted { schema: self, value, tree }),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl Value {
+    #[total]
+    pub fn get_path(&self, path: &[usize]) -> Option<&Value>
+        ensures { let v = Typed.get_path path.now self.now in elim result [ Some x ↦ v ≡ Some x.now | None ↦ v ≡ None ] }
+    {
+        let Some((&i, rest)) = path.split_first() else { return Some(self); };
+        let Self::Sequence(items) = self else { return None; };
+        if i >= items.len() { return None; }
+        items[i].get_path(rest)
+    }
+}
+
+impl Rooted<'_> {
+    #[total]
+    pub fn value(&self) -> &Value
+        ensures { result.now ≡ self.now.value }
+    {
+        &self.value
+    }
+
+    #[total]
+    pub fn get(&self, index: usize) -> Option<&Value>
+        ensures { let v = Typed.get_path [ index ] self.now.value in elim result [ Some x ↦ v ≡ Some x.now | None ↦ v ≡ None ] }
+    {
+        self.value.get_path(&[index])
+    }
+
+    #[total]
+    pub fn get_bool(&self, path: &[usize]) -> Option<bool>
+        ensures { result ≡ Typed.as_bool (Typed.get_path path.now self.now.value) }
+    {
+        match self.value.get_path(path) { Some(Value::Bool(b)) => Some(*b), _ => None }
+    }
+
+    #[total]
+    pub fn get_u64(&self, path: &[usize]) -> Option<u64>
+        ensures { result ≡ Typed.as_u64 (Typed.get_path path.now self.now.value) }
+    {
+        match self.value.get_path(path) { Some(Value::Uint64(n)) => Some(*n), _ => None }
+    }
+
+    #[total]
+    pub fn tree(&self) -> &Node
+        ensures { result.now ≡ specs.build_tree self.now.schema.now self.now.value false [] }
+    {
+        &self.tree
+    }
+
+    #[total]
+    pub fn root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree self.now.schema.now self.now.value false []) }
+    {
+        self.tree.root()
+    }
+
+    /// Validate and hash the replacement before changing either half of the cache.
+    #[total]
+    pub fn set(&mut self, index: usize, replacement: Value) -> Result<(), Error>
+        ensures { let p = self.old.schema.now in let ok = Typed.Writable p self.old.value index replacement in elim result [ Ok _ ↦ ok × (self.new.schema.now ≡ p) × (self.new.value ≡ Typed.replace self.old.value index replacement) × (specs.root self.new.tree ≡ specs.root (specs.build_tree p self.new.value false [])) | Err e ↦ (ok → ⊥) × (self.new ≡ self.old) ] }
+    {
+        let Value::Sequence(items) = &mut self.value else { return Err(Error::Type); };
+        if index >= items.len() { return Err(Error::Length); }
+        let field = match self.schema.child(index) { Ok(s) => s, Err(e) => return Err(e) };
+        let fresh = match field.tree(&replacement) { Ok(t) => t, Err(e) => return Err(e) };
+        let limit = match self.schema {
+            Schema::List(_, n) | Schema::Vector(_, n) => *n,
+            _ => items.len(),
+        };
+        let depth = if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() };
+        let height = if matches!(self.schema, Schema::List(_, _)) { depth + 1 } else { depth };
+        rehash(&mut self.tree, height, index as u64, fresh);
+        items[index] = replacement;
+        Ok(())
+    }
+}
+
+#[total]
+fn rehash(node: &mut Node, height: u32, index: u64, fresh: Node)
+    requires { height ≤ 65 }
+    ensures { node.new ≡ Typed.patch height index node.old fresh }
+{
+    if height == 0 {
+        *node = fresh;
+        return;
+    }
+    let Some(children) = &mut node.children else { return; };
+    // A list's length mix-in can sit above all 64 index bits.
+    if height == 65 || index < (1u64 << (height - 1)) {
+        rehash(&mut children.0, height - 1, index, fresh);
+    } else {
+        rehash(&mut children.1, height - 1, index - (1u64 << (height - 1)), fresh);
+    }
+    node.root = pair(children.0.root(), children.1.root());
+}

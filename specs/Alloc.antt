@@ -1,0 +1,68 @@
+-- Returned storage only. The Rattle models erase Vec spare capacity,
+-- allocator metadata, temporaries and the hashing schedule's peak heap.
+from Prim.Native.Nat use ℕ, zero, suc, max, ◌<◌, ◌+◌, ◌*◌, ◌^◌
+from native.Nat use le-max_left, le-max_right
+from native.List use length, length-append
+from std.Bool use false
+from std.List use List, []
+from package.Rattle.ssz.specs use Schema, Value, Bytes, NativeSchema, NativeValue, ValueBytes, schema_size, value_size, tree_size
+from package.Rattle.ssz.specs use read_value, write_value, decoded_node_bound, typed_round_trip, write_value_bytes
+from package.Rattle.ssz.specs use canonical, decoded_bound, little_endian, of_little_endian, wire_tree, build_tree, root
+from package.Rattle.ssz.specs use Ordered, Inserts, insert_length, insert_head, insert_tail, packed_wire
+
+-- Value constructors including sequence cells, excluding leaf payloads.
+abbrev pub decode_bound : Schema → ℕ → ℕ
+decode_bound s n = 3 + 3 * (suc (schema_size s) * n)
+
+pub decode_storage : (s : Schema) (b : List ℕ) → Bytes b → (read_value s b).0 →
+    value_size (read_value s b).1 < decode_bound s (length b)
+decode_storage s b = decoded_node_bound s b
+
+-- Each child consumes four offset bytes, even for an empty child. Charge
+-- one cell per child plus its full wire budget, leaving three bytes spare.
+abbrev pub unpack_bound : ℕ → ℕ
+unpack_bound n = suc n
+
+pub unpack_storage : (s : Schema) (bs : List ℕ) (fs : Inserts) → Ordered s (length bs) 0 fs →
+    length bs + length fs + length (insert_tail fs) < unpack_bound (length (packed_wire bs fs))
+unpack_storage s bs fs ok =
+    let off = length bs + length fs * 4 in
+    omega only (insert_length s bs fs 0 off ok, length-append (insert_head bs fs 0 off) (insert_tail fs))
+
+-- Finite worst case, not a practical reservation strategy. Enumerate the
+-- n-byte words once, including leading zeroes, independently of the input.
+abbrev pub maximum : (ℕ → ℕ) → ℕ → ℕ
+maximum f zero = 0
+maximum f (suc k) = max (f k) (maximum f k)
+
+below : (f : ℕ → ℕ) (k i : ℕ) → i < k → f i < suc (maximum f k)
+below f zero i lt = absurd omega
+below f (suc k) i lt =
+    let ih : i < k → f i < suc (maximum f k) = below f k i in
+    grind (le-max_left (f k) (maximum f k), le-max_right (f k) (maximum f k))
+
+abbrev pub wire_bound : (List ℕ → ℕ) → ℕ → ℕ
+wire_bound cost n = suc (maximum (λ i. cost (little_endian n i)) (256 ^ n))
+
+wire_storage : (cost : List ℕ → ℕ) (b : List ℕ) → Bytes b → cost b < wire_bound cost (length b)
+wire_storage cost b valid =
+    let n = length b in
+    let bound = below (λ i. cost (little_endian n i)) (256 ^ n) (of_little_endian b) (decoded_bound b valid) in
+    grind (canonical b valid)
+
+-- Count materialized nodes. A padding tip represents a whole zero subtree.
+abbrev pub tree_bound : Schema → ℕ → ℕ
+tree_bound s = wire_bound (λ b. tree_size (wire_tree s b))
+
+pub tree_storage : (s : Schema) (v : Value) → NativeSchema s → NativeValue v → ValueBytes v →
+    (write_value s v).0 → tree_size (build_tree s v false []) < tree_bound s (length (write_value s v).1)
+tree_storage s v ns nv bytes ok =
+    let bound = wire_storage (λ b. tree_size (wire_tree s b)) (write_value s v).1 (write_value_bytes s v bytes ok) in
+    grind ((typed_round_trip s ns v nv ok).1)
+
+abbrev pub hash_bound : Schema → ℕ → ℕ
+hash_bound s = wire_bound (λ b. length (root (wire_tree s b)))
+
+pub hash_storage : (s : Schema) (b : List ℕ) → Bytes b →
+    length (root (build_tree s (read_value s b).1 false [])) < hash_bound s (length b)
+hash_storage s = wire_storage (λ b. length (root (wire_tree s b)))

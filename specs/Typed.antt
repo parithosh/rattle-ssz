@@ -1,0 +1,121 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌-◌, ◌^◌
+from native.List use take, drop, set, length, length-set, length-drop, length-take, get_or-set_same
+from native.List use take-set, take-set_of_le, drop-set_of_lt, drop-set-add, get_elem?
+from native.Nat use pow-suc
+from native.Bool use ltb, eqb
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap
+from std.Bool use cond, false
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from package.Rattle.ssz.specs use Schema, Value, Tree, fork, tip, padded, root, depth, depth_bound, tree_root, build_tree, tree_child
+from package.Rattle.ssz.specs use sequence, values, values_length, child, child_smaller, child_nodes, child_nodes_len, smaller_trees
+from package.Rattle.ssz.specs use write_value, write_child, smaller_writes, write_parts, Collection, basic_width, max_items, is_list
+from package.Rattle.ssz.specs use Arity, more_values, capacity, truth, number
+
+-- The program stops at the field boundary, even when the field is itself a fork.
+abbrev pub patch : ℕ → ℕ → Tree → Tree → Tree
+patch zero _ _ fresh = fresh
+patch (suc d) i (fork l r) fresh = let half = 2 ^ d in
+    cond (ltb i half) (fork (patch d i l fresh) r) (fork l (patch d (i - half) r fresh))
+patch (suc _) _ (tip h k) _ = tip h k
+
+pub patch_tree : (d i : ℕ) (ts : List Tree) (fresh : Tree) → i < length ts → i < 2 ^ d →
+    patch d i (tree_root d ts) fresh ≡ tree_root d (set ts i fresh)
+unfolding tree_root
+patch_tree zero i ts fresh lt cap = grind (get_or-set_same ts i fresh (padded 0) lt)
+patch_tree (suc d) i ts fresh lt cap =
+    let m = 2 ^ d in let size = length-set ts i fresh in
+    let side : (i < m) ⊎ (m < suc i) = omega in
+    elim side [
+      inl left ↦ let ih = patch_tree d i (take m ts) fresh (grind (length-take m ts)) left in
+          grind (take-set m ts i fresh, drop-set_of_lt m ts i fresh left)
+    | inr right ↦ let ih = patch_tree d (i - m) (drop m ts) fresh (omega only (length-drop m ts, lt, right))
+          (omega only (pow-suc 2 d, cap, right)) in
+          grind (take-set_of_le m ts i fresh omega, drop-set-add m ts (i - m) fresh) ]
+
+abbrev pub fields : Schema → ℕ → List Value → List Tree
+fields p j vs = child_nodes (smaller_trees p) p j (values vs)
+
+abbrev pub Checked : Schema → ℕ → List Value → Type 0
+Checked p j vs = (write_parts (smaller_writes p) p j (values vs)).0
+
+pub field_set : (p : Schema) (j : ℕ) (vs : List Value) (i : ℕ) (s : Schema) (x : Value) →
+    Checked p j vs → i < length vs → child p (j + i) ≡ some s → (write_value s x).0 →
+    Checked p j (set vs i x) × (fields p j (set vs i x) ≡ set (fields p j vs) i (build_tree s x false []))
+field_set p j [] i s x ok lt hit valid = absurd omega
+field_set p j (v ∷ vs) zero s x ok lt hit valid =
+    let smaller = child_smaller p j s grind in grind (write_child p s smaller, tree_child p s smaller)
+field_set p j (v ∷ vs) (suc i) s x ok lt hit valid =
+    let found : (t : Schema) × (child p j ≡ some t) = grind in
+    grind (field_set p (suc j) vs i s x grind omega grind valid)
+
+abbrev pub Ready : Schema → List Value → Type 0
+Ready p vs = Collection p × (basic_width p ≡ none) × Arity p (length vs) × Checked p 0 vs
+
+abbrev pub height : Schema → ℕ → ℕ
+height p n = let d = depth (max_items p n) in cond (is_list p) (suc d) d
+
+pub ready : (p : Schema) (vs : List Value) → Collection p → basic_width p ≡ none →
+    (write_value p (sequence (values vs))).0 → Ready p vs
+ready p vs coll unpacked ok = grind (values_length vs)
+
+pub updated_tree : (p : Schema) (vs : List Value) (i : ℕ) (s : Schema) (x : Value) →
+    Ready p vs → i < length vs → child p i ≡ some s → (write_value s x).0 →
+    let updated = set vs i x in
+    Ready p updated × (patch (height p (length vs)) i (build_tree p (sequence (values vs)) false [])
+        (build_tree s x false []) ≡ build_tree p (sequence (values updated)) false [])
+updated_tree p vs i s x ok lt hit valid =
+    let updated = set vs i x in let ts = fields p 0 vs in let n = length vs in
+    let limit = max_items p n in let d = depth limit in let fresh = build_tree s x false [] in
+    let changed = field_set p 0 vs i s x ok.3 lt grind valid in
+    let size = length-set vs i x in let count = values_length vs in let count' = values_length updated in
+    let len = child_nodes_len p 0 (values vs) ok.3 in let len' = length-set ts i fresh in
+    let bound : n < suc limit = grind in
+    let cap : i < 2 ^ d = omega only (depth_bound limit, bound, lt) in
+    let same = patch_tree d i ts fresh grind cap in
+    let fits : capacity limit ts ≡ limit = grind in
+    let fits' : capacity limit (set ts i fresh) ≡ limit = grind in
+    (grind, grind)
+
+pub updated_root : (p : Schema) (vs : List Value) (i : ℕ) (s : Schema) (x : Value) (cached : Tree) →
+    Ready p vs → i < length vs → child p i ≡ some s → (write_value s x).0 →
+    cached ≡ build_tree p (sequence (values vs)) false [] →
+    root (patch (height p (length vs)) i cached (build_tree s x false [])) ≡
+        root (build_tree p (sequence (values (set vs i x))) false [])
+updated_root p vs i s x cached ok lt hit valid old = rw (old) (ap root (updated_tree p vs i s x ok lt hit valid).1)
+
+abbrev pub items : Value → List Value
+items (more_values v vs) = v ∷ items vs
+items _ = []
+
+pub items_values : (vs : List Value) → items (values vs) ≡ vs
+items_values [] = refl
+items_values (v ∷ vs) = ap (λ rest. v ∷ rest) (items_values vs)
+
+abbrev pub get_path : List ℕ → Value → Option Value
+get_path [] v = some v
+get_path (i ∷ path) (sequence vs) = elim (get_elem? (items vs) i) [ none ↦ none | some v ↦ get_path path v ]
+get_path (_ ∷ _) _ = none
+
+abbrev pub contents : Value → List Value
+contents (sequence vs) = items vs
+contents _ = []
+
+abbrev pub replace : Value → ℕ → Value → Value
+replace v i x = sequence (values (set (contents v) i x))
+
+abbrev pub as_bool : Option Value → Option std.Bool.Bool
+as_bool (some (truth b)) = some b
+as_bool _ = none
+
+abbrev pub as_u64 : Option Value → Option ℕ
+as_u64 (some (number w n)) = cond (eqb w 8) (some n) none
+as_u64 _ = none
+
+abbrev pub Supported : Schema → Value → Type 0
+Supported p (sequence vs) = Collection p × (basic_width p ≡ none) × (write_value p (sequence vs)).0
+Supported _ _ = ⊥
+
+abbrev pub Writable : Schema → Value → ℕ → Value → Type 0
+Writable p v i x = (i < length (contents v)) × elim (child p i) [ none ↦ ⊥ | some s ↦ (write_value s x).0 ]

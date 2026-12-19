@@ -1,0 +1,148 @@
+#![dialect(Rust)]
+
+use crate::Error;
+
+ghost { use Rattle.ssz.specs.Gindex as G };
+ghost { from Rattle.ssz.types use Error };
+
+#[total]
+pub fn gindex_depth(index: u64) -> Result<u32, Error>
+    ensures { elim result [ Ok d ↦ G.depth index ≡ Some d | Err e ↦ (e ≡ Error.Length) × (G.depth index ≡ None) ] }
+{
+    if index == 0 { return Err(Error::Length); }
+    Ok(63 - index.leading_zeros())
+}
+
+#[total]
+pub fn gindex_sibling(index: u64) -> u64
+    ensures { result ≡ G.sibling index }
+{
+    if index % 2 == 0 { index + 1 } else { index - 1 }
+}
+
+#[total]
+pub fn gindex_parent(index: u64) -> u64
+    ensures { result ≡ G.parent index }
+{
+    index / 2
+}
+
+#[total]
+pub fn gindex_child(index: u64, right: bool) -> Result<u64, Error>
+    ensures { let n = G.child index right in elim result [ Ok i ↦ i ≡ n | Err e ↦ (e ≡ Error.Overflow) × (2 ^ 64 ≤ n) ] }
+{
+    if index > u64::MAX / 2 { return Err(Error::Overflow); }
+    Ok(index * 2 + if right { 1 } else { 0 })
+}
+
+#[total]
+pub fn gindex_concat(outer: u64, inner: u64) -> Result<u64, Error>
+    ensures { let n = G.concat outer inner in elim result [ Ok i ↦ n ≡ Some i | Err e ↦ elim n [ None ↦ e ≡ Error.Length | Some j ↦ (e ≡ Error.Overflow) × (2 ^ 64 ≤ j) ] ] }
+{
+    if outer == 0 || inner == 0 { return Err(Error::Length); }
+    let scale = 1u64 << (63 - inner.leading_zeros());
+    let Some(prefix) = outer.checked_mul(scale) else { return Err(Error::Overflow); };
+    match prefix.checked_add(inner - scale) {
+        Some(i) => Ok(i),
+        None => Err(Error::Overflow),
+    }
+}
+
+#[total]
+fn indices(mut index: u64, branch: bool) -> Result<Vec<u64>, Error>
+    ensures { let xs = G.indices branch index in elim result [ Ok v ↦ xs ≡ Some v | Err e ↦ (e ≡ Error.Length) × (xs ≡ None) ] }
+{
+    if index < 2 { return Err(Error::Length); }
+    let mut out = Vec::new();
+    while index > 1 {
+        out.push(if branch { gindex_sibling(index) } else { index });
+        index /= 2;
+    }
+    Ok(out)
+}
+
+#[total]
+pub fn get_path_indices(index: u64) -> Result<Vec<u64>, Error>
+    ensures { elim result [ Ok v ↦ G.path index ≡ Some v | Err e ↦ (e ≡ Error.Length) × (G.path index ≡ None) ] }
+{
+    indices(index, false)
+}
+
+#[total]
+pub fn get_branch_indices(index: u64) -> Result<Vec<u64>, Error>
+    ensures { elim result [ Ok v ↦ G.branch index ≡ Some v | Err e ↦ (e ≡ Error.Length) × (G.branch index ≡ None) ] }
+{
+    indices(index, true)
+}
+
+#[total]
+fn has(i: u64, mut xs: &[u64]) -> bool
+    ensures { result ≡ G.has i xs.now }
+{
+    while !xs.is_empty() {
+        let (&x, rest) = xs.split_first().unwrap();
+        if i == x { return true; }
+        xs = rest;
+    }
+    false
+}
+
+#[total]
+fn disjoint(mut xs: &[u64], all: &[u64]) -> bool
+    ensures { result ≡ G.disjoint xs.now all.now }
+{
+    while !xs.is_empty() {
+        let (&x, rest) = xs.split_first().unwrap();
+        if has(x, all) { return false; }
+        xs = rest;
+    }
+    true
+}
+
+#[total]
+fn claim_paths(all: &[u64]) -> Result<Vec<u64>, Error>
+    ensures { elim result [ Ok v ↦ (G.valid all.now ≡ true) × (v ≡ G.paths all.now) | Err e ↦ (e ≡ Error.Length) × (G.valid all.now ≡ false) ] }
+{
+    if all.is_empty() { return Err(Error::Length); }
+    let mut claims = all;
+    let mut paths = Vec::new();
+    while !claims.is_empty() {
+        let (&i, rest) = claims.split_first().unwrap();
+        if i < 2 || has(i, rest) { return Err(Error::Length); }
+        let path = get_path_indices(i).unwrap();
+        if !disjoint(path.split_at(1).1, all) { return Err(Error::Length); }
+        paths.extend_from_slice(&path);
+        claims = rest;
+    }
+    Ok(paths)
+}
+
+#[total]
+fn insert(i: u64, out: &mut Vec<u64>)
+    ensures { out.new ≡ G.insert i out.old }
+{
+    let mut k = 0;
+    while k < out.len() {
+        let x = out[k];
+        if x == i { return; }
+        if x < i { break; }
+        k += 1;
+    }
+    out.insert(k, i);
+}
+
+/// Missing siblings in descending order, as consumed by MultiProof.
+#[total]
+pub fn get_helper_indices(indices: &[u64]) -> Result<Vec<u64>, Error>
+    ensures { let xs = G.helpers indices.now in elim result [ Ok v ↦ xs ≡ Some v | Err e ↦ (e ≡ Error.Length) × (xs ≡ None) ] }
+{
+    let paths = match claim_paths(indices) { Ok(v) => v, Err(e) => return Err(e) };
+    let mut out = Vec::new();
+    let mut k = paths.len();
+    while k > 0 {
+        k -= 1;
+        let j = gindex_sibling(paths[k]);
+        if !has(j, &paths) { insert(j, &mut out); }
+    }
+    Ok(out)
+}

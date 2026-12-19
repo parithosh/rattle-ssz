@@ -1,0 +1,270 @@
+from Prim.Native.Nat use ℕ, zero, suc, log2, log2-halvings, halvings, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.Nat use pow-suc
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
+from std.Logic use ◌⊎◌, inl, inr
+from ml.Base.Nat use Nat-add, Nat-mul, Nat-pow, Nat-sub, Nat-pred, Nat-ble, Nat-div, Nat-shift_right
+from ml.Init.Data.Nat.Log2 use Nat-log2
+from ml.Init.Prelude use Except, Except-ok-con, Except-error-con, List as L, List-nil-con, List-cons-con, Nat-mod, List-map
+from ml.Base.Data use ℕ_coded
+from ml.Init.Data.List.Basic use List-range-loop, List-range
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Gindex use gindex_sibling_even, gindex_sibling_odd
+from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err as Err
+from Prim.Native.Nat use ◌<◌, ◌≤◌
+from std.List use map
+from std.Logic use ◌↔◌
+from ml.Base.Cases use path-prop
+from ml.Base.Data use Bool-coded
+from ml.Base.Classes use Membership-mem
+from ml.Base.Prop use Ω
+from ml.Base.Notation use ◌>ᵖ◌, ◌≤◌ as Le
+from ml.Init.Prelude use inst_le_nat
+from ml.Init.Prelude use List-append, List-flat_map, Nat-ble-eq_true_of_le, Nat-le_of_ble-eq_true, inst_lt_nat, Unit-unit
+from ml.Init.Data.List.Basic use List-inst_membership, List-Nodup, List-Pairwise, List-pairwise_cons
+from ml.Init.Data.List.Lemmas use List-mem-cons, List-not_mem-nil
+from ml.Init.Data.List.Pairwise use List-nodup_cons, List-nodup_nil
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.ClaimChecks use path_of, claim_paths-eq, reject_related-eq-ok_iff
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.HelperFrontier use claim_paths, get_helper_indices-ok, get_helper_indices_frontier, get_helper_indices_of_reject_related
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.HelperUniqueness use get_helper_indices_strictly_decreasing
+use ml.EthLib.Serialization.Ssz.Merkle.Gindex as E
+use Rattle.ssz.specs.Gindex as G
+
+abbrev pub number : Except {0, 0} Err ℕ → Option ℕ
+number (Except-ok-con n) = some n
+number (Except-error-con _) = none
+
+add : (a b : ℕ) → Nat-add a b ≡ a + b
+add a zero = grind
+add a (suc b) = grind (add a b)
+
+mul : (a b : ℕ) → Nat-mul a b ≡ a * b
+mul a zero = grind
+mul a (suc b) = grind (add (Nat-mul a b) a, mul a b, native.Nat.mul-suc a b)
+
+pow : (n : ℕ) → Nat-pow 2 n ≡ 2 ^ n
+pow zero = refl
+pow (suc n) = grind (pow n, mul (Nat-pow 2 n) 2, pow-suc 2 n)
+
+pred : (a : ℕ) → Nat-pred a ≡ a - 1
+pred zero = refl
+pred (suc a) = grind
+
+sub : (a b : ℕ) → Nat-sub a b ≡ a - b
+sub a zero = grind
+sub a (suc b) = grind (sub a b, pred (Nat-sub a b))
+
+abbrev levels : ℕ → ℕ → ℕ
+levels k = elim k as (λ _. ℕ → ℕ) [ zero ↦ λ _. 0 | suc (_ → ih) ↦ λ i.
+    elim (Nat-ble 2 i) as (λ _. ℕ) [ false ↦ 0 | true ↦ suc (ih (Nat-div i 2)) ] ]
+
+halves : (k i : ℕ) → levels k i ≡ halvings k i
+halves zero i = refl
+halves (suc k) zero = refl
+halves (suc k) (suc zero) = refl
+halves (suc k) (suc (suc i)) = ap suc (halves k (suc (suc i) / 2))
+
+lg : (i : ℕ) → Nat-log2 i ≡ log2 i
+lg i = rw log2-halvings (halves i i)
+
+pub depth : (i : ℕ) → number (E.gindex_depth i) ≡ G.depth i
+depth zero = refl
+depth (suc i) = let eq : number (E.gindex_depth (suc i)) ≡ some (Nat-log2 (suc i)) = refl in grind (lg (suc i))
+
+pub parent : (i : ℕ) → E.gindex_parent i ≡ G.parent i
+parent i = refl
+
+pub child : (i : ℕ) (r : Bool) → E.gindex_child i r ≡ G.child i r
+child i false = mul i 2 ∙ sym (native.Nat.add-zero (i * 2))
+child i true = ap suc (mul i 2) ∙ sym (native.Nat.add-suc (i * 2) 0 ∙ ap suc (native.Nat.add-zero (i * 2)))
+
+pub concat : (a b : ℕ) → number (E.gindex_concat a b) ≡ G.concat a b
+concat zero b = refl
+concat (suc a) zero = grind
+concat (suc a) (suc b) =
+    let m = Nat-pow 2 (Nat-log2 (suc b)) in
+    let eq : number (E.gindex_concat (suc a) (suc b)) ≡ some (Nat-add (Nat-mul (suc a) m) (Nat-sub (suc b) m)) = refl in
+    grind (add (Nat-mul (suc a) m) (Nat-sub (suc b) m), mul (suc a) m, sub (suc b) m, pow (Nat-log2 (suc b)), lg (suc b))
+
+parity : (i : ℕ) → Nat-mod i 2 ≡ i % 2
+parity zero = refl
+parity (suc zero) = refl
+parity (suc (suc i)) = refl
+
+pub sibling : (i : ℕ) → E.gindex_sibling i ≡ G.sibling i
+sibling i =
+    let split : (i % 2 ≡ 0) ⊎ (i % 2 ≡ 1) = omega in
+    let step = add (Nat-mul 2 (i / 2)) 1 in
+    elim split [ inl even ↦ grind (gindex_sibling_even i (parity i ∙ even))
+               | inr odd ↦ grind (gindex_sibling_odd i (parity i ∙ odd)) ]
+
+abbrev pub unpack : L {0} ℕ → List ℕ
+unpack List-nil-con = []
+unpack (List-cons-con x xs) = x ∷ unpack xs
+
+abbrev pub numbers : Except {0, 0} Err (L {0} ℕ) → Option (List ℕ)
+numbers (Except-ok-con xs) = some (unpack xs)
+numbers (Except-error-con _) = none
+
+abbrev mapped : (ℕ → ℕ) → L {0} ℕ → L {0} ℕ
+mapped = List-map {0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄
+
+shift : (i n : ℕ) → Nat-shift_right i (suc n) ≡ Nat-shift_right (i / 2) n
+shift i zero = refl
+shift i (suc n) = ap (λ x. x / 2) (shift i n)
+
+climb_last : (i n : ℕ) → G.climb false i (suc n) ≡ G.climb false i n ++ [ Nat-shift_right i n ]
+climb_last i zero = refl
+climb_last i (suc n) = grind (climb_last (i / 2) n, shift i n)
+
+range : (i n : ℕ) (xs : L {0} ℕ) → let f = Nat-shift_right i in
+    unpack (mapped f (List-range-loop n xs)) ≡ G.climb false i n ++ unpack (mapped f xs)
+range i zero xs = refl
+range i (suc n) xs =
+    let f = Nat-shift_right i in
+    range i n (List-cons-con n xs) ∙ sym (append_assoc (G.climb false i n) [ f n ] (unpack (mapped f xs))) ∙
+        ap (λ ys. ys ++ unpack (mapped f xs)) (sym (climb_last i n))
+
+siblings : (xs : L {0} ℕ) (i n : ℕ) → unpack xs ≡ G.climb false i n →
+    unpack (mapped E.gindex_sibling xs) ≡ G.climb true i n
+siblings List-nil-con i zero eq = refl
+siblings List-nil-con i (suc n) eq = grind
+siblings (List-cons-con x xs) i zero eq = grind
+siblings (List-cons-con x xs) i (suc n) eq =
+    let step : unpack (mapped E.gindex_sibling (List-cons-con x xs)) ≡ E.gindex_sibling x ∷ unpack (mapped E.gindex_sibling xs) = refl in
+    grind (sibling x, siblings xs (i / 2) n grind)
+
+pub path : (i : ℕ) → numbers (E.get_path_indices i) ≡ G.path i
+path zero = refl
+path (suc zero) = refl
+path (suc (suc k)) =
+    let i = suc (suc k) in let n = Nat-log2 i in
+    let eq : numbers (E.get_path_indices i) ≡ some (unpack (mapped (Nat-shift_right i) (List-range n))) = refl in
+    let hit = range i n List-nil-con ∙ append-nil (G.climb false i n) in grind (lg i)
+
+pub branch : (i : ℕ) → numbers (E.get_branch_indices i) ≡ G.branch i
+branch zero = refl
+branch (suc zero) = refl
+branch (suc (suc k)) =
+    let i = suc (suc k) in let n = Nat-log2 i in
+    let xs = mapped (Nat-shift_right i) (List-range n) in
+    let eq : numbers (E.get_branch_indices i) ≡ some (unpack (mapped E.gindex_sibling xs)) = refl in
+    let hit = range i n List-nil-con ∙ append-nil (G.climb false i n) in grind (lg i, siblings xs i n hit)
+
+-- EthLib characterizes the frontier extensionally. Transport its membership
+-- and order theorems instead of reasoning about the internal tree sort.
+abbrev Mem : L {0} ℕ → ℕ → Type 0
+Mem = Membership-mem {0, 0} {α = ℕ} {γ = L {0} ℕ} ⦃i = List-inst_membership {0} {α = ℕ}⦄
+
+member : (xs : L {0} ℕ) (i : ℕ) → Mem xs i ↔ (G.has i (unpack xs) ≡ true)
+member List-nil-con i = (λ h. absurd (List-not_mem-nil ℕ ℕ_coded i h), λ h. grind)
+member (List-cons-con x xs) i =
+    let c = List-mem-cons ℕ ℕ_coded x xs i in let ih = member xs i in
+    (λ h. ∥∥₁_rec (path-prop Bool Bool-coded _ true)
+        (λ s. elim s [ inl same ↦ grind | inr hit ↦ grind (ih.0 hit) ]) (c.0 h),
+     λ h. let split : (i ≡ x) ⊎ (G.has i (unpack xs) ≡ true) = grind in
+        elim split [ inl eq ↦ c.1 ∣ inl eq ∣₁ | inr hit ↦ c.1 ∣ inr (ih.1 hit) ∣₁ ])
+
+ble : (i j : ℕ) → (Nat-ble i j ≡ true) ↔ (i ≤ j)
+ble zero j = grind
+ble (suc i) zero = grind
+ble (suc i) (suc j) = grind (ble i j)
+
+abbrev Greater : ℕ → ℕ → Ω
+Greater = ◌>ᵖ◌ {0} {α = ℕ} ⦃i = inst_lt_nat⦄
+
+descending : (xs : L {0} ℕ) → List-Pairwise Greater xs → G.Desc (unpack xs)
+descending List-nil-con ok = tt
+descending (List-cons-con x xs) ok =
+    let h = (List-pairwise_cons ℕ ℕ_coded Greater x xs).0 ok in
+    (λ j hit. (ble (suc j) x).0 (Nat-ble-eq_true_of_le (suc j) x (record { out = h.0 j ((member xs j).1 hit) })),
+     descending xs h.1)
+
+one_path : (i : ℕ) → unpack (path_of i) ≡ G.climb false i (log2 i)
+one_path i = range i (Nat-log2 i) List-nil-con ∙ append-nil (G.climb false i (Nat-log2 i)) ∙ ap (G.climb false i) (lg i)
+
+abbrev join : L {0} ℕ → L {0} ℕ → L {0} ℕ
+join = List-append {0} {α = ℕ} ⦃cα = ℕ_coded⦄
+
+append : (xs ys : L {0} ℕ) → unpack (join xs ys) ≡ unpack xs ++ unpack ys
+append List-nil-con ys = refl
+append (List-cons-con x xs) ys = ap (λ zs. x ∷ zs) (append xs ys)
+
+abbrev flat : L {0} ℕ → L {0} ℕ
+flat = List-flat_map {0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄ path_of
+
+all_paths : (xs : L {0} ℕ) → unpack (flat xs) ≡ G.paths (unpack xs)
+all_paths List-nil-con = refl
+all_paths (List-cons-con x xs) = append (path_of x) (flat xs) ∙ std.Path.ap₂ (λ a b. a ++ b) (one_path x) (all_paths xs)
+
+all_siblings : (xs : L {0} ℕ) → unpack (mapped E.gindex_sibling xs) ≡ map G.sibling (unpack xs)
+all_siblings List-nil-con = refl
+all_siblings (List-cons-con x xs) = std.Path.ap₂ (λ a b. a ∷ b) (sibling x) (all_siblings xs)
+
+separate : (xs ys : List ℕ) → (G.disjoint xs ys ≡ true) ↔
+    ((j : ℕ) → G.has j xs ≡ true → G.has j ys ≡ true → ⊥)
+separate [] ys = (λ h j hit. grind, λ h. refl)
+separate (x ∷ xs) ys =
+    let ih = separate xs ys in
+    (λ h j hit bad. grind (ih.0 grind j, bad),
+     λ h. let tail = ih.1 (λ j hit. h j grind) in grind (h x grind))
+
+abbrev Good : L {0} ℕ → ℕ → Type 0
+Good all i = Le {0} {α = ℕ} ⦃i = inst_le_nat⦄ 2 i ×
+    ((j : ℕ) → Mem (path_of (i / 2)) j → Mem all j → ⊥)
+
+good : (all : L {0} ℕ) (i : ℕ) → Good all i ↔
+    ((1 < i) × (G.disjoint (G.ancestors i) (unpack all) ≡ true))
+good all i =
+    let sep = separate (G.ancestors i) (unpack all) in
+    let path_eq = one_path (i / 2) in
+    (λ h. ((ble 2 i).0 (Nat-ble-eq_true_of_le 2 i h.0),
+           sep.1 (λ j a b. h.1 j ((member (path_of (i / 2)) j).1 (rw path_eq a)) ((member all j).1 b))),
+     λ h. (Nat-le_of_ble-eq_true 2 i ((ble 2 i).1 h.0),
+           λ j a b. sep.0 h.1 j (rw (← path_eq) ((member (path_of (i / 2)) j).0 a)) ((member all j).0 b)))
+
+checks : (all xs : L {0} ℕ) → (List-Nodup xs × ((i : ℕ) → Mem xs i → Good all i)) ↔
+    (G.check (unpack all) (unpack xs) ≡ true)
+checks all List-nil-con = (λ h. refl, λ h. (List-nodup_nil ℕ, λ i hit. absurd (List-not_mem-nil ℕ ℕ_coded i hit)))
+checks all (List-cons-con x xs) =
+    let ih = checks all xs in let nd = List-nodup_cons ℕ ℕ_coded x xs in
+    let ms = member (List-cons-con x xs) in
+    (λ h. let pair = nd.0 h.0 in
+        let head = (good all x).0 (h.1 x ((ms x).1 grind)) in
+        let tail = ih.0 (pair.1, λ j hit. h.1 j ((ms j).1 (grind ((member xs j).0 hit)))) in
+        grind (pair.0, member xs x),
+     λ h. let tail = ih.1 grind in
+        (nd.1 ((λ hit. grind ((member xs x).0 hit)), tail.0),
+         λ i hit. let split : (i ≡ x) ⊎ (G.has i (unpack xs) ≡ true) = grind ((ms i).0 hit) in
+            elim split [ inl same ↦ (good all i).1 grind | inr old ↦ tail.1 i ((member xs i).1 old) ]))
+
+accepted : (xs : L {0} ℕ) → (E.reject_related xs ≡ Except-ok-con Unit-unit) ↔ (G.valid (unpack xs) ≡ true)
+accepted List-nil-con = (λ h. absurd (((reject_related-eq-ok_iff List-nil-con).0 h).0 refl), λ h. grind)
+accepted (List-cons-con x xs) =
+    let l = List-cons-con x xs in let ok = reject_related-eq-ok_iff l in
+    (λ h. (checks l l).0 (ok.0 h).1, λ h. ok.1 ((λ eq. grind), (checks l l).1 h))
+
+frontier : (xs ys : L {0} ℕ) → E.get_helper_indices xs ≡ Except-ok-con ys →
+    let ps = G.paths (unpack xs) in unpack ys ≡ G.missing ps (map G.sibling ps)
+frontier xs ys built =
+    let ps = G.paths (unpack xs) in let js = map G.sibling ps in
+    let eq = ap unpack (claim_paths-eq xs) ∙ all_paths xs in
+    let sib = all_siblings (claim_paths xs) ∙ ap (map G.sibling) eq in
+    let dec = descending ys (get_helper_indices_strictly_decreasing xs ys built) in
+    let border = (get_helper_indices_frontier xs ys built).1.1 in
+    G.unique (unpack ys) (G.missing ps js) dec (G.missing_desc ps js) (λ i.
+        grind only (border i, member ys i, member (claim_paths xs) i, member (mapped E.gindex_sibling (claim_paths xs)) i,
+            eq, sib, G.has_missing i ps js))
+
+pub helpers : (xs : L {0} ℕ) → numbers (E.get_helper_indices xs) ≡ G.helpers (unpack xs)
+helpers xs =
+    let r = E.get_helper_indices xs in
+    let result : (v : Except {0, 0} Err (L {0} ℕ)) → r ≡ v → numbers v ≡ G.helpers (unpack xs) = λ v.
+        elim v as (λ w. r ≡ w → numbers w ≡ G.helpers (unpack xs)) [
+            Except-ok-con ys ↦ λ built. let valid = (accepted xs).0 (get_helper_indices-ok xs ys built).0 in
+                grind only (valid, frontier xs ys built)
+          | Except-error-con e ↦ λ fail.
+                let no : G.valid (unpack xs) ≡ true → ⊥ = λ h.
+                    grind only (fail, get_helper_indices_of_reject_related xs ((accepted xs).1 h)) in grind only (no) ] in
+    result r refl

@@ -1,0 +1,72 @@
+#![dialect(Rust)]
+
+use crate::{Error, Schema, Value, append_bytes};
+
+/// One buffered SSZ frame. The caller chooses a new sink and budget on each write.
+pub struct Encoder {
+    bytes: Vec<u8>,
+    pos: usize,
+    ghost bound: { pos ≤ length bytes },
+}
+
+impl Schema {
+    #[total]
+    pub fn encoder(&self, value: &Value) -> Result<Encoder, Error>
+        ensures { let r = specs.write_value self.now value.now in elim result [ Ok w ↦ r.0 × (w.bytes ≡ r.1) × (w.pos ≡ 0) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match self.encode(value) {
+            Ok(bytes) => Ok(Encoder { bytes, pos: 0 }),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl Encoder {
+    #[total]
+    pub fn remaining(&self) -> usize
+        ensures { result ≡ length self.now.bytes - self.now.pos }
+    {
+        self.bytes.len() - self.pos
+    }
+
+    #[total]
+    pub fn write(&mut self, out: &mut Vec<u8>, budget: usize) -> usize
+        ensures { let b = drop self.old.pos self.old.bytes in (out.new ≡ out.old ++ take budget b) × (self.new.bytes ≡ self.old.bytes) × (self.new.pos ≡ self.old.pos + result) × (result ≡ length (take budget b)) × (drop self.new.pos self.new.bytes ≡ drop budget b) }
+    {
+        let rest = self.bytes.split_at(self.pos).1;
+        let chunk = if budget < rest.len() { rest.split_at(budget).0 } else { rest };
+        append_bytes(out, chunk);
+        self.pos += chunk.len();
+        chunk.len()
+    }
+}
+
+/// SSZ has no outer length prefix. The caller signals the frame boundary with finish.
+pub struct Decoder {
+    bytes: Vec<u8>,
+}
+
+impl Decoder {
+    #[total]
+    pub fn new() -> Decoder
+        ensures { result.bytes ≡ [] }
+    {
+        Decoder { bytes: Vec::new() }
+    }
+
+    #[total]
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<(), Error>
+        ensures { let b = self.old.bytes ++ chunk.now in elim result [ Ok _ ↦ (self.new.bytes ≡ b) × (length b < 2 ^ 32) | Err e ↦ (self.new.bytes ≡ self.old.bytes) × (2 ^ 32 ≤ length b) ] }
+    {
+        if let Err(e) = crate::add(self.bytes.len(), chunk.len()) { return Err(e); }
+        append_bytes(&mut self.bytes, chunk);
+        Ok(())
+    }
+
+    #[total]
+    pub fn finish(self, schema: &Schema) -> Result<Value, Error>
+        ensures { let r = specs.read_value schema.now self.bytes in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        schema.decode(&self.bytes)
+    }
+}

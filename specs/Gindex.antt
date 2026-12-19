@@ -1,0 +1,129 @@
+from Prim.Native.Nat use ℕ, zero, suc, log2, ◌+◌, ◌-◌, ◌/◌, ◌*◌, ◌^◌, ◌<◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌↔◌, ◌⊎◌, inl, inr
+from package.Rattle.ssz.specs use sibling_index
+from Prim.Native.Nat use halvings, log2-halvings
+from std.Path use ap
+
+abbrev pub depth : ℕ → Option ℕ
+depth i = cond (eqb i 0) none (some (log2 i))
+
+abbrev pub sibling : ℕ → ℕ
+sibling = sibling_index
+
+abbrev pub parent : ℕ → ℕ
+parent i = i / 2
+
+abbrev pub child : ℕ → Bool → ℕ
+child i right = i * 2 + cond right 1 0
+
+abbrev pub concat : ℕ → ℕ → Option ℕ
+concat a b = cond (eqb a 0) none (cond (eqb b 0) none
+    (let scale = 2 ^ log2 b in some (a * scale + (b - scale))))
+
+-- Nodes are emitted from the claim upwards, excluding the root.
+abbrev pub climb : Bool → ℕ → ℕ → List ℕ
+climb branch i zero = []
+climb branch i (suc n) = cond branch (sibling i) i ∷ climb branch (parent i) n
+
+halves : (k m i : ℕ) → i < suc k → i < suc m → halvings k i ≡ halvings m i
+halves zero m zero lo hi = grind
+halves zero m (suc i) lo hi = absurd omega
+halves (suc k) zero zero lo hi = refl
+halves (suc k) zero (suc i) lo hi = absurd omega
+halves (suc k) (suc m) zero lo hi = refl
+halves (suc k) (suc m) (suc zero) lo hi = refl
+halves (suc k) (suc m) (suc (suc i)) lo hi = ap suc (halves k m (suc (suc i) / 2) omega omega)
+
+pub log_step : (i : ℕ) → 1 < i → log2 i ≡ suc (log2 (i / 2))
+log_step zero bad = absurd omega
+log_step (suc zero) bad = absurd omega
+log_step (suc (suc k)) gt =
+    let m = suc (suc k) / 2 in rw (log2-halvings, log2-halvings) (ap suc (halves (suc k) m m omega omega))
+
+pub climb_step : (b : Bool) (i : ℕ) → 1 < i →
+    climb b i (log2 i) ≡ cond b (sibling i) i ∷ climb b (parent i) (log2 (parent i))
+climb_step b i gt = rw (log_step i gt) refl
+
+abbrev pub indices : Bool → ℕ → Option (List ℕ)
+indices branch i = cond (ltb i 2) none (some (climb branch i (log2 i)))
+
+abbrev pub path : ℕ → Option (List ℕ)
+path = indices false
+
+abbrev pub branch : ℕ → Option (List ℕ)
+branch = indices true
+
+abbrev pub has : ℕ → List ℕ → Bool
+has i [] = false
+has i (x ∷ xs) = cond (eqb i x) true (has i xs)
+
+abbrev pub disjoint : List ℕ → List ℕ → Bool
+disjoint [] ys = true
+disjoint (x ∷ xs) ys = cond (has x ys) false (disjoint xs ys)
+
+abbrev pub ancestors : ℕ → List ℕ
+ancestors i = climb false (parent i) (log2 (parent i))
+
+abbrev pub check : List ℕ → List ℕ → Bool
+check all [] = true
+check all (i ∷ rest) = cond (ltb i 2) false (cond (has i rest) false
+    (cond (disjoint (ancestors i) all) (check all rest) false))
+
+abbrev pub valid : List ℕ → Bool
+valid [] = false
+valid (x ∷ xs) = check (x ∷ xs) (x ∷ xs)
+
+abbrev pub paths : List ℕ → List ℕ
+paths [] = []
+paths (i ∷ xs) = climb false i (log2 i) ++ paths xs
+
+abbrev pub insert : ℕ → List ℕ → List ℕ
+insert i [] = [ i ]
+insert i (x ∷ xs) = cond (ltb x i) (i ∷ x ∷ xs) (cond (eqb i x) (x ∷ xs) (x ∷ insert i xs))
+
+-- The missing siblings of all paths, deduplicated in decreasing order.
+abbrev pub missing : List ℕ → List ℕ → List ℕ
+missing ps [] = []
+missing ps (j ∷ js) = let rest = missing ps js in cond (has j ps) rest (insert j rest)
+
+abbrev pub helpers : List ℕ → Option (List ℕ)
+helpers xs = let ps = paths xs in cond (valid xs) (some (missing ps (map sibling ps))) none
+
+abbrev pub Desc : List ℕ → Type 0
+Desc [] = Unit {0}
+Desc (x ∷ xs) = ((j : ℕ) → has j xs ≡ true → j < x) × Desc xs
+
+pub has_insert : (j i : ℕ) (xs : List ℕ) → (has j (insert i xs) ≡ true) ↔ ((j ≡ i) ⊎ (has j xs ≡ true))
+has_insert j i [] = grind
+has_insert j i (x ∷ xs) = grind (has_insert j i xs)
+
+pub insert_desc : (i : ℕ) (xs : List ℕ) → Desc xs → Desc (insert i xs)
+insert_desc i [] ok = (λ j hit. grind, tt)
+insert_desc i (x ∷ xs) ok =
+    let less : (j : ℕ) → has j (insert i xs) ≡ true → i < x → j < x = λ j hit lt.
+        elim ((has_insert j i xs).0 hit) [ inl same ↦ omega | inr old ↦ ok.0 j old ] in
+    let above : (j : ℕ) → has j (x ∷ xs) ≡ true → x < i → j < i = λ j hit lt. grind (ok.0 j) in
+    grind (insert_desc i xs ok.1)
+
+pub missing_desc : (ps js : List ℕ) → Desc (missing ps js)
+missing_desc ps [] = tt
+missing_desc ps (j ∷ js) = let ih = missing_desc ps js in grind (insert_desc j (missing ps js) ih)
+
+pub has_missing : (i : ℕ) (ps js : List ℕ) → (has i (missing ps js) ≡ true) ↔
+    ((has i js ≡ true) × (has i ps ≡ false))
+has_missing i ps [] = grind
+has_missing i ps (j ∷ js) = grind (has_insert i j (missing ps js), has_missing i ps js)
+
+pub unique : (xs ys : List ℕ) → Desc xs → Desc ys →
+    ((i : ℕ) → (has i xs ≡ true) ↔ (has i ys ≡ true)) → xs ≡ ys
+unique [] [] _ _ same = refl
+unique [] (y ∷ ys) _ _ same = grind (same y)
+unique (x ∷ xs) [] _ _ same = grind (same x)
+unique (x ∷ xs) (y ∷ ys) a b same =
+    let eq : x ≡ y = grind (same x, same y, a.0 y, b.0 x) in
+    let tail = unique xs ys a.1 b.1 (λ i. grind (same i, a.0 i, b.0 i)) in grind

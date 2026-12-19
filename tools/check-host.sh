@@ -14,10 +14,11 @@ strip_contracts merkle.rt | sed 's/std::lang::rust::native::BTreeMap/std::collec
 strip_contracts codec.rt > "$work/codec.rs"
 strip_contracts deneb.rt > "$work/deneb.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
+for m in gindex stream typed; do strip_contracts $m.rt > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
 strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod hash;@" > "$work/packed.rs"
 {
     echo '#![feature(portable_simd)]'
-    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|sha256|packed);@#[path = \"$work/\2.rs\"] \1mod \2;@"
+    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|sha256|packed|gindex|stream|typed);@#[path = \"$work/\2.rs\"] \1mod \2;@"
 } | rustc --edition 2024 --test --crate-name ssz - -o "$work/check"
 "$work/check" --quiet
