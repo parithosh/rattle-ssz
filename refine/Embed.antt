@@ -17,8 +17,17 @@ from ml.Init.Prelude use List-cons-con, List-nil-con
 from ml.EthLib.Base.ByteOrder use to_le
 from ml.EthLib.Base.Proofs.ByteOrder use to_list-to_le-succ
 from ml.EthLib.Serialization.Ssz.Packing use uint_bytes
-from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-uint-con
-from ml.EthLib.Serialization.Ssz.Type'.Value use Value-uint-con
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-uint-con, EthLib-Serialization-Ssz-Desc, Desc-bool, Desc-uint, Desc-byte_vector,
+    Desc-byte_list, Desc-bit_vector, Desc-bit_list, Desc-progressive_bit_list, Desc-vector, Desc-list,
+    Desc-progressive_list, Desc-container, Desc-progressive_container, Desc-compatible_union
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-uint-con, Value-bool, Value-uint, Value-bytes, Value-bits, Value-seq, Value-union
+from ml.Init.Prelude use Array, String, Option-some-con
+from std.Bool use Bool
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
+    container, progressive_of, union_of, no_fields, none_option, field, field_count
+use Rattle.ssz.specs as S
+use ml.EthLib.Serialization.Ssz.Type'.Value as V
 from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
 
 abbrev pub ml_list : List ℕ → ml.Init.Prelude.List {0} UInt8
@@ -48,3 +57,63 @@ to_le_list (suc w) n =
 
 pub uint64_smoke : serialize (Desc-uint-con 8) (Value-uint-con 258) ≡ Except-ok-con (bytes (2 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []))
 uint64_smoke = refl
+
+-- ---- schemas and values
+
+abbrev pub ml_bools : List Bool → ml.Init.Prelude.List {0} Bool
+ml_bools [] = List-nil-con
+ml_bools (b ∷ bs) = List-cons-con b (ml_bools bs)
+
+abbrev pub bit_array : List Bool → Array {0} Bool
+bit_array bs = record { to_list = ml_bools bs }
+
+-- EthLib's containers name their fields and ours do not. A naming gives the names of a container of n fields.
+-- serialize and deserialize never read them, so the codec theorems hold for every naming.
+abbrev pub Naming : Type 0
+Naming = ℕ → ml.Init.Prelude.List {0} String
+
+-- The type and, for a chain of fields, the list of the fields' types.
+abbrev pub desc_pair : Naming → Schema → EthLib-Serialization-Ssz-Desc × ml.Init.Prelude.List {0} EthLib-Serialization-Ssz-Desc
+desc_pair ν boolean = (Desc-bool, List-nil-con)
+desc_pair ν (unsigned n) = (Desc-uint n, List-nil-con)
+desc_pair ν (byte_vector n) = (Desc-byte_vector n, List-nil-con)
+desc_pair ν (byte_list n) = (Desc-byte_list n, List-nil-con)
+desc_pair ν (bit_vector n) = (Desc-bit_vector n, List-nil-con)
+desc_pair ν (bit_list n) = (Desc-bit_list n, List-nil-con)
+desc_pair ν (vector_of s n) = (Desc-vector (desc_pair ν s).0 n, List-nil-con)
+desc_pair ν (list_of s n) = (Desc-list (desc_pair ν s).0 n, List-nil-con)
+desc_pair ν (container ss) = (Desc-container (ν (field_count ss)) (desc_pair ν ss).1, List-nil-con)
+desc_pair ν (progressive_of (list_of s n) _) = (Desc-progressive_list (desc_pair ν s).0 (Option-some-con n), List-nil-con)
+desc_pair ν (progressive_of (bit_list n) _) = (Desc-progressive_bit_list (Option-some-con n), List-nil-con)
+desc_pair ν (progressive_of (container ss) mask) =
+    (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (desc_pair ν ss).1, List-nil-con)
+desc_pair ν (progressive_of s _) = (Desc-bool, List-nil-con)
+desc_pair ν (union_of ss) = (Desc-compatible_union List-nil-con List-nil-con, List-nil-con)
+desc_pair ν no_fields = (Desc-bool, List-nil-con)
+desc_pair ν none_option = (Desc-bool, List-nil-con)
+desc_pair ν (field _ s rest) = (Desc-bool, List-cons-con (desc_pair ν s).0 (desc_pair ν rest).1)
+
+abbrev pub desc : Naming → Schema → EthLib-Serialization-Ssz-Desc
+desc ν s = (desc_pair ν s).0
+
+abbrev pub descs : Naming → Schema → ml.Init.Prelude.List {0} EthLib-Serialization-Ssz-Desc
+descs ν s = (desc_pair ν s).1
+
+-- The value and, for a chain of values, the list of them.
+abbrev pub embed_pair : S.Value → V.Value × ml.Init.Prelude.List {0} V.Value
+embed_pair (S.truth b) = (Value-bool b, List-nil-con)
+embed_pair (S.number k x) = (Value-uint x, List-nil-con)
+embed_pair (S.wide bs) = (Value-uint (of_little_endian bs), List-nil-con)
+embed_pair (S.octets bs) = (Value-bytes (bytes bs), List-nil-con)
+embed_pair (S.bits_value bs) = (Value-bits (bit_array bs), List-nil-con)
+embed_pair (S.sequence vs) = (Value-seq (embed_pair vs).1, List-nil-con)
+embed_pair (S.selected tag v) = (Value-union tag (embed_pair v).0, List-nil-con)
+embed_pair S.empty_values = (Value-bool Bool.false, List-nil-con)
+embed_pair S.none_value = (Value-bool Bool.false, List-nil-con)
+embed_pair (S.more_values v vs) = (Value-bool Bool.false, List-cons-con (embed_pair v).0 (embed_pair vs).1)
+
+abbrev pub embed : S.Value → V.Value
+embed v = (embed_pair v).0
+
+abbrev pub embeds : S.Value → ml.Init.Prelude.List {0} V.Value
+embeds v = (embed_pair v).1

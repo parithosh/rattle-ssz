@@ -1,0 +1,1057 @@
+-- Codec refinement: encode/decode against EthLib serialize/deserialize.
+use ml.Base.Notation as ML
+use ml.Init.Prelude as P
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌^◌, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌
+from std.Path use ◌≡◌, refl, sym, ap, ap₂, ◌∙◌, subst
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false, cond
+from native.List use length
+from ml.Base.Prop use El
+from ml.Base.Explicit use ≡ᵖ_intro, ≡ᵖ_elim, Eqᵖ
+from ml.Base.Data use Bool-rec
+from ml.Base.Nat use Nat-add, Nat-mul, Nat-pow, Nat-ble, Nat-beq
+from ml.Base.NatLaws use drop_proof, Nat-pow_native, Nat-mul_native, le_of_ble, ble_of_le, lt_of_not_ble
+from ml.Init.Prelude use ByteArray, ByteArray-size, Except-ok-con, Except-error-con, Array, Decidable, ite, Bool-Reflectsᵖ, decide-eq_true, decide-eq_false,
+    List-nil-con, List-cons-con, List-length, UInt8, UInt8-of_nat, inst_le_nat, inst_lt_nat, Nat-le_of_ble-eq_true, Nat-ble-eq_true_of_le
+from ml.Base.Codes use Bool-coded
+from ml.Base.Prop use Ω
+from ml.Init.Core use bne
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-bool, Desc-uint, Desc-byte_vector, Desc-byte_list, Desc-bit_vector, Desc-bit_list
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-bool, Value-uint, Value-bytes, Value-bits
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
+from Refine.Embed use bytes, ml_list, to_le_list, embed, desc
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.ssz.specs use Bytes, canonical, decoded_bound
+from native.Nat use pow-suc
+from ml.EthLib.Serialization.Ssz.Type'.Value use uint_fits, uint_fits_iff
+from ml.EthLib.Serialization.Ssz.Packing use uint_bytes
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Fits use EthLib-Serialization-Ssz-Fits, Fits-bool, Fits-uint, Fits-byte_vector, Fits-byte_list
+from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use assemble, head_width, body_width, head_of, bodies_of, head_of_from, bodies_of_from
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Loops use head_width-cons, body_width-cons-inline, body_width-cons_variable, head_of-cons-inline,
+    head_of-cons_variable, bodies_of-cons-inline, bodies_of-cons_variable, head_of_from-eq, bodies_of_from-eq
+from ml.Init.Prelude use List-append, ByteArray-coded
+from ml.Init.Data.List.Basic use List-zip_with
+from ml.Init.Data.ByteArray.Bootstrap use ByteArray-append
+from ml.Base.NatLaws use Nat-add_native
+from ml.Base.Data use Prod-mk, Prod-coded
+from native.List use length-append
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-fixed_size, Desc-fields_fixed_size, Desc-is_fixed, EthLib-Serialization-Ssz-Desc, Desc-vector,
+    Desc-fields_fixed_size-match_1
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Bounds use Desc-fixed_size-eq_5
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Table use Desc-fields_fixed_size-eq_2
+from ml.Init.Prelude use Option-some-con, Option-none-con, Option-map
+from ml.Base.Nat use Nat-div
+from std.Option use Option, some, none
+from Refine.Embed use descs, Naming, ml_bools
+from Rattle.ssz.specs use field_count
+from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
+    container, progressive_of, union_of, no_fields, field, Valid, fixed, repeat_size, combine
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Bounds use Desc-fixed_size-eq_6, Desc-fixed_size-eq_7
+from Rattle.ssz.specs use Value, truth, number, wide, octets, bits_value, sequence, selected, empty_values, more_values,
+    Writer, write_parts, write_value, smaller_writes, write_child, child, value_count, NativeValue, ValueBytes, schema_size
+from Refine.Embed use embeds
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize_each
+use ml.EthLib.Serialization.Ssz.Codec.Serialize as Ser
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Loops use serialize_each-cons, serialize_fields-cons
+from ml.Init.Control.Except use Except-bind, Except-pure
+use ml.EthLib.Serialization.Ssz.Type'.Value as V
+from Rattle.ssz.specs use member_at, child_smaller, field_widths, widths, repeated, homogeneous, fits_count, widths_count,
+    field_count_exact, pointers, fixed_slots
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use assemble_sequence, assemble_struct
+from ml.Init.Prelude use List-map
+from ml.Init.Data.Option.Basic use Option-is_some
+from Rattle.ssz.specs use write_sequence
+from ml.Init.Data.UInt.Basic use UInt8-lor, UInt8-shift_left
+from ml.Init.Data.UInt.Bitwise use UInt8-to_nat_or
+from ml.Init.Data.UInt.Lemmas use UInt8-to_nat-inj
+from ml.Init.GetElem use Array-inst_get_elem?nat_lt_size
+from ml.Init.Prelude use Option-get_d
+from ml.Init.GetElem use List-get?internal
+from ml.Init.Data.List.OfFn use List-of_fn-succ, List-of_fn
+from ml.Init.Data.Array.OfFn use Array-to_list-of_fn
+from ml.Init.Data.Array.Basic use Array-of_fn
+from ml.Init.Data.Fin.Basic use Fin-succ
+from ml.Init.Prelude use Fin
+from ml.Init.Data.Array.Basic use List-get_elem?-to_array
+from ml.EthLib.Serialization.Ssz.Packing use pack_byte
+from Refine.Embed use bit_array
+from Refine.Sha256 use val8, val8_of_nat, or_native
+from Prim.Native.Nat use bit_or
+from native.List use get_or
+from native.Nat use mod-eq_of_lt
+from Rattle.ssz.specs use bit_word, pack_bits, word_bound, at
+from Rattle.ssz.specs use vector_wire_length
+from ml.EthLib.Serialization.Ssz.Packing use pack_bits as pack_bits_e
+from ml.Init.Prelude use List-concat, Array-push
+from Rattle.ssz.specs use Slot, inline_bytes, pointer, head_size, Fits, header, variables, payload, serialize_fields, serialized_size
+
+-- ---- deciding a Lean `if`
+
+-- A Lean `if` over a decision `h` takes the branch that `h.decide` names. The decision is written out at each use;
+-- the condition and the branches are read off the goal.
+pub if_true {ℓ} : {α : Type ℓ} {c : Ω} (h : Decidable c) {t e : α} → h.decide ≡ true → ite {ℓ} {α = α} c ⦃h = h⦄ t e ≡ t
+if_true {α} {c} h {t} {e} p =
+    sym (drop_proof (λ b. Bool-Reflectsᵖ b c) e t h.decide h.reflects_decide.out)
+    ∙ ap (Bool-rec {motive = λ _. α} e t) p
+
+pub if_false {ℓ} : {α : Type ℓ} {c : Ω} (h : Decidable c) {t e : α} → h.decide ≡ false → ite {ℓ} {α = α} c ⦃h = h⦄ t e ≡ e
+if_false {α} {c} h {t} {e} p =
+    sym (drop_proof (λ b. Bool-Reflectsᵖ b c) e t h.decide h.reflects_decide.out)
+    ∙ ap (Bool-rec {motive = λ _. α} e t) p
+
+-- ---- Lean's order and equality tests on ℕ
+
+pub le_out : (a b : ℕ) → El (inst_le_nat.le a b) → a ≤ b
+le_out a b h = le_of_ble a b (Nat-ble-eq_true_of_le a b (record { out = h }))
+
+pub le_in : (a b : ℕ) → a ≤ b → El (inst_le_nat.le a b)
+le_in a b h = (Nat-le_of_ble-eq_true a b (ble_of_le h)).out
+
+pub ml_length : (bs : List ℕ) → List-length (ml_list bs) ≡ length bs
+ml_length [] = refl
+ml_length (b ∷ bs) = ap suc (ml_length bs)
+
+pub true_ne_false : true ≡ false → ⊥
+true_ne_false e = subst (λ b. cond b ℕ ⊥) e zero
+
+pub beq_self : (n : ℕ) → Nat-beq n n ≡ true
+beq_self zero = refl
+beq_self (suc n) = beq_self n
+
+pub two32 : Nat-pow 2 (Nat-mul 8 4) ≡ 2 ^ 32
+two32 = Nat-pow_native 2 (Nat-mul 8 4)
+
+-- 2 ^ 32 as Lean writes it is never computed: it is carried along a path
+pub big_out : (s : ℕ) → El (inst_le_nat.le (Nat-pow 2 (Nat-mul 8 4)) s) → 2 ^ 32 ≤ s
+big_out s h = subst (λ p. p ≤ s) two32 (le_out (Nat-pow 2 (Nat-mul 8 4)) s h)
+
+pub big_in : (s : ℕ) → 2 ^ 32 ≤ s → El (inst_le_nat.le (Nat-pow 2 (Nat-mul 8 4)) s)
+big_in s h = le_in (Nat-pow 2 (Nat-mul 8 4)) s (subst (λ p. p ≤ s) (sym two32) h)
+
+-- a decided `≤` and `<`, as the booleans Lean's decisions compute
+pub ble_true : (a b : ℕ) → a ≤ b → Nat-ble a b ≡ true
+ble_true a b h = ble_of_le h
+
+ble_go : (a b : ℕ) (r : Bool) → Nat-ble a b ≡ r → b < a → r ≡ false
+ble_go a b false e h = refl
+ble_go a b true e h = absurd (omega only (le_of_ble a b e, h))
+
+pub ble_false : (a b : ℕ) → b < a → Nat-ble a b ≡ false
+ble_false a b h = ble_go a b (Nat-ble a b) refl h
+
+pub big_false : (s : ℕ) → s < 2 ^ 32 → Nat-ble (Nat-pow 2 (Nat-mul 8 4)) s ≡ false
+big_false s h = ble_false (Nat-pow 2 (Nat-mul 8 4)) s (subst (λ p. s < p) (sym two32) h)
+
+pub bne_same : (a b : ℕ) → a ≡ b → bne ⦃i1 = P.closed-1b866a419d70⦄ a b ≡ false
+bne_same a b e = ap (λ k. bne ⦃i1 = P.closed-1b866a419d70⦄ k b) e ∙ ap (λ r. Bool-rec {motive = λ _. Bool} true false r) (beq_self b)
+
+pub lt_in : (a b : ℕ) → a < b → ML.◌<◌ {0} {α = ℕ} ⦃i = inst_lt_nat⦄ a b
+lt_in a b h = record { out = le_in (suc a) b h }
+
+pub pow256 : (w : ℕ) → 256 ^ w ≡ 2 ^ (w * 8)
+pow256 zero = refl
+pow256 (suc w) = let e : suc w * 8 ≡ suc (suc (suc (suc (suc (suc (suc (suc (w * 8)))))))) = omega in
+    omega (pow256 w, pow-suc 256 w, ap (λ k. 2 ^ k) e, pow-suc 2 (w * 8), pow-suc 2 (suc (w * 8)), pow-suc 2 (suc (suc (w * 8))),
+      pow-suc 2 (suc (suc (suc (w * 8)))), pow-suc 2 (suc (suc (suc (suc (w * 8))))), pow-suc 2 (suc (suc (suc (suc (suc (w * 8)))))),
+      pow-suc 2 (suc (suc (suc (suc (suc (suc (w * 8))))))), pow-suc 2 (suc (suc (suc (suc (suc (suc (suc (w * 8)))))))))
+
+-- a number below 256 ^ w fits w bytes, as Lean tests it
+pub fits_true : (w x : ℕ) → x < 256 ^ w → uint_fits w x ≡ true
+fits_true w x h =
+    let p : Nat-pow 2 (Nat-mul 8 w) ≡ 256 ^ w = Nat-pow_native 2 (Nat-mul 8 w) ∙ ap (λ k. 2 ^ k) (Nat-mul_native 8 w) ∙ sym (pow256 w) in
+    (uint_fits_iff w x).1 (lt_in x (Nat-pow 2 (Nat-mul 8 w)) (subst (λ q. x < q) (sym p) h))
+
+pub uint_bytes_le : (w x : ℕ) → uint_bytes w x ≡ bytes (little_endian w x)
+uint_bytes_le w x = λ i. record { data' = record { to_list = to_le_list w x i } }
+
+-- ---- leaves
+
+abbrev pub Ok : Type 0
+Ok = P.Except {0, 0} EthLib-Serialization-Ssz-Err ByteArray
+
+abbrev pub ok : ByteArray → Ok
+ok d = Except-ok-con d
+
+pub write_bool : (b : Bool) → serialize Desc-bool (Value-bool b) ≡ Except-ok-con (bytes (cond b 1 0 ∷ []))
+write_bool false = refl
+write_bool true = refl
+
+pub write_uint : (w x : ℕ) → x < 256 ^ w → serialize (Desc-uint w) (Value-uint x) ≡ Except-ok-con (bytes (little_endian w x))
+write_uint w x h =
+    if_true (P.inst_decidable_eq_bool (uint_fits w x) true) (fits_true w x h) ∙ ap (λ d. ok d) (uint_bytes_le w x)
+
+pub write_wide : (bs : List ℕ) → Bytes bs → length bs ≡ 32
+    → serialize (Desc-uint 32) (Value-uint (of_little_endian bs)) ≡ Except-ok-con (bytes bs)
+write_wide bs small len =
+    write_uint 32 (of_little_endian bs) (subst (λ k. of_little_endian bs < 256 ^ k) len (decoded_bound bs small))
+    ∙ ap (λ l. ok (bytes l)) (ap (λ k. little_endian k (of_little_endian bs)) (sym len) ∙ canonical bs small)
+
+pub write_byte_vector : (n : ℕ) (bs : List ℕ) → length bs ≡ n → length bs < 2 ^ 32
+    → serialize (Desc-byte_vector n) (Value-bytes (bytes bs)) ≡ Except-ok-con (bytes bs)
+write_byte_vector n bs len small =
+    let size = ByteArray-size (bytes bs) in
+    if_false (P.inst_decidable_eq_bool (bne ⦃i1 = P.closed-1b866a419d70⦄ size n) true) (bne_same size n (ml_length bs ∙ len))
+    ∙ if_false (P.Nat-dec_le (Nat-pow 2 (Nat-mul 8 4)) size) (big_false size (subst (λ k. k < 2 ^ 32) (sym (ml_length bs)) small))
+
+pub write_byte_list : (n : ℕ) (bs : List ℕ) → length bs < suc n → length bs < 2 ^ 32
+    → serialize (Desc-byte_list n) (Value-bytes (bytes bs)) ≡ Except-ok-con (bytes bs)
+write_byte_list n bs len small =
+    let size = ByteArray-size (bytes bs) in
+    if_false (P.Nat-dec_lt n size) (ble_false (suc n) size (subst (λ k. k < suc n) (sym (ml_length bs)) len))
+    ∙ if_false (P.Nat-dec_le (Nat-pow 2 (Nat-mul 8 4)) size) (big_false size (subst (λ k. k < 2 ^ 32) (sym (ml_length bs)) small))
+
+-- ---- the layout of parts: `assemble` is `serialize_fields`
+
+abbrev pub ml_flags : List Slot → P.List {0} Bool
+ml_flags [] = List-nil-con
+ml_flags (inline_bytes _ ∷ ss) = List-cons-con true (ml_flags ss)
+ml_flags (pointer ∷ ss) = List-cons-con false (ml_flags ss)
+
+abbrev pub ml_parts : List (List ℕ) → P.List {0} ByteArray
+ml_parts [] = List-nil-con
+ml_parts (x ∷ xs) = List-cons-con (bytes x) (ml_parts xs)
+
+abbrev pub zipped : List Slot → List (List ℕ) → P.List {0} (Bool × ByteArray)
+zipped ss xs = List-zip_with {0, 0, 0} {α = Bool} {β = ByteArray} ⦃cβ = ByteArray-coded⦄ {γ = Bool × ByteArray}
+    ⦃cγ = Prod-coded {0, 0} Bool ⦃cα = Bool-coded⦄ ByteArray ⦃cβ = ByteArray-coded⦄⦄
+    (Prod-mk {0, 0} {α = Bool} {β = ByteArray}) (ml_flags ss) (ml_parts xs)
+
+pub ml_append : (a b : List ℕ) → List-append {0} {α = UInt8} ⦃cα = P.UInt8-coded⦄ (ml_list a) (ml_list b) ≡ ml_list (a ++ b)
+ml_append [] b = refl
+ml_append (x ∷ a) b = ap (λ t. List-cons-con (UInt8-of_nat x) t) (ml_append a b)
+
+pub bytes_append : (a b : List ℕ) → ByteArray-append (bytes a) (bytes b) ≡ bytes (a ++ b)
+bytes_append a b = λ i. record { data' = record { to_list = ml_append a b i } }
+
+pub bytes_size : (bs : List ℕ) → ByteArray-size (bytes bs) ≡ length bs
+bytes_size bs = ml_length bs
+
+asm_head_width : (ss : List Slot) (xs : List (List ℕ)) (p : ℕ) → Fits ss xs p → head_width (zipped ss xs) ≡ head_size ss
+asm_head_width [] [] p fit = refl
+asm_head_width (inline_bytes n ∷ ss) (x ∷ xs) p fit =
+    let e : head_size ss + n ≡ n + head_size ss = omega in
+    head_width-cons true (bytes x) (zipped ss xs)
+    ∙ Nat-add_native (ByteArray-size (bytes x)) (head_width (zipped ss xs))
+    ∙ (λ i. asm_head_width ss xs p fit.1 i + (bytes_size x ∙ fit.0) i)
+    ∙ e
+asm_head_width (pointer ∷ ss) (x ∷ xs) p fit =
+    let e : head_size ss + 4 ≡ 4 + head_size ss = omega in
+    head_width-cons false (bytes x) (zipped ss xs)
+    ∙ Nat-add_native 4 (head_width (zipped ss xs))
+    ∙ ap (λ k. k + 4) (asm_head_width ss xs (p + length x) fit.1)
+    ∙ e
+asm_head_width [] (_ ∷ _) p bad = absurd bad
+asm_head_width (inline_bytes _ ∷ _) [] p bad = absurd bad
+asm_head_width (pointer ∷ _) [] p bad = absurd bad
+
+asm_body_width : (ss : List Slot) (xs : List (List ℕ)) (p : ℕ) → Fits ss xs p
+    → body_width (zipped ss xs) ≡ length (payload (variables ss xs))
+asm_body_width [] [] p fit = refl
+asm_body_width (inline_bytes n ∷ ss) (x ∷ xs) p fit =
+    body_width-cons-inline (bytes x) (zipped ss xs) ∙ asm_body_width ss xs p fit.1
+asm_body_width (pointer ∷ ss) (x ∷ xs) p fit =
+    let e : length (payload (variables ss xs)) + length x ≡ length x + length (payload (variables ss xs)) = omega in
+    body_width-cons_variable (bytes x) (zipped ss xs)
+    ∙ Nat-add_native (ByteArray-size (bytes x)) (body_width (zipped ss xs))
+    ∙ (λ i. asm_body_width ss xs (p + length x) fit.1 i + bytes_size x i)
+    ∙ e
+    ∙ sym (length-append x (payload (variables ss xs)))
+asm_body_width [] (_ ∷ _) p bad = absurd bad
+asm_body_width (inline_bytes _ ∷ _) [] p bad = absurd bad
+asm_body_width (pointer ∷ _) [] p bad = absurd bad
+
+asm_head : (ss : List Slot) (xs : List (List ℕ)) (p : ℕ) → Fits ss xs p → head_of p (zipped ss xs) ≡ bytes (header ss xs p)
+asm_head [] [] p fit = refl
+asm_head (inline_bytes n ∷ ss) (x ∷ xs) p fit =
+    head_of-cons-inline p (bytes x) (zipped ss xs)
+    ∙ ap (λ t. ByteArray-append (bytes x) t) (asm_head ss xs p fit.1)
+    ∙ bytes_append x (header ss xs p)
+asm_head (pointer ∷ ss) (x ∷ xs) p fit =
+    let e : ByteArray-size (bytes x) + p ≡ p + length x = ap (λ k. k + p) (bytes_size x) ∙ omega in
+    head_of-cons_variable p (bytes x) (zipped ss xs)
+    ∙ ap₂ ByteArray-append (uint_bytes_le 4 p)
+        (ap (λ q. head_of q (zipped ss xs)) (Nat-add_native p (ByteArray-size (bytes x)) ∙ e) ∙ asm_head ss xs (p + length x) fit.1)
+    ∙ bytes_append (little_endian 4 p) (header ss xs (p + length x))
+asm_head [] (_ ∷ _) p bad = absurd bad
+asm_head (inline_bytes _ ∷ _) [] p bad = absurd bad
+asm_head (pointer ∷ _) [] p bad = absurd bad
+
+asm_bodies : (ss : List Slot) (xs : List (List ℕ)) (p : ℕ) → Fits ss xs p
+    → bodies_of (zipped ss xs) ≡ bytes (payload (variables ss xs))
+asm_bodies [] [] p fit = refl
+asm_bodies (inline_bytes n ∷ ss) (x ∷ xs) p fit = bodies_of-cons-inline (bytes x) (zipped ss xs) ∙ asm_bodies ss xs p fit.1
+asm_bodies (pointer ∷ ss) (x ∷ xs) p fit =
+    bodies_of-cons_variable (bytes x) (zipped ss xs)
+    ∙ ap (λ t. ByteArray-append (bytes x) t) (asm_bodies ss xs (p + length x) fit.1)
+    ∙ bytes_append x (payload (variables ss xs))
+asm_bodies [] (_ ∷ _) p bad = absurd bad
+asm_bodies (inline_bytes _ ∷ _) [] p bad = absurd bad
+asm_bodies (pointer ∷ _) [] p bad = absurd bad
+
+-- Parts that fit their slots, in less than 2 ^ 32 bytes, are laid out by `assemble` as by `serialize_fields`.
+pub assemble_ok : (ss : List Slot) (xs : List (List ℕ)) → Fits ss xs (head_size ss) → length (serialize_fields ss xs) < 2 ^ 32
+    → assemble (ml_flags ss) (ml_parts xs) ≡ ok (bytes (serialize_fields ss xs))
+assemble_ok ss xs fit small =
+    let z = zipped ss xs in
+    let lead = head_width z in
+    let total = Nat-add lead (body_width z) in
+    let hw : lead ≡ head_size ss = asm_head_width ss xs (head_size ss) fit in
+    let sum : length (payload (variables ss xs)) + head_size ss ≡ length (serialize_fields ss xs) =
+        omega only (serialized_size ss xs fit) in
+    let size : total ≡ length (serialize_fields ss xs) =
+        Nat-add_native lead (body_width z) ∙ (λ i. asm_body_width ss xs (head_size ss) fit i + hw i) ∙ sum in
+    let wire : bodies_of_from z (head_of_from lead z (P.ByteArray-empty_with_capacity total)) ≡ bytes (serialize_fields ss xs) =
+        bodies_of_from-eq z (head_of_from lead z (P.ByteArray-empty_with_capacity total))
+        ∙ ap (λ t. ByteArray-append t (bodies_of z)) (head_of_from-eq lead z (P.ByteArray-empty_with_capacity total))
+        ∙ ap₂ ByteArray-append (ap (λ q. head_of q z) hw ∙ asm_head ss xs (head_size ss) fit) (asm_bodies ss xs (head_size ss) fit)
+        ∙ bytes_append (header ss xs (head_size ss)) (payload (variables ss xs)) in
+    if_false (P.Nat-dec_le (Nat-pow 2 (Nat-mul 8 4)) total) (big_false total (subst (λ k. k < 2 ^ 32) (sym size) small))
+    ∙ ap ok wire
+
+-- ---- the shared domain, and the sizes of fixed types
+
+-- The schemas both sides have: no union anywhere (EthLib's compatible union is not our legacy union), and a
+-- chain of fields only as the fields of a container. The flag says that a chain of fields is expected.
+abbrev pub Shape : Bool → Schema → Type 0
+Shape true no_fields = Unit {0}
+Shape true (field _ s rest) = Shape false s × Shape true rest
+Shape true _ = ⊥
+Shape false boolean = Unit {0}
+Shape false (unsigned _) = Unit {0}
+Shape false (byte_vector _) = Unit {0}
+Shape false (byte_list _) = Unit {0}
+Shape false (bit_vector _) = Unit {0}
+Shape false (bit_list _) = Unit {0}
+Shape false (vector_of s _) = Shape false s
+Shape false (list_of s _) = Shape false s
+Shape false (container ss) = Shape true ss
+Shape false (progressive_of s _) = Shape false s
+Shape false _ = ⊥
+
+abbrev pub Shared : Schema → Type 0
+Shared s = Shape false s
+
+abbrev pub ml_opt : Option ℕ → P.Option {0} ℕ
+ml_opt none = Option-none-con
+ml_opt (some n) = Option-some-con n
+
+vector_size : (d : EthLib-Serialization-Ssz-Desc) (k : ℕ) (o : Option ℕ) → Desc-fixed_size d ≡ ml_opt o
+    → Desc-fixed_size (Desc-vector d k) ≡ ml_opt (repeat_size o k)
+vector_size d k none e = Desc-fixed_size-eq_5 d k ∙ ap (Option-map {0, 0} {α = ℕ} {β = ℕ} (λ x. Nat-mul x k)) e
+vector_size d k (some w) e =
+    let c : k * w ≡ w * k = omega in
+    Desc-fixed_size-eq_5 d k ∙ ap (Option-map {0, 0} {α = ℕ} {β = ℕ} (λ x. Nat-mul x k)) e
+    ∙ ap (λ m. Option-some-con m) (Nat-mul_native w k ∙ c)
+
+fields_size : (d : EthLib-Serialization-Ssz-Desc) (ds : P.List {0} EthLib-Serialization-Ssz-Desc) (o r : Option ℕ)
+    → Desc-fixed_size d ≡ ml_opt o → Desc-fields_fixed_size ds ≡ ml_opt r
+    → Desc-fields_fixed_size (List-cons-con d ds) ≡ ml_opt (combine o r)
+fields_size d ds none r e f = Desc-fields_fixed_size-eq_2 d ds ∙ λ i. Desc-fields_fixed_size-match_1 {0} (λ _ _. P.Option {0} ℕ) (e i) (f i) (λ w m. Option-some-con (Nat-add w m)) (λ _ _. Option-none-con)
+fields_size d ds (some w) none e f = Desc-fields_fixed_size-eq_2 d ds ∙ λ i. Desc-fields_fixed_size-match_1 {0} (λ _ _. P.Option {0} ℕ) (e i) (f i) (λ w m. Option-some-con (Nat-add w m)) (λ _ _. Option-none-con)
+fields_size d ds (some w) (some m) e f =
+    let c : m + w ≡ w + m = omega in
+    Desc-fields_fixed_size-eq_2 d ds
+    ∙ (λ i. Desc-fields_fixed_size-match_1 {0} (λ _ _. P.Option {0} ℕ) (e i) (f i) (λ w m. Option-some-con (Nat-add w m)) (λ _ _. Option-none-con))
+    ∙ ap (λ k. Option-some-con k) (Nat-add_native w m ∙ c)
+
+-- A type's fixed size is ours; a chain of fields has the size of the fields together.
+abbrev pub FixedOk : Naming → Bool → Schema → Type 0
+FixedOk ν false s = Desc-fixed_size (desc ν s) ≡ ml_opt (fixed s)
+FixedOk ν true s = Desc-fields_fixed_size (descs ν s) ≡ ml_opt (fixed s)
+
+bit_vector_size : (n : ℕ) → 0 < n → Nat-div (Nat-add n 7) 8 ≡ 1 + (n - 1) / 8
+bit_vector_size n pos = ap (λ k. k / 8) (Nat-add_native n 7) ∙ omega
+
+pub fixed_ok : (ν : Naming) (c : Bool) (s : Schema) → Shape c s → Valid s → FixedOk ν c s
+fixed_ok ν true no_fields _ _ = refl
+fixed_ok ν true (field t s rest) shape valid =
+    fields_size (desc ν s) (descs ν rest) (fixed s) (fixed rest) (fixed_ok ν false s shape.0 valid.0) (fixed_ok ν true rest shape.1 valid.1)
+fixed_ok ν false boolean _ _ = refl
+fixed_ok ν false (unsigned n) _ _ = refl
+fixed_ok ν false (byte_vector n) _ _ = refl
+fixed_ok ν false (byte_list n) _ _ = refl
+fixed_ok ν false (bit_vector n) _ valid = ap (λ k. Option-some-con k) (bit_vector_size n valid.0)
+fixed_ok ν false (bit_list n) _ _ = refl
+fixed_ok ν false (vector_of s k) shape valid = vector_size (desc ν s) k (fixed s) (fixed_ok ν false s shape valid.1)
+fixed_ok ν false (list_of s k) _ _ = refl
+fixed_ok ν false (container ss) shape valid = Desc-fixed_size-eq_6 (ν (field_count ss)) (descs ν ss) ∙ fixed_ok ν true ss shape valid.1
+fixed_ok ν false (progressive_of (list_of s k) mask) _ _ = refl
+fixed_ok ν false (progressive_of (bit_list n) mask) _ _ = refl
+fixed_ok ν false (progressive_of (container ss) mask) shape valid =
+    Desc-fixed_size-eq_7 (ml_bools mask) (ν (field_count ss)) (descs ν ss) ∙ fixed_ok ν true ss shape valid.1.1
+fixed_ok ν false (progressive_of boolean mask) shape valid = absurd valid.0
+fixed_ok ν false (progressive_of (unsigned _) mask) shape valid = absurd valid.0
+fixed_ok ν false (progressive_of (byte_vector _) mask) shape valid = absurd valid.0
+fixed_ok ν false (progressive_of (byte_list _) mask) shape valid = absurd valid.0
+fixed_ok ν false (progressive_of (bit_vector _) mask) shape valid = absurd valid.0
+fixed_ok ν false (progressive_of (vector_of _ _) mask) shape valid = absurd valid.0
+fixed_ok ν false (progressive_of (progressive_of _ _) mask) shape valid = absurd valid.0
+fixed_ok ν false (progressive_of (union_of _) mask) shape valid = absurd valid.0
+fixed_ok ν false (progressive_of no_fields mask) shape valid = absurd valid.0
+fixed_ok ν false (progressive_of (field _ _ _) mask) shape valid = absurd valid.0
+fixed_ok ν false (union_of _) shape valid = absurd shape
+fixed_ok ν false no_fields shape valid = absurd shape
+fixed_ok ν false (field _ _ _) shape valid = absurd shape
+fixed_ok ν true boolean shape valid = absurd shape
+fixed_ok ν true (unsigned _) shape valid = absurd shape
+fixed_ok ν true (byte_vector _) shape valid = absurd shape
+fixed_ok ν true (byte_list _) shape valid = absurd shape
+fixed_ok ν true (bit_vector _) shape valid = absurd shape
+fixed_ok ν true (bit_list _) shape valid = absurd shape
+fixed_ok ν true (vector_of _ _) shape valid = absurd shape
+fixed_ok ν true (list_of _ _) shape valid = absurd shape
+fixed_ok ν true (container _) shape valid = absurd shape
+fixed_ok ν true (progressive_of _ _) shape valid = absurd shape
+fixed_ok ν true (union_of _) shape valid = absurd shape
+fixed_ok ν false (progressive_of Rattle.ssz.specs.none_option mask) shape valid = absurd valid.0
+fixed_ok ν false Rattle.ssz.specs.none_option shape valid = elim shape [ ]
+fixed_ok ν true Rattle.ssz.specs.none_option shape valid = elim shape [ ]
+
+-- ---- the parts of a sequence, one by one
+
+pub parts_head : (w : Writer) (p e : Schema) (i : ℕ) (v rest : Value) → child p i ≡ some e
+    → (write_parts w p i (more_values v rest)).0 → (w e v).0 × (write_parts w p (suc i) rest).0
+parts_head w p e i v rest hc ok =
+    subst (λ c. (elim c as (λ _. Type 0 × List (List ℕ)) [ none ↦ (⊥, []) | some s ↦
+        ((w s v).0 × (write_parts w p (suc i) rest).0, (w s v).1 ∷ (write_parts w p (suc i) rest).1) ]).0) hc ok
+
+pub parts_wire : (w : Writer) (p e : Schema) (i : ℕ) (v rest : Value) → child p i ≡ some e
+    → (write_parts w p i (more_values v rest)).1 ≡ (w e v).1 ∷ (write_parts w p (suc i) rest).1
+parts_wire w p e i v rest hc =
+    ap (λ c. (elim c as (λ _. Type 0 × List (List ℕ)) [ none ↦ (⊥, []) | some s ↦
+        ((w s v).0 × (write_parts w p (suc i) rest).0, (w s v).1 ∷ (write_parts w p (suc i) rest).1) ]).1) hc
+
+pub embeds_length : (vs : Value) → List-length (embeds vs) ≡ value_count vs
+embeds_length (more_values v vs) = ap suc (embeds_length vs)
+embeds_length (truth _) = refl
+embeds_length Rattle.ssz.specs.none_value = refl
+embeds_length (number _ _) = refl
+embeds_length (wide _) = refl
+embeds_length (octets _) = refl
+embeds_length (bits_value _) = refl
+embeds_length (sequence _) = refl
+embeds_length (selected _ _) = refl
+embeds_length empty_values = refl
+
+-- What is to be proved of each schema: what `write_value` accepts, EthLib serializes to the same bytes.
+abbrev pub Writes : Naming → Schema → Type 0
+Writes ν s = Shared s → (v : Value) → NativeValue v → ValueBytes v → (write_value s v).0
+    → serialize (desc ν s) (embed v) ≡ ok (bytes (write_value s v).1)
+
+abbrev pub Parts : Type 0
+Parts = P.Except {0, 0} EthLib-Serialization-Ssz-Err (P.List {0} ByteArray)
+
+abbrev pub parts_ok : List (List ℕ) → Parts
+parts_ok xs = Except-ok-con (ml_parts xs)
+
+-- one element then the rest, as `serializeEach` and `serializeFields` both go
+one_more : (head : Ok) (tail : Parts) (x : List ℕ) (xs : List (List ℕ)) → head ≡ ok (bytes x) → tail ≡ parts_ok xs
+    → Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = ByteArray} {β = P.List {0} ByteArray} head
+        (λ h. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = P.List {0} ByteArray} tail
+          (λ t. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} (List-cons-con h t)))
+      ≡ parts_ok (x ∷ xs)
+one_more head tail x xs ph pt = λ i.
+    Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = ByteArray} {β = P.List {0} ByteArray} (ph i)
+        (λ h. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = P.List {0} ByteArray} (pt i)
+          (λ t. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} (List-cons-con h t)))
+
+-- the elements of a vector or a list
+pub each_ok : (ν : Naming) (p e : Schema) → schema_size e < schema_size p → Writes ν e → Shared e → (i : ℕ) (vs : Value)
+    → ((j : ℕ) → j < i + value_count vs → child p j ≡ some e) → NativeValue vs → ValueBytes vs
+    → (write_parts (smaller_writes p) p i vs).0
+    → serialize_each (desc ν e) (embeds vs) ≡ parts_ok (write_parts (smaller_writes p) p i vs).1
+each_ok ν p e lt we se i empty_values all nv vb good = refl
+each_ok ν p e lt we se i (more_values v rest) all nv vb good =
+    let w = smaller_writes p in
+    let hc : child p i ≡ some e = all i omega in
+    let split = parts_head w p e i v rest hc good in
+    let same : w e ≡ write_value e = write_child p e lt in
+    let first : (write_value e v).0 = subst (λ f. (f v).0) same split.0 in
+    let head : serialize (desc ν e) (embed v) ≡ ok (bytes (w e v).1) =
+        we se v nv.0 vb.0 first ∙ ap (λ f. ok (bytes (f v).1)) (sym same) in
+    let tail = each_ok ν p e lt we se (suc i) rest (λ j b. all j omega) nv.1 vb.1 split.1 in
+    serialize_each-cons (desc ν e) (embed v) (embeds rest)
+    ∙ one_more (serialize (desc ν e) (embed v)) (serialize_each (desc ν e) (embeds rest)) (w e v).1 (write_parts w p (suc i) rest).1 head tail
+    ∙ ap parts_ok (sym (parts_wire w p e i v rest hc))
+each_ok ν p e lt we se i (truth _) all nv vb good = absurd good
+each_ok ν p e lt we se i (number _ _) all nv vb good = absurd good
+each_ok ν p e lt we se i (wide _) all nv vb good = absurd good
+each_ok ν p e lt we se i (octets _) all nv vb good = absurd good
+each_ok ν p e lt we se i (bits_value _) all nv vb good = absurd good
+each_ok ν p e lt we se i (sequence _) all nv vb good = absurd good
+each_ok ν p e lt we se i (selected _ _) all nv vb good = absurd good
+each_ok ν p e lt we se i Rattle.ssz.specs.none_value all nv vb good = elim good [ ]
+
+-- the fields of a container: `ss` is the chain of the fields from the i-th on
+pub fields_ok : (ν : Naming) (p : Schema) → ((e : Schema) → schema_size e < schema_size p → Writes ν e) → (ss : Schema)
+    → Shape true ss → (i : ℕ) (vs : Value) → ((j : ℕ) → child p (i + j) ≡ member_at ss j)
+    → NativeValue vs → ValueBytes vs → value_count vs ≡ field_count ss
+    → (write_parts (smaller_writes p) p i vs).0
+    → Ser.serialize_fields (descs ν ss) (embeds vs) ≡ parts_ok (write_parts (smaller_writes p) p i vs).1
+fields_ok ν p ih no_fields sh i empty_values link nv vb count good = refl
+fields_ok ν p ih (field t s rest) sh i (more_values v vs) link nv vb count good =
+    let w = smaller_writes p in
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : child p i ≡ some s = ap (child p) zero_more ∙ link 0 in
+    let lt : schema_size s < schema_size p = child_smaller p i s hc in
+    let split = parts_head w p s i v vs hc good in
+    let same : w s ≡ write_value s = write_child p s lt in
+    let first : (write_value s v).0 = subst (λ f. (f v).0) same split.0 in
+    let head : serialize (desc ν s) (embed v) ≡ ok (bytes (w s v).1) =
+        ih s lt sh.0 v nv.0 vb.0 first ∙ ap (λ f. ok (bytes (f v).1)) (sym same) in
+    let next : (j : ℕ) → child p (suc i + j) ≡ member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (child p) e ∙ link (suc j) in
+    let tail = fields_ok ν p ih rest sh.1 (suc i) vs next nv.1 vb.1 (omega only count) split.1 in
+    serialize_fields-cons (desc ν s) (descs ν rest) (embed v) (embeds vs)
+    ∙ one_more (serialize (desc ν s) (embed v)) (Ser.serialize_fields (descs ν rest) (embeds vs)) (w s v).1 (write_parts w p (suc i) vs).1 head tail
+    ∙ ap parts_ok (sym (parts_wire w p s i v vs hc))
+fields_ok ν p ih no_fields sh i (more_values _ _) link nv vb count good = absurd (omega only count)
+fields_ok ν p ih (field _ _ _) sh i empty_values link nv vb count good = absurd (omega only count)
+fields_ok ν p ih no_fields sh i (truth _) link nv vb count good = absurd good
+fields_ok ν p ih (field _ _ _) sh i (truth _) link nv vb count good = absurd good
+fields_ok ν p ih no_fields sh i (number _ _) link nv vb count good = absurd good
+fields_ok ν p ih (field _ _ _) sh i (number _ _) link nv vb count good = absurd good
+fields_ok ν p ih no_fields sh i (wide _) link nv vb count good = absurd good
+fields_ok ν p ih (field _ _ _) sh i (wide _) link nv vb count good = absurd good
+fields_ok ν p ih no_fields sh i (octets _) link nv vb count good = absurd good
+fields_ok ν p ih (field _ _ _) sh i (octets _) link nv vb count good = absurd good
+fields_ok ν p ih no_fields sh i (bits_value _) link nv vb count good = absurd good
+fields_ok ν p ih (field _ _ _) sh i (bits_value _) link nv vb count good = absurd good
+fields_ok ν p ih no_fields sh i (sequence _) link nv vb count good = absurd good
+fields_ok ν p ih (field _ _ _) sh i (sequence _) link nv vb count good = absurd good
+fields_ok ν p ih no_fields sh i (selected _ _) link nv vb count good = absurd good
+fields_ok ν p ih (field _ _ _) sh i (selected _ _) link nv vb count good = absurd good
+fields_ok ν p ih boolean sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih (unsigned _) sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih (byte_vector _) sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih (byte_list _) sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih (bit_vector _) sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih (bit_list _) sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih (vector_of _ _) sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih (list_of _ _) sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih (container _) sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih (progressive_of _ _) sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih (union_of _) sh i vs link nv vb count good = absurd sh
+fields_ok ν p ih no_fields sh i Rattle.ssz.specs.none_value link nv vb count good = elim good [ ]
+fields_ok ν p ih (field t s rest) sh i Rattle.ssz.specs.none_value link nv vb count good = elim good [ ]
+fields_ok ν p ih Rattle.ssz.specs.none_option sh i vs link nv vb count good = elim sh [ ]
+
+-- ---- which parts are written in place
+
+abbrev pub flag : Option ℕ → Bool
+flag none = false
+flag (some _) = true
+
+pub is_some_opt : (o : Option ℕ) → Option-is_some {0} {α = ℕ} (ml_opt o) ≡ flag o
+is_some_opt none = refl
+is_some_opt (some _) = refl
+
+pub is_fixed_ok : (ν : Naming) (s : Schema) → Shared s → Valid s → Desc-is_fixed (desc ν s) ≡ flag (fixed s)
+is_fixed_ok ν s sh valid = ap (Option-is_some {0} {α = ℕ}) (fixed_ok ν false s sh valid) ∙ is_some_opt (fixed s)
+
+pub const_flags : (b : Bool) (o : Option ℕ) (xs : List (List ℕ)) → b ≡ flag o
+    → List-map {0, 0} {α = ByteArray} {β = Bool} ⦃cβ = Bool-coded⦄ (λ _. b) (ml_parts xs) ≡ ml_flags (repeated o (length xs))
+const_flags b none [] e = refl
+const_flags b (some _) [] e = refl
+const_flags b none (x ∷ xs) e = λ i. List-cons-con (e i) (const_flags b none xs e i)
+const_flags b (some w) (x ∷ xs) e = λ i. List-cons-con (e i) (const_flags b (some w) xs e i)
+
+abbrev pub slot_of : Option ℕ → Slot
+slot_of none = pointer
+slot_of (some n) = inline_bytes n
+
+abbrev pub chain_slots : Schema → List Slot
+chain_slots (field _ s rest) = slot_of (fixed s) ∷ chain_slots rest
+chain_slots _ = []
+
+cons_flags : (b : Bool) (o : Option ℕ) (fs : P.List {0} Bool) (ss : List Slot) → b ≡ flag o → fs ≡ ml_flags ss
+    → List-cons-con b fs ≡ ml_flags (slot_of o ∷ ss)
+cons_flags b none fs ss e f = λ i. List-cons-con (e i) (f i)
+cons_flags b (some _) fs ss e f = λ i. List-cons-con (e i) (f i)
+
+pub chain_flags : (ν : Naming) (ss : Schema) → Shape true ss → Valid ss
+    → List-map {0, 0} {α = EthLib-Serialization-Ssz-Desc} {β = Bool} ⦃cβ = Bool-coded⦄ Desc-is_fixed (descs ν ss) ≡ ml_flags (chain_slots ss)
+chain_flags ν no_fields sh valid = refl
+chain_flags ν (field t s rest) sh valid =
+    cons_flags (Desc-is_fixed (desc ν s)) (fixed s) _ (chain_slots rest) (is_fixed_ok ν s sh.0 valid.0) (chain_flags ν rest sh.1 valid.1)
+chain_flags ν boolean sh valid = absurd sh
+chain_flags ν (unsigned _) sh valid = absurd sh
+chain_flags ν (byte_vector _) sh valid = absurd sh
+chain_flags ν (byte_list _) sh valid = absurd sh
+chain_flags ν (bit_vector _) sh valid = absurd sh
+chain_flags ν (bit_list _) sh valid = absurd sh
+chain_flags ν (vector_of _ _) sh valid = absurd sh
+chain_flags ν (list_of _ _) sh valid = absurd sh
+chain_flags ν (container _) sh valid = absurd sh
+chain_flags ν (progressive_of _ _) sh valid = absurd sh
+chain_flags ν (union_of _) sh valid = absurd sh
+chain_flags ν Rattle.ssz.specs.none_option sh valid = elim sh [ ]
+
+pub tail_widths : (t : ℕ) (s rest : Schema) (n : ℕ)
+    → field_widths (container (field t s rest)) (suc n) ≡ fixed s ∷ field_widths (container rest) n
+tail_widths t s rest zero = refl
+tail_widths t s rest (suc n) = grind (tail_widths t s rest n)
+
+pub widths_cons : (o : Option ℕ) (ws : List (Option ℕ)) → widths (o ∷ ws) ≡ slot_of o ∷ widths ws
+widths_cons none ws = refl
+widths_cons (some _) ws = refl
+
+pub chain_widths : (ss : Schema) → widths (field_widths (container ss) (field_count ss)) ≡ chain_slots ss
+chain_widths (field t s rest) =
+    ap widths (tail_widths t s rest (field_count rest))
+    ∙ widths_cons (fixed s) (field_widths (container rest) (field_count rest))
+    ∙ ap (λ l. slot_of (fixed s) ∷ l) (chain_widths rest)
+chain_widths boolean = refl
+chain_widths (unsigned _) = refl
+chain_widths (byte_vector _) = refl
+chain_widths (byte_list _) = refl
+chain_widths (bit_vector _) = refl
+chain_widths (bit_list _) = refl
+chain_widths (vector_of _ _) = refl
+chain_widths (list_of _ _) = refl
+chain_widths (container _) = refl
+chain_widths (progressive_of _ _) = refl
+chain_widths (union_of _) = refl
+chain_widths no_fields = refl
+chain_widths Rattle.ssz.specs.none_option = refl
+
+-- ---- a sequence of one element type, and a struct: the parts, then their layout
+
+pub seq_core : (ν : Naming) (p e : Schema) → schema_size e < schema_size p → Writes ν e → Shared e → Valid e → (vs : Value)
+    → ((j : ℕ) → j < value_count vs → child p j ≡ some e) → NativeValue vs → ValueBytes vs
+    → (write_sequence (smaller_writes p) p vs).0
+    → Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray}
+        (serialize_each (desc ν e) (embeds vs)) (λ parts. assemble_sequence (desc ν e) parts)
+      ≡ ok (bytes (write_sequence (smaller_writes p) p vs).1)
+seq_core ν p e lt we se ve vs all nv vb ((arity, children, good, fit), small) =
+    let n = value_count vs in
+    let ss = widths (field_widths p n) in
+    let xs = (write_parts (smaller_writes p) p 0 vs).1 in
+    let each = each_ok ν p e lt we se 0 vs (λ j b. all j (omega only b)) nv vb good in
+    let count : length xs ≡ n = fits_count ss xs (head_size ss) fit ∙ widths_count (field_widths p n) ∙ field_count_exact p n in
+    let flags : List-map {0, 0} {α = ByteArray} {β = Bool} ⦃cβ = Bool-coded⦄ (λ _. Desc-is_fixed (desc ν e)) (ml_parts xs) ≡ ml_flags ss =
+        const_flags (Desc-is_fixed (desc ν e)) (fixed e) xs (is_fixed_ok ν e se ve)
+        ∙ ap (λ k. ml_flags (repeated (fixed e) k)) count
+        ∙ ap ml_flags (sym (homogeneous p e n all)) in
+    (λ k. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray} (each k)
+        (λ parts. assemble_sequence (desc ν e) parts))
+    ∙ (λ k. assemble (flags k) (ml_parts xs))
+    ∙ assemble_ok ss xs fit small
+
+pub struct_core : (ν : Naming) (ss : Schema) → ((e : Schema) → schema_size e < schema_size (container ss) → Writes ν e)
+    → Shape true ss → Valid ss → (vs : Value) → NativeValue vs → ValueBytes vs
+    → (write_sequence (smaller_writes (container ss)) (container ss) vs).0
+    → Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray}
+        (Ser.serialize_fields (descs ν ss) (embeds vs)) (λ parts. assemble_struct (descs ν ss) parts)
+      ≡ ok (bytes (write_sequence (smaller_writes (container ss)) (container ss) vs).1)
+struct_core ν ss ih sh valid vs nv vb ((arity, children, good, fit), small) =
+    let p = container ss in
+    let n = value_count vs in
+    let slots = widths (field_widths p n) in
+    let xs = (write_parts (smaller_writes p) p 0 vs).1 in
+    let link : (j : ℕ) → child p (0 + j) ≡ member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (child p) e in
+    let fields = fields_ok ν p ih ss sh 0 vs link nv vb arity good in
+    let flags : List-map {0, 0} {α = EthLib-Serialization-Ssz-Desc} {β = Bool} ⦃cβ = Bool-coded⦄ Desc-is_fixed (descs ν ss) ≡ ml_flags slots =
+        chain_flags ν ss sh valid ∙ ap ml_flags (sym (chain_widths ss) ∙ ap (λ k. widths (field_widths p k)) (sym arity)) in
+    (λ k. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray} (fields k)
+        (λ parts. assemble_struct (descs ν ss) parts))
+    ∙ (λ k. assemble (flags k) (ml_parts xs))
+    ∙ assemble_ok slots xs fit small
+
+-- ---- bits: EthLib packs each byte from the eight bits that land in it
+
+list_bit : (bs : List Bool) (k : ℕ)
+    → Option-get_d {0} {α = Bool} (List-get?internal {0} {α = Bool} ⦃cα = Bool-coded⦄ (ml_bools bs) k) false ≡ get_or bs k false
+list_bit [] zero = refl
+list_bit [] (suc k) = refl
+list_bit (b ∷ bs) zero = refl
+list_bit (b ∷ bs) (suc k) = list_bit bs k
+
+pub array_bit : (bs : List Bool) (k : ℕ)
+    → Option-get_d {0} {α = Bool} ((Array-inst_get_elem?nat_lt_size {0} {α = Bool} ⦃cα = Bool-coded⦄).get_elem? (bit_array bs) k) false
+      ≡ get_or bs k false
+array_bit bs k = ap (λ o. Option-get_d {0} {α = Bool} o false) (List-get_elem?-to_array Bool Bool-coded (ml_bools bs) k) ∙ list_bit bs k
+
+abbrev pub held : Bool → ℕ → UInt8
+held b j = ite {0} {α = UInt8} (Eqᵖ {0} Bool b true) ⦃h = P.inst_decidable_eq_bool b true⦄
+    (UInt8-shift_left (UInt8-of_nat 1) (UInt8-of_nat j)) (UInt8-of_nat 0)
+
+held_val : (b : Bool) (j : ℕ) → j < 8 → val8 (held b j) ≡ cond b (2 ^ j) 0
+held_val false zero _ = refl
+held_val true zero _ = refl
+held_val false (suc zero) _ = refl
+held_val true (suc zero) _ = refl
+held_val false (suc (suc zero)) _ = refl
+held_val true (suc (suc zero)) _ = refl
+held_val false (suc (suc (suc zero))) _ = refl
+held_val true (suc (suc (suc zero))) _ = refl
+held_val false (suc (suc (suc (suc zero)))) _ = refl
+held_val true (suc (suc (suc (suc zero)))) _ = refl
+held_val false (suc (suc (suc (suc (suc zero))))) _ = refl
+held_val true (suc (suc (suc (suc (suc zero))))) _ = refl
+held_val false (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+held_val true (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+held_val false (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+held_val true (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+held_val b (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) h = absurd omega
+
+abbrev pub byte8 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → UInt8
+byte8 b0 b1 b2 b3 b4 b5 b6 b7 = UInt8-lor (UInt8-lor (UInt8-lor (UInt8-lor (UInt8-lor (UInt8-lor (UInt8-lor (held b0 0) (held b1 1)) (held b2 2)) (held b3 3)) (held b4 4)) (held b5 5)) (held b6 6)) (held b7 7)
+
+or256 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → bit_or (bit_or (bit_or (bit_or (bit_or (bit_or (bit_or (cond b0 1 0) (cond b1 2 0)) (cond b2 4 0)) (cond b3 8 0)) (cond b4 16 0)) (cond b5 32 0)) (cond b6 64 0)) (cond b7 128 0) ≡ bit_word (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) false
+or256 false false false false false false false false = refl
+or256 false false false false false false false true = refl
+or256 false false false false false false true false = refl
+or256 false false false false false false true true = refl
+or256 false false false false false true false false = refl
+or256 false false false false false true false true = refl
+or256 false false false false false true true false = refl
+or256 false false false false false true true true = refl
+or256 false false false false true false false false = refl
+or256 false false false false true false false true = refl
+or256 false false false false true false true false = refl
+or256 false false false false true false true true = refl
+or256 false false false false true true false false = refl
+or256 false false false false true true false true = refl
+or256 false false false false true true true false = refl
+or256 false false false false true true true true = refl
+or256 false false false true false false false false = refl
+or256 false false false true false false false true = refl
+or256 false false false true false false true false = refl
+or256 false false false true false false true true = refl
+or256 false false false true false true false false = refl
+or256 false false false true false true false true = refl
+or256 false false false true false true true false = refl
+or256 false false false true false true true true = refl
+or256 false false false true true false false false = refl
+or256 false false false true true false false true = refl
+or256 false false false true true false true false = refl
+or256 false false false true true false true true = refl
+or256 false false false true true true false false = refl
+or256 false false false true true true false true = refl
+or256 false false false true true true true false = refl
+or256 false false false true true true true true = refl
+or256 false false true false false false false false = refl
+or256 false false true false false false false true = refl
+or256 false false true false false false true false = refl
+or256 false false true false false false true true = refl
+or256 false false true false false true false false = refl
+or256 false false true false false true false true = refl
+or256 false false true false false true true false = refl
+or256 false false true false false true true true = refl
+or256 false false true false true false false false = refl
+or256 false false true false true false false true = refl
+or256 false false true false true false true false = refl
+or256 false false true false true false true true = refl
+or256 false false true false true true false false = refl
+or256 false false true false true true false true = refl
+or256 false false true false true true true false = refl
+or256 false false true false true true true true = refl
+or256 false false true true false false false false = refl
+or256 false false true true false false false true = refl
+or256 false false true true false false true false = refl
+or256 false false true true false false true true = refl
+or256 false false true true false true false false = refl
+or256 false false true true false true false true = refl
+or256 false false true true false true true false = refl
+or256 false false true true false true true true = refl
+or256 false false true true true false false false = refl
+or256 false false true true true false false true = refl
+or256 false false true true true false true false = refl
+or256 false false true true true false true true = refl
+or256 false false true true true true false false = refl
+or256 false false true true true true false true = refl
+or256 false false true true true true true false = refl
+or256 false false true true true true true true = refl
+or256 false true false false false false false false = refl
+or256 false true false false false false false true = refl
+or256 false true false false false false true false = refl
+or256 false true false false false false true true = refl
+or256 false true false false false true false false = refl
+or256 false true false false false true false true = refl
+or256 false true false false false true true false = refl
+or256 false true false false false true true true = refl
+or256 false true false false true false false false = refl
+or256 false true false false true false false true = refl
+or256 false true false false true false true false = refl
+or256 false true false false true false true true = refl
+or256 false true false false true true false false = refl
+or256 false true false false true true false true = refl
+or256 false true false false true true true false = refl
+or256 false true false false true true true true = refl
+or256 false true false true false false false false = refl
+or256 false true false true false false false true = refl
+or256 false true false true false false true false = refl
+or256 false true false true false false true true = refl
+or256 false true false true false true false false = refl
+or256 false true false true false true false true = refl
+or256 false true false true false true true false = refl
+or256 false true false true false true true true = refl
+or256 false true false true true false false false = refl
+or256 false true false true true false false true = refl
+or256 false true false true true false true false = refl
+or256 false true false true true false true true = refl
+or256 false true false true true true false false = refl
+or256 false true false true true true false true = refl
+or256 false true false true true true true false = refl
+or256 false true false true true true true true = refl
+or256 false true true false false false false false = refl
+or256 false true true false false false false true = refl
+or256 false true true false false false true false = refl
+or256 false true true false false false true true = refl
+or256 false true true false false true false false = refl
+or256 false true true false false true false true = refl
+or256 false true true false false true true false = refl
+or256 false true true false false true true true = refl
+or256 false true true false true false false false = refl
+or256 false true true false true false false true = refl
+or256 false true true false true false true false = refl
+or256 false true true false true false true true = refl
+or256 false true true false true true false false = refl
+or256 false true true false true true false true = refl
+or256 false true true false true true true false = refl
+or256 false true true false true true true true = refl
+or256 false true true true false false false false = refl
+or256 false true true true false false false true = refl
+or256 false true true true false false true false = refl
+or256 false true true true false false true true = refl
+or256 false true true true false true false false = refl
+or256 false true true true false true false true = refl
+or256 false true true true false true true false = refl
+or256 false true true true false true true true = refl
+or256 false true true true true false false false = refl
+or256 false true true true true false false true = refl
+or256 false true true true true false true false = refl
+or256 false true true true true false true true = refl
+or256 false true true true true true false false = refl
+or256 false true true true true true false true = refl
+or256 false true true true true true true false = refl
+or256 false true true true true true true true = refl
+or256 true false false false false false false false = refl
+or256 true false false false false false false true = refl
+or256 true false false false false false true false = refl
+or256 true false false false false false true true = refl
+or256 true false false false false true false false = refl
+or256 true false false false false true false true = refl
+or256 true false false false false true true false = refl
+or256 true false false false false true true true = refl
+or256 true false false false true false false false = refl
+or256 true false false false true false false true = refl
+or256 true false false false true false true false = refl
+or256 true false false false true false true true = refl
+or256 true false false false true true false false = refl
+or256 true false false false true true false true = refl
+or256 true false false false true true true false = refl
+or256 true false false false true true true true = refl
+or256 true false false true false false false false = refl
+or256 true false false true false false false true = refl
+or256 true false false true false false true false = refl
+or256 true false false true false false true true = refl
+or256 true false false true false true false false = refl
+or256 true false false true false true false true = refl
+or256 true false false true false true true false = refl
+or256 true false false true false true true true = refl
+or256 true false false true true false false false = refl
+or256 true false false true true false false true = refl
+or256 true false false true true false true false = refl
+or256 true false false true true false true true = refl
+or256 true false false true true true false false = refl
+or256 true false false true true true false true = refl
+or256 true false false true true true true false = refl
+or256 true false false true true true true true = refl
+or256 true false true false false false false false = refl
+or256 true false true false false false false true = refl
+or256 true false true false false false true false = refl
+or256 true false true false false false true true = refl
+or256 true false true false false true false false = refl
+or256 true false true false false true false true = refl
+or256 true false true false false true true false = refl
+or256 true false true false false true true true = refl
+or256 true false true false true false false false = refl
+or256 true false true false true false false true = refl
+or256 true false true false true false true false = refl
+or256 true false true false true false true true = refl
+or256 true false true false true true false false = refl
+or256 true false true false true true false true = refl
+or256 true false true false true true true false = refl
+or256 true false true false true true true true = refl
+or256 true false true true false false false false = refl
+or256 true false true true false false false true = refl
+or256 true false true true false false true false = refl
+or256 true false true true false false true true = refl
+or256 true false true true false true false false = refl
+or256 true false true true false true false true = refl
+or256 true false true true false true true false = refl
+or256 true false true true false true true true = refl
+or256 true false true true true false false false = refl
+or256 true false true true true false false true = refl
+or256 true false true true true false true false = refl
+or256 true false true true true false true true = refl
+or256 true false true true true true false false = refl
+or256 true false true true true true false true = refl
+or256 true false true true true true true false = refl
+or256 true false true true true true true true = refl
+or256 true true false false false false false false = refl
+or256 true true false false false false false true = refl
+or256 true true false false false false true false = refl
+or256 true true false false false false true true = refl
+or256 true true false false false true false false = refl
+or256 true true false false false true false true = refl
+or256 true true false false false true true false = refl
+or256 true true false false false true true true = refl
+or256 true true false false true false false false = refl
+or256 true true false false true false false true = refl
+or256 true true false false true false true false = refl
+or256 true true false false true false true true = refl
+or256 true true false false true true false false = refl
+or256 true true false false true true false true = refl
+or256 true true false false true true true false = refl
+or256 true true false false true true true true = refl
+or256 true true false true false false false false = refl
+or256 true true false true false false false true = refl
+or256 true true false true false false true false = refl
+or256 true true false true false false true true = refl
+or256 true true false true false true false false = refl
+or256 true true false true false true false true = refl
+or256 true true false true false true true false = refl
+or256 true true false true false true true true = refl
+or256 true true false true true false false false = refl
+or256 true true false true true false false true = refl
+or256 true true false true true false true false = refl
+or256 true true false true true false true true = refl
+or256 true true false true true true false false = refl
+or256 true true false true true true false true = refl
+or256 true true false true true true true false = refl
+or256 true true false true true true true true = refl
+or256 true true true false false false false false = refl
+or256 true true true false false false false true = refl
+or256 true true true false false false true false = refl
+or256 true true true false false false true true = refl
+or256 true true true false false true false false = refl
+or256 true true true false false true false true = refl
+or256 true true true false false true true false = refl
+or256 true true true false false true true true = refl
+or256 true true true false true false false false = refl
+or256 true true true false true false false true = refl
+or256 true true true false true false true false = refl
+or256 true true true false true false true true = refl
+or256 true true true false true true false false = refl
+or256 true true true false true true false true = refl
+or256 true true true false true true true false = refl
+or256 true true true false true true true true = refl
+or256 true true true true false false false false = refl
+or256 true true true true false false false true = refl
+or256 true true true true false false true false = refl
+or256 true true true true false false true true = refl
+or256 true true true true false true false false = refl
+or256 true true true true false true false true = refl
+or256 true true true true false true true false = refl
+or256 true true true true false true true true = refl
+or256 true true true true true false false false = refl
+or256 true true true true true false false true = refl
+or256 true true true true true false true false = refl
+or256 true true true true true false true true = refl
+or256 true true true true true true false false = refl
+or256 true true true true true true false true = refl
+or256 true true true true true true true false = refl
+or256 true true true true true true true true = refl
+
+val8_or : (x y : UInt8) → val8 (UInt8-lor x y) ≡ bit_or (val8 x) (val8 y)
+val8_or x y = UInt8-to_nat_or x y ∙ or_native (val8 x) (val8 y)
+
+byte_val : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → val8 (byte8 b0 b1 b2 b3 b4 b5 b6 b7) ≡ bit_word (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) false
+byte_val b0 b1 b2 b3 b4 b5 b6 b7 =
+    val8_or (UInt8-lor (UInt8-lor (UInt8-lor (UInt8-lor (UInt8-lor (UInt8-lor (held b0 0) (held b1 1)) (held b2 2)) (held b3 3)) (held b4 4)) (held b5 5)) (held b6 6)) (held b7 7) ∙ ap₂ bit_or (val8_or (UInt8-lor (UInt8-lor (UInt8-lor (UInt8-lor (UInt8-lor (held b0 0) (held b1 1)) (held b2 2)) (held b3 3)) (held b4 4)) (held b5 5)) (held b6 6) ∙ ap₂ bit_or (val8_or (UInt8-lor (UInt8-lor (UInt8-lor (UInt8-lor (held b0 0) (held b1 1)) (held b2 2)) (held b3 3)) (held b4 4)) (held b5 5) ∙ ap₂ bit_or (val8_or (UInt8-lor (UInt8-lor (UInt8-lor (held b0 0) (held b1 1)) (held b2 2)) (held b3 3)) (held b4 4) ∙ ap₂ bit_or (val8_or (UInt8-lor (UInt8-lor (held b0 0) (held b1 1)) (held b2 2)) (held b3 3) ∙ ap₂ bit_or (val8_or (UInt8-lor (held b0 0) (held b1 1)) (held b2 2) ∙ ap₂ bit_or (val8_or (held b0 0) (held b1 1) ∙ ap₂ bit_or (held_val b0 0 omega) (held_val b1 1 omega)) (held_val b2 2 omega)) (held_val b3 3 omega)) (held_val b4 4 omega)) (held_val b5 5 omega)) (held_val b6 6 omega)) (held_val b7 7 omega)
+    ∙ or256 b0 b1 b2 b3 b4 b5 b6 b7
+
+byte_word : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → byte8 b0 b1 b2 b3 b4 b5 b6 b7 ≡ UInt8-of_nat (bit_word (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) false)
+byte_word b0 b1 b2 b3 b4 b5 b6 b7 =
+    let w = bit_word (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) false in
+    let small : w % 256 ≡ w = mod-eq_of_lt (word_bound (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) false) in
+    UInt8-to_nat-inj (byte8 b0 b1 b2 b3 b4 b5 b6 b7) (UInt8-of_nat w) (byte_val b0 b1 b2 b3 b4 b5 b6 b7 ∙ sym (val8_of_nat w ∙ small))
+
+-- the eight bits of byte i, a missing one read as false
+abbrev pub word_at : List Bool → ℕ → ℕ
+word_at bs i = bit_word (get_or bs (i * 8 + 0) false ∷ get_or bs (i * 8 + 1) false ∷ get_or bs (i * 8 + 2) false ∷ get_or bs (i * 8 + 3) false ∷ get_or bs (i * 8 + 4) false ∷ get_or bs (i * 8 + 5) false ∷ get_or bs (i * 8 + 6) false ∷ get_or bs (i * 8 + 7) false ∷ []) false
+
+bit_index : (i j : ℕ) → Nat-add (Nat-mul i 8) j ≡ i * 8 + j
+bit_index i j = let c : j + 8 * i ≡ i * 8 + j = omega in
+    Nat-add_native (Nat-mul i 8) j ∙ ap (λ k. j + k) (Nat-mul_native i 8) ∙ c
+
+read_bit : (bs : List Bool) (i j : ℕ)
+    → Option-get_d {0} {α = Bool} ((Array-inst_get_elem?nat_lt_size {0} {α = Bool} ⦃cα = Bool-coded⦄).get_elem? (bit_array bs) (Nat-add (Nat-mul i 8) j)) false
+      ≡ get_or bs (i * 8 + j) false
+read_bit bs i j = array_bit bs (Nat-add (Nat-mul i 8) j) ∙ ap (λ k. get_or bs k false) (bit_index i j)
+
+pub pack_byte_word : (bs : List Bool) (i : ℕ) → pack_byte (bit_array bs) i ≡ UInt8-of_nat (word_at bs i)
+pack_byte_word bs i =
+    (λ t. byte8 (read_bit bs i 0 t) (read_bit bs i 1 t) (read_bit bs i 2 t) (read_bit bs i 3 t) (read_bit bs i 4 t) (read_bit bs i 5 t) (read_bit bs i 6 t) (read_bit bs i 7 t))
+    ∙ byte_word (get_or bs (i * 8 + 0) false) (get_or bs (i * 8 + 1) false) (get_or bs (i * 8 + 2) false) (get_or bs (i * 8 + 3) false) (get_or bs (i * 8 + 4) false) (get_or bs (i * 8 + 5) false) (get_or bs (i * 8 + 6) false) (get_or bs (i * 8 + 7) false)
+
+pub of_fn_list : (k : ℕ) (f : ℕ → UInt8) (ys : List ℕ) → k ≡ length ys → ((i : ℕ) → i < k → f i ≡ UInt8-of_nat (at ys i))
+    → List-of_fn {0} {α = UInt8} ⦃cα = P.UInt8-coded⦄ {n = k} (λ i. f i.val) ≡ ml_list ys
+of_fn_list zero f [] len all = refl
+of_fn_list (suc k) f (y ∷ ys) len all =
+    List-of_fn-succ UInt8 P.UInt8-coded k (λ i. f i.val)
+    ∙ λ t. List-cons-con (all 0 omega t) (of_fn_list k (λ i. f (suc i)) ys (omega only len) (λ i b. all (suc i) omega) t)
+of_fn_list zero f (_ ∷ _) len all = absurd (omega only len)
+of_fn_list (suc k) f [] len all = absurd (omega only len)
+
+-- byte i of the packed bits is the word of its eight bits
+pub at_pack : (bs : List Bool) (i : ℕ) → i < length (pack_bits bs false) → at (pack_bits bs false) i ≡ word_at bs i
+unfolding pack_bits
+at_pack (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ rest) zero lt = refl
+at_pack (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ rest) (suc i) lt =
+    let all = a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ rest in
+    let e0 : suc i * 8 + 0 ≡ suc (suc (suc (suc (suc (suc (suc (suc (i * 8 + 0)))))))) = omega in
+    let e1 : suc i * 8 + 1 ≡ suc (suc (suc (suc (suc (suc (suc (suc (i * 8 + 1)))))))) = omega in
+    let e2 : suc i * 8 + 2 ≡ suc (suc (suc (suc (suc (suc (suc (suc (i * 8 + 2)))))))) = omega in
+    let e3 : suc i * 8 + 3 ≡ suc (suc (suc (suc (suc (suc (suc (suc (i * 8 + 3)))))))) = omega in
+    let e4 : suc i * 8 + 4 ≡ suc (suc (suc (suc (suc (suc (suc (suc (i * 8 + 4)))))))) = omega in
+    let e5 : suc i * 8 + 5 ≡ suc (suc (suc (suc (suc (suc (suc (suc (i * 8 + 5)))))))) = omega in
+    let e6 : suc i * 8 + 6 ≡ suc (suc (suc (suc (suc (suc (suc (suc (i * 8 + 6)))))))) = omega in
+    let e7 : suc i * 8 + 7 ≡ suc (suc (suc (suc (suc (suc (suc (suc (i * 8 + 7)))))))) = omega in
+    at_pack rest i (omega only lt)
+    ∙ λ t. bit_word (get_or all (sym e0 t) false ∷ get_or all (sym e1 t) false ∷ get_or all (sym e2 t) false ∷ get_or all (sym e3 t) false ∷ get_or all (sym e4 t) false ∷ get_or all (sym e5 t) false ∷ get_or all (sym e6 t) false ∷ get_or all (sym e7 t) false ∷ []) false
+at_pack [] i lt = absurd (omega only lt)
+at_pack (a ∷ []) zero lt = omega
+at_pack (a ∷ []) (suc i) lt = absurd (omega only lt)
+at_pack (a ∷ b ∷ []) zero lt = omega
+at_pack (a ∷ b ∷ []) (suc i) lt = absurd (omega only lt)
+at_pack (a ∷ b ∷ c ∷ []) zero lt = omega
+at_pack (a ∷ b ∷ c ∷ []) (suc i) lt = absurd (omega only lt)
+at_pack (a ∷ b ∷ c ∷ d ∷ []) zero lt = omega
+at_pack (a ∷ b ∷ c ∷ d ∷ []) (suc i) lt = absurd (omega only lt)
+at_pack (a ∷ b ∷ c ∷ d ∷ e ∷ []) zero lt = omega
+at_pack (a ∷ b ∷ c ∷ d ∷ e ∷ []) (suc i) lt = absurd (omega only lt)
+at_pack (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) zero lt = omega
+at_pack (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) (suc i) lt = absurd (omega only lt)
+at_pack (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ []) zero lt = omega
+at_pack (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ []) (suc i) lt = absurd (omega only lt)
+
+-- a closing bit is one more bit
+pub pack_true : (bs : List Bool) → pack_bits bs true ≡ pack_bits (bs ++ (true ∷ [])) false
+unfolding pack_bits
+pack_true (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ rest) = ap (λ t. bit_word (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []) false ∷ t) (pack_true rest)
+pack_true [] = refl
+pack_true (a ∷ []) = refl
+pack_true (a ∷ b ∷ []) = refl
+pack_true (a ∷ b ∷ c ∷ []) = refl
+pack_true (a ∷ b ∷ c ∷ d ∷ []) = refl
+pack_true (a ∷ b ∷ c ∷ d ∷ e ∷ []) = refl
+pack_true (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) = refl
+pack_true (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ []) = refl
+
+pub push_true : (bs : List Bool) → List-concat {0} {α = Bool} ⦃cα = Bool-coded⦄ (ml_bools bs) true ≡ ml_bools (bs ++ (true ∷ []))
+push_true [] = refl
+push_true (b ∷ bs) = ap (λ t. List-cons-con b t) (push_true bs)
+
+-- EthLib's packing of bits is ours, at the byte count of ours
+pub packs : (bs : List Bool) (k : ℕ) → k ≡ length (pack_bits bs false) → pack_bits_e (bit_array bs) k ≡ bytes (pack_bits bs false)
+packs bs k len =
+    let f : ℕ → UInt8 = λ i. pack_byte (bit_array bs) i in
+    let each : (i : ℕ) → i < k → f i ≡ UInt8-of_nat (at (pack_bits bs false) i) =
+        λ i b. pack_byte_word bs i ∙ ap UInt8-of_nat (sym (at_pack bs i (subst (λ q. i < q) len b))) in
+    let list = Array-to_list-of_fn k UInt8 P.UInt8-coded (λ i. f i.val) ∙ of_fn_list k f (pack_bits bs false) len each in
+    λ t. record { data' = record { to_list = list t } }
