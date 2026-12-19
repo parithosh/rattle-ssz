@@ -39,6 +39,7 @@ from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Verify use get_branch_indices-eq
 from ml.Init.Data.List.Lemmas use List-map-map
 from Rattle.ssz.specs use Tree, root, lookup, lookup_one, Present, HasRoot, WellTree, Root32Tree, root32_walk, root_byte_root
 from Rattle.ssz.specs use Collision, split_pair, branch_same_length, at_root, sibling_index, live_parent
+from Rattle.ssz.specs.MerkleNodes use Beside
 from std.Option use Option, some, none
 from native.List use length
 from std.Logic use ∥∥₁_elim, ◌↔◌
@@ -303,11 +304,6 @@ sibling_native g =
       [ inl even ↦ (gindex_sibling_even g (mod_native g 2 ∙ even)).1 ∙ grind only (twice, more, even)
       | inr odd ↦ (gindex_sibling_odd g (mod_native g 2 ∙ odd)).1 ∙ grind only (twice, odd) ]
 
--- The siblings of a branch are the tree's own nodes beside the path from `i` to the root.
-abbrev pub Beside : Tree → ℕ → List (List ℕ) → Type 0
-Beside t i [] = i ≡ 1
-Beside t i (y ∷ ys) = (1 < i) × HasRoot (lookup t (sibling_index i)) y × Beside t (i / 2) ys
-
 -- Two branches for one index and root carry the same leaf and the same siblings, or exhibit a collision.
 pub branch_unique : (i : ℕ) (x : List ℕ) (ys : List (List ℕ)) (a : List ℕ) (bs : List (List ℕ)) (h : List ℕ) →
     ByteRoot x → ByteRoots ys → ByteRoot a → ByteRoots bs →
@@ -390,14 +386,32 @@ has_root_some : (p : Option Tree) (y : List ℕ) → HasRoot p y → (n : Tree) 
 has_root_some none y bad = absurd bad
 has_root_some (some n) y same = (n, refl, same)
 
--- Item 2, Node::prove. The premise in the last line is the `Some` case of its contract.
--- Its siblings are the tree's nodes at EthLib's branch indices, or the two branches exhibit a SHA-256 collision:
--- the contract fixes the siblings only through the root they hash to.
+-- Item 2, Node::prove. The premise is the `Some` case of its contract, which places each sibling
+-- beside the path (`Beside`). So its siblings are the tree's nodes at EthLib's branch indices.
 pub prove_agrees : (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) →
+    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) × Beside t i siblings →
+    chunks siblings ≡ branch_nodes t i
+prove_agrees t i leaf siblings (gt, found, accepted, beside) = beside_nodes t i siblings beside
+
+-- The same, for whatever list EthLib's `getBranchIndices` answers: `buildProof` reads the nodes at that list.
+pub prove_agrees_at : (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) (gs : P.List {0} ℕ) →
+    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) × Beside t i siblings →
+    get_branch_indices i ≡ P.Except-ok-con gs →
+    chunks siblings ≡ P.List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (tree_node t) gs
+prove_agrees_at t i leaf siblings gs contract built =
+    let spelled = (get_branch_indices-eq i gs built).0 in
+    let joined = List-map-map ℕ ℕ_coded ℕ ℕ_coded ℕ gindex_sibling (Nat-shift_right i) (List-range (Nat-log2 i)) in
+    let same : gs ≡ P.List-map {0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄ gindex_sibling (path_of i) = spelled ∙ sym joined in
+    prove_agrees t i leaf siblings contract
+    ∙ ap (P.List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (tree_node t)) (sym same)
+
+-- Without the positions: any branch a verifier accepts for a reachable node carries the tree's nodes,
+-- or it and the tree's own branch exhibit a SHA-256 collision.
+pub accepted_branch_nodes : (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) →
     WellTree t → Root32Tree t → ByteRoots siblings →
     (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) →
     (chunks siblings ≡ branch_nodes t i) ⊎ Collision
-prove_agrees t i leaf siblings well r32 bys (gt, found, accepted) =
+accepted_branch_nodes t i leaf siblings well r32 bys (gt, found, accepted) =
     let (n, present, same) = has_root_some (lookup t i) leaf found in
     let (bs, bbs, actual, beside) = present_beside t i n well r32 (omega only gt) present in
     let rn : ByteRoot (root n) = root_byte_root n (grind only (root32_walk i t i r32, present)) in
@@ -405,24 +419,10 @@ prove_agrees t i leaf siblings well r32 bys (gt, found, accepted) =
     elim (branch_unique i (root n) siblings (root n) bs (root t) rn bys rn bbs mine actual)
       [ inl eq ↦ inl (ap chunks eq.1 ∙ beside_nodes t i bs beside) | inr col ↦ inr col ]
 
--- The same, for whatever list EthLib's `getBranchIndices` answers: `buildProof` reads the nodes at that list.
-pub prove_agrees_at : (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) (gs : P.List {0} ℕ) →
-    WellTree t → Root32Tree t → ByteRoots siblings →
-    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) →
-    get_branch_indices i ≡ P.Except-ok-con gs →
-    (chunks siblings ≡ P.List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (tree_node t) gs) ⊎ Collision
-prove_agrees_at t i leaf siblings gs well r32 bys contract built =
-    let spelled = (get_branch_indices-eq i gs built).0 in
-    let joined = List-map-map ℕ ℕ_coded ℕ ℕ_coded ℕ gindex_sibling (Nat-shift_right i) (List-range (Nat-log2 i)) in
-    let same : gs ≡ P.List-map {0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄ gindex_sibling (path_of i) = spelled ∙ sym joined in
-    elim (prove_agrees t i leaf siblings well r32 bys contract)
-      [ inl eq ↦ inl (eq ∙ ap (P.List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (tree_node t)) (sym same))
-      | inr col ↦ inr col ]
-
 -- And EthLib's verifier accepts what Node::prove returns, against the root of the tree.
 pub prove_verifies : PairIsSha → (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) →
     Root32Tree t → ByteRoot leaf → ByteRoots siblings →
-    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) →
+    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) × Beside t i siblings →
     verify_merkle_proof (bytes leaf) (chunks siblings) i (bytes (root t)) ≡ P.Except-ok-con true
-prove_verifies sha t i leaf siblings r32 bl bys (gt, found, accepted) =
+prove_verifies sha t i leaf siblings r32 bl bys (gt, found, accepted, _) =
     (branch_refines sha i leaf siblings (root t) bl bys (root_byte_root t r32).1).0 (gt, accepted)

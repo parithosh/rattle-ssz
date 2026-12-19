@@ -86,11 +86,12 @@ strip_contracts codec.rt > "$work/codec.rs"
 strip_contracts deneb.rt > "$work/deneb.rs"
 strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
+for m in gindex stream typed defaults; do strip_contracts $m.rt > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
 strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod hash;@" > "$work/packed.rs"
 {
     echo '#![feature(portable_simd)]'
-    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed);@#[path = \"$work/\2.rs\"] \1mod \2;@" | sed '/^#\[cfg(test)\]$/d; /^mod tests;$/d; /^mod vectors;$/d'
+    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|stream|typed|defaults);@#[path = \"$work/\2.rs\"] \1mod \2;@" | sed '/^#\[cfg(test)\]$/d; /^mod tests;$/d; /^mod vectors;$/d; /^mod [a-z]*_tests;$/d'
 } > "$work/lib.rs"
 cat >> "$work/lib.rs" <<EOF
 

@@ -139,7 +139,9 @@ the loops to the mathematical recurrences.
 - [Streaming](src/stream.rt): `Encoder` writes the encoding to a sink in any
   chunk sizes, and `Decoder` accepts chunks until `finish`. `encode_chunks`
   and `decode_chunks` prove the result equals `write_value` and `read_value`
-  on the whole buffer, for every chunking.
+  on the whole buffer, for every chunking. This is chunked I/O, not
+  constant memory: the decoder buffers the whole input and decodes it in
+  `finish`.
 - Legacy unions accept `Union[None, T, …]`: selector 0 only as the first
   option, holding `None`, with at least one other option. `None` encodes as
   the selector byte alone and roots as `mix_in_selector(zero_chunk, 0)`
@@ -175,7 +177,8 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 - `branch_refines`: a single proof verifies in our model exactly when
   EthLib's `verifyMerkleProof` returns `ok true` (`valid_branch_refines` for
   `isValidMerkleBranch`). `prove_verifies` shows every proof our tree
-  produces verifies under EthLib.
+  produces verifies under EthLib, and `prove_agrees` that its siblings are
+  exactly EthLib's branch nodes at `getBranchIndices`.
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
 
 Excluded from the translation, by name: EthLib's random-oracle proofs (the
