@@ -26,6 +26,7 @@ pub enum Schema {
     Container(Vec<Schema>),
     Progressive(Box<Schema>, Vec<bool>),
     Union(Vec<(u8, Schema)>),
+    None,
 }
 
 impl Drop for Schema {
@@ -51,6 +52,7 @@ impl core::marker::Model for Schema {
     ghost Container = { λ fields. specs.container (specs.members fields) };
     ghost Progressive = { specs.progressive_of };
     ghost Union = { λ options. specs.union_of (specs.choices (map (λ x. (x.0, x.1)) options)) };
+    ghost None = { specs.none_option };
 }
 
 #[derive(Debug, PartialEq)]
@@ -66,6 +68,7 @@ pub enum Value {
     Bits(Vec<bool>),
     Sequence(Vec<Value>),
     Selected(u8, Box<Value>),
+    None,
 }
 
 impl Drop for Value {
@@ -86,6 +89,7 @@ impl core::marker::Model for Value {
     ghost Bits = { specs.bits_value };
     ghost Sequence = { λ vs. specs.sequence (specs.values vs) };
     ghost Selected = { specs.selected };
+    ghost None = { specs.none_value };
 }
 
 #[total]
@@ -169,15 +173,19 @@ impl Schema {
                 let mut seen = [false; 128];
                 while !choices.is_empty() {
                     let ((id, option), more) = choices.split_first().unwrap();
-                    if *id == 0 || *id > 127 || seen[*id as usize] {
+                    if *id > 127 || seen[*id as usize]
+                        || (*id == 0 && (!matches!(option, Self::None) || more.is_empty()))
+                        || (*id != 0 && matches!(option, Self::None)) {
                         return Err(Error::Schema);
                     }
                     seen[*id as usize] = true;
+                    seen[0] = true;
                     if let Err(e) = option.fixed() { return Err(e); }
                     choices = more;
                 }
                 Ok(None)
             }
+            Self::None => Ok(None),
             Self::Progressive(inner, mask) => {
                 if !inner.progressive_mask(mask) { return Err(Error::Schema); }
                 inner.fixed()
@@ -318,6 +326,7 @@ impl Schema {
                 if let Err(e) = add(0, v.len()) { return Err(e); }
                 crate::append_bytes(&mut out, v);
             }
+            (Self::None, Value::None) => {}
             _ => return Err(Error::Type),
         }
         if let Err(e) = add(0, out.len()) { return Err(e); }
@@ -348,6 +357,9 @@ impl Schema {
             Self::BitVector(n) => {
                 if bytes.len() != 1 + n.saturating_sub(1) / 8 { return Err(Error::Length); }
                 decode_bits(false, *n, bytes)
+            }
+            Self::None => {
+                if bytes.is_empty() { Ok(Value::None) } else { Err(Error::Length) }
             }
             _ => Err(Error::Type),
         }

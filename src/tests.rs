@@ -223,3 +223,65 @@ fn packed_uniform_chunks_and_padding() {
         }
     }
 }
+
+#[test]
+fn legacy_union_none_option() {
+    let schema = Schema::Union(vec![
+        (0, Schema::None),
+        (1, Schema::Uint8),
+        (2, Schema::Uint16),
+    ]);
+    let none = Value::Selected(0, Box::new(Value::None));
+    let zero_root = [
+        245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35,
+        32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75,
+    ];
+    assert_eq!(schema.encode(&none).unwrap(), vec![0]);
+    assert_eq!(schema.decode(&[0]).unwrap(), none);
+    assert_eq!(schema.hash_tree_root(&none).unwrap(), zero_root);
+    assert_eq!(schema.tree(&none).unwrap().root(), zero_root);
+    assert_eq!(schema.tree(&none).unwrap().prove(2).unwrap().leaf, [0; 32]);
+    assert!(schema.decode(&[0, 0]).is_err());
+    assert_eq!(
+        schema.encode(&Value::Selected(0, Box::new(Value::Uint8(1)))),
+        Err(Error::Type)
+    );
+
+    let one = Value::Selected(1, Box::new(Value::Uint8(7)));
+    let one_root = [
+        27, 188, 2, 69, 201, 172, 73, 227, 9, 107, 53, 26, 211, 102, 133, 77, 98, 213, 53, 110,
+        230, 236, 113, 29, 162, 235, 230, 87, 211, 87, 24, 178,
+    ];
+    assert_eq!(schema.encode(&one).unwrap(), vec![1, 7]);
+    assert_eq!(schema.decode(&[1, 7]).unwrap(), one);
+    assert_eq!(schema.hash_tree_root(&one).unwrap(), one_root);
+    assert_eq!(
+        schema.encode(&Value::Selected(1, Box::new(Value::None))),
+        Err(Error::Type)
+    );
+
+    let two = Value::Selected(2, Box::new(Value::Uint16(0x1234)));
+    let two_root = [
+        57, 107, 137, 136, 155, 54, 15, 58, 181, 152, 201, 245, 94, 39, 195, 158, 117, 139, 165,
+        55, 240, 65, 19, 25, 190, 99, 30, 95, 2, 112, 242, 44,
+    ];
+    assert_eq!(schema.encode(&two).unwrap(), vec![2, 0x34, 0x12]);
+    assert_eq!(schema.decode(&[2, 0x34, 0x12]).unwrap(), two);
+    assert_eq!(schema.hash_tree_root(&two).unwrap(), two_root);
+
+    for bad in [
+        Schema::Union(vec![(1, Schema::Uint8), (0, Schema::None)]),
+        Schema::Union(vec![(0, Schema::Uint8), (1, Schema::Uint16)]),
+        Schema::Union(vec![(0, Schema::None)]),
+        Schema::Union(vec![(1, Schema::None), (2, Schema::Uint8)]),
+        Schema::Union(vec![(1, Schema::None)]),
+    ] {
+        assert_eq!(bad.decode(&[0]), Err(Error::Schema));
+        assert_eq!(bad.encode(&none), Err(Error::Schema));
+        assert_eq!(bad.hash_tree_root(&none), Err(Error::Schema));
+    }
+    assert_eq!(Schema::None.decode(&[]), Ok(Value::None));
+    assert_eq!(Schema::None.decode(&[0]), Err(Error::Length));
+    assert_eq!(Schema::None.encode(&Value::None), Ok(vec![]));
+    assert_eq!(Schema::None.encode(&Value::Bool(true)), Err(Error::Type));
+}

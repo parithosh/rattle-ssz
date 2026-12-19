@@ -2,6 +2,8 @@ pub mod Alloc
 pub mod Gindex
 pub mod Stream
 pub mod Typed
+pub mod Union
+pub mod Forks
 
 from Prim.Native.Nat use ℕ, zero, suc, bit_xor, bit_and, ◌<◌, ◌^◌, ◌/◌, ◌%◌, ◌+◌, ◌*◌, ◌-◌
 from Rattle.core.specs.Numbers.Bits use rotate_right, of_big_endian, big_endian
@@ -1060,6 +1062,7 @@ pub data Schema : Type 0 where
     union_of : Schema → Schema
     no_fields : Schema
     field : ℕ → Schema → Schema → Schema
+    none_option : Schema
 
 abbrev pub members : List Schema → Schema
 members [] = no_fields
@@ -1141,9 +1144,15 @@ abbrev pub section_size : Schema → ℕ
 section_size (field _ s ss) = slot_size (fixed s) + section_size ss
 section_size _ = 0
 
+abbrev pub TagOk : Schema → ℕ → Type 0
+TagOk none_option tag = (tag ≡ 0)
+TagOk _ tag = (0 < tag) × (tag < 128)
+
 abbrev pub Tags : Schema → List Bool → Type 0
 Tags no_fields _ = Unit {0}
-Tags (field tag _ rest) seen = (0 < tag) × (tag < 128) × (get_or seen tag false ≡ false) × Tags rest (set seen tag true)
+Tags (field tag s rest) seen =
+    (tag < 128) × TagOk s tag × (get_or seen tag false ≡ false) ×
+    (tag ≡ 0 → rest ≢ no_fields) × Tags rest (set (set seen 0 true) tag true)
 Tags _ _ = ⊥
 
 abbrev pub Valid : Schema → Type 0
@@ -1200,6 +1209,7 @@ pub data Value : Type 0 where
     selected : ℕ → Value → Value
     empty_values : Value
     more_values : Value → Value → Value
+    none_value : Value
 
 abbrev pub values : List Value → Value
 values [] = empty_values
@@ -1250,6 +1260,7 @@ LeafBytes (byte_vector n) bs = length bs ≡ n
 LeafBytes (byte_list n) bs = length bs < suc n
 LeafBytes (bit_vector n) bs = (length bs ≡ 1 + (n - 1) / 8) × BitPayload false n bs
 LeafBytes (bit_list n) bs = BitPayload true n bs
+LeafBytes none_option bs = (bs ≡ [])
 LeafBytes _ _ = ⊥
 
 abbrev pub leaf_value : Schema → List ℕ → Value
@@ -1257,6 +1268,7 @@ leaf_value boolean bs = truth (eqb (at bs 0) 1)
 leaf_value (unsigned n) bs = cond (eqb n 32) (wide bs) (number n (of_little_endian bs))
 leaf_value (bit_vector n) bs = bits_value (unpack_bits bs n)
 leaf_value (bit_list _) bs = bits_value (unpack_bits bs (bit_count bs))
+leaf_value none_option _ = none_value
 leaf_value _ bs = octets bs
 
 -- Build a schema interpreter from smaller schemas. Once a schema has been
@@ -1334,6 +1346,7 @@ leaf_wire (byte_vector n) (octets bs) = (length bs ≡ n, bs)
 leaf_wire (byte_list n) (octets bs) = (length bs < suc n, bs)
 leaf_wire (bit_vector n) (bits_value bs) = (length bs ≡ n, pack_bits bs false)
 leaf_wire (bit_list n) (bits_value bs) = (length bs < suc n, pack_bits bs true)
+leaf_wire none_option none_value = (Unit {0}, [])
 leaf_wire _ _ = (⊥, [])
 
 abbrev pub bounded_wire : Type 0 × List ℕ → Type 0 × List ℕ
@@ -1436,6 +1449,7 @@ leaf_back (bit_vector n) bs schema valid ok =
     (unpack_length bs n, bit_wire_back false n bs valid ok.1 (λ _. (schema.0, ok.0)))
 leaf_back (bit_list n) bs _ valid ok =
     (grind (unpack_length bs (bit_count bs)), bit_wire_back true n bs valid ok grind)
+leaf_back none_option bs _ _ ok = (tt, sym ok)
 leaf_back _ _ _ _ impossible = absurd impossible
 
 pub widths_count : (ws : List (Option ℕ)) → length (widths ws) ≡ length ws
@@ -1576,6 +1590,7 @@ leaf_forward (bit_vector n) (bits_value bs) schema _ ok =
     grind (vector_wire_length bs, vector_padding bs, bits_round_trip bs false)
 leaf_forward (bit_list n) (bits_value bs) _ _ ok =
     grind (bitlist_length_inverse bs, bitlist_round_trip bs)
+leaf_forward none_option none_value _ _ _ = grind
 leaf_forward _ _ _ _ bad = absurd bad.0
 
 pub native_member : (ss : Schema) (i : ℕ) (s : Schema) → NativeSchema ss → member_at ss i ≡ some s →
@@ -2625,6 +2640,7 @@ leaf_wire_bytes (byte_vector n) (octets bs) bv _ = bv
 leaf_wire_bytes (byte_list n) (octets bs) bv _ = bv
 leaf_wire_bytes (bit_vector n) (bits_value bs) _ _ = bytes_pack_bits bs false
 leaf_wire_bytes (bit_list n) (bits_value bs) _ _ = bytes_pack_bits bs true
+leaf_wire_bytes none_option none_value _ _ = tt
 leaf_wire_bytes _ _ _ bad = absurd bad
 
 abbrev pub WriteBytes : Schema → Type 0
@@ -2643,7 +2659,8 @@ write_parts_bytes _ _ _ _ _ bad = absurd bad
 
 pub tag_bound : (cs : Schema) (seen : List Bool) (tag : ℕ) (s : Schema) →
     Tags cs seen → select cs tag ≡ some s → tag < 128
-tag_bound (field id _ rest) seen tag s (pos, small, _, more) hit = grind (tag_bound rest (set seen id true) tag s more)
+tag_bound (field id sch rest) seen tag s (small, ok, _, _, more) hit =
+    grind (tag_bound rest (set (set seen 0 true) id true) tag s more)
 tag_bound no_fields _ _ _ _ bad = grind
 tag_bound _ _ _ _ bad _ = absurd bad
 
@@ -3396,6 +3413,10 @@ root_binding_step (bit_vector n) _ native v1 v2 nv1 bv1 nv2 bv2 ok1 ok2 _ _ _ eq
     leaf_root_binding (bit_vector n) native v1 v2 nv1 bv1 nv2 bv2 ok1 ok2 (1 + (n - 1) / 8) refl (grind only (sp1.1, sp2.1, eq))
 root_binding_step no_fields _ _ _ _ _ _ _ _ ok1 _ _ _ _ _ = absurd (grind only (ok1))
 root_binding_step (field _ _ _) _ _ _ _ _ _ _ _ ok1 _ _ _ _ _ = absurd (grind only (ok1))
+root_binding_step none_option _ native v1 v2 nv1 bv1 nv2 bv2 ok1 ok2 _ _ _ eq =
+    let e1 : v1 ≡ none_value = grind only (ok1) in
+    let e2 : v2 ≡ none_value = grind only (ok2) in
+    inl (e1 ∙ sym e2)
 
 pub root_binding_below : (n : ℕ) (s : Schema) → schema_size s < n → RootBinding s
 root_binding_below zero _ bad = absurd omega
@@ -4815,14 +4836,28 @@ prog_ok_iff (progressive_of _ _) _ = grind
 prog_ok_iff (union_of _) _ = grind
 prog_ok_iff no_fields _ = grind
 prog_ok_iff (field _ _ _) _ = grind
+prog_ok_iff none_option _ = grind
+
+abbrev pub is_none_option : Schema → Bool
+is_none_option none_option = true
+is_none_option _ = false
+
+abbrev pub is_empty_fields : Schema → Bool
+is_empty_fields no_fields = true
+is_empty_fields _ = false
 
 abbrev pub fixed_union_err : (Schema → Option ErrKind) → Schema → List Bool → Option ErrKind
 fixed_union_err _ no_fields _ = none
 fixed_union_err fe (field tag s rest) seen =
-    cond (eqb tag 0) (some err_schema)
-    (cond (ltb 127 tag) (some err_schema)
+    cond (ltb 127 tag) (some err_schema)
     (cond (get_or seen tag false) (some err_schema)
-        (elim (fe s) [ some e ↦ some e | none ↦ fixed_union_err fe rest (set seen tag true) ])))
+    (cond (eqb tag 0)
+        (cond (is_none_option s)
+            (cond (is_empty_fields rest) (some err_schema)
+                (elim (fe s) [ some e ↦ some e | none ↦ fixed_union_err fe rest (set (set seen 0 true) tag true) ]))
+            (some err_schema))
+        (cond (is_none_option s) (some err_schema)
+            (elim (fe s) [ some e ↦ some e | none ↦ fixed_union_err fe rest (set (set seen 0 true) tag true) ]))))
 fixed_union_err _ _ _ = some err_schema
 
 abbrev pub fixed_members_err : (Schema → Option ErrKind) → ℕ → Schema → Option ErrKind
@@ -4834,10 +4869,6 @@ fixed_members_err fe size (field _ s rest) =
             cond (ltb next (2 ^ 32)) (fixed_members_err fe next rest) (some err_overflow)
     ]
 fixed_members_err _ _ _ = some err_schema
-
-abbrev pub is_empty_fields : Schema → Bool
-is_empty_fields no_fields = true
-is_empty_fields _ = false
 
 abbrev pub fixed_err_step : (Schema → Option ErrKind) → Schema → Option ErrKind
 fixed_err_step fe (union_of ss) = cond (is_empty_fields ss) (some err_schema) (fixed_union_err fe ss (replicate 128 false))
@@ -4892,6 +4923,7 @@ leaf_encode_err (bit_list n) (bits_value bs) =
     cond (ltb (length bs) (suc n))
         (cond (ltb (length bs / 8 + 1) (2 ^ 32)) none (some err_overflow))
         (some err_length)
+leaf_encode_err none_option none_value = none
 leaf_encode_err _ _ = some err_type
 
 abbrev pub ErrWriter : Type 0
@@ -5013,6 +5045,7 @@ leaf_decode_err (bit_list n) bs =
         (cond (eqb (at bs (length bs - 1)) 0) (some err_length)
             (cond (ltb (bit_count bs) (suc n)) none (some err_length)))
         (some err_overflow))
+leaf_decode_err none_option bs = cond (eqb (length bs) 0) none (some err_length)
 leaf_decode_err _ _ = some err_type
 
 abbrev pub ErrReader : Type 0
