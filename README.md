@@ -154,9 +154,12 @@ the loops to the mathematical recurrences.
   `ssz_static` block and state fixtures of those forks byte for byte, with
   their expected roots, on both the packed and the recursive paths.
 - Storage bounds ([specs/Alloc.antt](specs/Alloc.antt)) bound what `decode`,
-  `unpack`, `tree` and `hash_tree_root` return: value constructors, packed
-  slots and wire lengths, tree nodes and root length, as functions of the
-  schema and input length. Rattle does not model allocator capacity,
+  `unpack`, `tree` and `hash_tree_root` return. `decode_storage`: fewer than
+  `3 + 3 × (schema_size + 1) × n` value constructors. `unpack_storage`: fixed
+  bytes, child slots and child wire lengths total at most n. `tree_storage`:
+  fewer than `(650 + 2 × height) × (3 + 3 × (schema_size + 1) × n) + 4n`
+  materialized nodes, where `height` is the schema's padded depth (at most 65
+  for `u64` limits). `hash_storage`: the root is exactly 32 bytes. Rattle does not model allocator capacity,
   temporaries or the heap, so these are bounds on returned storage, not on
   heap bytes or peak memory.
 

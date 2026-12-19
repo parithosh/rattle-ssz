@@ -1,14 +1,26 @@
--- Returned storage only. The Rattle models erase Vec spare capacity,
--- allocator metadata, temporaries and the hashing schedule's peak heap.
-from Prim.Native.Nat use ℕ, zero, suc, max, ◌<◌, ◌+◌, ◌*◌, ◌^◌
-from native.Nat use le-max_left, le-max_right
-from native.List use length, length-append
-from std.Bool use false
-from std.List use List, []
+from Prim.Native.Nat use ℕ, zero, suc, log2, ◌<◌, ◌+◌, ◌*◌, ◌^◌, ◌-◌, ◌/◌
+from package.Rattle.ssz.specs use child_nodes, child_nodes_len, smaller_trees, smaller_writes, write_parts, tree_child, write_child, child_smaller, selected_smaller
+from package.Rattle.ssz.specs use Progressive, payload, payload_bound, serialized_size, head_size, widths, field_widths, basic_width
+from package.Rattle.ssz.specs use vector_wire_length, bitlist_length_inverse, pack_bits
+from native.Nat use pow-suc, pow-le-pow_right, mul-add, mul-suc, mul-le-mul_left, div-le_self
+from native.Bits use log2_self-le
+from native.List use length, length-append, take, drop, length-drop, length-take_of_le, take_of_length-le, drop_of_length-le
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some, none
 from package.Rattle.ssz.specs use Schema, Value, Bytes, NativeSchema, NativeValue, ValueBytes, schema_size, value_size, tree_size
 from package.Rattle.ssz.specs use read_value, write_value, decoded_node_bound, typed_round_trip, write_value_bytes
-from package.Rattle.ssz.specs use canonical, decoded_bound, little_endian, of_little_endian, wire_tree, build_tree, root
+from package.Rattle.ssz.specs use build_tree, root, build_tree_32, root_byte_root, Tree, tree_root, empty_tree, spine, positions
 from package.Rattle.ssz.specs use Ordered, Inserts, insert_length, insert_head, insert_tail, packed_wire
+from Prim.Native.Nat use max
+from native.Nat use le-max_left, le-max_right
+from package.Rattle.ssz.specs use depth, depth_bound, capacity, reduce_nodes, chunks, chunk_at, chunk_roots, chunk_count, chunks_len, tip
+from package.Rattle.ssz.specs use list_of, vector_of, bit_list, bit_vector, byte_list, byte_vector, container, field, union_of, progressive_of
+from package.Rattle.ssz.specs use member_at, child, select, max_items, value_count, more_values, empty_values, sequence, selected, bits_value
+-- Returned storage only. The Rattle models erase Vec spare capacity,
+-- allocator metadata, temporaries and the hashing schedule's peak heap.
 
 -- Value constructors including sequence cells, excluding leaf payloads.
 abbrev pub decode_bound : Schema → ℕ → ℕ
@@ -29,40 +41,211 @@ unpack_storage s bs fs ok =
     let off = length bs + length fs * 4 in
     omega only (insert_length s bs fs 0 off ok, length-append (insert_head bs fs 0 off) (insert_tail fs))
 
--- Finite worst case, not a practical reservation strategy. Enumerate the
--- n-byte words once, including leading zeroes, independently of the input.
-abbrev pub maximum : (ℕ → ℕ) → ℕ → ℕ
-maximum f zero = 0
-maximum f (suc k) = max (f k) (maximum f k)
+pub hash_storage : (s : Schema) (v : Value) → ValueBytes v → (write_value s v).0 →
+    length (root (build_tree s v false [])) ≡ 32
+hash_storage s v bytes ok = (root_byte_root _ (build_tree_32 s v false [] bytes ok)).0
 
-below : (f : ℕ → ℕ) (k i : ℕ) → i < k → f i < suc (maximum f k)
-below f zero i lt = absurd omega
-below f (suc k) i lt =
-    let ih : i < k → f i < suc (maximum f k) = below f k i in
-    grind (le-max_left (f k) (maximum f k), le-max_right (f k) (maximum f k))
+-- Reserve one joining fork for each tree. Full subtrees leave one fork
+-- unused; only the rightmost partial path needs extra padding tips.
+abbrev forest : List Tree → ℕ
+forest [] = 0
+forest (x ∷ xs) = suc (tree_size x + forest xs)
 
-abbrev pub wire_bound : (List ℕ → ℕ) → ℕ → ℕ
-wire_bound cost n = suc (maximum (λ i. cost (little_endian n i)) (256 ^ n))
+split : (i : ℕ) (xs : List Tree) → forest (take i xs) + forest (drop i xs) ≡ forest xs
+split zero xs = omega
+split (suc i) [] = refl
+split (suc i) (x ∷ xs) = omega only (split i xs)
 
-wire_storage : (cost : List ℕ → ℕ) (b : List ℕ) → Bytes b → cost b < wire_bound cost (length b)
-wire_storage cost b valid =
-    let n = length b in
-    let bound = below (λ i. cost (little_endian n i)) (256 ^ n) (of_little_endian b) (decoded_bound b valid) in
-    grind (canonical b valid)
+full : (d : ℕ) (xs : List Tree) → 2 ^ d < suc (length xs) → tree_size (tree_root d xs) < forest xs
+unfolding tree_root
+full zero [] bad = absurd omega
+full zero (x ∷ xs) _ = omega
+full (suc d) [] bad = absurd (omega only (bad, pow-suc 2 d, pow-le-pow_right {n = 2} omega {i = 0} {j = d} omega))
+full (suc d) (x ∷ xs) ok =
+    let ys = x ∷ xs in let m = 2 ^ d in let pow = pow-suc 2 d in
+    let l = length-take_of_le m ys omega in let r = length-drop m ys in
+    grind (full d (take m ys) omega, full d (drop m ys) omega, split m ys)
 
--- Count materialized nodes. A padding tip represents a whole zero subtree.
+partial : (d : ℕ) (xs : List Tree) → tree_size (tree_root d xs) < forest xs + 2 * d + 2
+unfolding tree_root
+partial zero [] = omega
+partial zero (x ∷ xs) = omega
+partial (suc d) [] = omega
+partial (suc d) (x ∷ xs) =
+    let ys = x ∷ xs in let m = 2 ^ d in
+    let cases : (length ys < suc m) ⊎ (m < length ys) = omega in
+    elim cases [ inl h ↦ grind (partial d ys, take_of_length-le ys {i = m} omega,
+        drop_of_length-le ys {i = m} omega, empty_tree d)
+    | inr h ↦ let l = length-take_of_le m ys omega in
+        grind (full d (take m ys) omega, partial d (drop m ys), split m ys) ]
+
+empty_spine : (fuel d : ℕ) → tree_size (spine fuel d []) ≡ 1
+unfolding spine
+empty_spine zero d = refl
+empty_spine (suc _) d = refl
+
+spine_cost : (fuel d : ℕ) (xs : List Tree) → d + 2 * fuel < 67 →
+    tree_size (spine fuel d xs) < forest xs + 132
+unfolding spine
+spine_cost zero _ _ _ = omega
+spine_cost (suc _) _ [] _ = grind
+spine_cost (suc fuel) d (x ∷ xs) fit =
+    let ys = x ∷ xs in let m = 2 ^ d in
+    let cases : (length ys < suc m) ⊎ (m < length ys) = omega in
+    elim cases [ inl h ↦ let nil : tree_size (spine fuel (d + 2) []) ≡ 1 = empty_spine fuel (d + 2) in
+        grind (partial d ys, take_of_length-le ys {i = m} omega, drop_of_length-le ys {i = m} omega)
+    | inr h ↦ let l = length-take_of_le m ys omega in
+        grind (full d (take m ys) omega, spine_cost fuel (d + 2) (drop m ys) omega, split m ys) ]
+
+-- Numeric limits are unbounded naturals in the model. Account for the
+-- largest declared height separately from the constructor count.
+abbrev pub height : Schema → ℕ
+height (list_of s n) = max (depth (n + 32)) (height s)
+height (vector_of s n) = max (depth (n + 32)) (height s)
+height (container ss) = height ss
+height (union_of ss) = height ss
+height (progressive_of s _) = height s
+height (field _ s ss) = max (height s) (height ss)
+height (byte_list n) = depth (chunk_count n)
+height (byte_vector n) = depth (chunk_count n)
+height (bit_list n) = depth ((n + 255) / 256)
+height (bit_vector n) = depth ((n + 255) / 256)
+height _ = 0
+
+member_height : (ss : Schema) (i : ℕ) (s : Schema) → member_at ss i ≡ some s → height s < suc (height ss)
+member_height (field _ t rest) zero s hit = grind (le-max_left (height t) (height rest))
+member_height (field _ t rest) (suc i) s hit = omega only (member_height rest i s hit, le-max_right (height t) (height rest))
+member_height _ _ _ bad = grind
+
+child_height : (p : Schema) (i : ℕ) (s : Schema) → child p i ≡ some s → height s < suc (height p)
+child_height (container ss) i s hit = member_height ss i s hit
+child_height (list_of t n) i s hit = grind (le-max_right (depth (n + 32)) (height t))
+child_height (vector_of t n) i s hit = grind (le-max_right (depth (n + 32)) (height t))
+child_height _ _ _ bad = grind
+
+option_height : (ss : Schema) (i : ℕ) (s : Schema) → select ss i ≡ some s → height s < suc (height ss)
+option_height (field _ t rest) i s hit = grind (option_height rest i s, le-max_left (height t) (height rest), le-max_right (height t) (height rest))
+option_height _ _ _ bad = grind
+
+depth_le : (n d : ℕ) → n < suc (2 ^ d) → depth n < suc d
+depth_le n d fit =
+    let low : 0 < n - 1 → 2 ^ log2 (n - 1) < n = λ h. omega only (h, log2_self-le (n - 1) h) in
+    let high : d < suc (log2 (n - 1)) → 2 ^ d < suc (2 ^ log2 (n - 1)) = λ h.
+        omega only (pow-le-pow_right {n = 2} omega {i = d} {j = log2 (n - 1)} omega) in grind
+
+linear : (n : ℕ) → n < 2 ^ n
+linear zero = omega
+linear (suc n) = omega only (linear n, pow-suc 2 n)
+
+reduce_cost : (xs : List Tree) (n : ℕ) →
+    tree_size (reduce_nodes xs n) < forest xs + 2 * length xs + 2 * depth n + 2
+reduce_cost xs n = grind (partial (depth (capacity n xs)) xs, depth_le (length xs) (length xs) (omega only (linear (length xs))))
+
+snoc : (xs : List Tree) (x : Tree) → forest (xs ++ [ x ]) ≡ forest xs + suc (tree_size x)
+snoc [] x = omega
+snoc (y ∷ ys) x = omega only (snoc ys x)
+
+chunk_cost : (b : List ℕ) (i : ℕ) → forest (chunks b i) ≡ 2 * i
+unfolding chunks
+chunk_cost b zero = refl
+chunk_cost b (suc i) = omega only (chunk_cost b i, snoc (chunks b i) (tip (chunk_at b i) 0))
+
+mask_cost : (mask : List Bool) (xs : List Tree) → forest (positions mask xs) < suc (forest xs + 2 * length mask)
+mask_cost [] xs = omega
+mask_cost (false ∷ mask) xs = omega only (mask_cost mask xs)
+mask_cost (true ∷ mask) [] = omega
+mask_cost (true ∷ mask) (x ∷ xs) = omega only (mask_cost mask xs)
+
+mask_limit : (s : Schema) (m : List Bool) → Progressive s m → length m < 257
+mask_limit (container _) m ok = ok.1
+mask_limit (list_of _ _) m ok = grind
+mask_limit (bit_list _) m ok = grind
+mask_limit _ _ bad = absurd bad
+
+cap_limit : (p : Schema) (n k : ℕ) → k < suc (max_items p n + 32) → depth k < suc (height p + n + 32)
+cap_limit (list_of s m) n k fit = omega only (le-max_left (depth (m + 32)) (height s),
+    depth_le k (depth (m + 32)) (omega only (fit, depth_bound (m + 32))))
+cap_limit (vector_of s m) n k fit = omega only (le-max_left (depth (m + 32)) (height s),
+    depth_le k (depth (m + 32)) (omega only (fit, depth_bound (m + 32))))
+cap_limit p n k fit = grind (depth_le k k (omega only (linear k)))
+
+rounded : (n w : ℕ) → (n + (32 / w - 1)) / (32 / w) < suc (n + 32)
+rounded n w = omega only (div-le_self 32 w, div-le_self (n + (32 / w - 1)) (32 / w))
+
+-- 132 nodes for the final partial spine segment, 512 for the mask,
+-- two for the length or mask mix-in, and four per sequence cell.
+abbrev rate : ℕ → ℕ
+rate d = 650 + 2 * d
+
+abbrev Cost : ℕ → Schema → Type 0
+Cost d s = height s < suc d → (v : Value) (prog : Bool) (mask : List Bool) → length mask < 257 →
+    (write_value s v).0 → tree_size (build_tree s v prog mask) < rate d * value_size v + 4 * length (write_value s v).1
+
+children_cost : (d : ℕ) (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Cost d s) →
+    height p < suc d → (i : ℕ) (vs : Value) → let parts = write_parts (smaller_writes p) p i vs in parts.0 →
+    forest (child_nodes (smaller_trees p) p i vs) + 4 * value_count vs < rate d * value_size vs + 4 * length (payload parts.1)
+children_cost d p ih hp i empty_values _ = grind
+children_cost d p ih hp i (more_values v vs) ok =
+    let found : (s : Schema) × (child p i ≡ some s) = grind in
+    let s = found.0 in let lt = child_smaller p i s found.1 in
+    let w = write_child p s lt in let tr = tree_child p s lt in
+    let one = ih s lt (omega only (hp, child_height p i s found.1)) v false [] omega grind in
+    let rest = children_cost d p ih hp (suc i) vs grind in
+    let xs = (write_parts (smaller_writes p) p (suc i) vs).1 in
+    grind (length-append (write_value s v).1 (payload xs), mul-suc (rate d) (value_size v + value_size vs),
+        mul-add (rate d) (value_size v) (value_size vs))
+children_cost _ _ _ _ _ _ bad = absurd bad
+
+count_budget : (d : ℕ) (vs : Value) → 2 * value_count vs < rate d * value_size vs
+count_budget d (more_values v vs) = grind (count_budget d vs, mul-add (rate d) (value_size v) (value_size vs),
+    mul-suc (rate d) (value_size v + value_size vs))
+count_budget d (sequence vs) = grind (mul-suc (rate d) (value_size vs))
+count_budget d (selected _ v) = grind (mul-suc (rate d) (value_size v))
+count_budget d _ = grind
+
+cost_step : (d : ℕ) (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Cost d s) → Cost d p
+cost_step d (progressive_of s m) ih hp v _ _ _ ok =
+    let w = write_child (progressive_of s m) s omega in let tr = tree_child (progressive_of s m) s omega in
+    grind (ih s omega hp v true m (mask_limit s m ok.0.0))
+cost_step d (union_of ss) ih hp (selected tag v) _ _ _ ok =
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in
+    let s = found.0 in let lt : schema_size s < schema_size (union_of ss) = omega only (selected_smaller ss tag s found.1) in
+    let w = write_child (union_of ss) s lt in let tr = tree_child (union_of ss) s lt in
+    grind (ih s lt (omega only (hp, option_height ss tag s found.1)) v false [] omega, mul-suc (rate d) (value_size v))
+cost_step d (bit_list n) _ hp (bits_value bs) prog _ _ ok =
+    let b = pack_bits bs false in let xs = chunk_roots b in let k = chunk_count (length b) in
+    grind (vector_wire_length bs, bitlist_length_inverse bs, chunk_cost b k, chunks_len b k,
+        spine_cost 33 0 xs omega, reduce_cost xs ((n + 255) / 256))
+cost_step d p ih hp (sequence vs) prog mask hm ok =
+    let b = (write_value p (sequence vs)).1 in let n = value_count vs in
+    let ss = widths (field_widths p n) in let parts = (write_parts (smaller_writes p) p 0 vs).1 in
+    let fit = ok.1.0.3 in let valid = ok.1.0.2 in
+    let small : length (payload parts) < suc (length b) = grind (payload_bound ss parts (head_size ss) fit, serialized_size ss parts fit) in
+    let xs : List Tree = elim (basic_width p) [ none ↦ child_nodes (smaller_trees p) p 0 vs | some _ ↦ chunk_roots b ] in
+    let lim = max_items p n in
+    let cap : ℕ = elim (basic_width p) [ none ↦ lim | some w ↦ (lim + (32 / w - 1)) / (32 / w) ] in
+    let cap_ok = cap_limit p n cap (grind (rounded lim)) in
+    let k = chunk_count (length b) in
+    let paid : forest xs + 2 * length xs + 2 * n < rate d * value_size vs + 4 * length b =
+        grind (children_cost d p ih hp 0 vs valid, child_nodes_len p 0 vs valid,
+            count_budget d vs, chunk_cost b k, chunks_len b k) in
+    grind (reduce_cost xs cap, spine_cost 33 0 xs omega, spine_cost 33 0 (positions mask xs) omega,
+        mask_cost mask xs, mul-suc (rate d) (value_size vs))
+cost_step d p _ hp v _ _ _ ok =
+    let b = (write_value p v).1 in let k = chunk_count (length b) in
+    grind (chunk_cost b k, chunks_len b k, reduce_cost (chunk_roots b), count_budget d v)
+
+cost_below : (d n : ℕ) (s : Schema) → schema_size s < n → Cost d s
+cost_below d zero s bad = absurd omega
+cost_below d (suc n) s lt = cost_step d s (λ t smaller. cost_below d n t omega)
+
 abbrev pub tree_bound : Schema → ℕ → ℕ
-tree_bound s = wire_bound (λ b. tree_size (wire_tree s b))
+tree_bound s n = rate (height s) * decode_bound s n + 4 * n
 
 pub tree_storage : (s : Schema) (v : Value) → NativeSchema s → NativeValue v → ValueBytes v →
     (write_value s v).0 → tree_size (build_tree s v false []) < tree_bound s (length (write_value s v).1)
 tree_storage s v ns nv bytes ok =
-    let bound = wire_storage (λ b. tree_size (wire_tree s b)) (write_value s v).1 (write_value_bytes s v bytes ok) in
-    grind ((typed_round_trip s ns v nv ok).1)
-
-abbrev pub hash_bound : Schema → ℕ → ℕ
-hash_bound s = wire_bound (λ b. length (root (wire_tree s b)))
-
-pub hash_storage : (s : Schema) (b : List ℕ) → Bytes b →
-    length (root (build_tree s (read_value s b).1 false [])) < hash_bound s (length b)
-hash_storage s = wire_storage (λ b. length (root (wire_tree s b)))
+    let b = (write_value s v).1 in let r = typed_round_trip s ns v nv ok in
+    let size : value_size v < decode_bound s (length b) = grind (decode_storage s b (write_value_bytes s v bytes ok) r.0) in
+    let scale = mul-le-mul_left {m = value_size v} {n = decode_bound s (length b)} (rate (height s)) omega in
+    omega only (scale, cost_below (height s) (suc (schema_size s)) s omega omega v false [] omega ok)
