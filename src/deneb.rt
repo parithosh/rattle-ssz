@@ -1,0 +1,197 @@
+#![dialect(Rust)]
+
+use crate::Schema::{self, *};
+
+#[total]
+fn list(item: Schema, limit: usize) -> Schema
+    ensures { result ≡ specs.list_of item limit }
+{
+    List(Box::new(item), limit)
+}
+
+#[total]
+fn vector(item: Schema, count: usize) -> Schema
+    ensures { result ≡ specs.vector_of item count }
+{
+    Vector(Box::new(item), count)
+}
+
+#[total]
+fn root() -> Schema
+    ensures { result ≡ specs.byte_vector 32 }
+{
+    ByteVector(32)
+}
+
+#[total]
+fn signature() -> Schema
+    ensures { result ≡ specs.byte_vector 96 }
+{
+    ByteVector(96)
+}
+
+#[total]
+fn checkpoint() -> Schema
+    ensures { result ≡ specs.deneb_Checkpoint false }
+{
+    Container(vec![Uint64, root()])
+}
+
+#[total]
+fn eth1() -> Schema
+    ensures { result ≡ specs.deneb_Eth1Data false }
+{
+    Container(vec![root(), Uint64, root()])
+}
+
+#[total]
+fn header() -> Schema
+    ensures { result ≡ specs.deneb_BeaconBlockHeader false }
+{
+    Container(vec![Uint64, Uint64, root(), root(), root()])
+}
+
+#[total]
+fn signed(message: Schema) -> Schema
+    ensures { result ≡ specs.container (specs.members [ message, specs.byte_vector 96 ]) }
+{
+    Container(vec![message, signature()])
+}
+
+#[total]
+fn attestation_data() -> Schema
+    ensures { result ≡ specs.deneb_AttestationData false }
+{
+    Container(vec![Uint64, Uint64, root(), checkpoint(), checkpoint()])
+}
+
+#[total]
+fn indexed() -> Schema
+    ensures { result ≡ specs.deneb_IndexedAttestation false }
+{
+    Container(vec![list(Uint64, 2048), attestation_data(), signature()])
+}
+
+#[total]
+fn execution(header_only: bool, minimal: bool) -> Schema
+    ensures { result ≡ cond header_only (specs.deneb_ExecutionPayloadHeader minimal) (specs.deneb_ExecutionPayload minimal) }
+{
+    let withdrawal = Container(vec![Uint64, Uint64, ByteVector(20), Uint64]);
+    Container(vec![
+        root(),
+        ByteVector(20),
+        root(),
+        root(),
+        ByteVector(256),
+        root(),
+        Uint64,
+        Uint64,
+        Uint64,
+        Uint64,
+        ByteList(32),
+        Uint256,
+        root(),
+        if header_only {
+            root()
+        } else {
+            list(ByteList(1 << 30), 1 << 20)
+        },
+        if header_only {
+            root()
+        } else {
+            list(withdrawal, if minimal { 4 } else { 16 })
+        },
+        Uint64,
+        Uint64,
+    ])
+}
+
+#[total]
+pub fn block(minimal: bool) -> Schema
+    ensures { result ≡ specs.deneb_SignedBeaconBlock minimal }
+{
+    let proposer = Container(vec![signed(header()), signed(header())]);
+    let attester = Container(vec![indexed(), indexed()]);
+    let attestation = Container(vec![BitList(2048), attestation_data(), signature()]);
+    let deposit = Container(vec![
+        vector(root(), 33),
+        Container(vec![ByteVector(48), root(), Uint64, signature()]),
+    ]);
+    let exit = signed(Container(vec![Uint64, Uint64]));
+    let sync = Container(vec![BitVector(if minimal { 32 } else { 512 }), signature()]);
+    let change = signed(Container(vec![Uint64, ByteVector(48), ByteVector(20)]));
+    let body = Container(vec![
+        signature(),
+        eth1(),
+        root(),
+        list(proposer, 16),
+        list(attester, 2),
+        list(attestation, 128),
+        list(deposit, 16),
+        list(exit, 16),
+        sync,
+        execution(false, minimal),
+        list(change, 16),
+        list(ByteVector(48), if minimal { 32 } else { 4096 }),
+    ]);
+    signed(Container(vec![Uint64, Uint64, root(), root(), body]))
+}
+
+#[total]
+fn committee(minimal: bool) -> Schema
+    ensures { result ≡ specs.deneb_SyncCommittee minimal }
+{
+    Container(vec![
+        vector(ByteVector(48), if minimal { 32 } else { 512 }),
+        ByteVector(48),
+    ])
+}
+
+#[total]
+pub fn state(minimal: bool) -> Schema
+    ensures { result ≡ specs.deneb_BeaconState minimal }
+{
+    let history = if minimal { 64 } else { 8192 };
+    let registry = 1_099_511_627_776usize;
+    let fork = Container(vec![ByteVector(4), ByteVector(4), Uint64]);
+    let validator = Container(vec![
+        ByteVector(48),
+        root(),
+        Uint64,
+        Bool,
+        Uint64,
+        Uint64,
+        Uint64,
+        Uint64,
+    ]);
+    Container(vec![
+        Uint64,
+        root(),
+        Uint64,
+        fork,
+        header(),
+        vector(root(), history),
+        vector(root(), history),
+        list(root(), 1 << 24),
+        eth1(),
+        list(eth1(), if minimal { 32 } else { 2048 }),
+        Uint64,
+        list(validator, registry),
+        list(Uint64, registry),
+        vector(root(), if minimal { 64 } else { 65536 }),
+        vector(Uint64, history),
+        ByteList(registry),
+        ByteList(registry),
+        BitVector(4),
+        checkpoint(),
+        checkpoint(),
+        checkpoint(),
+        list(Uint64, registry),
+        committee(minimal),
+        committee(minimal),
+        execution(true, minimal),
+        Uint64,
+        Uint64,
+        list(Container(vec![root(), root()]), 1 << 24),
+    ])
+}

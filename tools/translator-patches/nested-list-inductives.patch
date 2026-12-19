@@ -1,0 +1,923 @@
+--- a/src/env.rs
++++ b/src/env.rs
+@@ -27,7 +27,7 @@
+ /// Most fields of Ind, Rule and Rec are those of Lean's InductiveVal, RecursorRule and RecursorVal.
+ pub struct Ind {
+     pub params: usize, pub indices: usize, pub all: Vec<Name>, pub ctors: Vec<Name>,
+-    nested: usize, recursive: bool, pub reflexive: bool,
++    pub nested: usize, recursive: bool, pub reflexive: bool,
+     /// Declared by 'structure' or 'class': the fields' names, in the constructor's order.
+     pub fields: Option<Vec<Name>>,
+ }
+--- a/src/ind.rs
++++ b/src/ind.rs
+@@ -32,6 +32,51 @@
+     static PARTS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| (0..64).map(|i| format!("proj{i}")).collect());
+     &PARTS[i]
+ }
++/// The part of a nested-List recursor (`T.rec_1`) that proves the iota rule for constructor i.
++pub fn iota_part(i: usize) -> &'static str {
++    static PARTS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| (0..64).map(|i| format!("iota{i}")).collect());
++    &PARTS[i]
++}
++/// Whether `t` is a non-parametric, non-indexed, `Type 0` inductive type with a single nested `List t` occurrence.
++pub fn is_list_nested(t: Name) -> bool {
++    let Kind::Ind(d) = &decl(t).kind else { return false };
++    d.nested == 1 && d.all.len() == 1 && d.params == 0 && d.indices == 0
++        && !d.structure_like() && decl(t).levels.is_empty()
++}
++fn is_list_of(cx: &Cx, a: E, t: Name, list_name: Name) -> bool {
++    let (h, args) = cx.spine(a);
++    matches!(cx.n(h), Const(lc, _) if lc == list_name)
++        && args.len() == 1
++        && matches!(cx.n(args[0]), Const(tc, _) if tc == t)
++}
++/// For a constructor of a `is_list_nested` type that takes a `List T` field, returns `(ctor_index, list_field_index)`.
++pub fn nested_ctor_info(ctor: Name) -> Option<(usize, usize)> {
++    static TABLE: std::sync::OnceLock<Map<Name, (usize, usize)>> = std::sync::OnceLock::new();
++    let table = TABLE.get_or_init(|| {
++        let mut m = Map::default();
++        let Some(list_name) = find("List") else { return m };
++        let mut cx = Cx::default();
++        let empty = cx.levels(&[]);
++        for c in 0..env().decls.len() as Name {
++            if env().decls[c as usize].is_none() || !is_list_nested(c) { continue }
++            for (k_idx, &k) in ind(c).ctors.iter().enumerate() {
++                let mut r = cx.const_type(k, empty);
++                let mut fi = 0;
++                while let Pi(a, b) = cx.n(r) {
++                    if is_list_of(&cx, a, c, list_name) {
++                        m.insert(k, (k_idx, fi));
++                        break;
++                    }
++                    let x = cx.local(fi as u32 + 1, a, DATA);
++                    r = cx.inst(b, &[x]);
++                    fi += 1;
++                }
++            }
++        }
++        m
++    });
++    table.get(&ctor).copied()
++}
+ /// Field i of v : w, where w is a structure. Some only if w is recursive, because it is then a data type and not a record.
+ pub fn project(tr: &mut Tr, v: A, w: E, i: usize) -> Option<A> {
+     let (f, xs) = tr.cx.spine(w);
+@@ -569,6 +614,7 @@
+ fn data_ctor(tr: &mut Tr, b: &Block, k: &Ctor) -> A { let i = item_at(tr, k.c, b.ls); let n = crate::base::item_name(i, "con"); tr.l.o.global(&n, "") }
+ fn type_takes(tr: &mut Tr, item: ItemId, s: &mut Sig) {
+     let (c, ls) = tr.own(item);
++    if is_list_nested(c) { return }
+     let np = ind(c).params;
+     plain_indices(s, np, usize::MAX, true);
+     let t = tr.cx.const_type(c, ls);
+@@ -592,6 +638,7 @@
+ }
+ fn type_slots(tr: &mut Tr, item: ItemId) -> Vec<Slot> {
+     let (c, ls) = tr.own(item);
++    if is_list_nested(c) { return list_nested_type_slots(tr, item) }
+     let d = ind(c);
+     // The first type declares the whole block. Naming it makes this item depend on it.
+     records_alone(c);
+@@ -894,6 +941,7 @@
+ }
+ fn con_body(tr: &mut Tr, c: Name, ls: Ls, xs: &[E], r: E, res: Res) -> A {
+     let Kind::Ctor { ind: t, params, .. } = decl(c).kind else { unreachable!() };
++    if is_list_nested(t) { return list_nested_con_body(tr, t, c, ls, xs) }
+     let b = open_block(tr, t, ls, &xs[..params], xs.len() as u32 + 1);
+     let k = b.cons.iter().position(|k| k.c == c).unwrap();
+     let (con, fields) = (&b.cons[k], &xs[params..]);
+@@ -943,6 +991,7 @@
+ }
+ fn rec_body(tr: &mut Tr, c: Name, ls: Ls, xs: &[E], r: E, res: Res) -> A {
+     let Kind::Rec(d) = &decl(c).kind else { unreachable!() };
++    if is_list_nested(d.all[0]) { return list_nested_rec_body(tr, c, ls, xs, res, false) }
+     let own = tr.cx.ls(ls);
+     let ls = tr.cx.levels(&own[own.len() - decl(d.all[0]).levels.len()..]);
+     let b = open_block(tr, d.all[0], ls, &xs[..d.params], xs.len() as u32 + 1);
+@@ -1178,10 +1227,671 @@
+ }
+ /// The slots of a type (the first type of a block has those of all), of a constructor or of a recursor.
+ pub fn slots(tr: &mut Tr, item: ItemId) -> Vec<Slot> {
+-    if let Kind::Ind(_) = decl(level::item_const(item).0).kind { return type_slots(tr, item) }
++    let c = level::item_const(item).0;
++    if let Kind::Ind(_) = decl(c).kind { return type_slots(tr, item) }
++    if let Kind::Rec(d) = &decl(c).kind {
++        if is_list_nested(d.all[0]) { return list_nested_rec_slots(tr, item) }
++    }
+     let s = tr.sig(item);
+     let (xs, result, body, unfolding) = ctor_or_rec(tr, item, &s);
+     let (bs, proof) = (tr.binders(&xs, &s, &s.takes, false), matches!(s.res, Res::Proof(_)));
+     let name = tr.name(item, "main");
+     vec![Slot { abbrev: !proof, unfolding, ..slot(item, name, if proof { "opaque" } else { "def" }, bs, result, Body::Term(body)) }]
+ }
++
++// Nested-through-List inductive types (e.g., `Desc`, `Value`).
++
++fn mk_coe(o: &mut Out, v: V, r: A, s: A, fam: A, a: A) -> A {
++    let l = o.list(&[r, s, fam, a]);
++    o.mk(AN::Coe(v, l))
++}
++
++fn list_nested_ctor_fields(tr: &mut Tr, t: Name, k: Name, list_name: Name, base: u32) -> (Vec<E>, Vec<Option<usize>>) {
++    let empty = tr.cx.levels(&[]);
++    let mut r = tr.cx.const_type(k, empty);
++    let (mut xs, mut recs, mut top) = (vec![], vec![], base);
++    while let Pi(a, b) = tr.cx.n(r) {
++        let rec = if is_list_of(&tr.cx, a, t, list_name) {
++            Some(1)
++        } else if matches!(tr.cx.n(a), Const(tc, _) if tc == t) {
++            Some(0)
++        } else {
++            None
++        };
++        let x = local_at(tr, r, top, a, DATA);
++        top = tr.cx.level(x) + 1;
++        xs.push(x);
++        recs.push(rec);
++        r = tr.cx.inst(b, &[x]);
++    }
++    (xs, recs)
++}
++
++fn list_nested_type_slots(tr: &mut Tr, item: ItemId) -> Vec<Slot> {
++    let (c, ls) = tr.own(item);
++    let d = ind(c);
++    let list_name = named("List");
++    let l0 = tr.cx.lzero();
++    let ls0 = tr.cx.levels(&[l0]);
++    let u_list = tr.use_sig(list_name, ls0).0;
++    let u_lnil = tr.use_sig(named("List.nil"), ls0).0;
++    let u_lcons = tr.use_sig(named("List.cons"), ls0).0;
++    let list_g = tr.global(&u_list, "main");
++    let lnil_g = tr.global(&u_lnil, "main");
++    let lcons_g = tr.global(&u_lcons, "main");
++    let lnil_con = con_name(tr, named("List.nil"), ls0).unwrap();
++    let lcons_con = con_name(tr, named("List.cons"), ls0).unwrap();
++
++    let name = |i: ItemId, p: &str| crate::base::item_name(i, p);
++    let t_name = name(item, "main");
++    let t_list_name = name(item, "list");
++    let t_nil_name = name(item, "list_nil");
++    let t_cons_name = name(item, "list_cons");
++
++    let t_ty = tr.l.o.global(&t_name, "");
++    let t_list_ty = tr.l.o.global(&t_list_name, "");
++    let t_nil = tr.l.o.global(&t_nil_name, "");
++    let t_cons = tr.l.o.global(&t_cons_name, "");
++    let list_t = tr.l.o.app(list_g, t_ty);
++    let lnil_t = tr.l.o.named(lnil_g, Mode::Implicit, "α", t_ty);
++    let lcons_f = tr.l.o.named(lcons_g, Mode::Implicit, "α", t_ty);
++    let univ0 = tr.l.o.univ("0");
++
++    // Gather constructors of T and translate their fields.
++    let mut t_ctors_data: Vec<(String, A)> = vec![];
++    let mut all_cons: Vec<(usize, A, Vec<Field>)> = vec![];
++    for &k in &d.ctors {
++        let (fxs, recs) = list_nested_ctor_fields(tr, c, k, list_name, 2);
++        let k_item = item_at(tr, k, ls);
++        let con_n = name(k_item, "con");
++        let con_g = tr.l.o.global(&con_n, "");
++        let mut fields = vec![];
++        let mut ftys = vec![];
++        for (&x, &rc) in fxs.iter().zip(&recs) {
++            let v = tr.v(x, false);
++            match rc {
++                Some(fam) => {
++                    fields.push(Field::Rec { v, fam, ys: vec![], idx: vec![] });
++                    ftys.push((v, if fam == 0 { t_ty } else { t_list_ty }));
++                }
++                None => {
++                    let cv = coded_var(tr, x);
++                    ftys.push((v, cv.ty));
++                    fields.push(Field::Data(cv));
++                }
++            }
++        }
++        let mut cty = t_ty;
++        for &(v, ft) in ftys.iter().rev() { cty = tr.l.o.mk(AN::Pi(v, ft, cty)); }
++        t_ctors_data.push((con_n, cty));
++        all_cons.push((0, con_g, fields));
++    }
++    // Synthetic constructors of T-list: nil and cons.
++    let (h_v, t_v) = (tr.l.o.new_var("h", 0), tr.l.o.new_var("t", 0));
++    let cons_ty = {
++        let r1 = tr.l.o.mk(AN::Pi(t_v, t_list_ty, t_list_ty));
++        tr.l.o.mk(AN::Pi(h_v, t_ty, r1))
++    };
++    let list_ctors_data = vec![(t_nil_name.clone(), t_list_ty), (t_cons_name.clone(), cons_ty)];
++    all_cons.push((1, t_nil, vec![]));
++    all_cons.push((1, t_cons, vec![
++        Field::Rec { v: h_v, fam: 0, ys: vec![], idx: vec![] },
++        Field::Rec { v: t_v, fam: 1, ys: vec![], idx: vec![] },
++    ]));
++
++    let mut r = vec![];
++    r.push(Slot { mutual: 1, ..slot(item, t_name.clone(), "data", vec![], univ0, Body::Data { params: 0, ctors: t_ctors_data }) });
++    r.push(Slot { mutual: 1, ..slot(item, t_list_name.clone(), "data", vec![], univ0, Body::Data { params: 0, ctors: list_ctors_data }) });
++
++    // Codes (vcode, list_vcode, vinj, list_vinj, coded) via by_paths on mutual (T, T-list).
++    let heads = vec![t_ty, t_list_ty];
++    let cs = Codes {
++        tau: "0".into(),
++        above: "1".into(),
++        heads: heads.clone(),
++        bundles: vec![Bundle { ty: NONE, code: NONE, lev: String::new(), n: 0 }, Bundle { ty: NONE, code: NONE, lev: String::new(), n: 0 }],
++        i: new_var(tr, "i"),
++    };
++    let vc_names = [name(item, "vcode"), name(item, "list_vcode")];
++    let vi_names = [name(item, "vinj"), name(item, "list_vinj")];
++    let vcodes = [tr.l.o.global(&vc_names[0], ""), tr.l.o.global(&vc_names[1], "")];
++    let o = &mut tr.l.o;
++    let none = Map::default();
++    let universe = o.global("V⁰", "0");
++    let number = |idx: usize| all_cons[..idx].iter().filter(|c| c.0 == all_cons[idx].0).count();
++    let alone = |j: usize| all_cons.iter().filter(|c| c.0 == j).count() == 1;
++
++    let motives: Vec<A> = (0..2).map(|_| { let v = o.blank(); o.lam(v, universe) }).collect();
++    let cases: Vec<A> = (0..all_cons.len()).map(|k| {
++        let (fam, con_g, fs) = &all_cons[k];
++        let (vs, shape, hyps) = pattern(o, fs);
++        let mut t = cs.fields_code(o, fs, &none, &hyps);
++        if !alone(*fam) { let n = o.nat(crate::big::Big::of(number(k) as u32)); t = o.call("ind_tag", "0", &[n, t]) }
++        o.case(*con_g, &shape, &vs, t)
++    }).collect();
++    for j in 0..2 {
++        let x = o.new_var("x", 0);
++        let xv = o.var(x);
++        let result = o.mk(AN::Pi(x, heads[j], universe));
++        let el = o.elim(xv, &motives, &cases);
++        let body = o.lam(x, el);
++        r.push(slot(item, vc_names[j].clone(), "def", vec![], result, Body::Term(body)));
++    }
++    let claim = |o: &mut Out, j: usize, x: A| {
++        let y = o.new_var("y", 0);
++        let yv = o.var(y);
++        let g = cs.goal(o, j, vcodes[j], false, (&[], x), (&[], yv));
++        o.mk(AN::Pi(y, heads[j], g))
++    };
++    let motives: Vec<A> = (0..2).map(|j| { let x = o.new_var("x", 0); let xv = o.var(x); let cl = claim(o, j, xv); o.lam(x, cl) }).collect();
++    let cases: Vec<A> = (0..all_cons.len()).map(|k| {
++        let (j, con_g, fs) = (&all_cons[k].0, all_cons[k].1, &all_cons[k].2);
++        let (vs, shape, hyps) = pattern(o, fs);
++        let own: Vec<V> = fs.iter().map(|f| f.v()).collect();
++        let xs_a: Vec<A> = own.iter().map(|&v| o.var(v)).collect();
++        let x = o.apps(con_g, &xs_a);
++        let y = o.new_var("y", 0);
++        let yv = o.var(y);
++        let g = cs.goal(o, *j, vcodes[*j], false, (&[], x), (&[], yv));
++        let motive = o.lam(y, g);
++        let ((ws, _, m1), p) = (copies(o, &own), o.new_var("p", 0));
++        let px = o.var(p);
++        let any = o.global("_", "");
++        let q = if alone(*j) { px } else { o.call("ind_untag", "0", &[px]) };
++        let end = |o: &mut Out, mi: &Map<V, A>| subst(o, x, mi);
++        let same = if fs.len() < 2 || alone(*j) {
++            cs.paths(o, fs, &none, &m1, &hyps, q, end)
++        } else {
++            let w = o.new_var("p", 0);
++            let wx = o.var(w);
++            let t = cs.paths(o, fs, &none, &m1, &hyps, wx, end);
++            o.mk(AN::Let(w, any, q, t))
++        };
++        let same = o.lam(p, same);
++        let mut inner = vec![o.case(con_g, &"x".repeat(ws.len()), &ws, same)];
++        if !alone(*j) {
++            let tt = o.global("tt", "");
++            let ap = o.call("ind_apart", "", &[px, tt]);
++            let t = o.lam(p, ap);
++            inner.push(o.case(any, "", &[], t));
++        }
++        let y2 = o.new_var("y", 0);
++        let y2v = o.var(y2);
++        let el = o.elim(y2v, &[motive], &inner);
++        let body = o.lam(y2, el);
++        o.case(con_g, &shape, &vs, body)
++    }).collect();
++    for j in 0..2 {
++        let x = o.new_var("x", 0);
++        let xv = o.var(x);
++        let cl = claim(o, j, xv);
++        let result = o.mk(AN::Pi(x, heads[j], cl));
++        let el = o.elim(xv, &motives, &cases);
++        let body = o.lam(x, el);
++        r.push(Slot { unfolding: vc_names.to_vec(), ..slot(item, vi_names[j].clone(), "opaque", vec![], result, Body::Term(body)) });
++    }
++    let vi0 = o.global(&vi_names[0], "");
++    let coded_res = o.call("Coded", "0", &[t_ty]);
++    let coded_body = by_paths(o, "0", t_ty, [vcodes[0], vi0]);
++    r.push(slot(item, name(item, "coded"), "opaque", vec![], coded_res, Body::Term(coded_body)));
++
++    // Bridge helpers: to_list, of_list, to_of, of_to, of_to_of.
++    let to_list_n = name(item, "to_list");
++    let of_list_n = name(item, "of_list");
++    let to_of_n = name(item, "to_of");
++    let of_to_n = name(item, "of_to");
++    let of_to_of_n = name(item, "of_to_of");
++    let to_list_g = o.global(&to_list_n, "");
++    let of_list_g = o.global(&of_list_n, "");
++    let to_of_g = o.global(&to_of_n, "");
++    let of_to_g = o.global(&of_to_n, "");
++
++    // to_list : T-list → List T
++    {
++        let (x, h, t, ih, b) = (o.new_var("xs", 0), o.new_var("h", 0), o.new_var("t", 0), o.new_var("ih", 0), o.blank());
++        let (xv, hv, ihv) = (o.var(x), o.var(h), o.var(ih));
++        let motive = o.lam(b, list_t);
++        let c_nil = o.case(t_nil, "", &[], lnil_t);
++        let cons_b = o.apps(lcons_f, &[hv, ihv]);
++        let c_cons = o.case(t_cons, "xrh", &[h, t, ih], cons_b);
++        let bs = vec![Binder { var: x, name: "xs".into(), mode: Mode::Explicit, ty: t_list_ty }];
++        let body = o.elim(xv, &[motive], &[c_nil, c_cons]);
++        r.push(Slot { abbrev: true, ..slot(item, to_list_n, "def", bs, list_t, Body::Term(body)) });
++    }
++    // of_list : List T → T-list
++    {
++        let (x, h, t, ih, b) = (o.new_var("xs", 0), o.new_var("h", 0), o.new_var("t", 0), o.new_var("ih", 0), o.blank());
++        let (xv, hv, ihv) = (o.var(x), o.var(h), o.var(ih));
++        let motive = o.lam(b, t_list_ty);
++        let c_nil = o.case(lnil_con, "", &[], t_nil);
++        let cons_b = o.apps(t_cons, &[hv, ihv]);
++        let c_cons = o.case(lcons_con, "xrh", &[h, t, ih], cons_b);
++        let bs = vec![Binder { var: x, name: "xs".into(), mode: Mode::Explicit, ty: list_t }];
++        let body = o.elim(xv, &[motive], &[c_nil, c_cons]);
++        r.push(Slot { abbrev: true, ..slot(item, of_list_n, "def", bs, t_list_ty, Body::Term(body)) });
++    }
++    // to_of : (xs : List T) → Path {0} (List T) (to_list (of_list xs)) xs
++    {
++        let (x, xm, h, t, ih, iv) = (o.new_var("xs", 0), o.new_var("xs", 0), o.new_var("h", 0), o.new_var("t", 0), o.new_var("ih", 0), o.new_var("i", 0));
++        let (xv, xmv, hv, ihv, ia) = (o.var(x), o.var(xm), o.var(h), o.var(ih), o.var(iv));
++        let goal = |o: &mut Out, z: A| { let a = o.app(of_list_g, z); let b = o.app(to_list_g, a); o.path("0", list_t, b, z) };
++        let res = goal(o, xv);
++        let gm = goal(o, xmv);
++        let motive = o.lam(xm, gm);
++        let nil_b = o.lam(iv, lnil_t);
++        let c_nil = o.case(lnil_con, "", &[], nil_b);
++        let ih_i = o.app(ihv, ia);
++        let cons_b = o.apps(lcons_f, &[hv, ih_i]);
++        let cons_lam = o.lam(iv, cons_b);
++        let c_cons = o.case(lcons_con, "xrh", &[h, t, ih], cons_lam);
++        let bs = vec![Binder { var: x, name: "xs".into(), mode: Mode::Explicit, ty: list_t }];
++        let body = o.elim(xv, &[motive], &[c_nil, c_cons]);
++        r.push(Slot { abbrev: true, ..slot(item, to_of_n, "def", bs, res, Body::Term(body)) });
++    }
++    // of_to : (xs : T-list) → Path {0} T-list (of_list (to_list xs)) xs
++    {
++        let (x, xm, h, t, ih, iv) = (o.new_var("xs", 0), o.new_var("xs", 0), o.new_var("h", 0), o.new_var("t", 0), o.new_var("ih", 0), o.new_var("i", 0));
++        let (xv, xmv, hv, ihv, ia) = (o.var(x), o.var(xm), o.var(h), o.var(ih), o.var(iv));
++        let goal = |o: &mut Out, z: A| { let a = o.app(to_list_g, z); let b = o.app(of_list_g, a); o.path("0", t_list_ty, b, z) };
++        let res = goal(o, xv);
++        let gm = goal(o, xmv);
++        let motive = o.lam(xm, gm);
++        let nil_b = o.lam(iv, t_nil);
++        let c_nil = o.case(t_nil, "", &[], nil_b);
++        let ih_i = o.app(ihv, ia);
++        let cons_b = o.apps(t_cons, &[hv, ih_i]);
++        let cons_lam = o.lam(iv, cons_b);
++        let c_cons = o.case(t_cons, "xrh", &[h, t, ih], cons_lam);
++        let bs = vec![Binder { var: x, name: "xs".into(), mode: Mode::Explicit, ty: t_list_ty }];
++        let body = o.elim(xv, &[motive], &[c_nil, c_cons]);
++        r.push(Slot { abbrev: true, ..slot(item, of_to_n, "def", bs, res, Body::Term(body)) });
++    }
++    // of_to_of : (xs : List T) → Path {0} (Path {0} T-list (of_list (to_list (of_list xs))) (of_list xs)) (of_to (of_list xs)) (λ i. of_list (to_of xs i))
++    {
++        let (x, xm, h, t, ih, iv, jv) = (o.new_var("xs", 0), o.new_var("xs", 0), o.new_var("h", 0), o.new_var("t", 0), o.new_var("ih", 0), o.new_var("i", 0), o.new_var("j", 0));
++        let (xv, xmv, hv, ihv, ia, ja) = (o.var(x), o.var(xm), o.var(h), o.var(ih), o.var(iv), o.var(jv));
++        let goal = |o: &mut Out, z: A| {
++            let ofz = o.app(of_list_g, z);
++            let t_ofz = o.app(to_list_g, ofz);
++            let o_t_ofz = o.app(of_list_g, t_ofz);
++            let inner_ty = o.path("0", t_list_ty, o_t_ofz, ofz);
++            let lhs = o.app(of_to_g, ofz);
++            let to_z = o.app(to_of_g, z);
++            let to_z_i = o.app(to_z, ia);
++            let of_to_z_i = o.app(of_list_g, to_z_i);
++            let rhs = o.lam(iv, of_to_z_i);
++            o.path("0", inner_ty, lhs, rhs)
++        };
++        let res = goal(o, xv);
++        let gm = goal(o, xmv);
++        let motive = o.lam(xm, gm);
++        let nil_b = o.lams(&[jv, iv], t_nil);
++        let c_nil = o.case(lnil_con, "", &[], nil_b);
++        let ih_ji = o.apps(ihv, &[ja, ia]);
++        let cons_b = o.apps(t_cons, &[hv, ih_ji]);
++        let cons_lam = o.lams(&[jv, iv], cons_b);
++        let c_cons = o.case(lcons_con, "xrh", &[h, t, ih], cons_lam);
++        let bs = vec![Binder { var: x, name: "xs".into(), mode: Mode::Explicit, ty: list_t }];
++        let body = o.elim(xv, &[motive], &[c_nil, c_cons]);
++        r.push(slot(item, of_to_of_n, "opaque", bs, res, Body::Term(body)));
++    }
++    r
++}
++
++fn list_nested_con_body(tr: &mut Tr, t: Name, c: Name, ls: Ls, xs: &[E]) -> A {
++    let t_item = item_at(tr, t, ls);
++    let fi_opt = nested_ctor_info(c).map(|(_, fi)| fi);
++    let of_list = fi_opt.map(|_| { let n = tr.name(t_item, "of_list"); tr.l.o.global(&n, "") });
++    let vs: Vec<A> = xs.iter().enumerate().map(|(i, &x)| {
++        let v = tr.var(x, false);
++        if fi_opt == Some(i) { tr.l.o.app(of_list.unwrap(), v) } else { v }
++    }).collect();
++    let k_item = item_at(tr, c, ls);
++    let con_n = tr.name(k_item, "con");
++    let f = tr.l.o.global(&con_n, "");
++    tr.l.o.apps(f, &vs)
++}
++
++fn list_nested_rec_body(tr: &mut Tr, c: Name, ls: Ls, xs: &[E], res: Res, go_list_mode: bool) -> A {
++    let Kind::Rec(d) = &decl(c).kind else { unreachable!() };
++    let t = d.all[0];
++    let empty = tr.cx.levels(&[]);
++    let t_item = item_at(tr, t, empty);
++    let proof = matches!(res, Res::Proof(_));
++    let (m1, m2) = (xs[0], xs[1]);
++    let minors = &xs[2..2 + d.minors];
++    let major = xs[d.major()];
++    let (m1_a, m2_a) = (tr.var(m1, false), tr.var(m2, false));
++
++    let wrap = |o: &mut Out, a: A| if proof { o.call("El", "", &[a]) } else { a };
++
++    if d.ind != t {
++        // T.rec_1 : eliminates List T using List's elim and calling T.rec on heads.
++        let l0 = tr.cx.lzero();
++        let ls0 = tr.cx.levels(&[l0]);
++        let lnil_con = con_name(tr, named("List.nil"), ls0).unwrap();
++        let lcons_con = con_name(tr, named("List.cons"), ls0).unwrap();
++        let rec0_name = named(&format!("{}.rec", show(t)));
++        let u_rec0 = tr.use_sig(rec0_name, ls).0;
++        let rec0_g = tr.global(&u_rec0, "main");
++        let rec0_s = tr.sig(u_rec0.item);
++        let mut rec0_applied = rec0_g;
++        for (i, &x) in xs[..d.major()].iter().enumerate() {
++            let p = &rec0_s.params[i];
++            let a = tr.var(x, false);
++            rec0_applied = if p.mode == Mode::Explicit {
++                tr.l.o.app(rec0_applied, a)
++            } else {
++                tr.l.o.named(rec0_applied, p.mode, &p.name, a)
++            };
++        }
++        let m_nil = tr.var(minors[minors.len() - 2], false);
++        let m_cons = tr.var(minors[minors.len() - 1], false);
++        let maj_a = tr.var(major, false);
++        let o = &mut tr.l.o;
++        let (x_v, h_v, t_v, ih_v) = (o.new_var("xs", 0), o.new_var("h", 0), o.new_var("t", 0), o.new_var("ih", 0));
++        let (x_a, h_a, t_a, ih_a) = (o.var(x_v), o.var(h_v), o.var(t_v), o.var(ih_v));
++        let m2x = o.app(m2_a, x_a);
++        let wm2x = wrap(o, m2x);
++        let motive = o.lam(x_v, wm2x);
++        let c_nil = o.case(lnil_con, "", &[], m_nil);
++        let rh = o.app(rec0_applied, h_a);
++        let cons_b = o.apps(m_cons, &[h_a, t_a, rh, ih_a]);
++        let c_cons = o.case(lcons_con, "xrh", &[h_v, t_v, ih_v], cons_b);
++        return o.elim(maj_a, &[motive], &[c_nil, c_cons]);
++    }
++
++    // T.rec (or T.rec-go_list): mutual elim on (T, T-list).
++    let list_name = named("List");
++    let to_list_n = tr.name(t_item, "to_list");
++    let of_to_n = tr.name(t_item, "of_to");
++    let t_nil_n = tr.name(t_item, "list_nil");
++    let t_cons_n = tr.name(t_item, "list_cons");
++    let to_list_g = tr.l.o.global(&to_list_n, "");
++    let of_to_g = tr.l.o.global(&of_to_n, "");
++    let t_nil_g = tr.l.o.global(&t_nil_n, "");
++    let t_cons_g = tr.l.o.global(&t_cons_n, "");
++
++    let ctors = &ind(t).ctors;
++    let mut ctor_cases = vec![];
++    let top = xs.len() as u32 + 2;
++    for (k_idx, &k) in ctors.iter().enumerate() {
++        let (fxs, recs) = list_nested_ctor_fields(tr, t, k, list_name, top);
++        let k_item = item_at(tr, k, empty);
++        let con_n = tr.name(k_item, "con");
++        let con_g = tr.l.o.global(&con_n, "");
++        let mk_a = tr.var(minors[k_idx], false);
++        let o = &mut tr.l.o;
++        let (mut vs, mut shape, mut val_args, mut ih_args, mut con_args) = (vec![], String::new(), vec![], vec![], vec![]);
++        let mut nested_pos: Option<(usize, V)> = None;
++        for (&fx, &rc) in fxs.iter().zip(&recs) {
++            let v = o.new_var("x", 0);
++            let va = o.var(v);
++            vs.push(v);
++            con_args.push(va);
++            match rc {
++                None => {
++                    shape.push('x');
++                    val_args.push(va);
++                }
++                Some(0) => {
++                    let ih = o.new_var("ih", 0);
++                    vs.push(ih);
++                    shape.push_str("rh");
++                    val_args.push(va);
++                    ih_args.push(o.var(ih));
++                }
++                Some(_) => {
++                    let ih = o.new_var("ih", 0);
++                    vs.push(ih);
++                    shape.push_str("rh");
++                    nested_pos = Some((con_args.len() - 1, v));
++                    let tl_va = o.app(to_list_g, va);
++                    val_args.push(tl_va);
++                    ih_args.push(o.var(ih));
++                }
++            }
++            let _ = fx;
++        }
++        val_args.extend(ih_args);
++        let raw = o.apps(mk_a, &val_args);
++        let body = if let Some((pos, dl_v)) = nested_pos {
++            let iv = o.new_var("i", 0);
++            let ia = o.var(iv);
++            let dl_a = o.var(dl_v);
++            let mut c_args = con_args;
++            let ot_dl = o.app(of_to_g, dl_a);
++            c_args[pos] = o.app(ot_dl, ia);
++            let con_i = o.apps(con_g, &c_args);
++            let m1_ci = o.app(m1_a, con_i);
++            let fam = wrap(o, m1_ci);
++            let (d0, d1) = (o.mk(AN::Dim(0)), o.mk(AN::Dim(1)));
++            mk_coe(o, iv, d0, d1, fam, raw)
++        } else {
++            raw
++        };
++        ctor_cases.push(o.case(con_g, &shape, &vs, body));
++    }
++    let m_nil = tr.var(minors[ctors.len()], false);
++    let m_cons = tr.var(minors[ctors.len() + 1], false);
++    let maj_a = tr.var(major, false);
++    let _ = go_list_mode;
++    let o = &mut tr.l.o;
++    let (x0, dl0, h_v, t_v, ihh_v, iht_v) = (
++        o.new_var("x", 0), o.new_var("dl", 0),
++        o.new_var("h", 0), o.new_var("t", 0), o.new_var("ihh", 0), o.new_var("iht", 0),
++    );
++    let x0a = o.var(x0);
++    let m1x0 = o.app(m1_a, x0a);
++    let wm1x0 = wrap(o, m1x0);
++    let mot0 = o.lam(x0, wm1x0);
++    let dl0a = o.var(dl0);
++    let tldl0 = o.app(to_list_g, dl0a);
++    let m2tl = o.app(m2_a, tldl0);
++    let wm2tl = wrap(o, m2tl);
++    let mot1 = o.lam(dl0, wm2tl);
++    ctor_cases.push(o.case(t_nil_g, "", &[], m_nil));
++    let (ha, ta, ihha, ihta) = (o.var(h_v), o.var(t_v), o.var(ihh_v), o.var(iht_v));
++    let tlta = o.app(to_list_g, ta);
++    let tcons_b = o.apps(m_cons, &[ha, tlta, ihha, ihta]);
++    ctor_cases.push(o.case(t_cons_g, "rhrh", &[h_v, ihh_v, t_v, iht_v], tcons_b));
++    o.elim(maj_a, &[mot0, mot1], &ctor_cases)
++}
++
++fn list_nested_rec_slots(tr: &mut Tr, item: ItemId) -> Vec<Slot> {
++    let (c, ls) = tr.own(item);
++    let Kind::Rec(d) = &decl(c).kind else { unreachable!() };
++    let t = d.all[0];
++    let s = tr.sig(item);
++    let (xs, result, body, unfolding) = ctor_or_rec(tr, item, &s);
++    let (bs, proof) = (tr.binders(&xs, &s, &s.takes, false), matches!(s.res, Res::Proof(_)));
++    let main_name = tr.name(item, "main");
++    let mut out = vec![Slot {
++        abbrev: !proof,
++        unfolding,
++        ..slot(item, main_name.clone(), if proof { "opaque" } else { "def" }, bs.clone(), result, Body::Term(body))
++    }];
++    if proof { return out }
++
++    let empty = tr.cx.levels(&[]);
++    let t_item = item_at(tr, t, empty);
++    let levels = level::level_params(item).join(", ");
++    let u_lev = levels.clone();
++    let to_list_n = tr.name(t_item, "to_list");
++    let of_list_n = tr.name(t_item, "of_list");
++    let to_of_n = tr.name(t_item, "to_of");
++    let of_to_of_n = tr.name(t_item, "of_to_of");
++    let t_list_n = tr.name(t_item, "list");
++    let to_list_g = tr.l.o.global(&to_list_n, "");
++    let of_list_g = tr.l.o.global(&of_list_n, "");
++    let to_of_g = tr.l.o.global(&to_of_n, "");
++    let of_to_of_g = tr.l.o.global(&of_to_of_n, "");
++    let t_list_ty = tr.l.o.global(&t_list_n, "");
++    let (m1_a, m2_a) = (tr.var(xs[0], false), tr.var(xs[1], false));
++    let prefix_bs = bs[..d.major()].to_vec();
++
++    if d.ind == t {
++        // Emit T.rec-go_list alongside T.rec.
++        let dl_v = tr.v(xs[d.major()], false);
++        let dl_a = tr.l.o.var(dl_v);
++        let mut go_bs = prefix_bs;
++        go_bs.push(Binder { var: dl_v, name: "dl".into(), mode: Mode::Explicit, ty: t_list_ty });
++        let tl_dl = tr.l.o.app(to_list_g, dl_a);
++        let go_res = tr.l.o.app(m2_a, tl_dl);
++        let go_body = list_nested_rec_body(tr, c, ls, &xs, s.res, true);
++        let go_name = tr.name(item, "go_list");
++        out.push(Slot { abbrev: true, ..slot(item, go_name, "def", go_bs, go_res, Body::Term(go_body)) });
++        return out;
++    }
++
++    // d.ind != t (i.e. T.rec_1): emit go_eq and iota{k} for each nested constructor!
++    let list_name = named("List");
++    let l0 = tr.cx.lzero();
++    let ls0 = tr.cx.levels(&[l0]);
++    let lnil_con = con_name(tr, named("List.nil"), ls0).unwrap();
++    let lcons_con = con_name(tr, named("List.cons"), ls0).unwrap();
++    let u_list = tr.use_sig(list_name, ls0).0;
++    let list_g = tr.global(&u_list, "main");
++    let t_main_n = tr.name(t_item, "main");
++    let t_ty = tr.l.o.global(&t_main_n, "");
++    let list_t = tr.l.o.app(list_g, t_ty);
++
++    let rec0_name = named(&format!("{}.rec", show(t)));
++    let u_rec0 = tr.use_sig(rec0_name, ls).0;
++    let rec0_g = tr.global(&u_rec0, "main");
++    let go_list_g = tr.global(&u_rec0, "go_list");
++    let rec1_g = tr.l.o.global(&main_name, &levels);
++    let rec0_s = tr.sig(u_rec0.item);
++
++    let apply_prefix = |o: &mut Out, mut g: A, sig: &Sig, pbs: &[Binder]| {
++        for (p, b) in sig.params.iter().zip(pbs) {
++            let a = o.var(b.var);
++            g = if p.mode == Mode::Explicit { o.app(g, a) } else { o.named(g, p.mode, &p.name, a) };
++        }
++        g
++    };
++    let rec0_app = apply_prefix(&mut tr.l.o, rec0_g, &rec0_s, &prefix_bs);
++    let go_list_app = apply_prefix(&mut tr.l.o, go_list_g, &rec0_s, &prefix_bs);
++    let rec1_app = apply_prefix(&mut tr.l.o, rec1_g, &s, &prefix_bs);
++
++    let minors = &xs[2..2 + d.minors];
++    let ctors = &ind(t).ctors;
++    let m_nil = tr.var(minors[ctors.len()], false);
++    let m_cons = tr.var(minors[ctors.len() + 1], false);
++
++    // 1. go_eq : (xs : List T) → PathP {u} (λ i. m2 (to_of xs i)) (go_list ... (of_list xs)) (rec_1 ... xs)
++    let go_eq_name = tr.name(item, "go_eq");
++    let go_eq_g = tr.l.o.global(&go_eq_name, &levels);
++    {
++        let o = &mut tr.l.o;
++        let (xv, xmv, hv, tv, ihv, iv) = (
++            o.new_var("xs", 0), o.new_var("xs", 0), o.new_var("h", 0),
++            o.new_var("t", 0), o.new_var("ih", 0), o.new_var("i", 0),
++        );
++        let (xa, xma, ha, ta, iha, ia) = (o.var(xv), o.var(xmv), o.var(hv), o.var(tv), o.var(ihv), o.var(iv));
++        let goal = |o: &mut Out, z: A| {
++            let toz = o.app(to_of_g, z);
++            let tozi = o.app(toz, ia);
++            let m2_tozi = o.app(m2_a, tozi);
++            let fam = o.lam(iv, m2_tozi);
++            let ofz = o.app(of_list_g, z);
++            let lhs = o.app(go_list_app, ofz);
++            let rhs = o.app(rec1_app, z);
++            o.call("PathP", &u_lev, &[fam, lhs, rhs])
++        };
++        let eq_res = goal(o, xa);
++        let gm = goal(o, xma);
++        let motive = o.lam(xmv, gm);
++        let nil_b = o.lam(iv, m_nil);
++        let c_nil = o.case(lnil_con, "", &[], nil_b);
++        let tot = o.app(to_of_g, ta);
++        let toti = o.app(tot, ia);
++        let rh = o.app(rec0_app, ha);
++        let ihi = o.app(iha, ia);
++        let cons_b = o.apps(m_cons, &[ha, toti, rh, ihi]);
++        let cons_lam = o.lam(iv, cons_b);
++        let c_cons = o.case(lcons_con, "xrh", &[hv, tv, ihv], cons_lam);
++        let mut eq_bs = prefix_bs.clone();
++        eq_bs.push(Binder { var: xv, name: "xs".into(), mode: Mode::Explicit, ty: list_t });
++        let body = o.elim(xa, &[motive], &[c_nil, c_cons]);
++        out.push(slot(item, go_eq_name, "opaque", eq_bs, eq_res, Body::Term(body)));
++    }
++    let go_eq_app = apply_prefix(&mut tr.l.o, go_eq_g, &s, &prefix_bs);
++
++    // 2. For each nested constructor k, emit T.rec_1-iota{k_idx} with ALL explicit binders.
++    let explicit_prefix_bs: Vec<Binder> = prefix_bs.iter().map(|b| Binder { mode: Mode::Explicit, ..b.clone() }).collect();
++    let top = xs.len() as u32 + 2;
++    for (k_idx, &k) in ctors.iter().enumerate() {
++        let Some((_, fi)) = nested_ctor_info(k) else { continue };
++        let (fxs, _) = list_nested_ctor_fields(tr, t, k, list_name, top);
++        let k_item = item_at(tr, k, empty);
++        let con_n = tr.name(k_item, "con");
++        let con_g = tr.l.o.global(&con_n, "");
++        let mk_a = tr.var(minors[k_idx], false);
++        let mut iota_bs = explicit_prefix_bs.clone();
++        let mut field_as = vec![];
++        for (j, &fx) in fxs.iter().enumerate() {
++            let fv = tr.v(fx, false);
++            let ft = tr.local_ty(fx, false);
++            iota_bs.push(Binder { var: fv, name: format!("f{j}"), mode: Mode::Explicit, ty: ft });
++            field_as.push(tr.l.o.var(fv));
++        }
++        let o = &mut tr.l.o;
++        let fields_a = field_as[fi];
++        let of_fields = o.app(of_list_g, fields_a);
++        let mut ctor_raw_args = field_as.clone();
++        ctor_raw_args[fi] = of_fields;
++        let ctor_val = o.apps(con_g, &ctor_raw_args);
++        let target_ty = o.app(m1_a, ctor_val);
++        let lhs = o.app(rec0_app, ctor_val);
++        let mut rhs_args = field_as.clone();
++        let r1_fields = o.app(rec1_app, fields_a);
++        rhs_args.push(r1_fields);
++        let rhs = o.apps(mk_a, &rhs_args);
++        let iota_res = o.path(&u_lev, target_ty, lhs, rhs);
++
++        let (iv, jv) = (o.new_var("i", 0), o.new_var("j", 0));
++        let (ia, ja) = (o.var(iv), o.var(jv));
++        let (d0, d1) = (o.mk(AN::Dim(0)), o.mk(AN::Dim(1)));
++
++        // Step 1: p1 = λ j. coe 0 1 (i. m1 (con ... (of_to_of fields j i))) (mk ... (to_list (of_list fields)) (go_list (of_list fields)))
++        let tl_of_fields = o.app(to_list_g, of_fields);
++        let gl_of_fields = o.app(go_list_app, of_fields);
++        let mut mid_val_args = field_as.clone();
++        mid_val_args[fi] = tl_of_fields;
++        mid_val_args.push(gl_of_fields);
++        let mid_val = o.apps(mk_a, &mid_val_args);
++
++        let mut p1_con_args = field_as.clone();
++        p1_con_args[fi] = o.apps(of_to_of_g, &[fields_a, ja, ia]);
++        let p1_con = o.apps(con_g, &p1_con_args);
++        let p1_fam = o.app(m1_a, p1_con);
++        let p1_coe = mk_coe(o, iv, d0, d1, p1_fam, mid_val);
++        let p1 = o.lam(jv, p1_coe);
++
++        // mid = coe 0 1 (i. m1 (con ... (of_list (to_of fields i)))) mid_val
++        let to_f = o.app(to_of_g, fields_a);
++        let to_f_i = o.app(to_f, ia);
++        let mut p2_con_args = field_as.clone();
++        p2_con_args[fi] = o.app(of_list_g, to_f_i);
++        let p2_con = o.apps(con_g, &p2_con_args);
++        let p2_fam = o.app(m1_a, p2_con);
++        let mid = mk_coe(o, iv, d0, d1, p2_fam, mid_val);
++
++        // Step 2: p2 = λ j. coe j 1 (i. m1 (con ... (of_list (to_of fields i)))) (mk ... (to_of fields j) (go_eq fields j))
++        let to_f_j = o.app(to_f, ja);
++        let ge_f = o.app(go_eq_app, fields_a);
++        let ge_f_j = o.app(ge_f, ja);
++        let mut p2_val_args = field_as;
++        p2_val_args[fi] = to_f_j;
++        p2_val_args.push(ge_f_j);
++        let p2_val = o.apps(mk_a, &p2_val_args);
++        let p2_coe = mk_coe(o, iv, ja, d1, p2_fam, p2_val);
++        let p2 = o.lam(jv, p2_coe);
++
++        let body = o.call("P-trans", &u_lev, &[target_ty, lhs, mid, rhs, p1, p2]);
++        let iota_name = tr.name(item, iota_part(k_idx));
++        out.push(slot(item, iota_name, "opaque", iota_bs, iota_res, Body::Term(body)));
++    }
++    out
++}
+--- a/src/items.rs
++++ b/src/items.rs
+@@ -23,16 +23,33 @@
+     let d = decl(c);
+     let ls = own_levels(cx, i);
+     let (mut raws, mut with, mut own) = (vec![(d.ty, c)], vec![], vec![c]);
++    let mut deps = Set::default();
+     match &d.kind {
+         Kind::Thm(v) | Kind::Def(v, _) | Kind::Opaque(v) => if !by_hand { raws.push((*v, c)) },
+         Kind::Ind(_) => {
+             own = block(c);
+             raws = own.iter().map(|&m| (decl(m).ty, m)).collect();
+             with = own.iter().map(|&m| item(m, z)).collect();
++            if crate::ind::is_list_nested(c) {
++                for s in ["List", "List.nil", "List.cons"] {
++                    if let Some(k) = find(s) {
++                        let l0 = cx.lzero();
++                        let ls = cx.levels(&[l0]);
++                        if let Ok(u) = attempt(|| resolve(cx, k, ls)) { deps.insert(u.item); }
++                    }
++                }
++            }
++        }
++        Kind::Rec(r) if crate::ind::is_list_nested(r.all[0]) => {
++            if let Some(r1) = find(&format!("{}.rec_1", show(r.all[0]))) {
++                if r1 != c { with.push(item(r1, z)); }
++            }
++            if let Some(r0) = find(&format!("{}.rec", show(r.all[0]))) {
++                if r0 != c { deps.insert(item(r0, z)); }
++            }
+         }
+         _ => {}
+     }
+-    let mut deps = Set::default();
+     let mut seen = Set::default();
+     for (e, m) in raws {
+         for (k, l) in cx.uses(e, &decl(m).levels, &ls).0 {
+--- a/src/kernel.rs
++++ b/src/kernel.rs
+@@ -983,6 +983,13 @@
+             if ci(ctor).kind != CK::Ctor { return None }
+             rule = rec.rules.iter().find(|r| r.ctor == ctor)?;
+             if rule.fields > zs.len() { return None }
++            if crate::ind::is_list_nested(rec.ind) && crate::ind::nested_ctor_info(ctor).is_some() {
++                let Const(_, ls) = self.n(f) else { unreachable!() };
++                if !self.is_zero(self.ls(ls)[0]) {
++                    if mode & SOFT != 0 { return None }
++                    self.hard(Hard::Other);
++                }
++            }
+             ys.extend(&zs[zs.len() - rule.fields..])
+         }
+         ys.extend(&xs[mi + 1..]);
+--- a/src/paths.rs
++++ b/src/paths.rs
+@@ -455,6 +455,33 @@
+         let ev = Ev::Path(self.l.o.call(&lemma, &l, &v));
+         self.follow(r, u, ev, &xs[6..])
+     }
++    /// Nested-List recursor iota step on a constructor taking `List T`.
++    fn nested_iota_step(&mut self, f: E, c: Name, rec: &Rec, xs: &[E]) -> Option<(E, Ev)> {
++        let mi = rec.major();
++        let w = self.softly(|cx| cx.whnf(xs[mi]));
++        let (ch, zs) = self.cx.spine(w);
++        let Const(ctor, _) = self.cx.n(ch) else { return None };
++        let (k_idx, _) = crate::ind::nested_ctor_info(ctor)?;
++        let rule = rec.rules.iter().find(|r| r.ctor == ctor)?;
++        if rule.fields > zs.len() { return None }
++        let Const(_, ls) = self.cx.n(f) else { unreachable!() };
++        let ls_vec = self.cx.ls(ls);
++        let r = self.cx.apps(f, &xs[..=mi]);
++        let rhs = self.cx.import(rule.rhs, &decl(c).levels, &ls_vec);
++        let first = rec.params + rec.motives + rec.minors;
++        let mut ys: Vec<E> = xs[..first].to_vec();
++        ys.extend_from_slice(&zs[zs.len() - rule.fields..]);
++        let u = self.cx.beta(rhs, &ys);
++        let (l, mut v) = self.text_args(r);
++        v.pop();
++        for &z in &zs[zs.len() - rule.fields..] { v.push(self.val(z)); }
++        let rec1 = named(&format!("{}.rec_1", show(rec.ind)));
++        let u1 = self.use_sig(rec1, ls).0;
++        let lemma = self.name(u1.item, crate::ind::iota_part(k_idx));
++        self.one_type(r, u);
++        let ev = Ev::Path(self.l.o.call(&lemma, &l, &v));
++        Some(self.follow(r, u, ev, &xs[mi + 1..]))
++    }
+     /// The major premise xs[mi] of f xs goes to its normal form.
+     fn major_step(&mut self, f: E, xs: &[E], mi: usize, params: usize, indices: usize) -> Option<(E, Ev)> {
+         let (w, ev) = self.whnf_ev(xs[mi]);
+@@ -499,7 +526,14 @@
+                     if rec.ind != known().acc { fail!("hard-proof", "{} computes on a proof", show(c)) }
+                     return Some(self.acc_step(h, c, rec, &xs));
+                 }
+-                self.major_step(h, &xs, rec.major(), rec.params, rec.indices)
++                if let Some(r) = self.major_step(h, &xs, rec.major(), rec.params, rec.indices) { return Some(r) }
++                if crate::ind::is_list_nested(rec.ind) {
++                    let Const(_, ls) = self.cx.n(h) else { unreachable!() };
++                    if !self.cx.is_zero(self.cx.ls(ls)[0]) {
++                        return self.nested_iota_step(h, c, rec, &xs);
++                    }
++                }
++                None
+             }
+             _ => None,
+         }
+@@ -883,10 +917,19 @@
+     }
+ }
+ 
++static REPAIR_LIST: std::sync::OnceLock<Set<Name>> = std::sync::OnceLock::new();
++
++pub fn init_repair(base_dir: &str) {
++    let mut set: Set<Name> = include_str!("../base/REPAIR.txt").lines().filter_map(find).collect();
++    if let Ok(text) = std::fs::read_to_string(format!("{base_dir}/REPAIR.txt")) {
++        set.extend(text.lines().filter_map(find));
++    }
++    let _ = REPAIR_LIST.set(set);
++}
++
+ /// Is c in base/REPAIR.txt? Then its type and body are repaired wherever they are used.
+ pub fn repaired(c: Name) -> bool {
+-    static LIST: std::sync::LazyLock<Set<Name>> = std::sync::LazyLock::new(|| include_str!("../base/REPAIR.txt").lines().filter_map(find).collect());
+-    LIST.contains(&c)
++    REPAIR_LIST.get_or_init(|| include_str!("../base/REPAIR.txt").lines().filter_map(find).collect()).contains(&c)
+ }
+ impl Cx {
+     /// As Tr::soft.
+--- a/src/run.rs
++++ b/src/run.rs
+@@ -56,10 +56,12 @@
+     base::load(&format!("{base_dir}/NAMES.tsv"));
+     level::load_base(&format!("{base_dir}/NAMES.tsv"));
+     crate::names::init(base_dir);
++    crate::paths::init_repair(base_dir);
+     let mut fixed: Map<String, String> = Map::default();
+     scan_base(std::path::Path::new(&format!("{base_dir}/src")), "ml", &mut fixed);
+     for n in ["Path", "Unit", "tt", "⊥", "∥◌∥₁", "∣◌∣₁"] { fixed.insert(n.into(), "Prim".into()); }
+     fixed.insert("◌≡◌".into(), "std.Path".into());
++    fixed.insert("PathP".into(), "std.Path".into());
+     for n in ["◌↔◌", "◌∨₁◌"] { fixed.insert(n.into(), "std.Logic".into()); }
+     for c in items::all_constants() { for r in base::all(c) { if r.part != "fields" { fixed.insert(r.antt.clone(), r.module.clone()); } } }
+     let roots: Vec<ItemId> = if sigs::on() { sigs::roots() } else { items::all_constants().into_iter().filter(|c| !env().twinned.contains_key(c)).collect() };
+--- a/src/tr.rs
++++ b/src/tr.rs
+@@ -401,7 +401,7 @@
+         let c = self.cx.head_const(a)?;
+         let Kind::Ctor { ind: s, params, fields } = decl(c).kind else { return None };
+         let record = crate::kernel::ci(s).eta;
+-        if self.cx.head_n(a).1 != params + fields || if record { fields == 0 } else { ind(s).indices > 0 || ind(s).structure_like() || s == self.known.nat || show(s) == "Bool" } { return None }
++        if self.cx.head_n(a).1 != params + fields || crate::ind::is_list_nested(s) || if record { fields == 0 } else { ind(s).indices > 0 || ind(s).structure_like() || s == self.known.nat || show(s) == "Bool" } { return None }
+         let key = (a, dom, self.l.in_proof);
+         if let Some(&(r, t)) = self.l.literals.get(&key) { self.cx.push(t); return Some(r) }
+         let m = self.cx.mark();

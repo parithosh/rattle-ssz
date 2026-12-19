@@ -1,0 +1,225 @@
+use super::*;
+
+#[test]
+fn uint64_vectors() {
+    for (number, bytes) in [
+        (0, [0; 8]),
+        (1, [1, 0, 0, 0, 0, 0, 0, 0]),
+        (1 << 63, [0, 0, 0, 0, 0, 0, 0, 128]),
+        (u64::MAX, [255; 8]),
+        (14354624986284130233, [185, 127, 105, 247, 94, 223, 53, 199]),
+    ] {
+        assert_eq!(encode_uint64(number), bytes);
+        assert_eq!(decode_uint64(&bytes), Ok(number));
+        assert_eq!(Schema::Uint64.decode(&bytes), Ok(Value::Uint64(number)));
+    }
+    for n in [0, 1, 7, 9, 16] {
+        let bytes = vec![1; n];
+        assert_eq!(decode_uint64(&bytes), Err(Error::Length));
+        assert_eq!(Schema::Uint64.decode(&bytes), Err(Error::Length));
+    }
+}
+
+fn block(slots: usize, limit: usize) -> Schema {
+    Schema::Container(vec![
+        Schema::Vector(Box::new(Schema::Uint16), slots),
+        Schema::List(Box::new(Schema::ByteList(2)), limit),
+        Schema::Bool,
+        Schema::ByteList(4),
+    ])
+}
+
+#[test]
+fn preset_bounds_and_nested_relative_offsets() {
+    let value = Value::Sequence(vec![
+        Value::Sequence(vec![Value::Uint16(513), Value::Uint16(1027)]),
+        Value::Sequence(vec![Value::Bytes(vec![]), Value::Bytes(vec![5, 6])]),
+        Value::Bool(true),
+        Value::Bytes(vec![7]),
+    ]);
+    let bytes = vec![
+        1, 2, 3, 4, 13, 0, 0, 0, 1, 23, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 5, 6, 7,
+    ];
+    assert_eq!(block(2, 2).encode(&value).unwrap(), bytes);
+    assert_eq!(block(2, 2).decode(&bytes).unwrap(), value);
+    let schema = block(2, 2);
+    let record = schema.unpack(&bytes).unwrap();
+    assert_eq!(record.encode(), bytes);
+    assert_eq!(record.expand(), value);
+    assert_eq!(record.hash_tree_root(), schema.hash_tree_root(&value).unwrap());
+    for schema in [block(1, 2), block(2, 1)] {
+        assert!(schema.encode(&value).is_err());
+        assert!(schema.decode(&bytes).is_err());
+        assert!(schema.unpack(&bytes).is_err());
+    }
+}
+
+#[test]
+fn reject_bad_offsets() {
+    let schema = Schema::List(Box::new(Schema::ByteList(10)), 3);
+    assert_eq!(schema.decode(&[]), Ok(Value::Sequence(vec![])));
+    for bytes in [
+        vec![1],
+        vec![0; 4],
+        vec![5, 0, 0, 0, 0],
+        vec![8, 0, 0, 0],
+        vec![8, 0, 0, 0, 9, 0, 0, 0],
+        vec![12, 0, 0, 0, 13, 0, 0, 0, 12, 0, 0, 0, 1],
+    ] {
+        assert_eq!(schema.decode(&bytes), Err(Error::Offset));
+        assert!(schema.unpack(&bytes).is_err());
+    }
+    let field = Schema::Container(vec![Schema::ByteList(2)]);
+    assert_eq!(field.decode(&[5, 0, 0, 0, 0]), Err(Error::Offset));
+}
+
+#[test]
+fn reject_wrong_shapes_and_widths() {
+    assert_eq!(Schema::Bool.decode(&[2]), Err(Error::Boolean));
+    assert_eq!(Schema::Uint8.encode(&Value::Bool(true)), Err(Error::Type));
+    assert_eq!(Schema::ByteVector(0).decode(&[]), Err(Error::Schema));
+    let list = Schema::List(Box::new(Schema::Uint32), 1);
+    assert_eq!(list.decode(&[0; 3]), Err(Error::Length));
+    assert_eq!(list.decode(&[0; 8]), Err(Error::Length));
+    assert_eq!(
+        list.decode(&[1, 2, 3, 4]),
+        Ok(Value::Sequence(vec![Value::Uint32(0x04030201)]))
+    );
+    let huge = Schema::Vector(Box::new(Schema::Uint64), usize::MAX);
+    assert_eq!(huge.decode(&[]), Err(Error::Overflow));
+}
+
+#[test]
+fn bit_delimiter_and_padding() {
+    let list = Schema::BitList(16);
+    let full = Value::Bits(vec![true; 16]);
+    assert_eq!(list.encode(&full).unwrap(), vec![255, 255, 1]);
+    assert_eq!(list.decode(&[255, 255, 1]).unwrap(), full);
+    assert_eq!(list.decode(&[1]), Ok(Value::Bits(vec![])));
+    let mixed = Value::Bits(vec![true, false, false, true, true, false, true, false, false, true]);
+    assert_eq!(list.encode(&mixed).unwrap(), vec![0x59, 0x06]);
+    assert_eq!(Schema::BitVector(10).encode(&mixed).unwrap(), vec![0x59, 0x02]);
+    assert_eq!(list.decode(&[0x59, 0x06]), Ok(mixed));
+    assert!(list.decode(&[1, 0]).is_err());
+    assert!(list.decode(&[0, 0, 2]).is_err());
+    assert!(Schema::BitVector(3).decode(&[8]).is_err());
+}
+
+#[test]
+fn official_uint64_list_root_and_proof() {
+    let schema = Schema::List(Box::new(Schema::Uint64), 32);
+    let items = Value::Sequence(vec![Value::Uint64(1), Value::Uint64(2), Value::Uint64(3)]);
+    let root = [
+        0xea, 0xc5, 0x41, 0xed, 0x75, 0xad, 0xd5, 0x96, 0xf3, 0x4e, 0x7d, 0x49, 0x1f, 0x51, 0x23,
+        0x97, 0xad, 0x78, 0xe7, 0x31, 0x26, 0xdb, 0x30, 0x50, 0x5a, 0xc6, 0x11, 0xea, 0x7e, 0xec,
+        0xa0, 0x9c,
+    ];
+    let tree = schema.tree(&items).unwrap();
+    assert_eq!(
+        schema
+            .unpack(&schema.encode(&items).unwrap())
+            .unwrap()
+            .hash_tree_root(),
+        root
+    );
+    assert_eq!(tree.root(), root);
+    let mut proof = tree.prove(16).unwrap();
+    assert!(proof.verify(16, root));
+    assert!(!proof.verify(17, root));
+    assert!(!proof.verify(8, root));
+    proof.leaf[0] ^= 1;
+    assert!(!proof.verify(16, root));
+    assert!(tree.prove(3).unwrap().verify(3, root));
+    assert!(tree.prove(0).is_none());
+    assert!(tree.prove(1).is_none());
+    assert!(!Proof { leaf: root, siblings: vec![] }.verify(1, root));
+    assert!(tree.prove_many(&[1]).is_none());
+    assert!(!MultiProof { leaves: vec![root], helpers: vec![] }.verify(&[1], root));
+    assert!(tree.prove(32).is_none());
+    let padded = tree.prove(23).unwrap();
+    assert_eq!(padded.leaf, [0; 32]);
+    assert_eq!(padded.siblings.len(), 4);
+    assert!(padded.verify(23, root));
+    assert!(tree.prove(46).is_none());
+    assert!(tree.prove(24).is_none());
+
+    let indices = [23, 3, 16, 17];
+    let mut multi = tree.prove_many(&indices).unwrap();
+    assert_eq!(multi.leaves[0], padded.leaf);
+    assert_eq!(multi.leaves[1], tree.prove(3).unwrap().leaf);
+    assert!(multi.verify(&indices, root));
+    assert!(!multi.verify(&[23, 16, 3, 17], root));
+    multi.helpers.push([0; 32]);
+    assert!(!multi.verify(&indices, root));
+    assert!(tree.prove_many(&[]).is_none());
+    assert!(tree.prove_many(&[16, 16]).is_none());
+    assert!(tree.prove_many(&[16, 4]).is_none());
+    assert!(tree.prove_many(&[3, 24]).is_none());
+}
+
+#[test]
+fn packed_empty_list_does_not_visit_unsupported_items() {
+    let union = Schema::Union(vec![(1, Schema::Uint8)]);
+    let schema = Schema::Container(vec![Schema::List(Box::new(union), 2), Schema::Uint16]);
+    let bytes = [6, 0, 0, 0, 0x34, 0x12];
+    let value = Value::Sequence(vec![Value::Sequence(vec![]), Value::Uint16(0x1234)]);
+    let packed = schema.unpack(&bytes).unwrap();
+    assert_eq!(packed.hash_tree_root(), schema.hash_tree_root(&value).unwrap());
+    // The same list with a valid union value needs an unsupported child.
+    let nonempty = [6, 0, 0, 0, 0x34, 0x12, 4, 0, 0, 0, 1, 7];
+    assert!(schema.decode(&nonempty).is_ok());
+    assert!(schema.unpack(&nonempty).is_err());
+}
+
+#[test]
+fn packed_rows_recompute_changed_subtrees() {
+    let row = Schema::Container(vec![
+        Schema::Uint8,
+        Schema::Bool,
+        Schema::Uint16,
+        Schema::BitVector(3),
+    ]);
+    let list = Schema::List(Box::new(row), 128);
+    let mut bytes = vec![0; 5 * 35];
+    // At the cache threshold, reuse the entire first row, then change only
+    // the high byte of the third field, including a return to the old value.
+    for i in 0..8 {
+        bytes[i * 5] = 17;
+    }
+    bytes[5 * 6 + 3] = 1;
+    let eight = &bytes[..40];
+    assert_eq!(
+        list.unpack(eight).unwrap().hash_tree_root(),
+        list.tree(&list.decode(eight).unwrap()).unwrap().root()
+    );
+    for i in 0..35 {
+        bytes[i * 5] = i as u8;
+        bytes[i * 5 + 1] = (i / 9 % 2) as u8;
+        bytes[i * 5 + 3] = (i / 4) as u8;
+    }
+    bytes[174] = 7;
+    let record = list.unpack(&bytes).unwrap();
+    assert_eq!(
+        record.hash_tree_root(),
+        list.tree(&list.decode(&bytes).unwrap()).unwrap().root()
+    );
+    bytes[174] = 8;
+    assert!(list.unpack(&bytes).is_err());
+    bytes[174] = 0;
+    bytes[171] = 2;
+    assert!(list.unpack(&bytes).is_err());
+}
+
+#[test]
+fn packed_uniform_chunks_and_padding() {
+    for chunks in [16, 17, 23, 31, 32, 33] {
+        let input = vec![37; chunks * 32];
+        for limit in [chunks * 32, 2048] {
+            let schema = Schema::ByteList(limit);
+            assert_eq!(
+                schema.unpack(&input).unwrap().hash_tree_root(),
+                schema.hash_tree_root(&Value::Bytes(input.clone())).unwrap()
+            );
+        }
+    }
+}

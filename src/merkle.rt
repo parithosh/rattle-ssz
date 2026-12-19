@@ -1,0 +1,471 @@
+#![dialect(Rust)]
+
+use crate::{Error, Schema, Value, sha256::pair};
+use std::lang::rust::native::BTreeMap;
+
+ghost { from std.List use map };
+
+pub type Root = [u8; 32];
+
+pub struct Node {
+    root: Root,
+    children: Option<Box<(Node, Node)>>,
+    padding_depth: u32,
+    ghost consistent: { specs.Consistent root children padding_depth },
+    ghost well: { specs.WellTree (specs.node root children padding_depth) },
+}
+
+impl Drop for Node {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Node {
+    ghost Value = { specs.Tree };
+    ghost Node = { λ root children padding_depth. specs.node root children padding_depth };
+    ghost any = { specs.padded 0 };
+}
+
+pub struct Proof {
+    pub leaf: Root,
+    pub siblings: Vec<Root>,
+}
+
+struct Position<'a> {
+    node: Option<&'a Node>,
+    depth: u32,
+    proof: Proof,
+    ghost matches: { elim node [ Some n ↦ proof.leaf ≡ specs.root n.now | None ↦ proof.leaf ≡ specs.zero_root depth ] },
+}
+
+impl Proof {
+    #[total]
+    pub fn from_bytes(leaf: &[u8], mut branch: &[&[u8]]) -> Option<Proof>
+        ensures { let nodes = map (λ it. it.now) branch.now in elim result [ Some p ↦ (p.leaf ≡ leaf.now) × (p.siblings ≡ nodes) × specs.Roots (leaf.now ∷ nodes) | None ↦ (specs.Roots (leaf.now ∷ nodes) → ⊥) ] }
+    {
+        let leaf = match crate::decode_fixed::<32>(leaf) {
+            Ok(root) => root,
+            Err(_) => return None,
+        };
+        let mut siblings = Vec::new();
+        while !branch.is_empty() {
+            let (node, rest) = branch.split_first().unwrap();
+            match crate::decode_fixed::<32>(*node) {
+                Ok(root) => siblings.push(root),
+                Err(_) => return None,
+            }
+            branch = rest;
+        }
+        Some(Proof { leaf, siblings })
+    }
+
+    #[total]
+    pub fn verify(&self, index: u64, expected: Root) -> bool
+        ensures { (result ≡ true) ↔ ((1 < index) × specs.Branch index self.now.leaf self.now.siblings expected) }
+    {
+        index >= 2 && crate::branch(index, self.leaf, &self.siblings, expected)
+    }
+}
+
+pub struct MultiProof {
+    pub leaves: Vec<Root>,
+    pub helpers: Vec<Root>,
+}
+
+#[total]
+fn put(pending: &mut BTreeMap<u64, Root>, i: u64, hash: Root) -> bool
+    ensures { (pending.new ≡ specs.put_root i hash pending.old) × ((result ≡ true) ↔ (specs.find_root i pending.old ≡ None)) }
+{
+    pending.insert(i, hash).is_none()
+}
+
+#[total]
+fn take_sibling(pending: &mut BTreeMap<u64, Root>, index: u64) -> Option<Root>
+    ensures { let i = specs.sibling_index index in (pending.new ≡ specs.erase_root i pending.old) × (result ≡ specs.find_root i pending.old) }
+{
+    let sibling = if index % 2 == 0 { index + 1 } else { index - 1 };
+    pending.remove(&sibling)
+}
+
+#[total]
+fn reduce(mut pending: BTreeMap<u64, Root>, mut helpers: &[Root], expected: Root) -> bool
+    ensures { (result ≡ true) ↔ specs.Fold pending helpers.now expected }
+{
+    // Reducing the greatest index first consumes helpers in descending index order.
+    loop {
+        let Some((index, hash)) = pending.pop_last() else { return false; };
+        if index == 1 {
+            return pending.is_empty() && helpers.is_empty() && crate::equal_root(&hash, &expected);
+        }
+        if index == 0 { return false; }
+        let sibling = match take_sibling(&mut pending, index) {
+            Some(h) => h,
+            None => {
+                let Some((&h, rest)) = helpers.split_first() else { return false; };
+                helpers = rest;
+                h
+            }
+        };
+        let parent = if index % 2 == 0 { pair(hash, sibling) } else { pair(sibling, hash) };
+        if !put(&mut pending, index / 2, parent) { return false; }
+    }
+}
+
+impl MultiProof {
+    #[total]
+    pub fn verify(&self, mut indices: &[u64], expected: Root) -> bool
+        ensures { (result ≡ true) ↔ specs.Collect [] indices.now self.now.leaves self.now.helpers expected }
+    {
+        let mut leaves = self.leaves.as_slice();
+        let mut pending = BTreeMap::new();
+        while !indices.is_empty() {
+            let (&i, rest) = indices.split_first().unwrap();
+            let Some((&hash, more)) = leaves.split_first() else { return false; };
+            if i < 2 || !put(&mut pending, i, hash) { return false; }
+            indices = rest;
+            leaves = more;
+        }
+        leaves.is_empty() && reduce(pending, &self.helpers, expected)
+    }
+}
+
+impl Node {
+    #[total]
+    pub fn root(&self) -> Root
+        ensures { (result ≡ specs.root self.now) × specs.WellTree self.now }
+    {
+        self.root
+    }
+
+    #[total]
+    pub fn prove_many(&self, mut indices: &[u64]) -> Option<MultiProof>
+        ensures { let ok = specs.Feasible self.now [] indices.now in elim result [ Some p ↦ ok × specs.Witness self.now [] indices.now p.leaves p.helpers | None ↦ (ok → ⊥) ] }
+    {
+        let mut leaves = Vec::new();
+        let mut pending = BTreeMap::new();
+        while !indices.is_empty() {
+            let (&i, rest) = indices.split_first().unwrap();
+            let Some(proof) = self.prove(i) else { return None; };
+            if !put(&mut pending, i, proof.leaf) { return None; }
+            leaves.push(proof.leaf);
+            indices = rest;
+        }
+        match self.helpers(pending) {
+            Some(helpers) => Some(MultiProof { leaves, helpers }),
+            None => None,
+        }
+    }
+
+    #[total]
+    fn helpers(&self, mut pending: BTreeMap<u64, Root>) -> Option<Vec<Root>>
+        requires { specs.Live self.now pending }
+        ensures { let ok = specs.Finish self.now pending in elim result [ Some hs ↦ ok × specs.Fold pending hs (specs.root self.now) | None ↦ (ok → ⊥) ] }
+    {
+        let expected = self.root();
+        let mut helpers = Vec::new();
+        loop {
+            let Some((index, hash)) = pending.pop_last() else { return None; };
+            if index == 1 {
+                return if pending.is_empty() && crate::equal_root(&hash, &expected) { Some(helpers) } else { None };
+            }
+            let sibling = match take_sibling(&mut pending, index) {
+                Some(h) => h,
+                None => {
+                    let j = if index % 2 == 0 { index + 1 } else { index - 1 };
+                    let h = self.prove(j).unwrap().leaf;
+                    helpers.push(h);
+                    h
+                }
+            };
+            let parent = if index % 2 == 0 { pair(hash, sibling) } else { pair(sibling, hash) };
+            if !put(&mut pending, index / 2, parent) { return None; }
+        }
+    }
+
+    #[total]
+    pub fn prove(&self, index: u64) -> Option<Proof>
+        ensures { elim result [ Some p ↦ (1 < index) × specs.HasRoot (specs.lookup self.now index) p.leaf × specs.Branch index p.leaf p.siblings (specs.root self.now) | None ↦ (index < 2) ⊎ specs.Absent self.now index ] }
+    {
+        if index < 2 { return None; }
+        match self.locate(index) {
+            Some(pos) => Some(pos.proof),
+            None => None,
+        }
+    }
+
+    // Each return adds one low index bit and its sibling to the parent's path.
+    #[total]
+    fn locate(&self, index: u64) -> Option<Position<'_>>
+        requires { 0 < index }
+        ensures { elim result [ Some p ↦ specs.Present self.now index (elim p.node [ Some n ↦ n.now | None ↦ specs.padded p.depth ]) × specs.Branch index p.proof.leaf p.proof.siblings (specs.root self.now) | None ↦ specs.Absent self.now index ] }
+    {
+        if index == 1 {
+            return Some(Position {
+                node: Some(self), depth: 0,
+                proof: Proof { leaf: self.root(), siblings: Vec::new() },
+            });
+        }
+        let Some(parent) = self.locate(index / 2) else { return None; };
+        let mut siblings = parent.proof.siblings;
+        let depth = match parent.node {
+            Some(node) => match &node.children {
+                Some(children) => {
+                    let (child, sibling) = if index % 2 == 0 {
+                        (&children.0, children.1.root())
+                    } else {
+                        (&children.1, children.0.root())
+                    };
+                    siblings.insert(0, sibling);
+                    return Some(Position {
+                        node: Some(child), depth: 0,
+                        proof: Proof { leaf: child.root(), siblings },
+                    });
+                }
+                None => node.padding_depth,
+            },
+            None => parent.depth,
+        };
+        if depth == 0 { return None; }
+        let leaf = padding(depth - 1);
+        siblings.insert(0, leaf);
+        Some(Position { node: None, depth: depth - 1, proof: Proof { leaf, siblings } })
+    }
+
+    #[total]
+    fn leaf(root: Root) -> Node
+        ensures { result ≡ specs.tip root 0 }
+    {
+        Node {
+            root,
+            children: None,
+            padding_depth: 0,
+        }
+    }
+
+    #[total]
+    fn join(left: Node, right: Node) -> Node
+        ensures { result ≡ specs.fork left right }
+    {
+        Node {
+            root: pair(left.root(), right.root()),
+            children: Some(Box::new((left, right))),
+            padding_depth: 0,
+        }
+    }
+
+    #[total]
+    fn mix(self, len: usize) -> Node
+        ensures { result ≡ specs.fork self (specs.tip (specs.length_chunk len) 0) }
+    {
+        let mut chunk = [0; 32];
+        chunk.split_at_mut(8).0.copy_from_slice(&(len as u64).to_le_bytes());
+        Self::join(self, Self::leaf(chunk))
+    }
+}
+
+#[total]
+fn padding(depth: u32) -> Root
+    ensures { result ≡ specs.zero_root depth }
+{
+    if depth == 0 { return [0; 32]; }
+    let child = padding(depth - 1);
+    pair(child, child)
+}
+
+#[total]
+fn balanced(mut nodes: Vec<Node>, depth: u32) -> Node
+    requires { (depth ≤ 64) × (length nodes ≤ 2 ^ depth) }
+    ensures { result ≡ specs.tree_root depth nodes }
+{
+    if nodes.is_empty() {
+        return Node { root: padding(depth), children: None, padding_depth: depth };
+    }
+    if depth == 0 { return nodes.remove(0); }
+    let half = 1u64 << (depth - 1);
+    let right = if nodes.len() as u64 > half { nodes.split_off(half as usize) } else { Vec::new() };
+    Node::join(balanced(nodes, depth - 1), balanced(right, depth - 1))
+}
+
+#[total]
+fn merkleize(nodes: Vec<Node>, limit: usize) -> Node
+    ensures { result ≡ specs.tree_root (specs.depth (specs.capacity limit nodes)) nodes }
+{
+    let limit = if nodes.len() > limit { nodes.len() } else { limit };
+    let depth = if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() };
+    balanced(nodes, depth)
+}
+
+#[total]
+fn progressive(mut nodes: Vec<Node>, depth: u32) -> Node
+    requires { (depth ≤ 64) × (depth % 2 ≡ 0) }
+    ensures { result ≡ specs.progressive depth nodes }
+{
+    if nodes.is_empty() {
+        return Node::leaf([0; 32]);
+    }
+    if depth == 64 {
+        return Node::join(balanced(nodes, depth), Node::leaf([0; 32]));
+    }
+    let width = 1u64 << depth;
+    let rest = if nodes.len() as u64 > width { nodes.split_off(width as usize) } else { Vec::new() };
+    Node::join(balanced(nodes, depth), progressive(rest, depth + 2))
+}
+
+#[total]
+fn chunks(bytes: &[u8]) -> Vec<Node>
+    ensures { result ≡ specs.chunk_roots bytes.now }
+{
+    let count = bytes.len() / 32 + (bytes.len() % 32 != 0) as usize;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < count {
+        let tail = bytes.split_at(32 * i).1;
+        let data = if tail.len() > 32 { tail.split_at(32).0 } else { tail };
+        let mut chunk = [0; 32];
+        chunk.split_at_mut(data.len()).0.copy_from_slice(data);
+        out.push(Node::leaf(chunk));
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn packed(bytes: &[u8], limit: usize) -> Node
+    ensures { let roots = specs.chunk_roots bytes.now in result ≡ specs.tree_root (specs.depth (specs.capacity limit roots)) roots }
+{
+    merkleize(chunks(bytes), limit)
+}
+
+#[total]
+fn chunks_for(count: usize, per_chunk: usize) -> usize
+    requires { 0 < per_chunk }
+    ensures { result ≡ (count + (per_chunk - 1)) / per_chunk }
+{
+    count / per_chunk + (count % per_chunk != 0) as usize
+}
+
+#[total]
+fn masked_tree(mut mask: &[bool], mut nodes: Vec<Node>) -> Node
+    requires { (length mask.now ≤ 256) × (specs.active mask.now ≡ length nodes) }
+    ensures { result ≡ specs.masked_tree mask.now nodes }
+{
+    let mut bytes = Vec::new();
+    crate::pack_bits(mask, false, &mut bytes);
+    let mut word = [0; 32];
+    word.split_at_mut(bytes.len()).0.copy_from_slice(&bytes);
+    let mut positions = Vec::new();
+    while !mask.is_empty() {
+        let (&active, rest) = mask.split_first().unwrap();
+        if active {
+            positions.push(nodes.remove(0));
+        } else {
+            positions.push(Node::leaf([0; 32]));
+        }
+        mask = rest;
+    }
+    Node::join(progressive(positions, 0), Node::leaf(word))
+}
+
+impl Schema {
+    #[total]
+    pub fn hash_tree_root(&self, value: &Value) -> Result<Root, Error>
+        ensures { let ok = (specs.write_value self.now value.now).0 in elim result [ Ok r ↦ ok × (r ≡ specs.root (specs.build_tree self.now value.now false [])) | Err e ↦ (ok → ⊥) ] }
+    {
+        match self.tree(value) { Ok(t) => Ok(t.root()), Err(e) => Err(e) }
+    }
+
+    #[total]
+    pub fn tree(&self, value: &Value) -> Result<Node, Error>
+        ensures { let ok = (specs.write_value self.now value.now).0 in elim result [ Ok t ↦ ok × (t ≡ specs.build_tree self.now value.now false []) | Err e ↦ (ok → ⊥) ] }
+    {
+        self.build(value, false, &[])
+    }
+
+    #[total]
+    fn build(&self, value: &Value, prog: bool, mask: &[bool]) -> Result<Node, Error>
+        requires { prog ≡ true → specs.Progressive self.now mask.now }
+        ensures { let ok = (specs.write_value self.now value.now).0 in elim result [ Ok t ↦ ok × (t ≡ specs.build_tree self.now value.now prog mask.now) | Err e ↦ (ok → ⊥) ] }
+    {
+        let encoded = match self.encode(value) { Ok(b) => b, Err(e) => return Err(e) };
+        match (self, value) {
+            (Self::Progressive(inner, layout), _) => inner.build(value, true, layout),
+            (Self::Union(_), Value::Selected(id, data)) => {
+                let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
+                match option.build(data, false, &[]) {
+                    Ok(t) => Ok(t.mix(*id as usize)),
+                    Err(e) => Err(e),
+                }
+            }
+            (Self::BitVector(n), _) => Ok(packed(&encoded, chunks_for(*n, 256))),
+            (Self::BitList(n), Value::Bits(bits)) => {
+                // The delimiter belongs to the wire format only.
+                let mut raw = Vec::new();
+                crate::pack_bits(bits, false, &mut raw);
+                let tree = if prog {
+                    progressive(chunks(&raw), 0)
+                } else {
+                    packed(&raw, chunks_for(*n, 256))
+                };
+                Ok(tree.mix(bits.len()))
+            }
+            (Self::ByteVector(n), _) => Ok(packed(&encoded, chunks_for(*n, 32))),
+            (Self::ByteList(n), _) => Ok(packed(&encoded, chunks_for(*n, 32)).mix(encoded.len())),
+            (_, Value::Sequence(items)) => {
+                let limit = match self {
+                    Self::List(_, n) | Self::Vector(_, n) => *n,
+                    _ => items.len(),
+                };
+                let (nodes, capacity) = match self.basic_width() {
+                    Some(width) => (chunks(&encoded), chunks_for(limit, 32 / width)),
+                    None => (self.tree_nodes(items), limit),
+                };
+                if prog {
+                    if mask.is_empty() {
+                        return Ok(progressive(nodes, 0).mix(items.len()));
+                    }
+                    return Ok(masked_tree(mask, nodes));
+                }
+                let node = merkleize(nodes, capacity);
+                if matches!(self, Self::List(_, _)) {
+                    Ok(node.mix(items.len()))
+                } else {
+                    Ok(node)
+                }
+            }
+            _ => Ok(packed(&encoded, 1)),
+        }
+    }
+
+    #[total]
+    pub(crate) fn basic_width(&self) -> Option<usize>
+        ensures { (result ≡ specs.basic_width self.now) × elim result [ Some w ↦ (0 < w) × (0 < 32 / w) | None ↦ Unit {0} ] }
+    {
+        match self {
+            Self::Vector(item, _) | Self::List(item, _) => match &**item {
+                Self::Bool | Self::Uint8 => Some(1),
+                Self::Uint16 => Some(2),
+                Self::Uint32 => Some(4),
+                Self::Uint64 => Some(8),
+                Self::Uint128 => Some(16),
+                Self::Uint256 => Some(32),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    #[total]
+    fn tree_nodes(&self, mut items: &[Value]) -> Vec<Node>
+        requires { (specs.write_parts (specs.smaller_writes self.now) self.now 0 (specs.values items.now)).0 }
+        ensures { (result ≡ specs.child_nodes (specs.smaller_trees self.now) self.now 0 (specs.values items.now)) × (length result ≡ length items.now) }
+    {
+        let mut nodes = Vec::new();
+        while !items.is_empty() {
+            let (v, rest) = items.split_first().unwrap();
+            let field = self.child(nodes.len()).unwrap();
+            nodes.push(field.build(v, false, &[]).unwrap());
+            items = rest;
+        }
+        nodes
+    }
+}

@@ -1,0 +1,508 @@
+#![dialect(Rust)]
+
+ghost { from std.List use map };
+ghost { from std.Bool use cond };
+
+use super::Packed;
+use crate::{
+    Root, Schema,
+    sha256::{self, pair},
+};
+
+#[total]
+fn chunk(bytes: &[u8]) -> Root
+    requires { length bytes.now ≤ 32 }
+    ensures { result ≡ specs.chunk_at bytes.now 0 }
+{
+    let mut out = [0; 32];
+    out.split_at_mut(bytes.len()).0.copy_from_slice(bytes);
+    out
+}
+
+#[total]
+fn ceil(n: usize, k: usize) -> usize
+    requires { 0 < k }
+    ensures { result ≡ (n + (k - 1)) / k }
+{
+    n / k + (n % k != 0) as usize
+}
+
+// Store independent pairs together by dependency level. This also batches
+// unrelated subtrees, such as the short, uneven tails of transactions.
+#[derive(Clone, Copy)]
+struct Ref {
+    level: usize,
+    index: usize,
+}
+
+impl core::marker::Model for Ref {
+    ghost Value = { specs.Id };
+    ghost Ref = { λ level index. (level, index) };
+}
+
+struct Plan {
+    leaves: Vec<Root>,
+    levels: Vec<Vec<(Ref, Ref)>>,
+    zeros: Vec<Ref>,
+}
+
+impl core::marker::Model for Plan {
+    ghost Value = { specs.Schedule };
+    ghost Plan = { λ leaves levels zeros. specs.schedule leaves (map (λ js. map (λ x. (x.0, x.1)) js) levels) zeros };
+}
+
+// Inline children consume fixed bytes. Offset children already own a packed record.
+fn next_field<'a, 's>(parent: &'a Schema, index: usize, bytes: &'a [u8], fields: &'a [(usize, Packed<'s>)])
+    -> (&'a Schema, &'a [u8], &'a [(usize, Packed<'s>)], &'a [u8], &'a [(usize, Packed<'s>)])
+    total_if { (t : specs.Tree) × (ts : List specs.Tree) × specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) }
+    panics_only_if { (t : specs.Tree) (ts : List specs.Tree) → specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) → ⊥ }
+    ensures { (t : specs.Tree) (ts : List specs.Tree) → specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) → let fs : specs.Inserts = map (λ x. (x.0, x.1)) result.2.now in specs.FieldStep parent.now index result.0.now result.1.now fs result.3.now (map (λ x. (x.0, x.1)) result.4.now) t ts × specs.NextVisit result.0.now result.1.now fs }
+{
+    let child = parent.child(index).unwrap();
+    if let Some(width) = child.fixed().unwrap() {
+        let (part, rest) = bytes.split_at(width);
+        (child, part, &[], rest, fields)
+    } else {
+        let (entry, more) = fields.split_first().unwrap();
+        let value = &entry.1;
+        (value.schema, &value.fixed_bytes, &value.fields, bytes, more)
+    }
+}
+
+fn row_spans(mut parts: &[Schema], _width: usize) -> Vec<(usize, usize)>
+    total_if { specs.FixedRow parts.now _width }
+    panics_only_if { specs.FixedRow parts.now _width → ⊥ }
+    ensures { specs.FixedRow parts.now _width → map (λ x. (x.0, x.1)) result ≡ specs.spans parts.now 0 }
+{
+    let mut spans = Vec::with_capacity(parts.len());
+    let mut pos = 0;
+    while !parts.is_empty() {
+        let (part, rest) = parts.split_first().unwrap();
+        let end = pos + part.fixed().unwrap().unwrap();
+        spans.push((pos, end));
+        pos = end;
+        parts = rest;
+    }
+    spans
+}
+
+fn row_field<'a>(row: &'a [u8], previous: &[u8], start: usize, end: usize) -> (&'a [u8], bool)
+    total_if { ⊤ }
+    panics_only_if { start ≤ end → end ≤ length row.now → ((length previous.now ≡ 0) ⊎ (length previous.now ≡ length row.now)) → ⊥ }
+    ensures { (result.0.now ≡ take (end - start) (drop start row.now)) × ((result.1 ≡ false) ↔ ((0 < length previous.now) × (result.0.now ≡ take (end - start) (drop start previous.now)))) }
+{
+    let bytes = row.split_at(start).1.split_at(end - start).0;
+    let changed = previous.is_empty() || !crate::equal_root(bytes, previous.split_at(start).1.split_at(end - start).0);
+    (bytes, changed)
+}
+
+impl Plan {
+    fn leaf(&mut self, data: Root) -> Ref
+        total_if { ⊤ }
+        panics_only_if { specs.Sound self.old → ⊥ }
+        ensures { specs.Sound self.old → specs.Adds self.old self.new result «data» }
+    {
+        if crate::equal_root(&data, &[0; 32]) {
+            return self.zeros[0];
+        }
+        let index = self.leaves.len();
+        self.leaves.push(data);
+        Ref { level: 0, index }
+    }
+
+    fn join(&mut self, a: Ref, b: Ref) -> Ref
+        total_if { ⊤ }
+        panics_only_if { let vs = specs.table self.old in specs.Sound self.old → specs.Ready vs a → specs.Ready vs b → ⊥ }
+        ensures { let vs = specs.table self.old in specs.Sound self.old → specs.Ready vs a → specs.Ready vs b → specs.Adds self.old self.new result (specs.pair (specs.fetch vs a) (specs.fetch vs b)) }
+    {
+        let level = a.level.max(b.level);
+        if level == self.levels.len() {
+            self.levels.push(Vec::new());
+        }
+        let work = &mut self.levels[level];
+        let index = work.len();
+        work.push((a, b));
+        Ref {
+            level: level + 1,
+            index,
+        }
+    }
+
+    fn mix(&mut self, node: Ref, n: usize) -> Ref
+        total_if { ⊤ }
+        panics_only_if { specs.Sound self.old → specs.Ready (specs.table self.old) node → ⊥ }
+        ensures { specs.Sound self.old → specs.Ready (specs.table self.old) node → specs.Adds self.old self.new result (specs.pair (specs.fetch (specs.table self.old) node) (specs.length_chunk n)) }
+    {
+        let length = self.leaf(chunk(&(n as u64).to_le_bytes()));
+        self.join(node, length)
+    }
+
+    fn padding(&mut self, depth: usize) -> Ref
+        total_if { ⊤ }
+        panics_only_if { specs.Sound self.old → depth < length self.old.zeros → ⊥ }
+        ensures { specs.Sound self.old → depth < length self.old.zeros → specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × (depth + 1 < length self.new.zeros) × specs.Holds (specs.table self.new) result (specs.zero_root depth) }
+    {
+        let zero = self.zeros[depth];
+        if self.zeros.len() == depth + 1 {
+            let next = self.join(zero, zero);
+            self.zeros.push(next);
+        }
+        zero
+    }
+
+    fn zero_at(&mut self, depth: usize) -> Ref
+        total_if { ⊤ }
+        panics_only_if { specs.Sound self.old → ⊥ }
+        ensures { specs.Sound self.old → specs.Builds self.old self.new result (specs.zero_root depth) × (depth < length self.new.zeros) }
+    {
+        if depth >= self.zeros.len() {
+            self.zero_at(depth - 1);
+            self.padding(depth - 1);
+        }
+        self.zeros[depth]
+    }
+
+    // Split references only. Jobs still share the same SIMD batches across subtrees.
+    fn balanced(&mut self, nodes: &[Ref], depth: u32) -> Ref
+        total_if { ⊤ }
+        panics_only_if { (ts : List specs.Tree) → specs.Sound self.old → specs.Forest (specs.table self.old) nodes.now ts → depth ≤ 64 → ⊥ }
+        ensures { (ts : List specs.Tree) → specs.Sound self.old → specs.Forest (specs.table self.old) nodes.now ts → depth ≤ 64 → specs.Builds self.old self.new result (specs.root (specs.tree_root depth ts)) }
+    {
+        if nodes.is_empty() { return self.zero_at(depth as usize); }
+        if depth == 0 { return nodes[0]; }
+        let half = 1u64 << (depth - 1);
+        let cut = if nodes.len() as u64 > half { half as usize } else { nodes.len() };
+        let (left, right) = nodes.split_at(cut);
+        let a = self.balanced(left, depth - 1);
+        let b = self.balanced(right, depth - 1);
+        self.join(a, b)
+    }
+
+    fn reduce(&mut self, nodes: &[Ref], limit: usize) -> Ref
+        total_if { ⊤ }
+        panics_only_if { (ts : List specs.Tree) → specs.Sound self.old → specs.Forest (specs.table self.old) nodes.now ts → ⊥ }
+        ensures { (ts : List specs.Tree) → specs.Sound self.old → specs.Forest (specs.table self.old) nodes.now ts → specs.Builds self.old self.new result (specs.root (specs.reduce_nodes ts limit)) }
+    {
+        let limit = if nodes.len() > limit { nodes.len() } else { limit };
+        let depth = if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() };
+        self.balanced(nodes, depth)
+    }
+
+    // At each depth, compute the full subtree once and reuse it to the left
+    // of the one subtree that can contain a mix of data and padding.
+    fn uniform(&mut self, block: Root, count: u64, depth: u32) -> (Ref, Ref)
+        total_if { ⊤ }
+        panics_only_if { specs.Sound self.old → 0 < count → depth ≤ 64 → ⊥ }
+        ensures { specs.Sound self.old → 0 < count → depth ≤ 64 → specs.Builds self.old self.new result.0 (specs.run_root block depth (2 ^ depth)) × specs.Holds (specs.table self.new) result.1 (specs.run_root block depth count) }
+    {
+        if depth == 0 {
+            let id = self.leaf(block);
+            return (id, id);
+        }
+        let half = 1u64 << (depth - 1);
+        let rest = if count > half { count - half } else { count };
+        let (full, tail) = self.uniform(block, rest, depth - 1);
+        let both = self.join(full, full);
+        if count > half {
+            (both, self.join(full, tail))
+        } else {
+            let zero = self.zero_at((depth - 1) as usize);
+            (both, self.join(tail, zero))
+        }
+    }
+
+    fn bytes(&mut self, data: &[u8], limit: usize) -> Ref
+        total_if { ⊤ }
+        panics_only_if { specs.Sound self.old → ⊥ }
+        ensures { specs.Sound self.old → specs.Builds self.old self.new result (specs.root (specs.reduce_nodes (specs.chunk_roots «data».now) limit)) }
+    {
+        if limit <= 1 && data.len() <= 32 {
+            return self.leaf(chunk(data));
+        }
+        if limit == 2 && data.len() > 32 && data.len() <= 64 {
+            let (left, right) = data.split_at(32);
+            let a = self.leaf(chunk(left));
+            let b = self.leaf(chunk(right));
+            return self.join(a, b);
+        }
+        let count = ceil(data.len(), 32);
+        if data.len() >= 512 && data.len() % 32 == 0 {
+            let (block, tail) = data.split_at(32);
+            if crate::equal_root(tail, data.split_at(data.len() - 32).0) {
+                let capacity = limit.max(count);
+                let depth = 64 - (capacity as u64 - 1).leading_zeros();
+                return self.uniform(chunk(block), count as u64, depth).1;
+            }
+        }
+        let mut nodes = Vec::with_capacity(count);
+        let mut i = 0;
+        while i < count {
+            let tail = data.split_at(32 * i).1;
+            let block = if tail.len() > 32 { tail.split_at(32).0 } else { tail };
+            nodes.push(self.leaf(chunk(block)));
+            i += 1;
+        }
+        self.reduce(&nodes, limit)
+    }
+
+    #[total]
+    fn children<'a, 's>(&mut self, schema: &'a Schema, mut bytes: &'a [u8], mut fields: &'a [(usize, Packed<'s>)], count: usize, limit: usize) -> Ref
+        requires { let fs : specs.Inserts = map (λ x. (x.0, x.1)) fields.now in let b = specs.packed_wire bytes.now fs in specs.Sound self.old × specs.Visit schema.now bytes.now fs × specs.Collection schema.now × (count ≡ specs.wire_count schema.now b) }
+        ensures { let b = specs.packed_wire bytes.now (map (λ x. (x.0, x.1)) fields.now) in specs.Builds self.old self.new result (specs.root (specs.reduce_nodes (specs.wire_children schema.now b) limit)) }
+    {
+        let mut nodes = Vec::with_capacity(count);
+        while nodes.len() < count {
+            let (child, part, nested, rest, more) = next_field(schema, nodes.len(), bytes, fields);
+            nodes.push(self.visit(child, part, nested));
+            bytes = rest;
+            fields = more;
+        }
+        self.reduce(&nodes, limit)
+    }
+
+    fn refresh(&mut self, nodes: &mut [Ref], flags: &mut [bool], n: usize) -> Ref
+        total_if { ⊤ }
+        panics_only_if { (warm : Bool) (old fresh : specs.Heap) → 0 < n → length nodes.old ≡ 2 * n → length flags.old ≡ 2 * n → specs.CacheInput self.old nodes.old flags.old n warm old fresh → ⊥ }
+        ensures { (warm : Bool) (old fresh : specs.Heap) (ts : List specs.Tree) → 0 < n → length nodes.old ≡ 2 * n → length flags.old ≡ 2 * n → specs.CacheInput self.old nodes.old flags.old n warm old fresh → specs.RowLeaves n fresh ts → specs.Builds self.old self.new result (specs.root (specs.reduce_nodes ts n)) × specs.Sweep (specs.table self.new) nodes.new flags.new n warm old fresh 0 }
+    {
+        let mut k = n.saturating_sub(1);
+        while k > 0 {
+            let dirty = flags[2 * k] || flags[2 * k + 1];
+            flags[k] = dirty;
+            nodes[k] = if dirty { self.join(nodes[2 * k], nodes[2 * k + 1]) } else { nodes[k] };
+            k -= 1;
+        }
+        nodes[1]
+    }
+
+    // Consecutive fixed records often agree on entire groups of fields.
+    // Reuse a subtree only after comparing its complete source bytes in this call.
+    #[total]
+    fn rows(&mut self, parts: &[Schema], data: &[u8], width: usize, limit: usize) -> Ref
+        requires { let p = specs.container (specs.members parts.now) in let n = length parts.now in specs.Sound self.old × specs.FixedRow parts.now width × (0 < width) × (2 ^ specs.depth n ≡ n) × specs.NativeSchema p × specs.Packable p × specs.Rows p width (length «data».now / width) «data».now }
+        ensures { let p = specs.container (specs.members parts.now) in specs.Builds self.old self.new result (specs.root (specs.reduce_nodes (specs.row_trees p width (length «data».now / width) «data».now) limit)) }
+    {
+        let mut count = data.len() / width;
+        if count == 0 {
+            return self.reduce(&[], limit);
+        }
+        let spans = row_spans(parts, width);
+        let mut roots = Vec::with_capacity(count);
+        let mut old = data.split_at(0).0;
+        let n = parts.len();
+        let mut nodes = vec![self.zeros[0]; n * 2];
+        let mut changed = vec![false; n * 2];
+        let mut rest = data;
+        while count > 0 {
+            let (row, tail) = rest.split_at(width);
+            let mut i = 0;
+            while i < n {
+                let (start, end) = spans[i];
+                let (bytes, dirty) = row_field(row, old, start, end);
+                changed[n + i] = dirty;
+                if dirty {
+                    nodes[n + i] = self.visit(&parts[i], bytes, &[]);
+                }
+                i += 1;
+            }
+            roots.push(self.refresh(&mut nodes, &mut changed, n));
+            old = row;
+            rest = tail;
+            count -= 1;
+        }
+        self.reduce(&roots, limit)
+    }
+
+    #[total]
+    fn sequence(&mut self, schema: &Schema, node: Ref, count: usize) -> Ref
+        requires { specs.Sound self.old × specs.Ready (specs.table self.old) node }
+        ensures { let h = specs.fetch (specs.table self.old) node in specs.Builds self.old self.new result (cond (specs.is_list schema.now) (specs.pair h (specs.length_chunk count)) h) }
+    {
+        if matches!(schema, Schema::List(_, _)) { self.mix(node, count) } else { node }
+    }
+
+    #[total]
+    fn visit(&mut self, schema: &Schema, data: &[u8], fields: &[(usize, Packed<'_>)]) -> Ref
+        requires { specs.Sound self.old × specs.Visit schema.now «data».now (map (λ x. (x.0, x.1)) fields.now) }
+        ensures { specs.Builds self.old self.new result (specs.root (specs.wire_tree schema.now (specs.packed_wire «data».now (map (λ x. (x.0, x.1)) fields.now)))) }
+    {
+        match schema {
+            Schema::Container(parts) => return self.children(schema, data, fields, parts.len(), parts.len()),
+            Schema::List(item, max) | Schema::Vector(item, max) => {
+                if let Some(width) = item.fixed().unwrap() {
+                    let count = data.len() / width;
+                    if let Some(size) = schema.basic_width() {
+                        let node = self.bytes(data, ceil(*max, 32 / size));
+                        return self.sequence(schema, node, count);
+                    }
+                    if matches!(item.as_ref(), Schema::ByteVector(32)) {
+                        let node = self.bytes(data, *max);
+                        return self.sequence(schema, node, count);
+                    }
+                    if let Schema::Container(parts) = item.as_ref() {
+                        if parts.len().is_power_of_two() && count >= 8 {
+                            let root = self.rows(parts, data, width, *max);
+                            return self.sequence(schema, root, count);
+                        }
+                    }
+                    let node = self.children(schema, data, fields, count, *max);
+                    return self.sequence(schema, node, count);
+                }
+                let count = fields.len();
+                let node = self.children(schema, data, fields, count, *max);
+                return self.sequence(schema, node, count);
+            }
+            Schema::ByteList(n) => {
+                let node = self.bytes(data, ceil(*n, 32));
+                return self.mix(node, data.len());
+            }
+            Schema::BitList(n) => {
+                let mut bytes = Vec::with_capacity(data.len());
+                crate::append_bytes(&mut bytes, data);
+                let last = bytes.pop().unwrap();
+                let top = 7 - last.leading_zeros() as usize;
+                let len = bytes.len() * 8 + top;
+                if top != 0 {
+                    bytes.push(last ^ (1 << top));
+                }
+                let node = self.bytes(&bytes, ceil(*n, 256));
+                return self.mix(node, len);
+            }
+            _ => self.bytes(data, ceil(data.len(), 32)),
+        }
+    }
+}
+
+#[total]
+fn fetch(values: &[Vec<Root>], id: Ref) -> Root
+    requires { specs.Ready values.now id }
+    ensures { result ≡ specs.fetch values.now id }
+{
+    values[id.level][id.index]
+}
+
+#[total]
+fn gather(values: &[Vec<Root>], group: &[(Ref, Ref)], right: bool) -> [Root; 8]
+    requires { (length group.now ≡ 8) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) }
+    ensures { (j : ℕ) → j < 8 → let ab = specs.job (map (λ x. (x.0, x.1)) group.now) j in specs.row result j ≡ specs.fetch values.now (cond right ab.1 ab.0) }
+{
+    let mut rows = [[0; 32]; 8];
+    let mut i = 0;
+    while i < 8 {
+        let id = if right { group[i].1 } else { group[i].0 };
+        rows[i] = fetch(values, id);
+        i += 1;
+    }
+    rows
+}
+
+#[total]
+fn batch(values: &[Vec<Root>], group: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], out: &mut Vec<Root>)
+    requires { (length group.now ≡ 8) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) }
+    ensures { out.new ≡ out.old ++ specs.results values.now (map (λ x. (x.0, x.1)) group.now) }
+{
+    let hashes = sha256::pairs(&gather(values, group, false), &gather(values, group, true), pad);
+    let mut j = 0;
+    while j < 8 {
+        out.push(sha256::extract(&hashes, j));
+        j += 1;
+    }
+}
+
+#[total]
+fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64]) -> Vec<Root>
+    requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) }
+    ensures { result ≡ specs.results values.now (map (λ x. (x.0, x.1)) jobs.now) }
+{
+    let mut out = Vec::with_capacity(jobs.len());
+    while !jobs.is_empty() {
+        if jobs.len() >= 8 {
+            let (group, more) = jobs.split_at(8);
+            batch(values, group, pad, &mut out);
+            jobs = more;
+        } else {
+            let (&(a, b), more) = jobs.split_first().unwrap();
+            out.push(pair(fetch(values, a), fetch(values, b)));
+            jobs = more;
+        }
+    }
+    out
+}
+
+#[total]
+fn ready(values: &[Vec<Root>], id: Ref) -> bool
+    ensures { (result ≡ true) ↔ specs.Ready values.now id }
+{
+    id.level < values.len() && id.index < values[id.level].len()
+}
+
+#[total]
+fn runnable(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)]) -> bool
+    ensures { (result ≡ true) ↔ specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) }
+{
+    while !jobs.is_empty() {
+        let (&(a, b), more) = jobs.split_first().unwrap();
+        if !ready(values, a) || !ready(values, b) { return false; }
+        jobs = more;
+    }
+    true
+}
+
+#[total]
+fn execute(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) -> Option<Root>
+    ensures { let r = specs.execute (leaves ∷ []) (map (λ js. map (λ x. (x.0, x.1)) js) levels.now) answer in elim result [ Some h ↦ r.0 × (h ≡ r.1) | None ↦ (r.0 → ⊥) ] }
+{
+    let pad = sha256::padding();
+    let mut values = Vec::new();
+    values.push(leaves);
+    while !levels.is_empty() {
+        let (level, more) = levels.split_first().unwrap();
+        if !runnable(&values, level) { return None; }
+        let out = evaluate(&values, level, &pad);
+        values.push(out);
+        levels = more;
+    }
+    if !ready(&values, answer) { return None; }
+    Some(fetch(&values, answer))
+}
+
+#[total]
+fn start(size: usize) -> Plan
+    ensures { specs.Sound result }
+{
+    let chunks = size / 32;
+    let mut leaves = Vec::with_capacity(chunks + 1);
+    leaves.push([0; 32]);
+    let mut zeros = Vec::new();
+    zeros.push(Ref { level: 0, index: 0 });
+    let mut plan = Plan {
+        leaves,
+        levels: Vec::new(),
+        zeros,
+    };
+    let mut level = 0usize;
+    while level < 5 {
+        plan.levels.push(Vec::with_capacity(chunks >> (level + 1)));
+        level += 1;
+    }
+    plan
+}
+
+fn finish(plan: Plan, answer: Ref) -> Root
+    total_if { ⊤ }
+    panics_only_if { specs.Sound plan → specs.Ready (specs.table plan) answer → ⊥ }
+    ensures { specs.Sound plan → specs.Ready (specs.table plan) answer → result ≡ specs.fetch (specs.table plan) answer }
+{
+    execute(plan.leaves, &plan.levels, answer).unwrap()
+}
+
+impl Packed<'_> {
+    #[total]
+    pub fn hash_tree_root(&self) -> Root
+        ensures { let s = self.now.kind in let b = self.now.wire in let r = specs.read_value s b in let w = specs.write_value s r.1 in r.0 × w.0 × (w.1 ≡ b) × (result ≡ specs.root (specs.build_tree s r.1 false [])) }
+    {
+        let mut plan = start(self.size);
+        let answer = plan.visit(self.schema, &self.fixed_bytes, &self.fields);
+        finish(plan, answer)
+    }
+}

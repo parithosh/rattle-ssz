@@ -1,0 +1,491 @@
+#![dialect(Rust)]
+
+mod codec;
+pub mod deneb;
+mod merkle;
+mod packed;
+mod sha256;
+pub use packed::Packed;
+pub use codec::{Schema, Value};
+pub use merkle::{MultiProof, Node, Proof, Root};
+
+#[derive(Debug, PartialEq)]
+pub enum Error {
+    Schema,
+    Type,
+    Length,
+    Offset,
+    Boolean,
+    Overflow,
+}
+
+ghost { from Rattle.ssz.types use Error };
+ghost { from Prim.Native.Nat use log2 };
+ghost { from std.List use map };
+
+#[total]
+fn add(a: usize, b: usize) -> Result<usize, Error>
+    ensures { elim result [ Ok n ↦ (n ≡ a + b) × (n < 2 ^ 32) | Err e ↦ (e ≡ Error.Overflow) × (2 ^ 32 ≤ a + b) ] }
+{
+    match a.checked_add(b) {
+        Some(n) if n <= u32::MAX as usize => Ok(n),
+        _ => Err(Error::Overflow),
+    }
+}
+
+#[total]
+fn vector_size(width: usize, count: usize) -> Result<usize, Error>
+    ensures { elim result [ Ok n ↦ (n ≡ width * count) × (n < 2 ^ 32) | Err e ↦ (e ≡ Error.Overflow) × (2 ^ 32 ≤ width * count) ] }
+{
+    match width.checked_mul(count) {
+        Some(n) if n <= u32::MAX as usize => Ok(n),
+        _ => Err(Error::Overflow),
+    }
+}
+
+#[total]
+pub fn decode_fixed<const N: usize>(input: &[u8]) -> Result<[u8; N], Error>
+    ensures { elim result [ Ok bytes ↦ (length input.now ≡ N) × (bytes ≡ input.now) | Err e ↦ (e ≡ Error.Length) × (length input.now ≢ N) ] }
+{
+    match <[u8; N]>::try_from(input) {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => Err(Error::Length),
+    }
+}
+
+macro_rules! unsigned {
+    ($encode:ident, $decode:ident, $ty:ident, $width:literal) => {
+        #[total]
+        pub fn $encode(value: $ty) -> [u8; $width]
+            ensures { result ≡ specs.little_endian $width value }
+        {
+            value.to_le_bytes()
+        }
+
+        #[total]
+        pub fn $decode(input: &[u8]) -> Result<$ty, Error>
+            ensures { elim result [ Ok n ↦ (length input.now ≡ $width) × (n ≡ specs.of_little_endian input.now) × (specs.little_endian $width n ≡ input.now) | Err e ↦ (e ≡ Error.Length) × (length input.now ≢ $width) ] }
+        {
+            match decode_fixed::<$width>(input) {
+                Ok(bytes) => Ok($ty::from_le_bytes(bytes)),
+                Err(e) => Err(e),
+            }
+        }
+    };
+}
+
+unsigned!(encode_uint8, decode_uint8, u8, 1);
+unsigned!(encode_uint16, decode_uint16, u16, 2);
+unsigned!(encode_uint32, decode_uint32, u32, 4);
+unsigned!(encode_uint64, decode_uint64, u64, 8);
+unsigned!(encode_uint128, decode_uint128, u128, 16);
+
+#[total]
+pub fn encode_bool(value: bool) -> u8
+    ensures { result ≡ elim value [ false ↦ 0 | true ↦ 1 ] }
+{
+    value as u8
+}
+
+#[total]
+pub fn decode_bool(input: &[u8]) -> Result<bool, Error>
+    ensures { elim result [ Ok b ↦ input.now ≡ (elim b [ false ↦ 0 | true ↦ 1 ]) ∷ [] | Err e ↦ ((e ≡ Error.Length) × (length input.now ≢ 1)) ⊎ ((e ≡ Error.Boolean) × (length input.now ≡ 1) × (input.now ≢ 0 ∷ []) × (input.now ≢ 1 ∷ [])) ] }
+{
+    match decode_fixed::<1>(input) {
+        Ok([0]) => Ok(false),
+        Ok([1]) => Ok(true),
+        Ok(_) => Err(Error::Boolean),
+        Err(e) => Err(e),
+    }
+}
+
+#[total]
+fn offset(bytes: &[u8], pos: usize) -> Result<usize, Error>
+    ensures { elim result [ Ok n ↦ (pos + 4 ≤ length bytes.now) × (n ≡ specs.of_little_endian (take 4 (drop pos bytes.now))) × (specs.little_endian 4 n ≡ take 4 (drop pos bytes.now)) | Err e ↦ (e ≡ Error.Offset) × (length bytes.now < pos + 4) ] }
+{
+    if pos > bytes.len() || bytes.len() - pos < 4 {
+        return Err(Error::Offset);
+    }
+    let word = bytes.split_at(pos).1.split_at(4).0;
+    match decode_uint32(word) {
+        Ok(n) => Ok(n as usize),
+        Err(_) => Err(Error::Offset),
+    }
+}
+
+#[total]
+fn framed(mut pos: usize, mut ends: &[usize], mut tail: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ specs.Framed pos ends.now tail.now }
+{
+    while !ends.is_empty() {
+        let Some((&end, rest)) = ends.split_first() else { return false; };
+        if end < pos || end - pos > tail.len() { return false; }
+        tail = tail.split_at(end - pos).1;
+        pos = end;
+        ends = rest;
+    }
+    tail.is_empty()
+}
+
+#[total]
+fn valid_table(pos: usize, table: &[usize], bytes: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ specs.AcceptTable pos table.now bytes.now }
+{
+    let Some((&first, ends)) = table.split_first() else { return false; };
+    pos <= bytes.len() && first == pos && framed(pos, ends, bytes.split_at(pos).1)
+}
+
+#[total]
+fn read_table(mut widths: &[Option<usize>], bytes: &[u8]) -> Result<Vec<usize>, Error>
+    ensures { let ss = specs.widths widths.now in elim result [ Ok table ↦ specs.AcceptFields ss bytes.now × (table ≡ specs.starts ss bytes.now ++ [ length bytes.now ]) | Err e ↦ (specs.AcceptFields ss bytes.now → ⊥) ] }
+{
+    let mut tail = bytes;
+    let mut table = Vec::new();
+    while !widths.is_empty() {
+        let (width, rest) = widths.split_first().unwrap();
+        match *width {
+            Some(n) => {
+                if n > tail.len() { return Err(Error::Length); }
+                tail = tail.split_at(n).1;
+            }
+            None => {
+                match offset(tail, 0) {
+                    Ok(pos) => table.push(pos),
+                    Err(_) => return Err(Error::Offset),
+                }
+                tail = tail.split_at(4).1;
+            }
+        }
+        widths = rest;
+    }
+    table.push(bytes.len());
+    if !valid_table(bytes.len() - tail.len(), &table, bytes) { return Err(Error::Offset); }
+    Ok(table)
+}
+
+#[total]
+fn extract_fields<'a>(mut widths: &[Option<usize>], mut head: &'a [u8], mut pos: usize, mut ends: &[usize], mut tail: &'a [u8]) -> Vec<&'a [u8]>
+    requires { specs.Remaining (specs.widths widths.now) head.now pos ends.now tail.now }
+    ensures { map (λ it. it.now) result ≡ specs.interleave (specs.widths widths.now) head.now (specs.split pos ends.now tail.now) }
+{
+    let mut parts = Vec::new();
+    while !widths.is_empty() {
+        let (width, rest) = widths.split_first().unwrap();
+        match *width {
+            Some(n) => {
+                let (part, next) = head.split_at(n);
+                parts.push(part);
+                head = next;
+            }
+            None => {
+                let (&end, next) = ends.split_first().unwrap();
+                let (part, remaining) = tail.split_at(end - pos);
+                parts.push(part);
+                head = head.split_at(4).1;
+                tail = remaining;
+                pos = end;
+                ends = next;
+            }
+        }
+        widths = rest;
+    }
+    parts
+}
+
+#[total]
+fn parse_fields<'a>(widths: &[Option<usize>], bytes: &'a [u8]) -> Result<Vec<&'a [u8]>, Error>
+    ensures { let ss = specs.widths widths.now in elim result [ Ok parts ↦ specs.AcceptFields ss bytes.now × (map (λ it. it.now) parts ≡ specs.parse_fields ss bytes.now) | Err e ↦ (specs.AcceptFields ss bytes.now → ⊥) ] }
+{
+    let table = match read_table(widths, bytes) {
+        Ok(table) => table,
+        Err(e) => return Err(e),
+    };
+    let (&pos, ends) = table.split_first().unwrap();
+    let (head, tail) = bytes.split_at(pos);
+    Ok(extract_fields(widths, head, pos, ends, tail))
+}
+
+#[total]
+fn header_size(mut widths: &[Option<usize>]) -> Result<usize, Error>
+    ensures { let size = specs.head_size (specs.widths widths.now) in elim result [ Ok n ↦ (n ≡ size) × (n < 2 ^ 32) | Err e ↦ (e ≡ Error.Overflow) × (2 ^ 32 ≤ size) ] }
+{
+    let mut size = 0;
+    while !widths.is_empty() {
+        let (width, rest) = widths.split_first().unwrap();
+        let n = match *width { Some(n) => n, None => 4 };
+        size = match add(size, n) {
+            Ok(total) => total,
+            Err(e) => return Err(e),
+        };
+        widths = rest;
+    }
+    Ok(size)
+}
+
+#[total]
+fn append_bytes(out: &mut Vec<u8>, bytes: &[u8])
+    ensures { out.new ≡ out.old ++ bytes.now }
+{
+    out.extend_from_slice(bytes);
+}
+
+#[total]
+fn serialize_fields(mut widths: &[Option<usize>], mut parts: &[Vec<u8>]) -> Result<Vec<u8>, Error>
+    ensures { let ss = specs.widths widths.now in let xs = parts.now in let wire = specs.serialize_fields ss xs in let valid = specs.Fits ss xs (specs.head_size ss) × (length wire < 2 ^ 32) in elim result [ Ok b ↦ valid × (b ≡ wire) | Err e ↦ (valid → ⊥) ] }
+{
+    let mut pos = match header_size(widths) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
+    let mut head = Vec::new();
+    let mut tail = Vec::new();
+    while !widths.is_empty() {
+        let (width, rest) = widths.split_first().unwrap();
+        let Some((part, more)) = parts.split_first() else { return Err(Error::Length); };
+        match *width {
+            Some(n) => {
+                if part.len() != n { return Err(Error::Length); }
+                append_bytes(&mut head, part);
+            }
+            None => {
+                let next = match add(pos, part.len()) {
+                    Ok(n) => n,
+                    Err(e) => return Err(e),
+                };
+                append_bytes(&mut head, &encode_uint32(pos as u32));
+                append_bytes(&mut tail, part);
+                pos = next;
+            }
+        }
+        widths = rest;
+        parts = more;
+    }
+    if !parts.is_empty() { return Err(Error::Length); }
+    append_bytes(&mut head, &tail);
+    Ok(head)
+}
+
+#[total]
+fn variable_count(first: usize, size: usize) -> Result<usize, Error>
+    ensures { elim result [ Ok n ↦ (4 * n ≡ first) × (first ≤ size) × ((size ≡ 0) ↔ (n ≡ 0)) | Err e ↦ (e ≡ Error.Offset) × ((size < first) ⊎ (first % 4 ≢ 0) ⊎ ((first ≡ 0) × (0 < size))) ] }
+{
+    if first > size || first % 4 != 0 || (first == 0 && size != 0) {
+        return Err(Error::Offset);
+    }
+    Ok(first / 4)
+}
+
+#[total]
+fn fixed_count(size: usize, width: usize, limit: usize) -> Result<usize, Error>
+    ensures { elim result [ Ok n ↦ (0 < width) × (size % width ≡ 0) × (n ≡ size / width) × (n ≤ limit) | Err e ↦ (e ≡ Error.Length) × ((width ≡ 0) ⊎ (size % width ≢ 0) ⊎ (limit < size / width)) ] }
+{
+    if width == 0 || size % width != 0 || size / width > limit {
+        return Err(Error::Length);
+    }
+    Ok(size / width)
+}
+
+#[total]
+fn bitlist_length(size: usize, last: u8, limit: usize) -> Result<usize, Error>
+    ensures { elim result [ Ok n ↦ (0 < size) × (size < 2 ^ 32) × (0 < last) × (n ≤ limit) × (n ≡ 8 * (size - 1) + log2 last) | Err e ↦ (e ≡ Error.Length) × ((size ≡ 0) ⊎ (4294967295 < size) ⊎ (last ≡ 0) ⊎ (limit < 8 * (size - 1) + log2 last)) ] }
+{
+    if size == 0 || size > u32::MAX as usize || last == 0 {
+        return Err(Error::Length);
+    }
+    let n = 8 * size as u64 - 1 - last.leading_zeros() as u64;
+    if n > limit as u64 { return Err(Error::Length); }
+    Ok(n as usize)
+}
+
+#[total]
+fn bit_word(bits: &[bool], marker: bool) -> u8
+    requires { length bits.now + (elim marker [ true ↦ 1 | false ↦ 0 ]) ≤ 8 }
+    ensures { result ≡ specs.bit_word bits.now marker }
+{
+    match bits.split_first() {
+        None => marker as u8,
+        Some((bit, rest)) => *bit as u8 + 2 * bit_word(rest, marker),
+    }
+}
+
+#[total]
+fn pack_bits(mut bits: &[bool], marker: bool, out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.pack_bits bits.now marker }
+{
+    while bits.len() >= 8 {
+        let (byte, rest) = bits.split_at(8);
+        out.push(bit_word(byte, false));
+        bits = rest;
+    }
+    if marker || !bits.is_empty() {
+        out.push(bit_word(bits, marker));
+    }
+}
+
+#[total]
+fn bitvector_padding(last: u8, n: usize) -> bool
+    ensures { (result ≡ true) ↔ ((n % 8 ≡ 0) ⊎ (last < 2 ^ (n % 8))) }
+{
+    n % 8 == 0 || last >> (n % 8) == 0
+}
+
+#[total]
+fn unpack_bits(bytes: &[u8], len: usize) -> Result<Vec<bool>, Error>
+    ensures { elim result [ Ok bits ↦ (len ≤ 8 * length bytes.now) × (bits ≡ specs.unpack_bits bytes.now len) | Err e ↦ (e ≡ Error.Length) × (8 * length bytes.now < len) ] }
+{
+    if len / 8 > bytes.len() || (len / 8 == bytes.len() && len % 8 != 0) {
+        return Err(Error::Length);
+    }
+    let mut bits = Vec::new();
+    let mut i = 0;
+    while i < len {
+        bits.push((bytes[i / 8] >> (i % 8)) % 2 == 1);
+        i += 1;
+    }
+    Ok(bits)
+}
+
+#[inline(always)]
+#[total]
+fn schedule_word(a: u32, b: u32, c: u32, d: u32) -> u32
+    ensures { result ≡ specs.schedule_word a b c d }
+{
+    let s0 = b.rotate_right(7) ^ b.rotate_right(18) ^ (b >> 3);
+    let s1 = d.rotate_right(17) ^ d.rotate_right(19) ^ (d >> 10);
+    a.wrapping_add(s0).wrapping_add(c).wrapping_add(s1)
+}
+
+#[inline(always)]
+#[total]
+fn sha_round(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32, kw: u32) -> [u32; 8]
+    ensures { result ≡ specs.sha_round a b c d e f g h kw }
+{
+    let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+    let t1 = h.wrapping_add(s1).wrapping_add((e & f) ^ (!e & g)).wrapping_add(kw);
+    let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+    let t2 = s0.wrapping_add((a & b) ^ (a & c) ^ (b & c));
+    [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g]
+}
+
+#[total]
+fn expand_schedule(input: [u32; 64]) -> [u32; 64]
+    ensures { result ≡ specs.expand input 48 }
+{
+    let mut w = input;
+    let mut i = 16;
+    while i < 64 {
+        w[i] = schedule_word(w[i - 16], w[i - 15], w[i - 7], w[i - 2]);
+        i += 1;
+    }
+    w
+}
+
+#[total]
+fn sha_rounds(state: [u32; 8], k: &[u32; 64], w: &[u32; 64]) -> [u32; 8]
+    ensures { result ≡ specs.rounds state k.now w.now 64 }
+{
+    let mut v = state;
+    let mut i = 0;
+    while i < 64 {
+        let [a, b, c, d, e, f, g, h] = v;
+        v = sha_round(a, b, c, d, e, f, g, h, k[i].wrapping_add(w[i]));
+        i += 1;
+    }
+    v
+}
+
+#[total]
+fn message(left: Root, right: Root) -> [u32; 64]
+    ensures { result ≡ specs.message left right 8 }
+{
+    let mut w = [0u32; 64];
+    let mut i = 0;
+    while i < 8 {
+        let j = 4 * i;
+        w[i] = u32::from_be_bytes([left[j], left[j + 1], left[j + 2], left[j + 3]]);
+        w[i + 8] = u32::from_be_bytes([right[j], right[j + 1], right[j + 2], right[j + 3]]);
+        i += 1;
+    }
+    w
+}
+
+#[total]
+fn feed(s: [u32; 8], v: [u32; 8]) -> [u32; 8]
+    ensures { result ≡ specs.feed s v 8 }
+{
+    let mut out = s;
+    let mut i = 0;
+    while i < 8 {
+        out[i] = s[i].wrapping_add(v[i]);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn compress(s: [u32; 8], w: [u32; 64]) -> [u32; 8]
+    ensures { result ≡ specs.compress s w }
+{
+    feed(s, sha_rounds(s, &sha256::K, &expand_schedule(w)))
+}
+
+#[total]
+fn digest(s: [u32; 8]) -> Root
+    ensures { result ≡ specs.digest s 8 }
+{
+    let mut out = [0; 32];
+    let mut i = 0;
+    while i < 8 {
+        let j = 4 * i;
+        let [a, b, c, d] = s[i].to_be_bytes();
+        out[j] = a;
+        out[j + 1] = b;
+        out[j + 2] = c;
+        out[j + 3] = d;
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn pair(left: Root, right: Root) -> Root
+    ensures { result ≡ specs.pair left right }
+{
+    let state = compress(sha256::IV, message(left, right));
+    let mut padding = [0; 64];
+    padding[0] = 0x80000000;
+    padding[15] = 512;
+    digest(compress(state, padding))
+}
+
+#[total]
+fn equal_root(mut a: &[u8], mut b: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    while !a.is_empty() {
+        if b.is_empty() || a[0] != b[0] { return false; }
+        a = a.split_at(1).1;
+        b = b.split_at(1).1;
+    }
+    b.is_empty()
+}
+
+#[total]
+fn branch(index: u64, hash: Root, siblings: &[Root], expected: Root) -> bool
+    ensures { (result ≡ true) ↔ specs.Branch index hash siblings.now expected }
+{
+    match siblings.split_first() {
+        None => return index == 1 && equal_root(&hash, &expected),
+        Some((sibling, rest)) => {
+            if index < 2 { return false; }
+            let parent = if index % 2 == 0 { pair(hash, *sibling) } else { pair(*sibling, hash) };
+            branch(index / 2, parent, rest, expected)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod vectors;

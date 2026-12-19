@@ -1,0 +1,205 @@
+# rattle-ssz
+
+An experiment to learn what [Anthropic Rattle](https://github.com/anthropics/rattle)
+can prove about Ethereum [Simple Serialize (SSZ)](https://github.com/ethereum/ssz-specs).
+It follows [dynamic-ssz](https://github.com/pk910/dynamic-ssz)'s runtime sizing
+model. Callers build a schema from their preset instead of using Go reflection
+or struct tags. The same value can be checked against different limits.
+
+```rust
+let balances = Schema::List(Box::new(Schema::Uint64), validator_limit);
+let value = Value::Sequence(vec![Value::Uint64(32), Value::Uint64(64)]);
+let bytes = balances.encode(&value).unwrap();
+assert_eq!(balances.decode(&bytes).unwrap(), value);
+let tree = balances.tree(&value).unwrap();
+let length = tree.prove(3).unwrap();
+assert!(length.verify(3, tree.root()));
+```
+
+The codec handles booleans, unsigned integers through 256 bits, byte and bit
+sequences, vectors, lists, containers, progressive layouts and tagged unions.
+`hash_tree_root` uses SHA-256. `prove` and `prove_many` take generalized indices.
+Union schemas assume the caller has checked option compatibility. This prototype
+does not implement Go code generation, tag expressions or streaming.
+
+For ordinary schemas without progressive types or unions, `schema.unpack(&bytes)`
+returns an owned `Packed` record. It validates offsets, sizes, booleans and bit
+padding, stores fixed fields contiguously, and splits out variable children.
+`record.encode()` rebuilds the offsets in a fresh buffer. `record.expand()`
+materializes the editable `Value`. `record.hash_tree_root()` batches independent
+pairs across subtrees in eight SIMD lanes without retaining a tree between calls.
+
+## What Rattle proves
+
+The [executable contracts](src/lib.rt) refer to [AnTT specifications](specs/Lib.antt).
+The [invariants](proofs/Invariants.antt) and [proofs](proofs/Lib.antt) connect
+the loops to the mathematical recurrences.
+
+- The [recursive codec](src/codec.rt) accepts exactly the schema/value and
+  schema/byte pairs specified by `write_value` and `read_value`. On success
+  it produces the specified bytes or typed value. `typed_round_trip` proves
+  decoding recovers every successfully encoded native value. `typed_canonical`
+  proves encoding recovers every accepted byte string. These cover nested
+  containers, lists, vectors, progressive wrappers and tagged unions. The
+  contracts distinguish rejection from success, not every error variant.
+- The [packed codec](src/packed.rt) accepts exactly the same bytes as `decode`
+  for `Packable` schemas (no unions or progressive wrappers). Every successful
+  `unpack` preserves the schema and input bytes. `encode` rebuilds those bytes,
+  `expand` produces the recursive decoder's value, and `variable` selects the
+  requested variable child in declaration order or returns `None` out of range.
+  Integer and byte-vector runs bypass the field table by `repeated_rows`.
+- Little-endian integers round-trip at any byte width within the unsigned range.
+  Every accepted byte string re-encodes identically. The executable contracts
+  cover `uint8` through `uint128`, exact-length byte arrays (including the
+  `uint256` representation), and the two canonical boolean encodings.
+- The shared helpers check four-byte offsets, field slices, element counts and
+  bitlist lengths. The decoder's `framed` check accepts exactly the end offsets
+  that partition the payload, including empty fields. For nested mixed layouts
+  with resolved counts and serialized leaves, AnTT proves round-trip and
+  canonical re-encoding. `exact_layout` proves that the recursive header and
+  offset checks accept exactly the encodings of well-formed layouts.
+- The executable bit packer and unpacker follow the low-bit-first model.
+  AnTT proves round-trip, recovery of the bitlist length from the delimiter,
+  and canonical re-encoding for valid final bytes, including byte boundaries.
+- For every pair of 32-byte nodes, scalar `pair` computes the local FIPS 180-4
+  model, including big-endian conversion, schedule expansion, 64 rounds per
+  block, feed-forward and the padding block for a 512-bit message. The
+  [eight-lane implementation](src/sha256.rt) proves the same result for each
+  lane of `pairs` with `padding()`, from input bytes through `extract`.
+- The [packed hash evaluator](src/packed/hash.rt) checks references against
+  previously computed levels. For any supplied plan, `execute` rejects exactly
+  invalid references, including the final result index. Otherwise it returns
+  the scalar model's result, including for partial batches.
+- Starting with a sound plan and valid input references, adding leaves, pairs,
+  length mix-ins and cached zero roots preserves earlier results. `reduce`
+  computes the reference root for any sequence of represented subtrees.
+  `bytes` matches reduction of the specification's padded chunks, including
+  the shortcut for repeated chunks with a partially filled final subtree.
+- For a power-of-two field count, `refresh` returns the same root as a full
+  reduction given correct field references, change flags and prior cache.
+  The proof covers the first row with no prior cache and later rows where
+  either, both or neither child changed. `row_spans` computes contiguous,
+  in-bounds ranges for valid fixed rows. `row_field` marks a field unchanged
+  exactly when a previous row exists and the complete byte slices agree.
+- `rows` establishes those cache conditions for every field and row. `visit`
+  connects cached rows, ordinary children and direct byte paths to the same
+  tree model. For every successful `unpack`, `Packed::hash_tree_root` proves
+  that the recursive decoder accepts the original bytes, the decoded value
+  re-encodes identically, and the packed root equals `build_tree`'s root for
+  that value. This also covers empty lists whose item type is never visited.
+- The [tree contracts](src/merkle.rt) show that `tree` and `hash_tree_root`
+  accept exactly what `encode` accepts and match `build_tree`. This covers
+  basic packing, composite children, selector and length mixing, zero padding,
+  progressive reduction and placement of inactive fields. `prove`
+  succeeds exactly for reachable non-root indices. Its leaf matches the tree
+  lookup and its sibling fold reaches the root. `Proof::from_bytes` preserves
+  node order and accepts exactly 32-byte nodes. `verify` checks the fold,
+  requiring a non-root starting index and a final index of 1.
+- `prove_many` succeeds exactly when `Feasible` holds: indices must be reachable
+  non-root nodes and reduce to one root without duplicate or parent collisions.
+  The returned leaves match the requested order, and `Witness` implies the
+  verifier's `Collect` condition for the tree root. `MultiProof::verify` checks
+  leaf counts, the descending sibling fold and exact consumption of helpers.
+- `collect_paths` extracts a branch for every accepted multiproof leaf.
+  `branch_sound` and `multiproof_sound` bind the leaves to genuine tree
+  positions or constructively extract an explicit 64-byte SHA-256 `Collision`
+  (`collision_distinct_64`), with no collision-resistance assumption.
+  `shape_required` shows why a root alone cannot establish the tree shape.
+  Both public verifiers reject index 1, following the stricter v0.2.0 fixtures.
+- `root_binding` proves that two admissible values of one well-formed schema
+  with equal `hash_tree_root` are equal or yield an explicit 64-byte SHA-256
+  `Collision` (every wire length in `write_value` is below 2^32, so all mixed
+  counts fit in the 64-bit length mix-in). `progressive_layout_binding` proves
+  that two valid progressive containers with equal roots have equal active-field
+  masks or yield a `Collision`.
+- AnTT's `get_generalized_index` maps schema paths to mathematical indices.
+  `schema_multiproof_sound` connects the resulting directions to tree lookup.
+  Callers still need to establish actual list membership and the active union
+  selector. An index can identify a packed chunk or a padding position.
+  `deep_list_present` exhibits a valid position at 2^64, outside the current
+  `u64` API. A `u64` proof has at most 63 siblings.
+- The [Deneb constructors](src/deneb.rt) produce the signed block and state
+  schemas for both presets in [consensus-specs v1.5.0](https://github.com/ethereum/consensus-specs/tree/b5c3b619887c7850a8c1d3540b471092be73ad84).
+  [The extractor](tools/deneb.py) reads ordered container fields and preset
+  bounds from that checkout. Its alias translations are trusted. Use a 64-bit
+  target for the validator registry limit. The benchmark's minimal preset
+  uses 32 blob commitments, which differs from both v1.4.0 and v1.6.0.
+
+These proofs establish functional correctness against the local model.
+They do not verify its transcription from Ethereum's specifications, the
+compiler or cryptographic security. [Rattle's totality checks](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL_DETAILS.md#L21-L27)
+allow resource exhaustion and do not bound physical memory or stack use.
+`decoded_size_not_wire_only` proves why a decoded-size bound must account for
+the schema: arbitrarily many nested singleton containers still encode one
+boolean in one byte. For every successful `decode`, `decoded_node_bound`
+bounds the number of value constructors and sequence cells by
+`2 + 3 × (schema_size + 1) × input_bytes`. This counts each byte or bit
+buffer as one value. It does not measure buffer contents, temporary storage,
+allocator capacity or peak heap bytes.
+
+## Independent checks
+
+AnTT checks literal bytes and roots for a high-bit uint64, a one-bit bitlist,
+a tagged uint64, a progressive container and a container with equal offsets.
+It also checks the SHA-256 digest of 64 zero bytes by reduction.
+
+Extract Ethereum’s [SSZ v0.2.0 reference vectors](https://github.com/ethereum/ssz-specs/releases/tag/v0.2.0)
+and run `tools/check-host.sh /path/to/fixtures/ssz` with Python 3.11+ and
+nightly Rust (`nightly-2026-08-15`, for `portable_simd`).
+It checks the 384 serialization cases, 37 single proofs and 10 multiproofs.
+The host check uses `rustc` on the Rust-dialect code without the Rattle annotations.
+It tests behavior only. It does not check the contracts or run the Rattle compiler.
+
+The `uint64` cases include 0-, 7- and 9-byte invalid inputs.
+The vector for `1` expects `0x0100000000000000`, catching a pair of big-endian
+functions that would still round-trip.
+
+For a mixed-byte example, the archived [Ethereum consensus vectors](https://github.com/ethereum/consensus-spec-tests/tree/bc5c1a7fb2a8871aaffd4b16ee4dd9c72bb81908/tests/general/phase0/ssz_generic/uints/valid/uint_64_random_0)
+pair `14354624986284130233` with `0xb97f69f75edf35c7` after Snappy decompression.
+
+## Rattle build
+
+Use [Rattle revision 3237c14](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)
+and follow the [bootstrap guide](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source)
+(4–6 hours on 12 cores with 32 GiB RAM). With Bazelisk installed as `bazel`,
+run the local Rattle tests from this repository:
+
+```sh
+tools/check-spec.sh "$HOME/rattle/rattle"
+bazel test --override_module=rattle="$HOME/rattle/rattle" //:ssz_test //bench:deneb
+```
+
+## Compare the four Deneb fixtures
+
+Use the [SSZ benchmark suite](https://github.com/pk910/ssz-benchmark/tree/fbd020269a39962ce196a31262a2f8ab1efeac23)
+with `jq` and `taskset`. The standalone Rattle executable checks every byte and
+the metadata root before timing. Signed blocks commit to the message only.
+Each sample runs for at least one second, then checks the final result.
+
+```sh
+git clone https://github.com/pk910/ssz-benchmark "$HOME/ssz-benchmark"
+git -C "$HOME/ssz-benchmark" checkout fbd020269a39962ce196a31262a2f8ab1efeac23
+suite="$HOME/ssz-benchmark"
+GOTOOLCHAIN=go1.25.0 CGO_ENABLED=1 BENCH_CPUS=1 BENCH_COUNT=10 "$suite/scripts/run-benchmarks.sh"
+CPU=1 COUNT=10 tools/bench.sh "$suite/res" > "$suite/rattle.txt"
+python3 tools/bench-results.py "$suite" "$suite/rattle.txt" > "$suite/comparison.csv"
+```
+
+The [Orb 1 baseline](bench/orb1.csv) records ten samples per supported case,
+sorted by mean ns/op within each case (lower is better). The reference orb
+has 16 logical CPUs, 32 GiB RAM and an Intel Xeon at 2.60 GHz with SHA-NI and
+AVX2. All eight entries ran sequentially on logical CPU 1. Use the same orb
+for comparisons. If the machine changes, rerun the entire suite before
+comparing. The script above writes a new comparison outside this repository.
+
+The seven Go entries use the suite's pinned stable dependencies. Only FastSSZ
+v2 and both DynamicSSZ modes include minimal fixtures. Reader and writer
+operations have separate rows and no Rattle equivalent. Missing rows mean
+unsupported cases, never zero time.
+
+Compare mean ns/op on the same core, as the suite does. Unmarshal produces a packed record,
+not an expanded `Value` or Go struct. Marshal allocates a fresh output. Hashing
+starts from the decoded record and recomputes the root on every call. The
+[published charts](https://pk910.github.io/ssz-benchmark/) run Go benchmarks
+on separate hardware. Their parser requires `B/op` and `allocs/op`, which the
+Rattle runner does not measure. This runner neither uploads nor ranks results there.

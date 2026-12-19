@@ -1,0 +1,180 @@
+#![dialect(Rust)]
+
+ghost { from std.List use map };
+
+use crate::{Error, Schema, Value, bitlist_length, codec::list_count};
+mod hash;
+
+/// A checked, owned record. Fixed runs use little-endian storage, while variable
+/// fields have their own storage and no wire offsets survive decoding.
+pub struct Packed<'a> {
+    schema: &'a Schema,
+    fixed_bytes: Vec<u8>,
+    fields: Vec<(usize, Packed<'a>)>,
+    size: usize,
+    ghost order: { specs.Ordered schema.now (length fixed_bytes) 0 (map (λ x. (x.0, x.1)) fields) },
+    ghost extent: { (size ≡ length fixed_bytes + length fields * 4 + length (specs.insert_tail (map (λ x. (x.0, x.1)) fields))) × (size < 2 ^ 32) },
+    ghost exact: { size ≡ length (specs.packed_wire fixed_bytes (map (λ x. (x.0, x.1)) fields)) },
+    ghost accepted: { (specs.read_value schema.now (specs.packed_wire fixed_bytes (map (λ x. (x.0, x.1)) fields))).0 },
+    ghost bytes_valid: { specs.Bytes (specs.packed_wire fixed_bytes (map (λ x. (x.0, x.1)) fields)) },
+    ghost traversable: { specs.Traversable schema.now (specs.packed_wire fixed_bytes (map (λ x. (x.0, x.1)) fields)) },
+    ghost shape: { let fs : specs.Inserts = map (λ x. (x.0, x.1)) fields in specs.layout schema.now (specs.packed_wire fixed_bytes fs) ≡ (fixed_bytes, fs) },
+}
+
+impl<'a> core::marker::Model for Packed<'a> {
+    ghost Value = { specs.Record };
+    ghost Packed = { λ schema fixed_bytes fields size. specs.packed_record schema.now fixed_bytes (map (λ x. (x.0, x.1)) fields) };
+    ghost any = { specs.packed_record specs.boolean [] [] };
+}
+
+impl Drop for Packed<'_> {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl Schema {
+    #[total]
+    pub fn unpack(&self, bytes: &[u8]) -> Result<Packed<'_>, Error>
+        ensures { let ok = (specs.read_value self.now bytes.now).0 in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) | Err e ↦ (specs.Packable self.now → ok → ⊥) ] }
+    {
+        let size = bytes.len();
+        if let Err(e) = crate::add(0, size) { return Err(e); }
+        let width = match self.fixed() { Ok(w) => w, Err(e) => return Err(e) };
+        if let Some(w) = width {
+            if size != w { return Err(Error::Length); }
+        }
+        let count = match self {
+            Self::Progressive(_, _) | Self::Union(_) => return Err(Error::Schema),
+            Self::Container(parts) => Some(parts.len()),
+            Self::Vector(_, n) => Some(*n),
+            Self::List(item, max) => {
+                let w = match item.fixed() { Ok(w) => w, Err(e) => return Err(e) };
+                match list_count(w, *max, bytes) { Ok(k) => Some(k), Err(e) => return Err(e) }
+            }
+            _ => None,
+        };
+        let (fixed_bytes, fields) = if let Some(n) = count {
+            match self.pack_sequence(bytes, n) { Ok(layout) => layout, Err(e) => return Err(e) }
+        } else {
+            if let Err(e) = self.check_leaf(bytes) { return Err(e); }
+            let mut bs = Vec::new();
+            crate::append_bytes(&mut bs, bytes);
+            (bs, Vec::new())
+        };
+        Ok(Packed { schema: self, fixed_bytes, fields, size })
+    }
+
+    #[total]
+    fn check_leaf(&self, bytes: &[u8]) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ specs.LeafBytes self.now bytes.now | Err e ↦ (specs.LeafBytes self.now bytes.now → ⊥) ] }
+    {
+        match self {
+            Self::Bool => if let Err(e) = crate::decode_bool(bytes) { return Err(e); },
+            Self::ByteList(n) => if bytes.len() > *n { return Err(Error::Length); },
+            Self::ByteVector(n) => if bytes.len() != *n { return Err(Error::Length); },
+            Self::BitList(n) => {
+                if bytes.is_empty() { return Err(Error::Length); }
+                if let Err(e) = bitlist_length(bytes.len(), bytes[bytes.len() - 1], *n) { return Err(e); }
+            }
+            Self::BitVector(n) => {
+                if bytes.len() != 1 + n.saturating_sub(1) / 8 { return Err(Error::Length); }
+                if !crate::bitvector_padding(bytes[bytes.len() - 1], *n) { return Err(Error::Length); }
+            }
+            _ => if let Err(e) = self.decode_leaf(bytes) { return Err(e); },
+        }
+        Ok(())
+    }
+
+    #[total]
+    fn pack_sequence(&self, bytes: &[u8], count: usize) -> Result<(Vec<u8>, Vec<(usize, Packed<'_>)>), Error>
+        requires { specs.Valid self.now × (length bytes.now < 2 ^ 32) × specs.Sized self.now bytes.now × specs.SequenceInput self.now count bytes.now }
+        ensures { let ok = (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 in elim result [ Ok r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in ok × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count | Err e ↦ (specs.Packable self.now → ok → ⊥) ] }
+    {
+        if let Self::List(item, _) | Self::Vector(item, _) = self {
+            if let Some(_w) = item.fixed().unwrap() {
+                if matches!(item.as_ref(), Self::Uint8 | Self::Uint16 | Self::Uint32 | Self::Uint64 |
+                    Self::Uint128 | Self::Uint256 | Self::ByteVector(_)) {
+                    let mut raw = Vec::new();
+                    crate::append_bytes(&mut raw, bytes);
+                    return Ok((raw, Vec::new()));
+                }
+            }
+        }
+        if count > bytes.len() { return Err(Error::Length); }
+        let widths = match self.field_widths(count) { Ok(ws) => ws, Err(e) => return Err(e) };
+        let parts = match crate::parse_fields(&widths, bytes) { Ok(ps) => ps, Err(e) => return Err(e) };
+        let mut rest = parts.as_slice();
+        let mut slots = widths.as_slice();
+        let mut bs = Vec::new();
+        let mut fields = Vec::new();
+        let mut i = 0;
+        while !rest.is_empty() {
+            let (part, more) = rest.split_first().unwrap();
+            let (width, next) = slots.split_first().unwrap();
+            let field = match self.child(i) { Ok(s) => s, Err(e) => return Err(e) };
+            let child = match field.unpack(*part) { Ok(c) => c, Err(e) => return Err(e) };
+            if width.is_some() {
+                crate::append_bytes(&mut bs, *part);
+            } else {
+                fields.push((bs.len(), child));
+            }
+            i += 1;
+            slots = next;
+            rest = more;
+        }
+        Ok((bs, fields))
+    }
+}
+
+impl Packed<'_> {
+    /// Variable children, in declaration order, without the fixed runs.
+    #[total]
+    pub fn variable(&self, index: usize) -> Option<&Self>
+        ensures { let v = specs.variable self.now index in elim result [ Some r ↦ v ≡ Some r.now | None ↦ v ≡ None ] }
+    {
+        if index >= self.fields.len() { return None; }
+        Some(&self.fields[index].1)
+    }
+
+    #[total]
+    pub fn encode(&self) -> Vec<u8>
+        ensures { result ≡ self.now.wire }
+    {
+        let mut out = Vec::with_capacity(self.size);
+        self.write(&mut out);
+        out
+    }
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>)
+        ensures { out.new ≡ out.old ++ self.now.wire }
+    {
+        let mut pos = 0;
+        let bs = self.fixed_bytes.as_slice();
+        let mut offset = bs.len() + self.fields.len() * 4;
+        let mut slots = self.fields.as_slice();
+        while !slots.is_empty() {
+            let ((at, child), rest) = slots.split_first().unwrap();
+            let run = bs.split_at(pos).1.split_at(*at - pos).0;
+            crate::append_bytes(out, run);
+            crate::append_bytes(out, &crate::encode_uint32(offset as u32));
+            pos = *at;
+            offset += child.size;
+            slots = rest;
+        }
+        crate::append_bytes(out, bs.split_at(pos).1);
+        let mut children = self.fields.as_slice();
+        while !children.is_empty() {
+            let ((_, child), rest) = children.split_first().unwrap();
+            child.write(out);
+            children = rest;
+        }
+    }
+
+    #[total]
+    pub fn expand(&self) -> Value
+        ensures { let r = specs.read_value self.now.kind self.now.wire in r.0 × (result ≡ r.1) }
+    {
+        self.schema.decode(&self.encode()).unwrap()
+    }
+}
