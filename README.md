@@ -41,7 +41,8 @@ the loops to the mathematical recurrences.
   decoding recovers every successfully encoded native value. `typed_canonical`
   proves encoding recovers every accepted byte string. These cover nested
   containers, lists, vectors, progressive wrappers and tagged unions. The
-  contracts distinguish rejection from success, not every error variant.
+  contracts distinguish rejection from success; matching EthLib's error
+  kinds is in progress.
 - The [packed codec](src/packed.rt) accepts exactly the same bytes as `decode`
   for `Packable` schemas (no unions or progressive wrappers). Every successful
   `unpack` preserves the schema and input bytes. `encode` rebuilds those bytes,
@@ -124,6 +125,64 @@ the loops to the mathematical recurrences.
   bounds from that checkout. Its alias translations are trusted. Use a 64-bit
   target for the validator registry limit. The benchmark's minimal preset
   uses 32 blob commitments, which differs from both v1.4.0 and v1.6.0.
+- The [generalized-index API](src/gindex.rt) computes depth, sibling, parent,
+  child, concatenation, path, branch and multiproof helper indices over `u64`.
+  `refine/Gindex.antt` proves each model function equal to EthLib's
+  `Merkle/Gindex.lean` function at every input, including
+  `getHelperIndices`. The executable returns `Err(Overflow)` exactly when the
+  result is at least 2^64, and `Err(Length)` where EthLib refuses the request
+  (index 0, the root, or an empty, repeated or nested multiproof request).
+- [Typed access](src/typed.rt): `Rooted` keeps a decoded container or composite
+  vector/list with its tree. Getters follow paths of field indices. `set`
+  replaces one field and rehashes only that path, and `updated_root` proves
+  the cached root equals `build_tree`'s root for the updated value.
+- [Streaming](src/stream.rt): `Encoder` writes the encoding to a sink in any
+  chunk sizes, and `Decoder` accepts chunks until `finish`. `encode_chunks`
+  and `decode_chunks` prove the result equals `write_value` and `read_value`
+  on the whole buffer, for every chunking.
+- Legacy unions accept `Union[None, T, …]`: selector 0 only as the first
+  option, holding `None`, with at least one other option. `None` encodes as
+  the selector byte alone and roots as `mix_in_selector(zero_chunk, 0)`
+  (`union_none_wire_root`). EthLib has no legacy unions, so these stay proved
+  against the local model only.
+- [Electra, Fulu and Gloas constructors](src/forks.rt) produce every container
+  reachable from `BeaconBlock`, `SignedBeaconBlock` and `BeaconState` for both
+  presets, from [consensus-specs v1.6.0-beta.0](https://github.com/ethereum/consensus-specs/tree/34ed95a58164d22b200df7ef4fb6dc1301599474)
+  by [the extractor](tools/forks.py). `tools/check-forks.sh` validates the 768
+  `ssz_static` block and state fixtures of those forks byte for byte, with
+  their expected roots, on both the packed and the recursive paths.
+- Storage bounds ([specs/Alloc.antt](specs/Alloc.antt)) bound what `decode`,
+  `unpack`, `tree` and `hash_tree_root` return: value constructors, packed
+  slots and wire lengths, tree nodes and root length, as functions of the
+  schema and input length. Rattle does not model allocator capacity,
+  temporaries or the heap, so these are bounds on returned storage, not on
+  heap bytes or peak memory.
+
+### Against EthLib's spec
+
+[EthLib](https://github.com/ethereum/EthLib/tree/91199f423de1e2ebb9704e51bc6d4ee575b17f89)'s
+SSZ spec and its deterministic proofs, translated into AnTT by Rattle's Lean
+translator (with [this patch](tools/translator-patches/) for nested
+inductives), are mounted as `ml`. [refine/](refine/) states theorems over our
+model and EthLib's definitions together. It rests on exactly three axioms,
+those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
+`ml.Base.Choice.eps`.
+
+- `hash_is_pair` and `pair_is_hash`: our `pair` is EthLib's
+  `Sha256.hash` on every 64-byte input. `compress_is_compress` relates the
+  compression functions at any state and block, and `lanes_are_sha256` and
+  `results_are_sha256` carry this to each lane of the 8-lane path.
+- `branch_refines`: a single proof verifies in our model exactly when
+  EthLib's `verifyMerkleProof` returns `ok true` (`valid_branch_refines` for
+  `isValidMerkleBranch`). `prove_verifies` shows every proof our tree
+  produces verifies under EthLib.
+- `to_le_list`: EthLib's little-endian bytes are ours at every width.
+
+Excluded from the translation, by name: EthLib's random-oracle proofs (the
+collision-extraction theorems above cover the same ground), its JSON codec
+and its typed layer. In progress: codec refinement (`encode`/`decode` against
+`serialize`/`deserialize`, with EthLib's error kinds), tree-root and
+multiproof refinement, and the theorems inherited through them.
 
 These proofs establish functional correctness against the local model.
 They do not verify its transcription from Ethereum's specifications, the
@@ -165,7 +224,8 @@ and follow the [bootstrap guide](https://github.com/anthropics/rattle/blob/main/
 run the local Rattle tests from this repository:
 
 ```sh
-tools/check-spec.sh "$HOME/rattle/rattle"
+tools/gen-ethlib.sh "$HOME/rattle" /tmp/ethlib   # about 10 minutes; needs elan
+tools/check-spec.sh "$HOME/rattle/rattle" /tmp/ethlib/tree
 bazel test --override_module=rattle="$HOME/rattle/rattle" //:ssz_test //bench:deneb
 ```
 
