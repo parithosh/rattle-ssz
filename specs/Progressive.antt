@@ -28,6 +28,8 @@ from native.List use length-append, get_or-append_right, take_of_length-le
 from Prim.Native.Nat use log2
 from native.List use take, drop
 
+from package.Rattle.ssz.specs use Countable, read_sequence, list_rows, free_rows, row_fields, fields_round_trip, serialize_fields, AcceptFields
+
 pub child_limit : (s : Schema) (n k i : ℕ) → i < n → i < k → child (list_of s n) i ≡ child (list_of s k) i
 child_limit s n k i ln lk = grind
 
@@ -802,3 +804,183 @@ norm_native_schema (list_of s n) ok = grind (norm_fixed s, norm_native_schema s 
 norm_native_schema (container ss) ok = grind (norm_native_schema ss ok.1, norm_fields_only ss ok.0)
 norm_native_schema (field t s rest) ok = grind (norm_fixed s, norm_native_schema s ok.1, norm_native_schema rest ok.2)
 norm_native_schema s ok = grind
+
+-- ---- reading at the normalized schema (worker G)
+
+-- The normalized schema reads what the schema reads, and the normalized value.
+abbrev pub NormReads : Schema → Type 0
+NormReads s = (b : List ℕ) →
+    ((read_value s b).0 → (read_value (norm_schema s) b).0 × ((read_value (norm_schema s) b).1 ≡ norm_value s (read_value s b).1)) ×
+    ((read_value (norm_schema s) b).0 → (read_value s b).0)
+
+pub norm_progressive_back : (s : Schema) (m : List Bool) → Progressive (norm_schema s) m → Progressive s m
+norm_progressive_back (list_of s n) m ok = ok
+norm_progressive_back (bit_list n) m ok = ok
+norm_progressive_back (byte_list n) m ok = ok
+norm_progressive_back (container ss) m ok = grind (norm_count ss)
+norm_progressive_back (progressive_of (byte_list n) k) m bad = absurd bad
+norm_progressive_back s m bad = absurd grind
+
+pub norm_valid_back : (s : Schema) → Valid (norm_schema s) → Valid s
+norm_valid_back (progressive_of (byte_list n) m) ok = (ok.0, tt)
+norm_valid_back (progressive_of s m) ok = grind (norm_progressive_back s m ok.0, norm_valid_back s ok.1)
+norm_valid_back (vector_of s n) ok = grind (norm_valid_back s ok.1, norm_fixed s)
+norm_valid_back (list_of s n) ok = norm_valid_back s ok
+norm_valid_back (container ss) ok = grind (norm_valid_back ss ok.1, norm_section ss)
+norm_valid_back (field t s rest) ok = (norm_valid_back s ok.0, norm_valid_back rest ok.1)
+norm_valid_back s ok = grind
+
+pub valid_child : (p : Schema) (i : ℕ) (t : Schema) → Valid p → child p i ≡ some t → Valid t
+valid_child (container ss) i t ok hit = member_valid ss i t ok.1 hit
+valid_child (vector_of s n) i t ok hit = grind
+valid_child (list_of s n) i t ok hit = grind
+valid_child (progressive_of s m) i t ok hit = valid_child s i t ok.1 hit
+valid_child p i t ok hit = absurd grind
+
+pub norm_children_back : (p : Schema) (n : ℕ) → is_pbl p ≡ false → Valid p → Children (norm_schema p) n → Children p n
+norm_children_back p zero _ _ _ = tt
+norm_children_back p (suc n) np valid (prev, last) =
+    let same = norm_child p n np valid in
+    let ih = norm_children_back p n np valid prev in
+    let cases : (child p n ≡ none) ⊎ ((t : Schema) × (child p n ≡ some t)) = grind in
+    elim cases [ inl miss ↦ absurd grind | inr (t, hit) ↦ grind (valid_child p n t valid hit) ]
+
+-- The parts of a sequence: the same acceptance, and the normalized values.
+pub norm_read_parts : (p : Schema) → is_pbl p ≡ false → Valid p → ((s : Schema) → schema_size s < schema_size p → NormReads s) →
+    (i : ℕ) (bs : List (List ℕ)) →
+    let r = read_parts (smaller_reads p) p i bs in
+    let q = read_parts (smaller_reads (norm_schema p)) (norm_schema p) i bs in
+    (r.0 → q.0 × (values q.1 ≡ normed true p i (values r.1))) × (q.0 → r.0)
+norm_read_parts p np valid ih i [] = (λ _. (tt, refl), λ _. tt)
+norm_read_parts p np valid ih i (b ∷ bs) =
+    let same = norm_child p i np valid in
+    let tail = norm_read_parts p np valid ih (suc i) bs in
+    let cases : (child p i ≡ none) ⊎ ((t : Schema) × (child p i ≡ some t)) = grind in
+    elim cases [
+      inl miss ↦ (λ bad. absurd grind, λ bad. absurd grind)
+    | inr (t, hit) ↦
+        let lt = child_smaller p i t hit in
+        let nhit : child (norm_schema p) i ≡ some (norm_schema t) = grind in
+        let nlt = child_smaller (norm_schema p) i (norm_schema t) nhit in
+        let r = read_child p t lt in let nr = read_child (norm_schema p) (norm_schema t) nlt in
+        let head = ih t lt b in
+        (λ ok. grind, λ ok. grind) ]
+
+-- A sequence of n parts: the same table, children and parts.
+pub norm_read_sequence : (p : Schema) → is_pbl p ≡ false → Valid p → ((s : Schema) → schema_size s < schema_size p → NormReads s) →
+    (b : List ℕ) (n : ℕ) →
+    let r = read_sequence (smaller_reads p) p b n in
+    let q = read_sequence (smaller_reads (norm_schema p)) (norm_schema p) b n in
+    (r.0 → q.0 × (q.1 ≡ sequence (normed true p 0 (values (read_parts (smaller_reads p) p 0 (parse_fields (widths (field_widths p n)) b)).1)))) × (q.0 → r.0)
+norm_read_sequence p np valid ih b n =
+    let wid = norm_widths p n np valid in
+    let ss = widths (field_widths p n) in
+    let parts = norm_read_parts p np valid ih 0 (parse_fields ss b) in
+    (λ ok. let kids = norm_children p n np valid ok.1 in grind,
+     λ ok. let kids = norm_children_back p n np valid ok.1 in grind)
+
+-- The bytes of a byte list, read one by one as uint8.
+byte_rows : (p : Schema) (i n : ℕ) (b : List ℕ) → ((j : ℕ) → j < n → child p (i + j) ≡ some (unsigned 1)) → length b ≡ n →
+    values (read_parts (smaller_reads p) p i (interleave (fixed_slots 1 n) b [])).1 ≡ byte_numbers b
+byte_rows p i zero [] all size = refl
+byte_rows p i (suc n) (x ∷ b) all size =
+    let hit : child p i ≡ some (unsigned 1) = grind (all 0 omega) in
+    let same = read_child p (unsigned 1) (child_smaller p i (unsigned 1) hit) in
+    let ih = byte_rows p (suc i) n b (λ j lt. grind (all (suc j) omega)) (omega only size) in
+    grind
+byte_rows p i zero (x ∷ b) all size = absurd (omega only size)
+byte_rows p i (suc n) [] all size = absurd (omega only size)
+
+-- The progressive list of bytes reads what the progressive byte list reads, byte for byte.
+pub byte_list_read : (n : ℕ) (m : List Bool) (b : List ℕ) →
+    let p = progressive_of (byte_list n) m in let q = progressive_of (list_of (unsigned 1) n) m in
+    ((read_value p b).0 → (read_value q b).0 × ((read_value q b).1 ≡ sequence (byte_numbers b))) × ((read_value q b).0 → (read_value p b).0)
+byte_list_read n m b =
+    let p = progressive_of (byte_list n) m in let q = progressive_of (list_of (unsigned 1) n) m in
+    let l = list_of (unsigned 1) n in
+    let rp = read_child p (byte_list n) omega in let rq = read_child q l omega in
+    let c = length b in
+    (λ ok.
+        let small : c < 2 ^ 32 = ok.0 in
+        let within : c < suc n = grind in
+        let count : Countable (some 1) n b = (omega, omega, omega) in
+        let rows = list_rows (unsigned 1) n 1 c b tt refl count omega in
+        let free = free_rows (unsigned 1) 1 c b tt refl tt rows.0 small in
+        let all : (j : ℕ) → j < c → child l j ≡ some (unsigned 1) = λ j lt. grind in
+        let slots = homogeneous l (unsigned 1) c all in
+        let ss = fixed_slots 1 c in let xs = interleave ss b [] in
+        let fields = row_fields l (unsigned 1) 0 1 c (head_size ss) b (λ j lt. grind (all j lt)) rows.0 in
+        let wire : serialize_fields ss xs ≡ b = grind (append-nil b) in
+        let back = fields_round_trip ss xs fields.0 in
+        let vals = byte_rows l 0 c b (λ j lt. grind (all j lt)) refl in
+        let seq : (read_sequence (smaller_reads l) l b c).0 = rows.1.1 free in
+        let cnt : c / 1 ≡ c = omega in
+        grind,
+     λ ok. grind)
+
+-- The table of a list of n bytes: one slot of one byte each, nothing to frame, the bytes as the parts.
+pub byte_table : (n : ℕ) (b : List ℕ) → length b < suc n → length b < 2 ^ 32 →
+    let l = list_of (unsigned 1) n in let ss = widths (field_widths l (length b)) in
+    (ss ≡ fixed_slots 1 (length b)) × AcceptFields ss b × (parse_fields ss b ≡ interleave (fixed_slots 1 (length b)) b [])
+byte_table n b within small =
+    let l = list_of (unsigned 1) n in
+    let c = length b in
+    let count : Countable (some 1) n b = (omega, omega, omega) in
+    let rows = list_rows (unsigned 1) n 1 c b tt refl count omega in
+    let free = free_rows (unsigned 1) 1 c b tt refl tt rows.0 small in
+    let all : (j : ℕ) → j < c → child l j ≡ some (unsigned 1) = λ j lt. grind in
+    let slots = homogeneous l (unsigned 1) c all in
+    let ss = fixed_slots 1 c in let xs = interleave ss b [] in
+    let fields = row_fields l (unsigned 1) 0 1 c (head_size ss) b (λ j lt. grind (all j lt)) rows.0 in
+    let wire : serialize_fields ss xs ≡ b = grind (append-nil b) in
+    let back = fields_round_trip ss xs fields.0 in
+    let seq : (read_sequence (smaller_reads l) l b c).0 = rows.1.1 free in
+    (slots, grind, grind)
+
+pub norm_read_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → NormReads s) → NormReads p
+norm_read_step (progressive_of (byte_list n) m) ih b = byte_list_read n m b
+norm_read_step (progressive_of (list_of e k) m) ih b =
+    let p = progressive_of (list_of e k) m in let s = list_of e k in
+    let r = read_child p s omega in let nr = read_child (norm_schema p) (norm_schema s) omega in
+    let inner = ih s omega b in
+    (λ ok. let same = normed_prog s m (read_value s b).1 refl ok.1.0 in grind (norm_valid p ok.1),
+     λ ok. grind (norm_valid_back p ok.1))
+norm_read_step (progressive_of (bit_list n) m) ih b =
+    let p = progressive_of (bit_list n) m in let s = bit_list n in
+    let r = read_child p s omega in let nr = read_child (norm_schema p) (norm_schema s) omega in
+    let inner = ih s omega b in
+    (λ ok. let same = normed_prog s m (read_value s b).1 refl ok.1.0 in grind (norm_valid p ok.1),
+     λ ok. grind (norm_valid_back p ok.1))
+norm_read_step (progressive_of (container ss) m) ih b =
+    let p = progressive_of (container ss) m in let s = container ss in
+    let r = read_child p s omega in let nr = read_child (norm_schema p) (norm_schema s) omega in
+    let inner = ih s omega b in
+    (λ ok. let same = normed_prog s m (read_value s b).1 refl ok.1.0 in grind (norm_valid p ok.1),
+     λ ok. grind (norm_valid_back p ok.1))
+norm_read_step (progressive_of s m) ih b = (λ ok. absurd grind, λ ok. absurd grind)
+norm_read_step (list_of e k) ih b =
+    let p = list_of e k in
+    (λ ok. let seq = norm_read_sequence p refl ok.1 ih b (list_count (fixed e) b) in grind (norm_valid p ok.1, norm_fixed e),
+     λ ok. let valid = norm_valid_back p ok.1 in
+        let seq = norm_read_sequence p refl valid ih b (list_count (fixed e) b) in grind (norm_fixed e))
+norm_read_step (vector_of e k) ih b =
+    let p = vector_of e k in
+    (λ ok. let seq = norm_read_sequence p refl ok.1 ih b k in grind (norm_valid p ok.1, norm_fixed e),
+     λ ok. let valid = norm_valid_back p ok.1 in
+        let seq = norm_read_sequence p refl valid ih b k in grind (norm_fixed e))
+norm_read_step (container ss) ih b =
+    let p = container ss in
+    (λ ok. let seq = norm_read_sequence p refl ok.1 ih b (field_count ss) in grind (norm_valid p ok.1, norm_fixed ss, norm_count ss),
+     λ ok. let valid = norm_valid_back p ok.1 in
+        let seq = norm_read_sequence p refl valid ih b (field_count ss) in grind (norm_fixed ss, norm_count ss))
+norm_read_step (union_of ss) ih b = (λ ok. (ok, refl), λ ok. ok)
+norm_read_step p ih b = (λ ok. grind, λ ok. grind)
+
+norm_read_below : (n : ℕ) (s : Schema) → schema_size s < n → NormReads s
+norm_read_below zero s bad = absurd omega
+norm_read_below (suc n) s lt = norm_read_step s (λ t smaller. norm_read_below n t omega)
+
+-- The read side of `norm_write`: the normalized schema accepts exactly the bytes the schema accepts, and reads
+-- the normalized value from them.
+pub norm_read : (s : Schema) → NormReads s
+norm_read s = norm_read_below (suc (schema_size s)) s omega
