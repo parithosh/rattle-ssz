@@ -233,9 +233,10 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   generalized index where our tree has a node, zero-padding subtrees
   included, is our node's root. `build_proof_refines` and
   `build_multiproof_refines` show EthLib's `buildProof` and `buildMultiproof`
-  return exactly our proof's siblings and our multiproof's helpers. At index
-  0 EthLib refuses (`node_root_zero`); at other indices where our tree has no
-  node, what EthLib reports is not proved.
+  return exactly our proof's siblings and our multiproof's helpers. Conversely,
+  `node_root_answers_iff` shows EthLib's `nodeRoot` refuses at every index
+  where our tree has no node, index 0 included, so it answers exactly where
+  our tree has a node.
 - Decoding: `reads_all` shows that what our decoder accepts, EthLib's
   `deserialize` accepts with the same value; `accepts_all` shows the
   converse; `refusals_all` shows that EthLib's refusals map to our model's
