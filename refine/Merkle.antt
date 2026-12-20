@@ -27,6 +27,7 @@ from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Authentication use verify_merkle_
 from ml.EthLib.Serialization.Ssz.Merkle.Chunk use bytes_per_chunk
 from ml.Base.Classes use Membership-mem
 from ml.Base.Explicit use ≡ᵖ_intro
+from ml.Init.Core use bne
 from ml.Base.NatLaws use Nat-add_native
 from ml.Init.Data.Vector.Basic use Vector
 from ml.EthLib.Serialization.Ssz.Merkle.Branch use is_valid_merkle_branch
@@ -45,24 +46,28 @@ from std.Option use Option, some, none
 use package.Refine.Gindex as RG
 use package.Refine.Codec as C
 use package.Refine.Embed as E
+use package.Refine.Domain as D
+use Rattle.ssz.specs.Forks as F
 from ml.EthLib.Serialization.Ssz.Codec.Layout use Desc-is_basic
-from ml.EthLib.Serialization.Proofs.Ssz.Codec.RootKinds use hash_tree_root-container, hash_tree_root-vector_composite, hash_tree_root-list_composite
+from ml.EthLib.Serialization.Ssz.Type'.Paths use Desc-item_length
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.RootKinds use hash_tree_root-container, hash_tree_root-vector_composite, hash_tree_root-list_composite, hash_tree_root-vector_basic, hash_tree_root-list_basic
 from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc-coded
 from ml.EthLib.Serialization.Ssz.Type'.Value use Value-coded
 use ml.Init.Data.List.Control as LC
 from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err-coded
 from ml.EthLib.Serialization.Ssz.Codec.Layout use MerkleLayout, MerkleLayout-packing, fixed_leaf, merkle_layout
-from ml.EthLib.Serialization.Proofs.Ssz.Codec.RootUnfold use hash_tree_root_unfold, leaf_chunks, finish_layout
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.RootUnfold use hash_tree_root_unfold, leaf_chunks, finish_layout, EthLib-Serialization-Ssz-slot_root
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Aliases use merkle_layout-eq_1, merkle_layout-eq_2
-from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize, serialize_each
 from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, Desc-bool, Desc-uint
 from ml.EthLib.Serialization.Ssz.Type'.Value use Value, Value-bool, Value-uint
 from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
 from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-byte_vector, Desc-byte_list
 from ml.EthLib.Serialization.Ssz.Type'.Value use Value-bytes
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.RootKinds use hash_tree_root-byte_vector, hash_tree_root-byte_list, hash_tree_root-bit_vector, hash_tree_root-bit_list
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.RootKinds use hash_tree_root-progressive_bit_list, hash_tree_root-progressive_list_basic, hash_tree_root-progressive_list_composite, hash_tree_root-progressive_container
 use ml.Init.Control.Except as X
-from ml.EthLib.Serialization.Ssz.Codec.Layout use chunks_for_bytes, chunks_for_bits, packed_bits
+from ml.EthLib.Serialization.Ssz.Codec.Layout use chunks_for_bytes, chunks_for_bits, packed_bits, pack_elements, place_slots, layout_slots
 use ml.Init.Data.List.Basic as LB
 from ml.Init.Data.List.OfFn use List-of_fn-succ, List-of_fn
 from ml.Init.Data.Array.OfFn use Array-to_list-of_fn
@@ -108,9 +113,16 @@ from ml.EthLib.Serialization.Ssz.Merkle.Merkleize use depth_for, depth_for-le_of
 from ml.Init.Data.Array.Basic use List-get_elem?-to_array
 from ml.Init.GetElem use List-get?internal
 from Rattle.ssz.specs use tree_root, root_step, padded, zero_root, tip, depth
-from native.List use get_or, replicate, take, drop, drop-drop, take-take, drop-take, get_or-take, get_or-drop
+from native.List use get_or, replicate, take, drop, drop-drop, take-take, drop-take, get_or-take, get_or-drop, length-drop, length-take
+from native.List use get_or-eq_default, get_or-append_right, get_or-replicate
+from ml.EthLib.Serialization.Ssz.Packing use pack_byte, pack_bits as pack_bits_e
+from ml.EthLib.Serialization.Ssz.Merkle.Tree use active_fields_word
+from ml.EthLib.Serialization.Ssz.Merkle.Chunk use bits_per_chunk
 from native.Nat use min-eq_left
-from Rattle.ssz.specs use AllRoot32, tree_root_32, all_root32_drop, reduce_nodes
+from Rattle.ssz.specs use AllRoot32, tree_root_32, all_root32_drop, all_root32_take, reduce_nodes, spine, spine_32
+from ml.EthLib.Serialization.Ssz.Merkle.Tree use merkleize_progressive_unchecked
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Hasher use merkleize_progressive_unchecked_unfold
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Merkleize use depth_for-pow
 use Rattle.ssz.specs as S
 from native.List use length
 from std.Logic use ∥∥₁_elim, ◌↔◌
@@ -1362,14 +1374,19 @@ loop_cons x xs acc t ts head tail = ap (λ r. loop_step r xs acc) head ∙ tail
 abbrev zip_fields : P.List {0} EthLib-Serialization-Ssz-Desc → P.List {0} Value → P.List {0} Field
 zip_fields ds vs = List-zip {0, 0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ {β = Value} ⦃cβ = Value-coded⦄ ds vs
 
+-- What a container needs of its fields: each field's schema roots as EthLib's does.
+abbrev pub FieldRoots : E.Naming → S.Schema → Type 0
+FieldRoots ν (S.field _ s rest) = Roots ν s × FieldRoots ν rest
+FieldRoots ν _ = Unit {0}
+
 -- The fields of a container, rooted one by one: the roots of our child nodes.
-pub fields_roots : PairIsSha → (ν : E.Naming) (p : S.Schema) → ((e : S.Schema) → S.schema_size e < S.schema_size p → Roots ν e) →
-    (ss : S.Schema) → C.Shape true ss → (i : ℕ) (vs : S.Value) → ((j : ℕ) → S.child p (i + j) ≡ S.member_at ss j) →
+pub fields_roots_at : PairIsSha → (ν : E.Naming) (p : S.Schema) (ss : S.Schema) → FieldRoots ν ss → C.Shape true ss →
+    (i : ℕ) (vs : S.Value) → ((j : ℕ) → S.child p (i + j) ≡ S.member_at ss j) →
     S.NativeValue vs → S.ValueBytes vs → S.value_count vs ≡ S.field_count ss →
     (S.write_parts (S.smaller_writes p) p i vs).0 → (acc : P.List {0} ByteArray) →
     root_loop root_pair (zip_fields (E.descs ν ss) (E.embeds vs)) acc ≡ collected acc (S.child_nodes (S.smaller_trees p) p i vs)
-fields_roots sha ν p ih S.no_fields sh i S.empty_values link nv vb count good acc = refl
-fields_roots sha ν p ih (S.field t s rest) sh i (S.more_values v vs) link nv vb count good acc =
+fields_roots_at sha ν p S.no_fields fr sh i S.empty_values link nv vb count good acc = refl
+fields_roots_at sha ν p (S.field t s rest) fr sh i (S.more_values v vs) link nv vb count good acc =
     let w = S.smaller_writes p in
     let b = S.smaller_trees p in
     let zero_more : i ≡ i + 0 = omega in
@@ -1380,43 +1397,73 @@ fields_roots sha ν p ih (S.field t s rest) sh i (S.more_values v vs) link nv vb
     let first : (S.write_value s v).0 = subst (λ f. (f v).0) same split.0 in
     let built : b s ≡ S.build_tree s = S.tree_child p s lt in
     let head : hash_tree_root (E.desc ν s) (E.embed v) ≡ rooted (root (b s v false [])) =
-        ih s lt sh.0 v nv.0 vb.0 first ∙ ap (λ f. rooted (root (f v false []))) (sym built) in
+        fr.0 sh.0 v nv.0 vb.0 first ∙ ap (λ f. rooted (root (f v false []))) (sym built) in
     let next : (j : ℕ) → S.child p (suc i + j) ≡ S.member_at rest j =
         λ j. let e : suc i + j ≡ i + suc j = omega in ap (S.child p) e ∙ link (suc j) in
-    let tail = fields_roots sha ν p ih rest sh.1 (suc i) vs next nv.1 vb.1 (omega only count) split.1
+    let tail = fields_roots_at sha ν p rest fr.1 sh.1 (suc i) vs next nv.1 vb.1 (omega only count) split.1
         (P.List-cons-con (bytes (root (b s v false []))) acc) in
     loop_cons (E.desc ν s, E.embed v) (zip_fields (E.descs ν rest) (E.embeds vs)) acc (b s v false []) (S.child_nodes b p (suc i) vs) head tail
     ∙ ap (collected acc) (sym (nodes_head b p s i v vs hc))
-fields_roots sha ν p ih S.no_fields sh i (S.more_values _ _) link nv vb count good acc = absurd (omega only count)
-fields_roots sha ν p ih (S.field _ _ _) sh i S.empty_values link nv vb count good acc = absurd (omega only count)
-fields_roots sha ν p ih S.no_fields sh i (S.truth _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih (S.field _ _ _) sh i (S.truth _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih S.no_fields sh i (S.number _ _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih (S.field _ _ _) sh i (S.number _ _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih S.no_fields sh i (S.wide _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih (S.field _ _ _) sh i (S.wide _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih S.no_fields sh i (S.octets _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih (S.field _ _ _) sh i (S.octets _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih S.no_fields sh i (S.bits_value _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih (S.field _ _ _) sh i (S.bits_value _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih S.no_fields sh i (S.sequence _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih (S.field _ _ _) sh i (S.sequence _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih S.no_fields sh i (S.selected _ _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih (S.field _ _ _) sh i (S.selected _ _) link nv vb count good acc = absurd good
-fields_roots sha ν p ih S.boolean sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih (S.unsigned _) sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih (S.byte_vector _) sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih (S.byte_list _) sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih (S.bit_vector _) sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih (S.bit_list _) sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih (S.vector_of _ _) sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih (S.list_of _ _) sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih (S.container _) sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih (S.progressive_of _ _) sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih (S.union_of _) sh i vs link nv vb count good acc = absurd sh
-fields_roots sha ν p ih S.no_fields sh i S.none_value link nv vb count good acc = elim good [ ]
-fields_roots sha ν p ih (S.field t s rest) sh i S.none_value link nv vb count good acc = elim good [ ]
-fields_roots sha ν p ih S.none_option sh i vs link nv vb count good acc = elim sh [ ]
+fields_roots_at sha ν p S.no_fields fr sh i (S.more_values _ _) link nv vb count good acc = absurd (omega only count)
+fields_roots_at sha ν p (S.field _ _ _) fr sh i S.empty_values link nv vb count good acc = absurd (omega only count)
+fields_roots_at sha ν p S.no_fields fr sh i (S.truth _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p (S.field _ _ _) fr sh i (S.truth _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p S.no_fields fr sh i (S.number _ _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p (S.field _ _ _) fr sh i (S.number _ _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p S.no_fields fr sh i (S.wide _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p (S.field _ _ _) fr sh i (S.wide _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p S.no_fields fr sh i (S.octets _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p (S.field _ _ _) fr sh i (S.octets _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p S.no_fields fr sh i (S.bits_value _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p (S.field _ _ _) fr sh i (S.bits_value _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p S.no_fields fr sh i (S.sequence _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p (S.field _ _ _) fr sh i (S.sequence _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p S.no_fields fr sh i (S.selected _ _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p (S.field _ _ _) fr sh i (S.selected _ _) link nv vb count good acc = absurd good
+fields_roots_at sha ν p S.boolean fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p (S.unsigned _) fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p (S.byte_vector _) fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p (S.byte_list _) fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p (S.bit_vector _) fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p (S.bit_list _) fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p (S.vector_of _ _) fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p (S.list_of _ _) fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p (S.container _) fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p (S.progressive_of _ _) fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p (S.union_of _) fr sh i vs link nv vb count good acc = absurd sh
+fields_roots_at sha ν p S.no_fields fr sh i S.none_value link nv vb count good acc = elim good [ ]
+fields_roots_at sha ν p (S.field t s rest) fr sh i S.none_value link nv vb count good acc = elim good [ ]
+fields_roots_at sha ν p S.none_option fr sh i vs link nv vb count good acc = elim sh [ ]
+
+-- From roots for every smaller schema, the roots of a container's fields.
+field_roots_of : (ν : E.Naming) (p : S.Schema) → ((e : S.Schema) → S.schema_size e < S.schema_size p → Roots ν e) →
+    (ss : S.Schema) (i : ℕ) → ((j : ℕ) → S.child p (i + j) ≡ S.member_at ss j) → FieldRoots ν ss
+field_roots_of ν p ih (S.field t s rest) i link =
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : S.child p i ≡ some s = ap (S.child p) zero_more ∙ link 0 in
+    let next : (j : ℕ) → S.child p (suc i + j) ≡ S.member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (S.child p) e ∙ link (suc j) in
+    (ih s (S.child_smaller p i s hc), field_roots_of ν p ih rest (suc i) next)
+field_roots_of ν p ih S.no_fields i link = tt
+field_roots_of ν p ih S.boolean i link = tt
+field_roots_of ν p ih (S.unsigned _) i link = tt
+field_roots_of ν p ih (S.byte_vector _) i link = tt
+field_roots_of ν p ih (S.byte_list _) i link = tt
+field_roots_of ν p ih (S.bit_vector _) i link = tt
+field_roots_of ν p ih (S.bit_list _) i link = tt
+field_roots_of ν p ih (S.vector_of _ _) i link = tt
+field_roots_of ν p ih (S.list_of _ _) i link = tt
+field_roots_of ν p ih (S.container _) i link = tt
+field_roots_of ν p ih (S.progressive_of _ _) i link = tt
+field_roots_of ν p ih (S.union_of _) i link = tt
+field_roots_of ν p ih S.none_option i link = tt
+
+pub fields_roots : PairIsSha → (ν : E.Naming) (p : S.Schema) → ((e : S.Schema) → S.schema_size e < S.schema_size p → Roots ν e) →
+    (ss : S.Schema) → C.Shape true ss → (i : ℕ) (vs : S.Value) → ((j : ℕ) → S.child p (i + j) ≡ S.member_at ss j) →
+    S.NativeValue vs → S.ValueBytes vs → S.value_count vs ≡ S.field_count ss →
+    (S.write_parts (S.smaller_writes p) p i vs).0 → (acc : P.List {0} ByteArray) →
+    root_loop root_pair (zip_fields (E.descs ν ss) (E.embeds vs)) acc ≡ collected acc (S.child_nodes (S.smaller_trees p) p i vs)
+fields_roots sha ν p ih ss sh i vs link = fields_roots_at sha ν p ss (field_roots_of ν p ih ss i link) sh i vs link
 
 descs_length : (ν : E.Naming) (ss : S.Schema) → C.Shape true ss →
     P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} (E.descs ν ss) ≡ S.field_count ss
@@ -1440,17 +1487,16 @@ then_bounded got cap = X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteA
     (λ found. merkleize_bounded_unchecked (P.List-to_array {0} {α = ByteArray} found) (P.Option-some-con cap))
 
 -- Container: the root of the roots of its fields, one node per field.
-pub root_container : PairIsSha → (ν : E.Naming) (ss : S.Schema) →
-    ((e : S.Schema) → S.schema_size e < S.schema_size (S.container ss) → Roots ν e) →
+pub root_container_at : PairIsSha → (ν : E.Naming) (ss : S.Schema) → FieldRoots ν ss →
     C.Shape true ss → (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs →
     (S.write_sequence (S.smaller_writes (S.container ss)) (S.container ss) vs).0 →
     RootAgrees ν (S.container ss) (S.sequence vs)
-root_container sha ν ss ih sh vs nv vb ((arity, children, good, fit), small) =
+root_container_at sha ν ss fr sh vs nv vb ((arity, children, good, fit), small) =
     let p = S.container ss in
     let n = S.value_count vs in
     let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
     let link : (j : ℕ) → S.child p (0 + j) ≡ S.member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (S.child p) e in
-    let fields = fields_roots sha ν p ih ss sh 0 vs link nv vb arity good P.List-nil-con in
+    let fields = fields_roots_at sha ν p ss fr sh 0 vs link nv vb arity good P.List-nil-con in
     let paired : P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} (E.descs ν ss) ≡ P.List-length {0} {α = Value} (E.embeds vs) =
         descs_length ν ss sh ∙ sym arity ∙ sym (C.embeds_length vs) in
     let cap : P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} (E.descs ν ss) ≡ n = descs_length ν ss sh ∙ sym arity in
@@ -1458,6 +1504,15 @@ root_container sha ν ss ih sh vs nv vb ((arity, children, good, fit), small) =
     hash_tree_root-container (ν (S.field_count ss)) (E.descs ν ss) (E.embeds vs) paired
     ∙ (λ k. then_bounded (fields k) (cap k))
     ∙ bounded_tree sha nodes n r32 (omega only (S.child_nodes_len p 0 vs good))
+
+pub root_container : PairIsSha → (ν : E.Naming) (ss : S.Schema) →
+    ((e : S.Schema) → S.schema_size e < S.schema_size (S.container ss) → Roots ν e) →
+    C.Shape true ss → (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs →
+    (S.write_sequence (S.smaller_writes (S.container ss)) (S.container ss) vs).0 →
+    RootAgrees ν (S.container ss) (S.sequence vs)
+root_container sha ν ss ih sh =
+    root_container_at sha ν ss (field_roots_of ν (S.container ss) ih ss 0
+        (λ j. let e : 0 + j ≡ j = omega in ap (S.child (S.container ss)) e)) sh
 
 -- The elements of a vector or list of composite elements, rooted one by one.
 abbrev each_loop : (Value → Rooted) → P.List {0} Value → P.List {0} ByteArray → P.Except {0, 0} Err (P.List {0} ByteArray)
@@ -1582,3 +1637,992 @@ root_list_composite sha ν e n re se composite vs nv vb counted (valid, ((arity,
                 (λ top'. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in top' word')))))
     ∙ mixed sha _ _ (S.length_chunk (S.value_count vs)) (root t) word top bt (S.length_chunk_byte_root (S.value_count vs))
     ∙ ap (λ tr. rooted (root tr)) (sym (list_tree e n vs composite))
+
+-- ---- vectors and lists of basic elements: EthLib packs the elements' bytes, we chunk the wire
+
+-- The element widths EthLib's `wellFormed` allows are `Domain.widths_ok`'s. With one of them, EthLib's node
+-- count for a number of elements is ours.
+abbrev pub Widths : S.Schema → Type 0
+Widths s = D.widths_ok s ≡ true
+
+abbrev Width : ℕ → Type 0
+Width w = (w ≡ 1) ⊎ ((w ≡ 2) ⊎ ((w ≡ 4) ⊎ ((w ≡ 8) ⊎ ((w ≡ 16) ⊎ (w ≡ 32)))))
+
+width_cases : (w : ℕ) → D.width_ok w ≡ true → Width w
+width_cases w ok = grind only ok
+
+-- `count` elements of width `w` fill no more nodes than our tree for `limit` of them has.
+basic_fill : (w count limit : ℕ) → Width w → count < suc limit →
+    S.chunk_count (count * w) < suc ((limit + (32 / w - 1)) / (32 / w))
+basic_fill w count limit (inl e) within = rw (e) omega
+basic_fill w count limit (inr (inl e)) within = rw (e) omega
+basic_fill w count limit (inr (inr (inl e))) within = rw (e) omega
+basic_fill w count limit (inr (inr (inr (inl e)))) within = rw (e) omega
+basic_fill w count limit (inr (inr (inr (inr (inl e))))) within = rw (e) omega
+basic_fill w count limit (inr (inr (inr (inr (inr e))))) within = rw (e) omega
+
+-- EthLib's node count for `limit` elements of width `w` is ours.
+basic_cap : (w limit : ℕ) → Width w → S.chunk_count (limit * w) ≡ (limit + (32 / w - 1)) / (32 / w)
+basic_cap w limit (inl e) = rw (e) omega
+basic_cap w limit (inr (inl e)) = rw (e) omega
+basic_cap w limit (inr (inr (inl e))) = rw (e) omega
+basic_cap w limit (inr (inr (inr (inl e)))) = rw (e) omega
+basic_cap w limit (inr (inr (inr (inr (inl e))))) = rw (e) omega
+basic_cap w limit (inr (inr (inr (inr (inr e))))) = rw (e) omega
+
+app_nil : (a : List ℕ) → a ++ [] ≡ a
+app_nil [] = refl
+app_nil (x ∷ a) = ap (λ t. x ∷ t) (app_nil a)
+
+app_assoc : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+app_assoc [] b c = refl
+app_assoc (x ∷ a) b c = ap (λ t. x ∷ t) (app_assoc a b c)
+
+-- EthLib appends the elements' bytes one after another.
+fold_parts : (acc : List ℕ) (xs : List (List ℕ)) →
+    P.List-foldl {0, 0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ {β = ByteArray} ByteArray-append (E.bytes acc) (C.ml_parts xs)
+    ≡ E.bytes (acc ++ S.payload xs)
+fold_parts acc [] = ap E.bytes (sym (app_nil acc))
+fold_parts acc (x ∷ xs) =
+    ap (λ a. P.List-foldl {0, 0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ {β = ByteArray} ByteArray-append a (C.ml_parts xs)) (C.bytes_append acc x)
+    ∙ fold_parts (acc ++ x) xs
+    ∙ ap E.bytes (app_assoc acc x (S.payload xs))
+
+pub pack_elements_chunks : (xs : List (List ℕ)) → pack_elements (C.ml_parts xs) ≡ pack_bytes (bytes (S.payload xs))
+pack_elements_chunks xs = ap pack_bytes (fold_parts [] xs ∙ sym (bytes_embed (S.payload xs)))
+
+-- Slots that are all written in place: the wire is the parts one after another.
+inline_header : (w : ℕ) (xs : List (List ℕ)) (p : ℕ) → S.header (S.fixed_slots w (length xs)) xs p ≡ S.payload xs
+inline_header w [] p = refl
+inline_header w (x ∷ xs) p = ap (λ t. x ++ t) (inline_header w xs p)
+
+inline_wire : (w : ℕ) (xs : List (List ℕ)) → S.serialize_fields (S.fixed_slots w (length xs)) xs ≡ S.payload xs
+inline_wire w xs =
+    ap (λ t. S.header (S.fixed_slots w (length xs)) xs (S.head_size (S.fixed_slots w (length xs))) ++ S.payload t) (S.fixed_empty w xs)
+    ∙ app_nil (S.header (S.fixed_slots w (length xs)) xs (S.head_size (S.fixed_slots w (length xs))))
+    ∙ inline_header w xs (S.head_size (S.fixed_slots w (length xs)))
+
+-- A sequence whose elements all have the fixed width `w`: its wire is its parts one after another,
+-- `w` bytes each.
+fixed_wire : (p e : S.Schema) (w : ℕ) (vs : S.Value) → S.fixed e ≡ some w →
+    ((j : ℕ) → j < S.value_count vs → S.child p j ≡ some e) →
+    (S.write_sequence (S.smaller_writes p) p vs).0 →
+    let xs = (S.write_parts (S.smaller_writes p) p 0 vs).1 in
+    ((S.write_sequence (S.smaller_writes p) p vs).1 ≡ S.payload xs) × (length (S.payload xs) ≡ S.value_count vs * w)
+fixed_wire p e w vs fx all ((arity, children, good, fit), small) =
+    let n = S.value_count vs in
+    let ss = S.widths (S.field_widths p n) in
+    let xs = (S.write_parts (S.smaller_writes p) p 0 vs).1 in
+    let count : length xs ≡ n = S.fits_count ss xs (S.head_size ss) fit ∙ S.widths_count (S.field_widths p n) ∙ S.field_count_exact p n in
+    let slots : ss ≡ S.fixed_slots w (length xs) =
+        S.homogeneous p e n all ∙ ap (λ o. S.repeated o n) fx ∙ ap (S.fixed_slots w) (sym count) in
+    let wire : S.serialize_fields ss xs ≡ S.payload xs = ap (λ s. S.serialize_fields s xs) slots ∙ inline_wire w xs in
+    let size : length (S.serialize_fields ss xs) ≡ n * w =
+        S.serialized_size ss xs fit
+        ∙ ap (λ s. S.head_size s + length (S.payload (S.variables s xs))) slots
+        ∙ ap (λ t. S.head_size (S.fixed_slots w (length xs)) + length (S.payload t)) (S.fixed_empty w xs)
+        ∙ ap (λ k. k + 0) (S.fixed_width w (length xs))
+        ∙ ap (λ k. k * w + 0) count ∙ omega in
+    (wire, ap length (sym wire) ∙ size)
+
+basic_kind : (e : S.Schema) → S.basic e ≡ true → (e ≡ S.boolean) ⊎ ((k : ℕ) × (e ≡ S.unsigned k))
+basic_kind S.boolean _ = inl refl
+basic_kind (S.unsigned k) _ = inr (k, refl)
+basic_kind (S.byte_vector _) bad = absurd (C.true_ne_false (sym bad))
+basic_kind (S.byte_list _) bad = absurd (C.true_ne_false (sym bad))
+basic_kind (S.bit_vector _) bad = absurd (C.true_ne_false (sym bad))
+basic_kind (S.bit_list _) bad = absurd (C.true_ne_false (sym bad))
+basic_kind (S.vector_of _ _) bad = absurd (C.true_ne_false (sym bad))
+basic_kind (S.list_of _ _) bad = absurd (C.true_ne_false (sym bad))
+basic_kind (S.container _) bad = absurd (C.true_ne_false (sym bad))
+basic_kind (S.progressive_of _ _) bad = absurd (C.true_ne_false (sym bad))
+basic_kind (S.union_of _) bad = absurd (C.true_ne_false (sym bad))
+basic_kind S.no_fields bad = absurd (C.true_ne_false (sym bad))
+basic_kind (S.field _ _ _) bad = absurd (C.true_ne_false (sym bad))
+basic_kind S.none_option bad = absurd (C.true_ne_false (sym bad))
+
+-- What the two basic kinds share: EthLib packs them, in items of the width of our wire.
+abbrev BasicAt : E.Naming → S.Schema → ℕ → Type 0
+BasicAt ν e w = (Desc-is_basic (E.desc ν e) ≡ true) × (Desc-item_length (E.desc ν e) ≡ w) × (S.fixed e ≡ some w) × (S.basic e ≡ true)
+
+abbrev basic_bounded : P.Except {0, 0} Err (P.List {0} ByteArray) → ℕ → Rooted
+basic_bounded got cap = X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} got
+    (λ parts. merkleize_bounded_unchecked (pack_elements parts) (P.Option-some-con cap))
+
+-- EthLib's node count for `limit` items of width `w`, as ours.
+items_cap : (w limit : ℕ) → Width w → chunks_for_bytes (Nat-mul limit w) ≡ (limit + (32 / w - 1)) / (32 / w)
+items_cap w limit ok =
+    let c : w * limit ≡ limit * w = omega in
+    bytes_cap (Nat-mul limit w) ∙ ap S.chunk_count (Nat-mul_native limit w ∙ c) ∙ basic_cap w limit ok
+
+-- The packed elements of a sequence of basic elements, bounded: the root of our chunked wire.
+basic_nodes : PairIsSha → (ν : E.Naming) (p e : S.Schema) (w limit : ℕ) → S.schema_size e < S.schema_size p → C.Shared e →
+    BasicAt ν e w → Width w → (vs : S.Value) → ((j : ℕ) → j < S.value_count vs → S.child p j ≡ some e) →
+    S.value_count vs < suc limit → S.NativeValue vs → S.ValueBytes vs →
+    (accepted : (S.write_value p (S.sequence vs)).0) → (S.write_value p (S.sequence vs)).1 ≡ (S.write_sequence (S.smaller_writes p) p vs).1 →
+    (S.write_sequence (S.smaller_writes p) p vs).0 →
+    basic_bounded (serialize_each (E.desc ν e) (E.embeds vs)) (chunks_for_bytes (Nat-mul limit (Desc-item_length (E.desc ν e))))
+    ≡ rooted (root (reduce_nodes (S.chunk_roots (S.write_value p (S.sequence vs)).1) ((limit + (32 / w - 1)) / (32 / w))))
+basic_nodes sha ν p e w limit lt se (basic, item, fx, _) width vs all within nv vb accepted same seq =
+    let xs = (S.write_parts (S.smaller_writes p) p 0 vs).1 in
+    let b = (S.write_value p (S.sequence vs)).1 in
+    let cap = (limit + (32 / w - 1)) / (32 / w) in
+    let each = C.each_ok ν p e lt (C.writes_all ν e) se 0 vs (λ j below. all j (omega only below)) nv vb seq.0.2 in
+    let fw = fixed_wire p e w vs fx all seq in
+    let wire : b ≡ S.payload xs = same ∙ fw.0 in
+    let size : length b ≡ S.value_count vs * w = ap length wire ∙ fw.1 in
+    let capeq : chunks_for_bytes (Nat-mul limit (Desc-item_length (E.desc ν e))) ≡ cap =
+        ap (λ i. chunks_for_bytes (Nat-mul limit i)) item ∙ items_cap w limit width in
+    let fill : S.chunk_count (length b) < suc cap = rw (size) (basic_fill w (S.value_count vs) limit width within) in
+    (λ k. basic_bounded (each k) (capeq k))
+    ∙ ap (λ a. merkleize_bounded_unchecked a (P.Option-some-con cap)) (pack_elements_chunks xs ∙ ap (λ t. pack_bytes (bytes t)) (sym wire))
+    ∙ packed_root sha b cap (S.write_value_bytes p (S.sequence vs) vb accepted) fill
+
+basic_at : (ν : E.Naming) (e : S.Schema) → S.basic e ≡ true → Widths e → (w : ℕ) × BasicAt ν e w × Width w
+basic_at ν e basic wd =
+    elim (basic_kind e basic)
+      [ inl is ↦ subst (λ x. (w : ℕ) × BasicAt ν x w × Width w) (sym is) (1, (refl, refl, refl, refl), inl refl)
+      | inr at ↦ subst (λ x. Widths x → (w : ℕ) × BasicAt ν x w × Width w) (sym at.1)
+          (λ ok. (at.0, (refl, refl, refl, refl), width_cases at.0 ok)) wd ]
+
+basic_vector_tree : (e : S.Schema) (n w : ℕ) (vs : S.Value) → S.basic e ≡ true → S.fixed e ≡ some w →
+    tree_of (S.vector_of e n) (S.sequence vs)
+    ≡ reduce_nodes (S.chunk_roots (S.write_value (S.vector_of e n) (S.sequence vs)).1) ((n + (32 / w - 1)) / (32 / w))
+basic_vector_tree e n w vs basic fx = rw (basic) (rw (fx) refl)
+
+basic_list_tree : (e : S.Schema) (n w : ℕ) (vs : S.Value) → S.basic e ≡ true → S.fixed e ≡ some w →
+    tree_of (S.list_of e n) (S.sequence vs)
+    ≡ S.mix_node (reduce_nodes (S.chunk_roots (S.write_value (S.list_of e n) (S.sequence vs)).1) ((n + (32 / w - 1)) / (32 / w))) (S.value_count vs)
+basic_list_tree e n w vs basic fx = rw (basic) (rw (fx) refl)
+
+-- Vector of basic elements: the root of its packed elements, in a tree for its length.
+pub root_vector_basic : PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → C.Shared e → S.basic e ≡ true → Widths e →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs →
+    (S.write_value (S.vector_of e n) (S.sequence vs)).0 → RootAgrees ν (S.vector_of e n) (S.sequence vs)
+root_vector_basic sha ν e n se basic wd vs nv vb (valid, ((arity, children, good, fit), small)) =
+    let p = S.vector_of e n in
+    let found = basic_at ν e basic wd in
+    let w = found.0 in
+    let at = found.1 in
+    let all : (j : ℕ) → j < S.value_count vs → S.child p j ≡ some e = λ j below. grind only (below, arity) in
+    let sized : P.List-length {0} {α = Value} (E.embeds vs) ≡ n = C.embeds_length vs ∙ arity in
+    hash_tree_root-vector_basic (E.desc ν e) at.0 n (E.embeds vs) sized
+    ∙ basic_nodes sha ν p e w n omega se at found.2 vs all (omega only arity) nv vb
+        (valid, ((arity, children, good, fit), small)) refl ((arity, children, good, fit), small)
+    ∙ ap (λ t. rooted (root t)) (sym (basic_vector_tree e n w vs basic at.2))
+
+-- List of basic elements: the same in a tree for its limit, with the count mixed in.
+pub root_list_basic : PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → C.Shared e → S.basic e ≡ true → Widths e →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs → S.value_count vs < 2 ^ 64 →
+    (S.write_value (S.list_of e n) (S.sequence vs)).0 → RootAgrees ν (S.list_of e n) (S.sequence vs)
+root_list_basic sha ν e n se basic wd vs nv vb counted (valid, ((arity, children, good, fit), small)) =
+    let p = S.list_of e n in
+    let found = basic_at ν e basic wd in
+    let w = found.0 in
+    let at = found.1 in
+    let b = (S.write_value p (S.sequence vs)).1 in
+    let cap = (n + (32 / w - 1)) / (32 / w) in
+    let nodes = S.chunk_roots b in
+    let t = reduce_nodes nodes cap in
+    let all : (j : ℕ) → j < S.value_count vs → S.child p j ≡ some e = λ j below. grind only (below, arity) in
+    let count = C.embeds_length vs in
+    let accepted : (S.write_value p (S.sequence vs)).0 = (valid, ((arity, children, good, fit), small)) in
+    let word = ap length_word count ∙ length_word_chunk (S.value_count vs) counted in
+    let top = basic_nodes sha ν p e w n omega se at found.2 vs all (omega only arity) nv vb accepted refl ((arity, children, good, fit), small) in
+    let bt = root_byte_root t (tree_root_32 (depth (S.capacity cap nodes)) nodes
+        (S.chunks_32 b (S.chunk_count (length b)) (S.write_value_bytes p (S.sequence vs) vb accepted))) in
+    let each = C.each_ok ν p e omega (C.writes_all ν e) se 0 vs (λ j below. all j (omega only below)) nv vb good in
+    let items = chunks_for_bytes (Nat-mul n (Desc-item_length (E.desc ν e))) in
+    hash_tree_root-list_basic (E.desc ν e) at.0 n (E.embeds vs)
+        (le_in (rw (count) (let le : S.value_count vs ≤ n = omega only arity in le)))
+    ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (length_word (P.List-length {0} {α = Value} (E.embeds vs)))
+        (λ word'. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (each k)
+            (λ parts. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray}
+                (merkleize_bounded_unchecked (pack_elements parts) (P.Option-some-con items))
+                (λ top'. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in top' word')))))
+    ∙ mixed sha _ _ (S.length_chunk (S.value_count vs)) (root t) word
+        (sym (ap (λ got. basic_bounded got items) each) ∙ top) bt (S.length_chunk_byte_root (S.value_count vs))
+    ∙ ap (λ tr. rooted (root tr)) (sym (basic_list_tree e n w vs basic at.2))
+
+-- ---- progressive trees: EthLib's spine of subtrees of 1, 4, 16, … nodes is our `spine`
+
+take_chunks : (n : ℕ) (ys : List (List ℕ)) → LB.List-take {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ n (chunks ys) ≡ chunks (take n ys)
+take_chunks zero ys = refl
+take_chunks (suc n) [] = refl
+take_chunks (suc n) (y ∷ ys) = ap (P.List-cons-con (bytes y)) (take_chunks n ys)
+
+drop_chunks : (n : ℕ) (ys : List (List ℕ)) → LB.List-drop {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ n (chunks ys) ≡ chunks (drop n ys)
+drop_chunks zero ys = refl
+drop_chunks (suc n) [] = refl
+drop_chunks (suc n) (y ∷ ys) = drop_chunks n ys
+
+take_roots : (n : ℕ) (ts : List Tree) → take n (roots ts) ≡ roots (take n ts)
+take_roots zero ts = refl
+take_roots (suc n) [] = refl
+take_roots (suc n) (t ∷ ts) = ap (λ l. root t ∷ l) (take_roots n ts)
+
+drop_roots : (n : ℕ) (ts : List Tree) → drop n (roots ts) ≡ roots (drop n ts)
+drop_roots zero ts = refl
+drop_roots (suc n) [] = refl
+drop_roots (suc n) (t ∷ ts) = drop_roots n ts
+
+four_pow : (l : ℕ) → 4 ^ l ≡ 2 ^ (2 * l)
+four_pow zero = refl
+four_pow (suc l) =
+    let e : 2 * suc l ≡ suc (suc (2 * l)) = omega in
+    omega only (pow-suc 4 l, four_pow l, ap (λ k. 2 ^ k) e, pow-suc 2 (suc (2 * l)), pow-suc 2 (2 * l))
+
+some_left : (t : Tree) (rest : List Tree) → eqb (length (t ∷ rest)) 0 ≡ false
+some_left t rest = grind
+
+-- The bound is what our fuel covers: `fuel` levels from level `l` on hold (4 ^ (l + fuel) - 4 ^ l) / 3 nodes.
+pub progressive_tree : PairIsSha → (fuel l : ℕ) (ts : List Tree) → AllRoot32 ts → 3 * length ts + 4 ^ l < suc (4 ^ (l + fuel)) →
+    merkleize_progressive_unchecked (chunks (roots ts)) l ≡ bytes (root (spine fuel (2 * l) ts))
+unfolding spine zero_root replicate
+progressive_tree sha zero l [] r32 fits = merkleize_progressive_unchecked_unfold P.List-nil-con l ∙ zero_chunk_bytes
+progressive_tree sha zero l (t ∷ ts) r32 fits =
+    let e : l + 0 ≡ l = omega in
+    absurd (omega only (fits, ap (λ k. 4 ^ k) e))
+progressive_tree sha (suc f) l [] r32 fits = merkleize_progressive_unchecked_unfold P.List-nil-con l ∙ zero_chunk_bytes
+progressive_tree sha (suc f) l (t ∷ rest) r32 fits =
+    let xs = t ∷ rest in
+    let cs = chunks (roots xs) in
+    let d = 2 * l in
+    let w = 2 ^ d in
+    let width : Nat-pow 4 l ≡ w = Nat-pow_native 4 l ∙ four_pow l in
+    let deep : depth_for (Nat-pow 4 l) ≡ d = ap depth_for (width ∙ sym (Nat-pow_native 2 d)) ∙ depth_for-pow d in
+    let lt = tree_root d (take w xs) in
+    let rt = spine f (d + 2) (drop w xs) in
+    let r32l = all_root32_take w xs r32 in
+    let r32r = all_root32_drop w xs r32 in
+    let window : P.List-to_array {0} {α = ByteArray} (LB.List-take {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ (Nat-pow 4 l) cs) ≡ leaves (take w xs) =
+        ap (λ c. record { to_list = c })
+            (ap (λ n. LB.List-take {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ n cs) width ∙ take_chunks w (roots xs) ∙ ap chunks (take_roots w xs)) in
+    let after : LB.List-drop {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ (Nat-pow 4 l) cs ≡ chunks (roots (drop w xs)) =
+        ap (λ n. LB.List-drop {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ n cs) width ∙ drop_chunks w (roots xs) ∙ ap chunks (drop_roots w xs) in
+    let next : Nat-add l 1 ≡ l + 1 = Nat-add_native l 1 ∙ omega in
+    let e1 : (l + 1) + f ≡ l + suc f = omega in
+    let e2 : 2 * (l + 1) ≡ d + 2 = omega in
+    let e3 : l + 1 ≡ suc l = omega in
+    let grow : 4 ^ (l + 1) < suc (4 ^ ((l + 1) + f)) = omega only (pow-le-pow_right {n = 4} omega {i = l + 1} {j = (l + 1) + f} omega) in
+    let bound : 3 * length (drop w xs) + 4 ^ (l + 1) < suc (4 ^ ((l + 1) + f)) =
+        omega only (fits, length-drop w xs, four_pow l, ap (λ k. 4 ^ k) e1, ap (λ k. 4 ^ k) e3, pow-suc 4 l, grow) in
+    let left : subtree_at (P.List-to_array {0} {α = ByteArray} (LB.List-take {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ (Nat-pow 4 l) cs))
+            (depth_for (Nat-pow 4 l)) 0 ≡ bytes (root lt) =
+        (λ k. subtree_at (window k) (deep k) 0) ∙ subtree_tree sha d (take w xs) 0 r32l in
+    let right : merkleize_progressive_unchecked (LB.List-drop {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ (Nat-pow 4 l) cs) (Nat-add l 1)
+            ≡ bytes (root rt) =
+        (λ k. merkleize_progressive_unchecked (after k) (next k))
+        ∙ progressive_tree sha f (l + 1) (drop w xs) r32r bound
+        ∙ ap (λ j. bytes (root (spine f j (drop w xs)))) e2 in
+    let nz : eqb (length xs) 0 ≡ false = some_left t rest in
+    let bl = root_byte_root lt (tree_root_32 d (take w xs) r32l) in
+    let br = root_byte_root rt (spine_32 f (d + 2) (drop w xs) r32r) in
+    merkleize_progressive_unchecked_unfold cs l
+    ∙ (λ k. combine (left k) (right k))
+    ∙ combine_pair sha (root lt) (root rt) bl br
+    ∙ ap (λ c. bytes (root (cond c (padded 0) (S.fork lt rt)))) (sym nz)
+
+-- Our progressive tree has fuel for 33 levels, which hold more than 2 ^ 64 nodes.
+pub progressive_root : PairIsSha → (ts : List Tree) → AllRoot32 ts → length ts < 2 ^ 64 →
+    merkleize_progressive_unchecked (chunks (roots ts)) 0 ≡ bytes (root (S.progressive 0 ts))
+progressive_root sha ts r32 small = progressive_tree sha 33 0 ts r32 (omega only small)
+
+-- A root with a word mixed in, where EthLib has the root without a failure case.
+mixed_pure : PairIsSha → (W : Rooted) (top : ByteArray) (w r : List ℕ) → W ≡ rooted w → top ≡ bytes r → ByteRoot r → ByteRoot w →
+    X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} W
+        (λ word. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in top word))
+    ≡ rooted (pair r w)
+mixed_pure sha W top w r ew et br bw =
+    (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (ew k)
+        (λ word. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in (et k) word)))
+    ∙ ap accept (mix_pair sha r w br bw)
+
+-- A progressive schema's tree is its inner schema's, built progressively.
+progressive_inner : (s : S.Schema) (mask : List Bool) (v : S.Value) →
+    tree_of (S.progressive_of s mask) v ≡ S.build_tree s v true mask
+progressive_inner s mask v = ap (λ f. f v true mask) (S.tree_child (S.progressive_of s mask) s omega)
+
+-- Progressive bit list: the progressive root of its packed bits, with the count mixed in.
+pub root_progressive_bit_list : PairIsSha → (ν : E.Naming) (n : ℕ) (mask : List Bool) (bs : List Bool) →
+    (S.write_value (S.bit_list n) (S.bits_value bs)).0 →
+    RootAgrees ν (S.progressive_of (S.bit_list n) mask) (S.bits_value bs)
+root_progressive_bit_list sha ν n mask bs accepted =
+    let within : length bs < suc n = accepted.1.0 in
+    let small : length (S.pack_bits bs true) < 2 ^ 32 = accepted.1.1 in
+    let wire = S.pack_bits bs false in
+    let nodes = S.chunk_roots wire in
+    let t = S.progressive 0 nodes in
+    let r32 = S.chunks_32 wire (S.chunk_count (length wire)) (S.bytes_pack_bits bs false) in
+    let count : length bs < 2 ^ 64 = omega only (small, (S.bitlist_length_inverse bs).0, (S.bitlist_length_inverse bs).1) in
+    let few : length nodes < 2 ^ 64 = omega only (count, S.vector_wire_length bs, S.chunks_len wire (S.chunk_count (length wire))) in
+    let word = ap length_word (bools_length bs) ∙ length_word_chunk (length bs) count in
+    let top : merkleize_progressive_unchecked (packed_bits (E.bit_array bs)).to_list 0 ≡ bytes (root t) =
+        ap (λ a. merkleize_progressive_unchecked a.to_list 0) (packed_bits_chunks bs ∙ pack_bytes_chunks wire)
+        ∙ progressive_root sha nodes r32 few in
+    let bt = root_byte_root t (spine_32 33 0 nodes r32) in
+    hash_tree_root-progressive_bit_list (P.Option-some-con n) (E.bit_array bs)
+        (C.ble_true _ n (rw (bools_length bs) (let e : length bs ≤ n = omega only within in e)))
+    ∙ mixed_pure sha _ _ (S.length_chunk (length bs)) (root t) word top bt (S.length_chunk_byte_root (length bs))
+    ∙ ap (λ tr. rooted (root tr)) (sym (progressive_inner (S.bit_list n) mask (S.bits_value bs)))
+
+basic_only : (ν : E.Naming) (e : S.Schema) → S.basic e ≡ true → (w : ℕ) × BasicAt ν e w
+basic_only ν e basic =
+    elim (basic_kind e basic)
+      [ inl is ↦ subst (λ x. (w : ℕ) × BasicAt ν x w) (sym is) (1, (refl, refl, refl, refl))
+      | inr at ↦ subst (λ x. (w : ℕ) × BasicAt ν x w) (sym at.1) (at.0, (refl, refl, refl, refl)) ]
+
+progressive_list_tree : (e : S.Schema) (n : ℕ) (vs : S.Value) → S.basic e ≡ false →
+    S.build_tree (S.list_of e n) (S.sequence vs) true []
+    ≡ S.mix_node (S.progressive 0 (S.child_nodes (S.smaller_trees (S.list_of e n)) (S.list_of e n) 0 vs)) (S.value_count vs)
+progressive_list_tree e n vs composite = rw (composite) refl
+
+progressive_basic_tree : (e : S.Schema) (n w : ℕ) (vs : S.Value) → S.basic e ≡ true → S.fixed e ≡ some w →
+    S.build_tree (S.list_of e n) (S.sequence vs) true []
+    ≡ S.mix_node (S.progressive 0 (S.chunk_roots (S.write_value (S.list_of e n) (S.sequence vs)).1)) (S.value_count vs)
+progressive_basic_tree e n w vs basic fx = rw (basic) (rw (fx) refl)
+
+-- Progressive list of composite elements: the progressive root of the roots of its elements, with the count mixed in.
+pub root_progressive_list_composite : PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → Roots ν e → C.Shared e → S.basic e ≡ false →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs → S.value_count vs < 2 ^ 64 →
+    (S.write_value (S.list_of e n) (S.sequence vs)).0 → RootAgrees ν (S.progressive_of (S.list_of e n) []) (S.sequence vs)
+root_progressive_list_composite sha ν e n re se composite vs nv vb counted (valid, ((arity, children, good, fit), small)) =
+    let p = S.list_of e n in
+    let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+    let t = S.progressive 0 nodes in
+    let all : (j : ℕ) → j < 0 + S.value_count vs → S.child p j ≡ some e = λ j below. grind only (below, arity) in
+    let each = each_roots sha ν p e omega re se 0 vs all nv vb good P.List-nil-con in
+    let count = C.embeds_length vs in
+    let r32 = S.child_nodes_32 p (λ s _. S.build_tree_32 s) 0 vs vb good in
+    let word = ap length_word count ∙ length_word_chunk (S.value_count vs) counted in
+    let top = progressive_root sha nodes r32 (omega only (S.child_nodes_len p 0 vs good, counted)) in
+    let bt = root_byte_root t (spine_32 33 0 nodes r32) in
+    hash_tree_root-progressive_list_composite (E.desc ν e) (composite_desc ν e se valid composite) (P.Option-some-con n) (E.embeds vs)
+        (C.ble_true _ n (rw (count) (let le : S.value_count vs ≤ n = omega only arity in le)))
+    ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (length_word (P.List-length {0} {α = Value} (E.embeds vs)))
+        (λ word'. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (each k)
+            (λ found. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in (merkleize_progressive_unchecked found 0) word'))))
+    ∙ mixed_pure sha _ _ (S.length_chunk (S.value_count vs)) (root t) word top bt (S.length_chunk_byte_root (S.value_count vs))
+    ∙ ap (λ tr. rooted (root tr)) (sym (progressive_inner p [] (S.sequence vs) ∙ progressive_list_tree e n vs composite))
+
+-- Progressive list of basic elements: the progressive root of its packed elements, with the count mixed in.
+pub root_progressive_list_basic : PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → C.Shared e → S.basic e ≡ true →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs → S.value_count vs < 2 ^ 64 →
+    (S.write_value (S.list_of e n) (S.sequence vs)).0 → RootAgrees ν (S.progressive_of (S.list_of e n) []) (S.sequence vs)
+root_progressive_list_basic sha ν e n se basic vs nv vb counted (valid, ((arity, children, good, fit), small)) =
+    let p = S.list_of e n in
+    let found = basic_only ν e basic in
+    let w = found.0 in
+    let at = found.1 in
+    let b = (S.write_value p (S.sequence vs)).1 in
+    let xs = (S.write_parts (S.smaller_writes p) p 0 vs).1 in
+    let nodes = S.chunk_roots b in
+    let t = S.progressive 0 nodes in
+    let accepted : (S.write_value p (S.sequence vs)).0 = (valid, ((arity, children, good, fit), small)) in
+    let all : (j : ℕ) → j < S.value_count vs → S.child p j ≡ some e = λ j below. grind only (below, arity) in
+    let each = C.each_ok ν p e omega (C.writes_all ν e) se 0 vs (λ j below. all j (omega only below)) nv vb good in
+    let count = C.embeds_length vs in
+    let fw = fixed_wire p e w vs at.2 all ((arity, children, good, fit), small) in
+    let r32 = S.chunks_32 b (S.chunk_count (length b)) (S.write_value_bytes p (S.sequence vs) vb accepted) in
+    let word = ap length_word count ∙ length_word_chunk (S.value_count vs) counted in
+    let top : merkleize_progressive_unchecked (pack_elements (C.ml_parts xs)).to_list 0 ≡ bytes (root t) =
+        ap (λ a. merkleize_progressive_unchecked a.to_list 0)
+            (pack_elements_chunks xs ∙ ap (λ l. pack_bytes (bytes l)) (sym fw.0) ∙ pack_bytes_chunks b)
+        ∙ progressive_root sha nodes r32 (omega only (S.chunks_len b (S.chunk_count (length b)), small)) in
+    let bt = root_byte_root t (spine_32 33 0 nodes r32) in
+    hash_tree_root-progressive_list_basic (E.desc ν e) at.0 (P.Option-some-con n) (E.embeds vs)
+        (C.ble_true _ n (rw (count) (let le : S.value_count vs ≤ n = omega only arity in le)))
+    ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (length_word (P.List-length {0} {α = Value} (E.embeds vs)))
+        (λ word'. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (each k)
+            (λ parts. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in (merkleize_progressive_unchecked (pack_elements parts).to_list 0) word'))))
+    ∙ mixed_pure sha _ _ (S.length_chunk (S.value_count vs)) (root t) word top bt (S.length_chunk_byte_root (S.value_count vs))
+    ∙ ap (λ tr. rooted (root tr)) (sym (progressive_inner p [] (S.sequence vs) ∙ progressive_basic_tree e n w vs basic at.2))
+
+-- ---- progressive containers: one node per position of the mask, the mask mixed in
+
+abbrev Place : Type 0
+Place = P.Option {0} Field
+
+-- Where EthLib places the fields: an empty slot at each unset bit, the next field at each set one.
+abbrev laid : List Bool → P.List {0} Field → P.List {0} Place
+laid [] _ = P.List-nil-con
+laid (false ∷ m) fs = P.List-cons-con P.Option-none-con (laid m fs)
+laid (true ∷ m) (P.List-cons-con f fs) = P.List-cons-con (P.Option-some-con f) (laid m fs)
+laid (true ∷ m) P.List-nil-con = P.List-nil-con
+
+place_ok : (mask : List Bool) (fs : P.List {0} Field) → S.active mask ≡ P.List-length {0} {α = Field} fs →
+    place_slots (E.ml_bools mask) fs ≡ P.Except-ok-con (laid mask fs)
+place_ok [] P.List-nil-con count = refl
+place_ok [] (P.List-cons-con _ _) count = absurd (omega only count)
+place_ok (false ∷ m) fs count =
+    let rest = place_ok m fs (let e : S.active m ≡ P.List-length {0} {α = Field} fs = omega only count in e) in
+    λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} Place} {β = P.List {0} Place} (rest k)
+        (λ x. X.Except-pure {0, 0} {ε = Err} {α = P.List {0} Place} (P.List-cons-con P.Option-none-con x))
+place_ok (true ∷ m) (P.List-cons-con f fs) count =
+    let rest = place_ok m fs (let e : S.active m ≡ P.List-length {0} {α = Field} fs = omega only count in e) in
+    λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} Place} {β = P.List {0} Place} (rest k)
+        (λ x. X.Except-pure {0, 0} {ε = Err} {α = P.List {0} Place} (P.List-cons-con (P.Option-some-con f) x))
+place_ok (true ∷ m) P.List-nil-con count = absurd (omega only count)
+
+count_active : (mask : List Bool) (acc : ℕ) →
+    LB.List-count_p-go {0} {α = Bool} (P.id {0} {α = Bool}) (E.ml_bools mask) acc ≡ acc + S.active mask
+count_active [] acc = omega
+count_active (true ∷ m) acc = count_active m (Nat-add acc 1) ∙ ap (λ k. k + S.active m) (Nat-add_native acc 1) ∙ omega
+count_active (false ∷ m) acc = count_active m acc ∙ omega
+
+zip_length : (ds : P.List {0} EthLib-Serialization-Ssz-Desc) (vs : P.List {0} Value) →
+    P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} ds ≡ P.List-length {0} {α = Value} vs →
+    P.List-length {0} {α = Field} (zip_fields ds vs) ≡ P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} ds
+zip_length P.List-nil-con P.List-nil-con same = refl
+zip_length (P.List-cons-con d ds) (P.List-cons-con v vs) same = ap suc (zip_length ds vs (omega only same))
+zip_length P.List-nil-con (P.List-cons-con _ _) same = absurd (omega only same)
+zip_length (P.List-cons-con _ _) P.List-nil-con same = absurd (omega only same)
+
+-- EthLib lays the fields of a progressive container out when the mask has one set bit per field.
+layout_ok : (mask : List Bool) (ds : P.List {0} EthLib-Serialization-Ssz-Desc) (vs : P.List {0} Value) →
+    P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} ds ≡ P.List-length {0} {α = Value} vs →
+    S.active mask ≡ P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} ds →
+    layout_slots (E.ml_bools mask) ds vs ≡ P.Except-ok-con (laid mask (zip_fields ds vs))
+layout_ok mask ds vs same count =
+    let nd = P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} ds in
+    let nv = P.List-length {0} {α = Value} vs in
+    let set = LB.List-count_p {0} {α = Bool} (P.id {0} {α = Bool}) (E.ml_bools mask) in
+    let counted : set ≡ nd = count_active mask 0 ∙ (let e : 0 + S.active mask ≡ S.active mask = omega in e) ∙ count in
+    C.if_false (P.inst_decidable_eq_bool (bne ⦃i1 = P.closed-1b866a419d70⦄ nd nv) true) (C.bne_same nd nv same)
+    ∙ C.if_false (P.inst_decidable_eq_bool (bne ⦃i1 = P.closed-1b866a419d70⦄ set nd) true) (C.bne_same set nd counted)
+    ∙ place_ok mask (zip_fields ds vs) (count ∙ sym (zip_length ds vs same))
+
+abbrev slot_loop : P.List {0} Place → P.List {0} ByteArray → P.Except {0, 0} Err (P.List {0} ByteArray)
+slot_loop xs acc = LC.List-map_m-loop {0, 0, 0} {m = λ α. P.Except {0, 0} Err α.carrier}
+    ⦃cm = λ α. P.Except-coded {0, 0} {ε = Err} ⦃cε = EthLib-Serialization-Ssz-Err-coded⦄ {α = α.carrier} ⦃cα = α.coded⦄⦄
+    ⦃i1 = X.Except-inst_monad {0, 0} {ε = Err}⦄ {α = Place} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ EthLib-Serialization-Ssz-slot_root xs acc
+
+abbrev slot_step : Rooted → P.List {0} Place → P.List {0} ByteArray → P.Except {0, 0} Err (P.List {0} ByteArray)
+slot_step r xs acc = (X.Except-inst_monad {0, 0} {ε = Err}).to_bind.bind
+    (record { carrier = ByteArray; coded = P.ByteArray-coded })
+    (record { carrier = P.List {0} ByteArray; coded = P.List-coded {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ })
+    r (λ y. slot_loop xs (P.List-cons-con y acc))
+
+zero_node : zero_chunk ≡ bytes (root (padded 0))
+unfolding zero_root replicate
+zero_node = refl
+
+-- The slots of a progressive container, rooted one by one: a zero node at each unset bit, the next field's
+-- root at each set one, which is our `positions` of the child nodes.
+slots_roots : PairIsSha → (ν : E.Naming) (p : S.Schema) (mask : List Bool) (ss : S.Schema) → FieldRoots ν ss → C.Shape true ss → (i : ℕ) (vs : S.Value) → ((j : ℕ) → S.child p (i + j) ≡ S.member_at ss j) →
+    S.NativeValue vs → S.ValueBytes vs → S.value_count vs ≡ S.field_count ss → S.active mask ≡ S.field_count ss →
+    (S.write_parts (S.smaller_writes p) p i vs).0 → (acc : P.List {0} ByteArray) →
+    slot_loop (laid mask (zip_fields (E.descs ν ss) (E.embeds vs))) acc
+    ≡ collected acc (S.positions mask (S.child_nodes (S.smaller_trees p) p i vs))
+slots_roots sha ν p [] ss fr sh i vs link nv vb count act good acc = refl
+slots_roots sha ν p (false ∷ m) ss fr sh i vs link nv vb count act good acc =
+    let rest = laid m (zip_fields (E.descs ν ss) (E.embeds vs)) in
+    ap (λ z. slot_loop rest (P.List-cons-con z acc)) zero_node
+    ∙ slots_roots sha ν p m ss fr sh i vs link nv vb count (omega only act) good (P.List-cons-con (bytes (root (padded 0))) acc)
+slots_roots sha ν p (true ∷ m) (S.field t s rest) fr sh i (S.more_values v vs) link nv vb count act good acc =
+    let w = S.smaller_writes p in
+    let b = S.smaller_trees p in
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : S.child p i ≡ some s = ap (S.child p) zero_more ∙ link 0 in
+    let lt : S.schema_size s < S.schema_size p = S.child_smaller p i s hc in
+    let split = C.parts_head w p s i v vs hc good in
+    let same : w s ≡ S.write_value s = S.write_child p s lt in
+    let first : (S.write_value s v).0 = subst (λ f. (f v).0) same split.0 in
+    let built : b s ≡ S.build_tree s = S.tree_child p s lt in
+    let head : hash_tree_root (E.desc ν s) (E.embed v) ≡ rooted (root (b s v false [])) =
+        fr.0 sh.0 v nv.0 vb.0 first ∙ ap (λ f. rooted (root (f v false []))) (sym built) in
+    let next : (j : ℕ) → S.child p (suc i + j) ≡ S.member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (S.child p) e ∙ link (suc j) in
+    let tail = slots_roots sha ν p m rest fr.1 sh.1 (suc i) vs next nv.1 vb.1 (omega only count) (omega only act) split.1
+        (P.List-cons-con (bytes (root (b s v false []))) acc) in
+    ap (λ r. slot_step r (laid m (zip_fields (E.descs ν rest) (E.embeds vs))) acc) head
+    ∙ tail
+    ∙ ap (λ ns. collected acc (S.positions (true ∷ m) ns)) (sym (nodes_head b p s i v vs hc))
+slots_roots sha ν p (true ∷ m) S.no_fields fr sh i S.empty_values link nv vb count act good acc = absurd (omega only act)
+slots_roots sha ν p (true ∷ m) S.no_fields fr sh i (S.more_values _ _) link nv vb count act good acc = absurd (omega only count)
+slots_roots sha ν p (true ∷ m) (S.field _ _ _) fr sh i S.empty_values link nv vb count act good acc = absurd (omega only count)
+slots_roots sha ν p (true ∷ m) S.no_fields fr sh i (S.truth _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) (S.field _ _ _) fr sh i (S.truth _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) S.no_fields fr sh i (S.number _ _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) (S.field _ _ _) fr sh i (S.number _ _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) S.no_fields fr sh i (S.wide _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) (S.field _ _ _) fr sh i (S.wide _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) S.no_fields fr sh i (S.octets _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) (S.field _ _ _) fr sh i (S.octets _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) S.no_fields fr sh i (S.bits_value _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) (S.field _ _ _) fr sh i (S.bits_value _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) S.no_fields fr sh i (S.sequence _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) (S.field _ _ _) fr sh i (S.sequence _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) S.no_fields fr sh i (S.selected _ _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) (S.field _ _ _) fr sh i (S.selected _ _) link nv vb count act good acc = absurd good
+slots_roots sha ν p (true ∷ m) S.boolean fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) (S.unsigned _) fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) (S.byte_vector _) fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) (S.byte_list _) fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) (S.bit_vector _) fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) (S.bit_list _) fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) (S.vector_of _ _) fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) (S.list_of _ _) fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) (S.container _) fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) (S.progressive_of _ _) fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) (S.union_of _) fr sh i vs link nv vb count act good acc = absurd sh
+slots_roots sha ν p (true ∷ m) S.no_fields fr sh i S.none_value link nv vb count act good acc = elim good [ ]
+slots_roots sha ν p (true ∷ m) (S.field t s rest) fr sh i S.none_value link nv vb count act good acc = elim good [ ]
+slots_roots sha ν p (true ∷ m) S.none_option fr sh i vs link nv vb count act good acc = elim sh [ ]
+
+-- A byte past the bits holds none of them.
+word_past : (bs : List Bool) (i : ℕ) → length bs < suc (i * 8) → C.word_at bs i ≡ 0
+word_past bs i past =
+    let z : (j : ℕ) → get_or bs (i * 8 + j) false ≡ false = λ j. get_or-eq_default bs false {n = i * 8 + j} (omega only past) in
+    λ t. S.bit_word (z 0 t ∷ z 1 t ∷ z 2 t ∷ z 3 t ∷ z 4 t ∷ z 5 t ∷ z 6 t ∷ z 7 t ∷ []) false
+
+-- The first node of some bytes reads as the bytes do, zero past their end.
+chunk_first : (b : List ℕ) (i : ℕ) → i < 32 → S.at (S.chunk_at b 0) i ≡ S.at b i
+chunk_first b i small =
+    let split : (i < length b) ⊎ (length b < suc i) = omega in
+    elim split
+      [ inl inside ↦
+          let e1 : 0 ≡ i / 32 = omega in
+          let e2 : i ≡ i % 32 = omega in
+          (λ k. get_or (S.chunk_at b (e1 k)) (e2 k) 0) ∙ S.chunk_at_byte b i inside
+      | inr past ↦
+          let part = take 32 b in
+          let short : length part < suc (length b) = omega only (length-take 32 b) in
+          get_or-append_right part (replicate (32 - length part) 0) 0 i (omega only (short, past))
+          ∙ get_or-replicate 0 0 {i = i - length part} (32 - length part) (omega only (short, past, small))
+          ∙ sym (get_or-eq_default b 0 {n = i} (omega only past)) ]
+
+-- EthLib's node of the mask is the first node of our packed mask.
+mask_word : (mask : List Bool) → pack_bits_e (E.bit_array mask) 32 ≡ E.bytes (S.chunk_at (S.pack_bits mask false) 0)
+mask_word mask =
+    let b = S.pack_bits mask false in
+    let ys = S.chunk_at b 0 in
+    let f : ℕ → UInt8 = λ i. pack_byte (E.bit_array mask) i in
+    let read : (i : ℕ) → C.word_at mask i ≡ S.at b i = λ i.
+        let split : (i < length b) ⊎ (length b < suc i) = omega in
+        elim split
+          [ inl inside ↦ sym (C.at_pack mask i inside)
+          | inr past ↦ word_past mask i (omega only (past, S.vector_wire_length mask)) ∙ sym (get_or-eq_default b 0 {n = i} (omega only past)) ] in
+    let each : (i : ℕ) → i < 32 → f i ≡ UInt8-of_nat (S.at ys i) =
+        λ i small. C.pack_byte_word mask i ∙ ap UInt8-of_nat (read i ∙ sym (chunk_first b i small)) in
+    let list = Array-to_list-of_fn 32 UInt8 UInt8-coded (λ i. f i.val)
+        ∙ C.of_fn_list 32 f ys (sym (S.chunk_at_byte_root b 0 (S.bytes_pack_bits mask false)).0) each in
+    λ t. record { data' = record { to_list = list t } }
+
+-- A mask of at most 256 bits: EthLib's word for it is that node.
+active_word : (mask : List Bool) → length mask < 257 →
+    active_fields_word (E.ml_bools mask) ≡ rooted (S.chunk_at (S.pack_bits mask false) 0)
+active_word mask short =
+    let size = P.List-length {0} {α = Bool} (E.ml_bools mask) in
+    C.if_false (P.Nat-dec_lt bits_per_chunk size) (C.ble_false (suc bits_per_chunk) size (omega only (short, bools_length mask)))
+    ∙ ap accept (mask_word mask ∙ sym (bytes_embed (S.chunk_at (S.pack_bits mask false) 0)))
+
+positions_len : (mask : List Bool) (xs : List Tree) → length (S.positions mask xs) < suc (length mask)
+positions_len [] xs = omega
+positions_len (false ∷ m) xs = omega only (positions_len m xs)
+positions_len (true ∷ m) (x ∷ xs) = omega only (positions_len m xs)
+positions_len (true ∷ m) [] = omega
+
+masked_container_tree : (ss : S.Schema) (vs : S.Value) (mask : List Bool) → eqb (length mask) 0 ≡ false →
+    S.build_tree (S.container ss) (S.sequence vs) true mask
+    ≡ S.masked_tree mask (S.child_nodes (S.smaller_trees (S.container ss)) (S.container ss) 0 vs)
+masked_container_tree ss vs mask nz = rw (nz) refl
+
+some_bits : (mask : List Bool) → 0 < length mask → eqb (length mask) 0 ≡ false
+some_bits mask pos = grind only pos
+
+-- Progressive container: the progressive root of one node per position of the mask, the mask mixed in.
+pub root_progressive_container : PairIsSha → (ν : E.Naming) (ss : S.Schema) (mask : List Bool) → FieldRoots ν ss →
+    C.Shape true ss → S.Mask mask (S.field_count ss) → (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs →
+    (S.write_sequence (S.smaller_writes (S.container ss)) (S.container ss) vs).0 →
+    RootAgrees ν (S.progressive_of (S.container ss) mask) (S.sequence vs)
+root_progressive_container sha ν ss mask fr sh legal vs nv vb ((arity, children, good, fit), small) =
+    let p = S.container ss in
+    let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+    let ps = S.positions mask nodes in
+    let t = S.progressive 0 ps in
+    let w = S.chunk_at (S.pack_bits mask false) 0 in
+    let link : (j : ℕ) → S.child p (0 + j) ≡ S.member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (S.child p) e in
+    let paired : P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} (E.descs ν ss) ≡ P.List-length {0} {α = Value} (E.embeds vs) =
+        descs_length ν ss sh ∙ sym arity ∙ sym (C.embeds_length vs) in
+    let slots = layout_ok mask (E.descs ν ss) (E.embeds vs) paired (legal.3 ∙ sym (descs_length ν ss sh)) in
+    let found = slots_roots sha ν p mask ss fr sh 0 vs link nv vb arity legal.3 good P.List-nil-con in
+    let r32 = S.positions_32 mask nodes (S.child_nodes_32 p (λ s _. S.build_tree_32 s) 0 vs vb good) in
+    let top = progressive_root sha ps r32 (omega only (positions_len mask nodes, legal.1)) in
+    let bt = root_byte_root t (spine_32 33 0 ps r32) in
+    let bw = S.chunk_at_byte_root (S.pack_bits mask false) 0 (S.bytes_pack_bits mask false) in
+    hash_tree_root-progressive_container (E.ml_bools mask) (ν (S.field_count ss)) (E.descs ν ss) (E.embeds vs)
+    ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} Place} {β = ByteArray} (slots k)
+        (λ placed'. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (active_fields_word (E.ml_bools mask))
+            (λ word. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (slot_loop placed' P.List-nil-con)
+                (λ got. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in (merkleize_progressive_unchecked got 0) word)))))
+    ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (active_fields_word (E.ml_bools mask))
+            (λ word. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (found k)
+                (λ got. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in (merkleize_progressive_unchecked got 0) word))))
+    ∙ mixed_pure sha _ _ w (root t) (active_word mask legal.1) top bt bw
+    ∙ ap (λ tr. rooted (root tr)) (sym (progressive_inner p mask (S.sequence vs) ∙ masked_container_tree ss vs mask (some_bits mask legal.0)))
+
+-- ---- item 1 assembled: every schema of the shared domain, by induction on its size
+
+abbrev pub Rooting : E.Naming → S.Schema → Type 0
+Rooting ν s = S.NativeSchema s → Widths s → Roots ν s
+
+widths_field : (t : ℕ) (s rest : S.Schema) → Widths (S.field t s rest) → Widths s × Widths rest
+widths_field t s rest wd = grind only wd
+
+chain_roots : (ν : E.Naming) (n : ℕ) → ((t : S.Schema) → S.schema_size t < n → Rooting ν t) →
+    (ss : S.Schema) → S.schema_size ss < n → S.NativeSchema ss → Widths ss → FieldRoots ν ss
+chain_roots ν n ih (S.field t s rest) lt native wd =
+    let both = widths_field t s rest wd in
+    (ih s (omega only lt) native.1 both.0, chain_roots ν n ih rest (omega only lt) native.2 both.1)
+chain_roots ν n ih S.no_fields lt native wd = tt
+chain_roots ν n ih S.boolean lt native wd = tt
+chain_roots ν n ih (S.unsigned _) lt native wd = tt
+chain_roots ν n ih (S.byte_vector _) lt native wd = tt
+chain_roots ν n ih (S.byte_list _) lt native wd = tt
+chain_roots ν n ih (S.bit_vector _) lt native wd = tt
+chain_roots ν n ih (S.bit_list _) lt native wd = tt
+chain_roots ν n ih (S.vector_of _ _) lt native wd = tt
+chain_roots ν n ih (S.list_of _ _) lt native wd = tt
+chain_roots ν n ih (S.container _) lt native wd = tt
+chain_roots ν n ih (S.progressive_of _ _) lt native wd = tt
+chain_roots ν n ih (S.union_of _) lt native wd = tt
+chain_roots ν n ih S.none_option lt native wd = tt
+
+bool_cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+step_boolean : PairIsSha → (ν : E.Naming) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value S.boolean v).0 →
+    RootAgrees ν S.boolean v
+step_boolean sha ν (S.truth b) nv vb good = root_boolean sha ν b
+step_boolean sha ν (S.number _ _) nv vb good = absurd good.1.0
+step_boolean sha ν (S.wide _) nv vb good = absurd good.1.0
+step_boolean sha ν (S.octets _) nv vb good = absurd good.1.0
+step_boolean sha ν (S.bits_value _) nv vb good = absurd good.1.0
+step_boolean sha ν (S.selected _ _) nv vb good = absurd good.1.0
+step_boolean sha ν S.empty_values nv vb good = absurd good.1.0
+step_boolean sha ν (S.more_values _ _) nv vb good = absurd good.1.0
+step_boolean sha ν S.none_value nv vb good = absurd good.1.0
+step_boolean sha ν (S.sequence _) nv vb good = absurd good.1.0.0
+
+step_unsigned : PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.unsigned n) v).0 →
+    RootAgrees ν (S.unsigned n) v
+step_unsigned sha ν n (S.number k x) nv vb good = root_number sha ν n k x nv good
+step_unsigned sha ν n (S.wide bs) nv vb good = root_wide sha ν n bs nv vb good
+step_unsigned sha ν n (S.truth _) nv vb good = absurd good.1.0
+step_unsigned sha ν n (S.octets _) nv vb good = absurd good.1.0
+step_unsigned sha ν n (S.bits_value _) nv vb good = absurd good.1.0
+step_unsigned sha ν n (S.selected _ _) nv vb good = absurd good.1.0
+step_unsigned sha ν n S.empty_values nv vb good = absurd good.1.0
+step_unsigned sha ν n (S.more_values _ _) nv vb good = absurd good.1.0
+step_unsigned sha ν n S.none_value nv vb good = absurd good.1.0
+step_unsigned sha ν n (S.sequence _) nv vb good = absurd good.1.0.0
+
+step_byte_vector : PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.byte_vector n) v).0 →
+    RootAgrees ν (S.byte_vector n) v
+step_byte_vector sha ν n (S.octets bs) nv vb good = root_byte_vector sha ν n bs vb good
+step_byte_vector sha ν n (S.truth _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.number _ _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.wide _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.bits_value _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.selected _ _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n S.empty_values nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.more_values _ _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n S.none_value nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.sequence _) nv vb good = absurd good.1.0.0
+
+step_byte_list : PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.byte_list n) v).0 →
+    RootAgrees ν (S.byte_list n) v
+step_byte_list sha ν n (S.octets bs) nv vb good = root_byte_list sha ν n bs vb good
+step_byte_list sha ν n (S.truth _) nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.number _ _) nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.wide _) nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.bits_value _) nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.selected _ _) nv vb good = absurd good.1.0
+step_byte_list sha ν n S.empty_values nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.more_values _ _) nv vb good = absurd good.1.0
+step_byte_list sha ν n S.none_value nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.sequence _) nv vb good = absurd good.1.0.0
+
+step_bit_vector : PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.bit_vector n) v).0 →
+    RootAgrees ν (S.bit_vector n) v
+step_bit_vector sha ν n (S.bits_value bs) nv vb good = root_bit_vector sha ν n bs good
+step_bit_vector sha ν n (S.truth _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.number _ _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.wide _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.octets _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.selected _ _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n S.empty_values nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.more_values _ _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n S.none_value nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.sequence _) nv vb good = absurd good.1.0.0
+
+step_bit_list : PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.bit_list n) v).0 →
+    RootAgrees ν (S.bit_list n) v
+step_bit_list sha ν n (S.bits_value bs) nv vb good = root_bit_list sha ν n bs good
+step_bit_list sha ν n (S.truth _) nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.number _ _) nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.wide _) nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.octets _) nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.selected _ _) nv vb good = absurd good.1.0
+step_bit_list sha ν n S.empty_values nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.more_values _ _) nv vb good = absurd good.1.0
+step_bit_list sha ν n S.none_value nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.sequence _) nv vb good = absurd good.1.0.0
+
+step_progressive_bit_list : PairIsSha → (ν : E.Naming) (n : ℕ) (mask : List Bool) (v : S.Value) → S.NativeValue v → S.ValueBytes v →
+    (S.write_value (S.bit_list n) v).0 → RootAgrees ν (S.progressive_of (S.bit_list n) mask) v
+step_progressive_bit_list sha ν n mask (S.bits_value bs) nv vb good = root_progressive_bit_list sha ν n mask bs good
+step_progressive_bit_list sha ν n mask (S.truth _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.number _ _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.wide _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.octets _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.selected _ _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask S.empty_values nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.more_values _ _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask S.none_value nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.sequence _) nv vb good = absurd good.1.0.0
+
+step_vector : PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → Roots ν e → C.Shared e → Widths e → (v : S.Value) →
+    S.NativeValue v → S.ValueBytes v → (S.write_value (S.vector_of e n) v).0 → RootAgrees ν (S.vector_of e n) v
+step_vector sha ν e n re se wd (S.sequence vs) nv vb good =
+    elim (bool_cases (S.basic e))
+      [ inl basic ↦ root_vector_basic sha ν e n se basic wd vs nv vb good
+      | inr composite ↦ root_vector_composite sha ν e n re se composite vs nv vb good ]
+step_vector sha ν e n re se wd (S.truth _) nv vb good = absurd good.1.0
+step_vector sha ν e n re se wd (S.number _ _) nv vb good = absurd good.1.0
+step_vector sha ν e n re se wd (S.wide _) nv vb good = absurd good.1.0
+step_vector sha ν e n re se wd (S.octets _) nv vb good = absurd good.1.0
+step_vector sha ν e n re se wd (S.bits_value _) nv vb good = absurd good.1.0
+step_vector sha ν e n re se wd (S.selected _ _) nv vb good = absurd good.1.0
+step_vector sha ν e n re se wd S.empty_values nv vb good = absurd good.1.0
+step_vector sha ν e n re se wd (S.more_values _ _) nv vb good = absurd good.1.0
+step_vector sha ν e n re se wd S.none_value nv vb good = absurd good.1.0
+
+step_list : PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → Roots ν e → C.Shared e → Widths e → S.NativeSchema (S.list_of e n) →
+    (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.list_of e n) v).0 → RootAgrees ν (S.list_of e n) v
+step_list sha ν e n re se wd native (S.sequence vs) nv vb good =
+    let counted : S.value_count vs < 2 ^ 64 = omega only (S.sequence_count_bound (S.list_of e n) vs native good) in
+    elim (bool_cases (S.basic e))
+      [ inl basic ↦ root_list_basic sha ν e n se basic wd vs nv vb counted good
+      | inr composite ↦ root_list_composite sha ν e n re se composite vs nv vb counted good ]
+step_list sha ν e n re se wd native (S.truth _) nv vb good = absurd good.1.0
+step_list sha ν e n re se wd native (S.number _ _) nv vb good = absurd good.1.0
+step_list sha ν e n re se wd native (S.wide _) nv vb good = absurd good.1.0
+step_list sha ν e n re se wd native (S.octets _) nv vb good = absurd good.1.0
+step_list sha ν e n re se wd native (S.bits_value _) nv vb good = absurd good.1.0
+step_list sha ν e n re se wd native (S.selected _ _) nv vb good = absurd good.1.0
+step_list sha ν e n re se wd native S.empty_values nv vb good = absurd good.1.0
+step_list sha ν e n re se wd native (S.more_values _ _) nv vb good = absurd good.1.0
+step_list sha ν e n re se wd native S.none_value nv vb good = absurd good.1.0
+
+step_progressive_list : PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → Roots ν e → C.Shared e → S.NativeSchema (S.list_of e n) →
+    (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.list_of e n) v).0 →
+    RootAgrees ν (S.progressive_of (S.list_of e n) []) v
+step_progressive_list sha ν e n re se native (S.sequence vs) nv vb good =
+    let counted : S.value_count vs < 2 ^ 64 = omega only (S.sequence_count_bound (S.list_of e n) vs native good) in
+    elim (bool_cases (S.basic e))
+      [ inl basic ↦ root_progressive_list_basic sha ν e n se basic vs nv vb counted good
+      | inr composite ↦ root_progressive_list_composite sha ν e n re se composite vs nv vb counted good ]
+step_progressive_list sha ν e n re se native (S.truth _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n re se native (S.number _ _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n re se native (S.wide _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n re se native (S.octets _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n re se native (S.bits_value _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n re se native (S.selected _ _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n re se native S.empty_values nv vb good = absurd good.1.0
+step_progressive_list sha ν e n re se native (S.more_values _ _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n re se native S.none_value nv vb good = absurd good.1.0
+
+step_container : PairIsSha → (ν : E.Naming) (ss : S.Schema) → FieldRoots ν ss → C.Shape true ss → (v : S.Value) →
+    S.NativeValue v → S.ValueBytes v → (S.write_value (S.container ss) v).0 → RootAgrees ν (S.container ss) v
+step_container sha ν ss fr sh (S.sequence vs) nv vb good = root_container_at sha ν ss fr sh vs nv vb good.1
+step_container sha ν ss fr sh (S.truth _) nv vb good = absurd good.1.0
+step_container sha ν ss fr sh (S.number _ _) nv vb good = absurd good.1.0
+step_container sha ν ss fr sh (S.wide _) nv vb good = absurd good.1.0
+step_container sha ν ss fr sh (S.octets _) nv vb good = absurd good.1.0
+step_container sha ν ss fr sh (S.bits_value _) nv vb good = absurd good.1.0
+step_container sha ν ss fr sh (S.selected _ _) nv vb good = absurd good.1.0
+step_container sha ν ss fr sh S.empty_values nv vb good = absurd good.1.0
+step_container sha ν ss fr sh (S.more_values _ _) nv vb good = absurd good.1.0
+step_container sha ν ss fr sh S.none_value nv vb good = absurd good.1.0
+
+step_progressive_container : PairIsSha → (ν : E.Naming) (ss : S.Schema) (mask : List Bool) → FieldRoots ν ss → C.Shape true ss →
+    S.Mask mask (S.field_count ss) → (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.container ss) v).0 →
+    RootAgrees ν (S.progressive_of (S.container ss) mask) v
+step_progressive_container sha ν ss mask fr sh legal (S.sequence vs) nv vb good =
+    root_progressive_container sha ν ss mask fr sh legal vs nv vb good.1
+step_progressive_container sha ν ss mask fr sh legal (S.truth _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fr sh legal (S.number _ _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fr sh legal (S.wide _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fr sh legal (S.octets _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fr sh legal (S.bits_value _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fr sh legal (S.selected _ _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fr sh legal S.empty_values nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fr sh legal (S.more_values _ _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fr sh legal S.none_value nv vb good = absurd good.1.0
+
+-- What a progressive schema accepts is what its inner schema does.
+inner_ok : (s : S.Schema) (mask : List Bool) (v : S.Value) → (S.write_value (S.progressive_of s mask) v).0 → (S.write_value s v).0
+inner_ok s mask v good = subst (λ f. (f v).0) (S.write_child (S.progressive_of s mask) s omega) good.1
+
+pub roots_step : PairIsSha → (ν : E.Naming) (s : S.Schema) → ((t : S.Schema) → S.schema_size t < S.schema_size s → Rooting ν t) → Rooting ν s
+roots_step sha ν S.boolean ih native wd sh v nv vb good = step_boolean sha ν v nv vb good
+roots_step sha ν (S.unsigned n) ih native wd sh v nv vb good = step_unsigned sha ν n v nv vb good
+roots_step sha ν (S.byte_vector n) ih native wd sh v nv vb good = step_byte_vector sha ν n v nv vb good
+roots_step sha ν (S.byte_list n) ih native wd sh v nv vb good = step_byte_list sha ν n v nv vb good
+roots_step sha ν (S.bit_vector n) ih native wd sh v nv vb good = step_bit_vector sha ν n v nv vb good
+roots_step sha ν (S.bit_list n) ih native wd sh v nv vb good = step_bit_list sha ν n v nv vb good
+roots_step sha ν (S.vector_of e n) ih native wd sh v nv vb good =
+    step_vector sha ν e n (ih e omega native.1 wd) sh wd v nv vb good
+roots_step sha ν (S.list_of e n) ih native wd sh v nv vb good =
+    step_list sha ν e n (ih e omega native.1 wd) sh wd native v nv vb good
+roots_step sha ν (S.container ss) ih native wd sh v nv vb good =
+    step_container sha ν ss (chain_roots ν (S.schema_size (S.container ss)) ih ss omega native.1 wd) sh v nv vb good
+roots_step sha ν (S.progressive_of (S.list_of e n) mask) ih native wd sh v nv vb good =
+    subst (λ m. RootAgrees ν (S.progressive_of (S.list_of e n) m) v) (sym good.0.0)
+        (step_progressive_list sha ν e n (ih e omega native.1 wd) sh native v nv vb (inner_ok (S.list_of e n) mask v good))
+roots_step sha ν (S.progressive_of (S.bit_list n) mask) ih native wd sh v nv vb good =
+    step_progressive_bit_list sha ν n mask v nv vb (inner_ok (S.bit_list n) mask v good)
+roots_step sha ν (S.progressive_of (S.container ss) mask) ih native wd sh v nv vb good =
+    step_progressive_container sha ν ss mask
+        (chain_roots ν (S.schema_size (S.progressive_of (S.container ss) mask)) ih ss omega native.1 wd) sh good.0.0 v nv vb
+        (inner_ok (S.container ss) mask v good)
+roots_step sha ν (S.progressive_of (S.byte_list _) mask) ih native wd sh v nv vb good = absurd sh
+roots_step sha ν (S.progressive_of S.boolean mask) ih native wd sh v nv vb good = absurd good.0.0
+roots_step sha ν (S.progressive_of (S.unsigned _) mask) ih native wd sh v nv vb good = absurd good.0.0
+roots_step sha ν (S.progressive_of (S.byte_vector _) mask) ih native wd sh v nv vb good = absurd good.0.0
+roots_step sha ν (S.progressive_of (S.bit_vector _) mask) ih native wd sh v nv vb good = absurd good.0.0
+roots_step sha ν (S.progressive_of (S.vector_of _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
+roots_step sha ν (S.progressive_of (S.progressive_of _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
+roots_step sha ν (S.progressive_of (S.union_of _) mask) ih native wd sh v nv vb good = absurd good.0.0
+roots_step sha ν (S.progressive_of S.no_fields mask) ih native wd sh v nv vb good = absurd good.0.0
+roots_step sha ν (S.progressive_of (S.field _ _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
+roots_step sha ν (S.progressive_of S.none_option mask) ih native wd sh v nv vb good = absurd good.0.0
+roots_step sha ν (S.union_of _) ih native wd sh v nv vb good = absurd sh
+roots_step sha ν S.no_fields ih native wd sh v nv vb good = absurd sh
+roots_step sha ν (S.field _ _ _) ih native wd sh v nv vb good = absurd sh
+roots_step sha ν S.none_option ih native wd sh v nv vb good = elim sh [ ]
+
+roots_below : PairIsSha → (ν : E.Naming) (n : ℕ) (s : S.Schema) → S.schema_size s < n → Rooting ν s
+roots_below sha ν zero s bad = absurd (omega only bad)
+roots_below sha ν (suc n) s lt = roots_step sha ν s (λ t smaller. roots_below sha ν n t (omega only (lt, smaller)))
+
+-- Item 1, the root. On the shared domain (no legacy unions, no progressive byte lists), for a schema that is
+-- native and whose integers have SSZ's widths: every value our encoder accepts has, in EthLib's
+-- `hashTreeRoot` at the embedded schema and value, the root of our tree.
+pub roots_all : PairIsSha → (ν : E.Naming) (s : S.Schema) → C.Shared s → S.NativeSchema s → Widths s → Roots ν s
+roots_all sha ν s sh native wd = roots_below sha ν (suc (S.schema_size s)) s omega native wd
+
+-- ---- the shipped beacon schemas: every one is in the domain, for both presets
+
+-- What `roots_all` gives at a schema once its domain premises are met.
+abbrev pub RootsOf : E.Naming → S.Schema → Type 0
+RootsOf ν s = (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value s v).0 → RootAgrees ν s v
+
+pub beacon_state_root : PairIsSha → (ν : E.Naming) (minimal : Bool) (v : S.Value) → S.NativeValue v → S.ValueBytes v →
+    (S.write_value (S.deneb_BeaconState minimal) v).0 → RootAgrees ν (S.deneb_BeaconState minimal) v
+beacon_state_root sha ν minimal =
+    roots_all sha ν (S.deneb_BeaconState minimal) (D.deneb_shared minimal).2 (D.deneb_native minimal).2 (D.deneb_widths minimal).2
+        (D.deneb_shared minimal).2
+
+pub deneb_block_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (S.deneb_BeaconBlock minimal)
+deneb_block_root sha ν minimal =
+    roots_all sha ν (S.deneb_BeaconBlock minimal) (D.deneb_shared minimal).0 (D.deneb_native minimal).0 (D.deneb_widths minimal).0
+        (D.deneb_shared minimal).0
+
+pub deneb_signed_block_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (S.deneb_SignedBeaconBlock minimal)
+deneb_signed_block_root sha ν minimal =
+    roots_all sha ν (S.deneb_SignedBeaconBlock minimal) (D.deneb_shared minimal).1 (D.deneb_native minimal).1 (D.deneb_widths minimal).1
+        (D.deneb_shared minimal).1
+
+pub electra_block_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (F.electra_BeaconBlock minimal)
+electra_block_root sha ν minimal =
+    roots_all sha ν (F.electra_BeaconBlock minimal) (D.forks_shared minimal).0 (D.forks_native minimal).0 (D.forks_widths minimal).0
+        (D.forks_shared minimal).0
+
+pub electra_signed_block_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (F.electra_SignedBeaconBlock minimal)
+electra_signed_block_root sha ν minimal =
+    roots_all sha ν (F.electra_SignedBeaconBlock minimal) (D.forks_shared minimal).1 (D.forks_native minimal).1 (D.forks_widths minimal).1
+        (D.forks_shared minimal).1
+
+pub electra_state_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (F.electra_BeaconState minimal)
+electra_state_root sha ν minimal =
+    roots_all sha ν (F.electra_BeaconState minimal) (D.forks_shared minimal).2 (D.forks_native minimal).2 (D.forks_widths minimal).2
+        (D.forks_shared minimal).2
+
+pub fulu_block_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (F.fulu_BeaconBlock minimal)
+fulu_block_root sha ν minimal =
+    roots_all sha ν (F.fulu_BeaconBlock minimal) (D.forks_shared minimal).3 (D.forks_native minimal).3 (D.forks_widths minimal).3
+        (D.forks_shared minimal).3
+
+pub fulu_signed_block_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (F.fulu_SignedBeaconBlock minimal)
+fulu_signed_block_root sha ν minimal =
+    roots_all sha ν (F.fulu_SignedBeaconBlock minimal) (D.forks_shared minimal).4 (D.forks_native minimal).4 (D.forks_widths minimal).4
+        (D.forks_shared minimal).4
+
+pub fulu_state_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (F.fulu_BeaconState minimal)
+fulu_state_root sha ν minimal =
+    roots_all sha ν (F.fulu_BeaconState minimal) (D.forks_shared minimal).5 (D.forks_native minimal).5 (D.forks_widths minimal).5
+        (D.forks_shared minimal).5
+
+pub gloas_block_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (F.gloas_BeaconBlock minimal)
+gloas_block_root sha ν minimal =
+    roots_all sha ν (F.gloas_BeaconBlock minimal) (D.forks_shared minimal).6 (D.forks_native minimal).6 (D.forks_widths minimal).6
+        (D.forks_shared minimal).6
+
+pub gloas_signed_block_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (F.gloas_SignedBeaconBlock minimal)
+gloas_signed_block_root sha ν minimal =
+    roots_all sha ν (F.gloas_SignedBeaconBlock minimal) (D.forks_shared minimal).7 (D.forks_native minimal).7 (D.forks_widths minimal).7
+        (D.forks_shared minimal).7
+
+pub gloas_state_root : PairIsSha → (ν : E.Naming) (minimal : Bool) → RootsOf ν (F.gloas_BeaconState minimal)
+gloas_state_root sha ν minimal =
+    roots_all sha ν (F.gloas_BeaconState minimal) (D.forks_shared minimal).8 (D.forks_native minimal).8 (D.forks_widths minimal).8
+        (D.forks_shared minimal).8
+
+-- The premises can be met. A container of a uint16 and a list of at most four bytes:
+abbrev smoke_schema : S.Schema
+smoke_schema = S.container (S.field 0 (S.unsigned 2) (S.field 1 (S.byte_list 4) S.no_fields))
+
+abbrev smoke_value : S.Value
+smoke_value = S.sequence (S.more_values (S.number 2 258) (S.more_values (S.octets (7 ∷ 9 ∷ [])) S.empty_values))
+
+smoke_schema_native : S.NativeSchema smoke_schema
+smoke_schema_native = grind
+
+smoke_native : S.NativeValue smoke_value
+smoke_native = grind
+
+smoke_bytes : S.ValueBytes smoke_value
+smoke_bytes = grind
+
+smoke_good : (S.write_value smoke_schema smoke_value).0
+smoke_good = grind
+
+pub roots_smoke : PairIsSha → (ν : E.Naming) → RootAgrees ν smoke_schema smoke_value
+roots_smoke sha ν = roots_all sha ν smoke_schema (tt, (tt, tt)) smoke_schema_native refl (tt, (tt, tt)) smoke_value smoke_native smoke_bytes smoke_good
+
+-- and a progressive container with a gap in its mask, holding a list of at most four uint64:
+abbrev smoke_progressive : S.Schema
+smoke_progressive = S.progressive_of (S.container (S.field 0 (S.list_of (S.unsigned 8) 4) S.no_fields)) (false ∷ true ∷ [])
+
+abbrev smoke_items : S.Value
+smoke_items = S.sequence (S.more_values (S.sequence (S.more_values (S.number 8 5) (S.more_values (S.number 8 258) S.empty_values))) S.empty_values)
+
+smoke_progressive_native : S.NativeSchema smoke_progressive
+smoke_progressive_native = grind
+
+smoke_items_native : S.NativeValue smoke_items
+smoke_items_native = grind
+
+smoke_items_bytes : S.ValueBytes smoke_items
+smoke_items_bytes = grind
+
+smoke_items_good : (S.write_value smoke_progressive smoke_items).0
+smoke_items_good = grind
+
+pub roots_smoke_progressive : PairIsSha → (ν : E.Naming) → RootAgrees ν smoke_progressive smoke_items
+roots_smoke_progressive sha ν =
+    roots_all sha ν smoke_progressive (tt, tt) smoke_progressive_native refl (tt, tt) smoke_items smoke_items_native smoke_items_bytes smoke_items_good
