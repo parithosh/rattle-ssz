@@ -4,7 +4,7 @@ use ml.Base.Notation as ML
 use ml.Init.Prelude as P
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌/◌, ◌%◌
 from std.Path use ◌≡◌, refl, sym, ap, ap₂, ◌∙◌, subst
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌∷◌, ◌++◌
 from native.List use length
 from std.Option use some, none
 from std.Bool use Bool, cond, true, false
@@ -18,9 +18,19 @@ from ml.Init.Data.UInt.BasicAux use UInt8-to_nat
 from ml.EthLib.Base.Hex use hex_string, hex_digit_char, byte_hex_digits, byte_hex_digits-proof_2, byte_hex_digits-proof_4
 from ml.EthLib.Base.Proofs.Hex use to_list-hex_string
 from ml.EthLib.Serialization.Ssz.Codec.Json use to_hex
-from ml.Base.NatLaws use Nat-pow_native
+from ml.Base.NatLaws use Nat-pow_native, Nat-add_native
 from ml.Base.Nat use Nat-pow, Nat-div, Nat-mul
 from Refine.Embed use bytes, ml_list, nat_mod
+from Refine.Progressive use Covered, desc_at, embed_at
+from Rattle.ssz.specs.Progressive use norm_schema, normed, byte_numbers, byte_numbers_count, norm_count, option_or, child_or
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.JsonHexCase use Spelling-part-eq_1
+from ml.Init.Data.List.BasicAux use List-get_d
+from ml.EthLib.Serialization.Ssz.Codec.Json use byte_run_from
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Loops use byte_run_from-eq_1, byte_run_from-eq_2, byte_run-eq_1
+from ml.Init.Prelude use List-concat
+from Refine.Codec use ble_false
+from Rattle.ssz.specs use value_count
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-compatible_union
 from Refine.Codec use if_true, if_false, ite_bool, bind_ok, chain_shape_at, lookup_chain
 from Refine.Embed use compat_desc_chain, chain_selectors, chain_options
 from ml.Init.Data.List.Basic use List-find_idx?-go
@@ -37,7 +47,7 @@ from ml.Base.Nat use Nat-beq, Nat-add
 from ml.Lean.Data.Json.Basic use Lean-Json, Lean-Json-coded, Json-str, Json-arr, Json-bool, Json-null, Json-mk_obj
 from ml.Init.Data.List.Basic use List-zip
 from ml.Init.Control.Except use Except-bind, Except-pure
-from ml.EthLib.Serialization.Ssz.Codec.Json use Spelling-plain, Spelling-byte, value_of, json_of, json_of_each, json_of_fields, json_of_sequence, Spelling, Spelling-unmarked,
+from ml.EthLib.Serialization.Ssz.Codec.Json use Spelling-rec_1-iota3, Spelling-coded, Spelling-plain, Spelling-byte, value_of, json_of, json_of_each, json_of_fields, json_of_sequence, Spelling, Spelling-unmarked,
     Spelling-part, Spelling-is_digits, Spelling-is_text, Spelling-is_byte, Desc-is_one_byte, byte_run, byte_digits_json
 from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize, bound_check
 from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err, Err-uint_range-con, EthLib-Serialization-Ssz-Err-coded
@@ -49,7 +59,7 @@ from ml.EthLib.Serialization.Ssz.Type'.Desc use min_selector, max_selector
 from ml.Init.Data.List.Basic use List-Mem-unfold, List-inst_membership
 from ml.Base.Classes use Membership-mem
 from ml.Base.Data use Prod, Prod-mk
-from ml.Init.Prelude use Array-size
+from ml.Init.Prelude use Array-size, PUnit-unit
 from ml.Base.Explicit use Andᵖ, Trueᵖ, Impᵖ, ∀ᵖ_intro, ∧ᵖ_intro, ∧ᵖ_left, ∧ᵖ_right, ⊤ᵖ_intro, El, Ω
 from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc-coded
 from ml.Base.NatLaws use Nat-mul_native
@@ -714,3 +724,495 @@ pub json_union_smoke : (ν : Naming) → json_of (desc ν (compatible_union (fie
         (List-cons-con (Prod-mk (lean_text (100 ∷ 97 ∷ 116 ∷ 97 ∷ [])) (Json-str (lean_text (50 ∷ 53 ∷ 56 ∷ [])))) List-nil-con)))
 json_union_smoke ν = maps ν whole (compatible_union (field 1 (unsigned 2) no_fields)) (compat_selected 1 (number 2 258))
     (tt, tt) tt ((omega, omega), (refl, omega))
+
+-- ---- the covered domain: progressive byte lists (refine/Progressive.antt)
+
+-- EIP-7916's ProgressiveByteList is ProgressiveList[byte]: EthLib's type is a progressive list of uint8 (`desc_at`),
+-- and its `jsonOf` writes the bytes as one hex string, as our mapping does, only where the spelling marks the
+-- elements as the byte alias. `spell s` is the spelling that marks exactly the progressive byte lists of `s` so, and
+-- `SpelledC` is `Spelled` with that mark at each progressive byte list.
+abbrev pub SpelledC : Schema → Spelling → ℕ → Type 0
+SpelledC (unsigned _) sp _ = Spelling-is_byte sp ≡ false
+SpelledC (byte_list _) sp _ = (Spelling-is_digits sp ≡ false) × (Spelling-is_text sp ≡ false)
+SpelledC (vector_of s _) sp _ = (Spelling-is_byte (Spelling-part sp 0) ≡ false) × SpelledC s (Spelling-part sp 0) 0
+SpelledC (list_of s _) sp _ = (Spelling-is_byte (Spelling-part sp 0) ≡ false) × SpelledC s (Spelling-part sp 0) 0
+SpelledC (container ss) sp _ = SpelledC ss sp 0
+SpelledC (progressive_of (byte_list _) _) sp _ = Spelling-is_byte (Spelling-part sp 0) ≡ true
+SpelledC (progressive_of (list_of s _) _) sp _ = (Spelling-is_byte (Spelling-part sp 0) ≡ false) × SpelledC s (Spelling-part sp 0) 0
+SpelledC (progressive_of (container ss) _) sp _ = SpelledC ss sp 0
+SpelledC (compatible_union ss) sp _ = SpelledC ss sp 0
+SpelledC (field _ s rest) sp i = SpelledC s (Spelling-part sp i) 0 × SpelledC rest sp (Nat-add i 1)
+SpelledC _ _ _ = Unit {0}
+
+-- The spelling of a schema and, for a chain of fields or options, the list of theirs.
+abbrev pub spell_pair : Schema → Spelling × P.List {0} Spelling
+spell_pair (progressive_of (byte_list _) _) = (Spelling-plain (List-cons-con Spelling-byte List-nil-con), List-nil-con)
+spell_pair (vector_of s _) = (Spelling-plain (List-cons-con (spell_pair s).0 List-nil-con), List-nil-con)
+spell_pair (list_of s _) = (Spelling-plain (List-cons-con (spell_pair s).0 List-nil-con), List-nil-con)
+spell_pair (progressive_of (list_of s _) _) = (Spelling-plain (List-cons-con (spell_pair s).0 List-nil-con), List-nil-con)
+spell_pair (container ss) = (Spelling-plain (spell_pair ss).1, List-nil-con)
+spell_pair (progressive_of (container ss) _) = (Spelling-plain (spell_pair ss).1, List-nil-con)
+spell_pair (compatible_union ss) = (Spelling-plain (spell_pair ss).1, List-nil-con)
+spell_pair (field _ s rest) = (U, List-cons-con (spell_pair s).0 (spell_pair rest).1)
+spell_pair _ = (U, List-nil-con)
+
+abbrev pub spell : Schema → Spelling
+spell s = (spell_pair s).0
+
+pub is_byte_plain : (l : P.List {0} Spelling) → Spelling-is_byte (Spelling-plain l) ≡ false
+is_byte_plain l = Spelling-rec_1-iota3 {0} (λ _. Bool) (λ _. PUnit {0}) true false false (λ _ _. false)
+  (PUnit-unit {0}) (λ _ _ _ _. PUnit-unit {0}) l
+
+pub is_byte_spell : (s : Schema) → Spelling-is_byte (spell s) ≡ false
+is_byte_spell (progressive_of (byte_list _) _) = is_byte_plain (List-cons-con Spelling-byte List-nil-con)
+is_byte_spell (vector_of s _) = is_byte_plain (List-cons-con (spell s) List-nil-con)
+is_byte_spell (list_of s _) = is_byte_plain (List-cons-con (spell s) List-nil-con)
+is_byte_spell (progressive_of (list_of s _) _) = is_byte_plain (List-cons-con (spell s) List-nil-con)
+is_byte_spell (container ss) = is_byte_plain (spell_pair ss).1
+is_byte_spell (progressive_of (container ss) _) = is_byte_plain (spell_pair ss).1
+is_byte_spell (compatible_union ss) = is_byte_plain (spell_pair ss).1
+is_byte_spell boolean = refl
+is_byte_spell (unsigned _) = refl
+is_byte_spell (byte_vector _) = refl
+is_byte_spell (byte_list _) = refl
+is_byte_spell (bit_vector _) = refl
+is_byte_spell (bit_list _) = refl
+is_byte_spell (progressive_of _ _) = refl
+is_byte_spell (union_of _) = refl
+is_byte_spell no_fields = refl
+is_byte_spell (field _ _ _) = refl
+is_byte_spell none_option = refl
+
+one_part : (x : Spelling) → Spelling-part (Spelling-plain (List-cons-con x List-nil-con)) 0 ≡ x
+one_part x = Spelling-part-eq_1 0 (List-cons-con x List-nil-con)
+
+element_spelled : (s : Schema) → SpelledC s (spell s) 0
+    → (Spelling-is_byte (Spelling-part (spell (list_of s 0)) 0) ≡ false) × SpelledC s (Spelling-part (spell (list_of s 0)) 0) 0
+element_spelled s sd = (ap Spelling-is_byte (one_part (spell s)) ∙ is_byte_spell s, subst (λ x. SpelledC s x 0) (sym (one_part (spell s))) sd)
+
+chain_parts : (l : P.List {0} Spelling) (j : ℕ) → Spelling-part (Spelling-plain l) (0 + j) ≡ List-get_d {0} {α = Spelling} ⦃cα = Spelling-coded⦄ l j U
+chain_parts l j = ap (Spelling-part (Spelling-plain l)) (let e : 0 + j ≡ j = omega in e) ∙ Spelling-part-eq_1 j l
+
+-- Every covered schema is spelled so by its own spelling.
+mutual
+  pub spell_spelled : (s : Schema) → Shape false (norm_schema s) → SpelledC s (spell s) 0
+  spell_spelled (unsigned _) sh = refl
+  spell_spelled (byte_list _) sh = (refl, refl)
+  spell_spelled (vector_of s _) sh = element_spelled s (spell_spelled s sh)
+  spell_spelled (list_of s _) sh = element_spelled s (spell_spelled s sh)
+  spell_spelled (progressive_of (byte_list _) _) sh = ap Spelling-is_byte (one_part Spelling-byte)
+  spell_spelled (progressive_of (list_of s _) _) sh = element_spelled s (spell_spelled s sh)
+  spell_spelled (container ss) sh = chain_spelled ss sh (Spelling-plain (spell_pair ss).1) 0 (chain_parts (spell_pair ss).1)
+  spell_spelled (progressive_of (container ss) _) sh = chain_spelled ss sh (Spelling-plain (spell_pair ss).1) 0 (chain_parts (spell_pair ss).1)
+  spell_spelled (compatible_union ss) sh = chain_spelled ss sh (Spelling-plain (spell_pair ss).1) 0 (chain_parts (spell_pair ss).1)
+  spell_spelled boolean sh = tt
+  spell_spelled (byte_vector _) sh = tt
+  spell_spelled (bit_vector _) sh = tt
+  spell_spelled (bit_list _) sh = tt
+  spell_spelled (progressive_of (bit_list _) _) sh = tt
+  spell_spelled (progressive_of _ _) sh = tt
+  spell_spelled (union_of _) sh = absurd sh
+  spell_spelled no_fields sh = absurd sh
+  spell_spelled (field _ _ _) sh = absurd sh
+  spell_spelled none_option sh = absurd sh
+
+  chain_spelled : (ss : Schema) → Shape true (norm_schema ss) → (sp : Spelling) (k : ℕ)
+      → ((j : ℕ) → Spelling-part sp (k + j) ≡ List-get_d {0} {α = Spelling} ⦃cα = Spelling-coded⦄ (spell_pair ss).1 j U)
+      → SpelledC ss sp k
+  chain_spelled (field _ s rest) sh sp k h =
+      let here : Spelling-part sp k ≡ spell s = ap (Spelling-part sp) (let e : k ≡ k + 0 = omega in e) ∙ h 0 in
+      (subst (λ x. SpelledC s x 0) (sym here) (spell_spelled s sh.0),
+       chain_spelled rest sh.1 sp (Nat-add k 1)
+          (λ j. ap (Spelling-part sp) (let e : Nat-add k 1 + j ≡ k + suc j = omega only (Nat-add_native k 1) in e) ∙ h (suc j)))
+  chain_spelled no_fields sh sp k h = tt
+  chain_spelled (progressive_of (byte_list _) _) sh sp k h = absurd sh
+  chain_spelled (progressive_of _ _) sh sp k h = absurd sh
+  chain_spelled boolean sh sp k h = absurd sh
+  chain_spelled (unsigned _) sh sp k h = absurd sh
+  chain_spelled (byte_vector _) sh sp k h = absurd sh
+  chain_spelled (byte_list _) sh sp k h = absurd sh
+  chain_spelled (bit_vector _) sh sp k h = absurd sh
+  chain_spelled (bit_list _) sh sp k h = absurd sh
+  chain_spelled (vector_of _ _) sh sp k h = absurd sh
+  chain_spelled (list_of _ _) sh sp k h = absurd sh
+  chain_spelled (container _) sh sp k h = absurd sh
+  chain_spelled (union_of _) sh sp k h = absurd sh
+  chain_spelled (compatible_union _) sh sp k h = absurd sh
+  chain_spelled none_option sh sp k h = absurd sh
+
+-- ---- the covered mapping, case by case
+
+pub normed_count : (p : Schema) (i : ℕ) (vs : Value) → value_count (normed true p i vs) ≡ value_count vs
+normed_count p i (more_values v vs) = ap suc (normed_count p (suc i) vs)
+normed_count p i vs = refl
+
+pub norm_selectors : (ss : Schema) → chain_selectors (norm_schema ss) ≡ chain_selectors ss
+norm_selectors (field t s rest) = ap (List-cons-con t) (norm_selectors rest)
+norm_selectors (progressive_of (byte_list _) _) = refl
+norm_selectors (progressive_of s _) = refl
+norm_selectors ss = refl
+
+-- A selector picks the normalized option out of the normalized chain.
+pub norm_select : (ss : Schema) (tag : ℕ) (s : Schema) → select ss tag ≡ some s → select (norm_schema ss) tag ≡ some (norm_schema s)
+norm_select (field t s1 rest) tag s hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split [
+      inl same ↦ let pick : s1 ≡ s = grind only (hit, same) in grind only (same, pick)
+    | inr other ↦ let later : select rest tag ≡ some s = grind only (hit, other) in
+        grind only (other, norm_select rest tag s later) ]
+norm_select ss tag s hit = absurd (none_some s hit)
+
+vector_child : (s : Schema) (n j : ℕ) → j < n → child_or (vector_of s n) (0 + j) ≡ s
+vector_child s n j lt = grind
+
+list_child : (s : Schema) (n j : ℕ) → j < n → child_or (list_of s n) (0 + j) ≡ s
+list_child s n j lt = grind
+
+concat_ml : (acc : List ℕ) (b : ℕ) → List-concat {0} {α = P.UInt8} ⦃cα = P.UInt8-coded⦄ (ml_list acc) (UInt8-of_nat b) ≡ ml_list (acc ++ b ∷ [])
+concat_ml [] b = refl
+concat_ml (a ∷ acc) b = ap (List-cons-con (UInt8-of_nat a)) (concat_ml acc b)
+
+app_nil : (l : List ℕ) → l ≡ l ++ []
+app_nil [] = refl
+app_nil (a ∷ l) = ap (λ t. a ∷ t) (app_nil l)
+
+app_one : (l : List ℕ) (b : ℕ) (bs : List ℕ) → (l ++ b ∷ []) ++ bs ≡ l ++ b ∷ bs
+app_one [] b bs = refl
+app_one (a ∷ l) b bs = ap (λ t. a ∷ t) (app_one l b bs)
+
+-- EthLib's run of uint8 values, the numbers of a byte list, is those bytes.
+pub run_bytes : (acc bs : List ℕ) → Bytes bs → byte_run_from (embeds (byte_numbers bs)) (bytes acc) ≡ Except-ok-con (bytes (acc ++ bs))
+run_bytes acc [] vb = byte_run_from-eq_1 (bytes acc) ∙ ap (λ l. Except-ok-con (bytes l)) (app_nil acc)
+run_bytes acc (b ∷ bs) vb =
+    byte_run_from-eq_2 (bytes acc) b (embeds (byte_numbers bs))
+    ∙ if_false (P.Nat-dec_le 256 b) (ble_false 256 b vb.0)
+    ∙ ap (λ l. byte_run_from (embeds (byte_numbers bs)) (record { data' = record { to_list = l } })) (concat_ml acc b)
+    ∙ run_bytes (acc ++ b ∷ []) bs vb.1
+    ∙ ap (λ l. Except-ok-con (bytes l)) (app_one acc b bs)
+
+-- The option a selector picks stands where `findIdx?` finds it, under the covered spelling.
+pub pick_atC : (sp : Spelling) (ss : Schema) (k tag : ℕ) (s : Schema) → SpelledC ss sp k → select ss tag ≡ some s
+    → (j : ℕ) × (find_at tag ss k ≡ Option-some-con j) × SpelledC s (Spelling-part sp j) 0
+pick_atC sp (field t s1 rest) k tag s sd hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split [
+      inl same ↦
+        let b : Nat-beq t tag ≡ true = ap (Nat-beq t) (sym same) ∙ beq_self t in
+        let pick : s1 ≡ s = grind only (hit, same) in
+        (k, ite_bool (Nat-beq t tag) (Option-some-con k) (find_at tag rest (Nat-add k 1))
+              ∙ ap (λ c. cond c (Option-some-con k) (find_at tag rest (Nat-add k 1))) b,
+         subst (λ x. SpelledC x (Spelling-part sp k) 0) pick sd.0)
+    | inr other ↦
+        let b : Nat-beq t tag ≡ false = beq_false t tag other in
+        let later : select rest tag ≡ some s = grind only (hit, other) in
+        let up = pick_atC sp rest (Nat-add k 1) tag s sd.1 later in
+        (up.0, ite_bool (Nat-beq t tag) (Option-some-con k) (find_at tag rest (Nat-add k 1))
+              ∙ ap (λ c. cond c (Option-some-con k) (find_at tag rest (Nat-add k 1))) b ∙ up.1, up.2) ]
+pick_atC sp ss k tag s sd hit = absurd (none_some s hit)
+
+-- The JSON refinement on the covered domain: at EthLib's type for the normalized schema (`desc_at`) and the normalized
+-- value (`embed_at`), under the schema's own spelling, EthLib writes the document our mapping writes, a progressive
+-- byte list's hex string among them. `cov_items` and `cov_fields` normalize a run of values in place, each by the
+-- schema its parent `p` holds at its position from `i`.
+mutual
+  pub cov_whole : (ν : Naming) (s : Schema) (v : Value) (sp : Spelling) → Shape false (norm_schema s) → SpelledC s sp 0
+      → ValueBytes v → (json whole s v).0
+      → json_of (desc ν (norm_schema s)) sp (embed (normed false s 0 v)) ≡ ok1 (lean_doc_at ν s (json whole s v).1)
+  cov_whole ν boolean (truth b) sp sh sd vb ok = maps_at ν whole boolean (truth b) sp sh tt vb ok
+  cov_whole ν (unsigned w) (number k x) sp sh sd vb ok = maps_at ν whole (unsigned w) (number k x) sp sh sd vb ok
+  cov_whole ν (unsigned w) (wide bs) sp sh sd vb ok = maps_at ν whole (unsigned w) (wide bs) sp sh sd vb ok
+  cov_whole ν (byte_vector n) (octets bs) sp sh sd vb ok = maps_at ν whole (byte_vector n) (octets bs) sp sh tt vb ok
+  cov_whole ν (byte_list n) (octets bs) sp sh sd vb ok = maps_at ν whole (byte_list n) (octets bs) sp sh sd vb ok
+  cov_whole ν (bit_vector n) (bits_value bs) sp sh sd vb ok = maps_at ν whole (bit_vector n) (bits_value bs) sp sh tt vb ok
+  cov_whole ν (bit_list n) (bits_value bs) sp sh sd vb ok = maps_at ν whole (bit_list n) (bits_value bs) sp sh tt vb ok
+  cov_whole ν (progressive_of (bit_list n) m) (bits_value bs) sp sh sd vb ok =
+      maps_at ν whole (progressive_of (bit_list n) m) (bits_value bs) sp sh tt vb ok
+  cov_whole ν (progressive_of (byte_list n) m) (octets bs) sp sh sd vb ok =
+      let xs = embeds (byte_numbers bs) in
+      let len = List-length {0} {α = V.Value} xs in
+      json_of-eq_10 sp (Desc-uint 1) (Option-some-con n) xs
+      ∙ ap (λ q. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = Lean-Json} q
+          (λ _. json_of_sequence (Desc-uint 1) (Spelling-part sp 0) xs))
+          (bound_some n len (subst (λ k. k < suc n) (sym (embeds_length (byte_numbers bs) ∙ byte_numbers_count bs)) ok))
+      ∙ json_of_sequence-eq_1 (Desc-uint 1) (Spelling-part sp 0) xs
+      ∙ if_true (P.inst_decidable_eq_bool (P.Bool-and (Spelling-is_byte (Spelling-part sp 0)) (Desc-is_one_byte (Desc-uint 1))) true)
+          (ap (λ b. P.Bool-and b (Desc-is_one_byte (Desc-uint 1))) sd)
+      ∙ bind_ok (byte_run xs) (bytes bs) (byte_run-eq_1 xs ∙ run_bytes [] bs vb)
+      ∙ ap (λ t. ok1 (Json-str t)) (hex_text bs vb)
+  cov_whole ν (vector_of s n) (sequence vs) sp sh sd vb ok =
+      let nvs = normed true (vector_of s n) 0 vs in
+      let len = List-length {0} {α = V.Value} (embeds nvs) in
+      json_of-eq_8 sp (desc ν (norm_schema s)) n (embeds nvs)
+      ∙ if_true (P.inst_decidable_eq_bool (Nat-beq len n) true)
+          (ap (λ q. Nat-beq q n) (embeds_length nvs ∙ normed_count (vector_of s n) 0 vs ∙ ok.0) ∙ beq_self n)
+      ∙ sequence_doc_at (desc ν (norm_schema s)) (Spelling-part sp 0) (embeds nvs) ((doc_at ν items s (json items s vs).1).1) sd.0
+          (cov_items ν (vector_of s n) s 0 vs (Spelling-part sp 0) sh sd.1 vb ok.1
+            (λ j lt. vector_child s n j (subst (λ c. j < c) ok.0 lt)))
+  cov_whole ν (list_of s n) (sequence vs) sp sh sd vb ok =
+      let nvs = normed true (list_of s n) 0 vs in
+      let len = List-length {0} {α = V.Value} (embeds nvs) in
+      json_of-eq_9 sp (desc ν (norm_schema s)) n (embeds nvs)
+      ∙ if_true (P.Nat-dec_le len n) (ble_true len n (omega only (embeds_length nvs, normed_count (list_of s n) 0 vs, ok.0)))
+      ∙ sequence_doc_at (desc ν (norm_schema s)) (Spelling-part sp 0) (embeds nvs) ((doc_at ν items s (json items s vs).1).1) sd.0
+          (cov_items ν (list_of s n) s 0 vs (Spelling-part sp 0) sh sd.1 vb ok.1
+            (λ j lt. list_child s n j (omega only (lt, ok.0))))
+  cov_whole ν (progressive_of (list_of s n) m) (sequence vs) sp sh sd vb ok =
+      let nvs = normed true (progressive_of (list_of s n) m) 0 vs in
+      let len = List-length {0} {α = V.Value} (embeds nvs) in
+      json_of-eq_10 sp (desc ν (norm_schema s)) (Option-some-con n) (embeds nvs)
+      ∙ ap (λ q. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = Lean-Json} q
+          (λ _. json_of_sequence (desc ν (norm_schema s)) (Spelling-part sp 0) (embeds nvs)))
+          (bound_some n len (subst (λ k. k < suc n) (sym (embeds_length nvs ∙ normed_count (progressive_of (list_of s n) m) 0 vs)) ok.0))
+      ∙ sequence_doc_at (desc ν (norm_schema s)) (Spelling-part sp 0) (embeds nvs) ((doc_at ν items s (json items s vs).1).1) sd.0
+          (cov_items ν (progressive_of (list_of s n) m) s 0 vs (Spelling-part sp 0) sh sd.1 vb ok.1
+            (λ j lt. list_child s n j (omega only (lt, ok.0))))
+  cov_whole ν (container ss) (sequence vs) sp sh sd vb ok =
+      let nvs = normed true (container ss) 0 vs in
+      let names = ν (field_count (norm_schema ss)) in
+      let docs = (doc_at ν fields_of ss (json fields_of ss vs).1).1 in
+      json_of-eq_11 sp names (descs ν (norm_schema ss)) (embeds nvs)
+      ∙ then_object names (json_of_fields (descs ν (norm_schema ss)) sp 0 (embeds nvs)) docs
+          (cov_fields ν (container ss) ss 0 0 vs sp sh sd vb ok
+            (λ j. ap (child_or (container ss)) (let e : 0 + j ≡ j = omega in e)))
+      ∙ ap (λ c. ok1 (Json-mk_obj (zip_names (ν c) docs))) (norm_count ss)
+  cov_whole ν (progressive_of (container ss) mask) (sequence vs) sp sh sd vb ok =
+      let p = progressive_of (container ss) mask in
+      let nvs = normed true p 0 vs in
+      let names = prog_names ν ss mask in
+      json_of-eq_12 sp (ml_bools mask) names (descs ν (norm_schema ss)) (embeds nvs)
+      ∙ then_object names (json_of_fields (descs ν (norm_schema ss)) sp 0 (embeds nvs)) ((doc_at ν fields_of ss (json fields_of ss vs).1).1)
+          (cov_fields ν p ss 0 0 vs sp sh sd vb ok (λ j. ap (child_or p) (let e : 0 + j ≡ j = omega in e)))
+  cov_whole ν (compatible_union ss) (compat_selected tag v) sp sh sd vb ok =
+      elim (option_cases (select ss tag)) [
+        inl e ↦ absurd (subst (λ r. r.0) (json_none ss tag v e) ok)
+      | inr found ↦
+          let s = found.0 in
+          let hit = found.1 in
+          let ss2 = norm_schema ss in
+          let s2 = norm_schema s in
+          let hit2 : select ss2 tag ≡ some s2 = norm_select ss tag s hit in
+          let w = json_some ss tag v s hit in
+          let got : Selector tag × (json whole s v).0 = subst (λ r. r.0) w ok in
+          let p = pick_atC sp ss 0 tag s sd hit in
+          let d = (json whole s v).1 in
+          let nv = normed false s 0 v in
+          let inner = cov_whole ν s v (Spelling-part sp p.0) (chain_shape_at ss2 sh tag s2 hit2) p.2 vb got.1 in
+          let pos : Option-get_d {0} {α = ℕ} (find_at tag ss2 0) 0 ≡ p.0 =
+              ap (λ l. Option-get_d {0} {α = ℕ} (List-find_idx?-go {0} {α = ℕ} (λ x. Nat-beq x tag) l 0) 0) (norm_selectors ss)
+              ∙ ap (λ o. Option-get_d {0} {α = ℕ} o 0) p.1 in
+          let opt : json_of (desc ν s2) (Spelling-part sp (Option-get_d {0} {α = ℕ} (find_at tag ss2 0) 0)) (embed nv)
+              ≡ ok1 (lean_doc_at ν s d) = ap (λ k. json_of (desc ν s2) (Spelling-part sp k) (embed nv)) pos ∙ inner in
+          let ev : normed false (option_or ss tag) 0 v ≡ nv =
+              ap (λ o. normed false (elim o as (λ _. Schema) [ none ↦ none_option | some t ↦ t ]) 0 v) hit in
+          let back : select ss (of_decimal (decimal tag)) ≡ some s = ap (select ss) (of_decimal_decimal tag) ∙ hit in
+          let mine : lean_doc_at ν (compatible_union ss) (selection (decimal tag) d)
+              ≡ Json-mk_obj (List-cons-con (Prod-mk (lean_text (115 ∷ 101 ∷ 108 ∷ 101 ∷ 99 ∷ 116 ∷ 111 ∷ 114 ∷ [])) (Json-str (lean_text (decimal tag))))
+                  (List-cons-con (Prod-mk (lean_text (100 ∷ 97 ∷ 116 ∷ 97 ∷ [])) (lean_doc_at ν s d)) List-nil-con)) =
+              ap (λ o. (elim o as (λ _. Lean-Json × P.List {0} Lean-Json) [ none ↦ (Json-null, List-nil-con) | some s3 ↦
+                  (Json-mk_obj (List-cons-con (Prod-mk (lean_text (115 ∷ 101 ∷ 108 ∷ 101 ∷ 99 ∷ 116 ∷ 111 ∷ 114 ∷ [])) (Json-str (lean_text (decimal tag))))
+                      (List-cons-con (Prod-mk (lean_text (100 ∷ 97 ∷ 116 ∷ 97 ∷ [])) (doc_at ν whole s3 d).0) List-nil-con)), List-nil-con) ]).0) back in
+          ap (λ dd. json_of dd sp (Value-union tag (embed (normed false (option_or ss tag) 0 v)))) (compat_desc_chain ν ss2)
+          ∙ ap (λ x. json_of (Desc-compatible_union (chain_selectors ss2) (chain_options (desc ν) ss2)) sp (Value-union tag (embed x))) ev
+          ∙ json_of-eq_13 sp (chain_selectors ss2) (chain_options (desc ν) ss2) tag (embed nv)
+          ∙ bind_ok (lookup_option (chain_selectors ss2) (chain_options (desc ν) ss2) tag) (desc ν s2) (lookup_chain (desc ν) ss2 tag s2 hit2)
+          ∙ bind_ok (json_of (desc ν s2) (Spelling-part sp (Option-get_d {0} {α = ℕ} (find_at tag ss2 0) 0)) (embed nv)) (lean_doc_at ν s d) opt
+          ∙ ap (λ str. ok1 (Json-mk_obj (List-cons-con (Prod-mk (lean_text (115 ∷ 101 ∷ 108 ∷ 101 ∷ 99 ∷ 116 ∷ 111 ∷ 114 ∷ [])) (Json-str str))
+              (List-cons-con (Prod-mk (lean_text (100 ∷ 97 ∷ 116 ∷ 97 ∷ [])) (lean_doc_at ν s d)) List-nil-con)))) (repr_decimal tag)
+          ∙ sym (ap (λ r. ok1 (lean_doc_at ν (compatible_union ss) r.1)) w ∙ ap ok1 mine) ]
+  cov_whole ν _ _ sp sh sd vb ok = absurd ok
+
+  pub cov_items : (ν : Naming) (p s : Schema) (i : ℕ) (vs : Value) (sp : Spelling) → Shape false (norm_schema s) → SpelledC s sp 0
+      → ValueBytes vs → (json items s vs).0 → ((j : ℕ) → j < value_count vs → child_or p (i + j) ≡ s)
+      → json_of_each (desc ν (norm_schema s)) sp (embeds (normed true p i vs)) ≡ oks ((doc_at ν items s (json items s vs).1).1)
+  cov_items ν p s i empty_values sp sh sd vb ok h = json_of_each-eq_1 (desc ν (norm_schema s)) sp
+  cov_items ν p s i (more_values v vs) sp sh sd vb ok h =
+      let e : child_or p i ≡ s = ap (child_or p) (let q : i ≡ i + 0 = omega in q) ∙ h 0 (omega) in
+      let d = desc ν (norm_schema s) in
+      json_of_each-eq_2 d sp (embed (normed false (child_or p i) 0 v)) (embeds (normed true p (suc i) vs))
+      ∙ one_more (json_of d sp (embed (normed false (child_or p i) 0 v))) (json_of_each d sp (embeds (normed true p (suc i) vs)))
+          (lean_doc_at ν s (json whole s v).1) ((doc_at ν items s (json items s vs).1).1)
+          (ap (λ t. json_of d sp (embed (normed false t 0 v))) e ∙ cov_whole ν s v sp sh sd vb.0 ok.0)
+          (cov_items ν p s (suc i) vs sp sh sd vb.1 ok.1
+            (λ j lt. ap (child_or p) (let q : suc i + j ≡ i + suc j = omega in q) ∙ h (suc j) (omega only (lt))))
+  cov_items ν p s i _ sp sh sd vb ok h = absurd ok
+
+  pub cov_fields : (ν : Naming) (p ss : Schema) (k i : ℕ) (vs : Value) (sp : Spelling) → Shape true (norm_schema ss) → SpelledC ss sp k
+      → ValueBytes vs → (json fields_of ss vs).0 → ((j : ℕ) → child_or p (i + j) ≡ child_or (container ss) j)
+      → json_of_fields (descs ν (norm_schema ss)) sp k (embeds (normed true p i vs)) ≡ oks ((doc_at ν fields_of ss (json fields_of ss vs).1).1)
+  cov_fields ν p no_fields k i empty_values sp sh sd vb ok h = json_of_fields-eq_1 sp k
+  cov_fields ν p (field t s rest) k i (more_values v vs) sp sh sd vb ok h =
+      let e : child_or p i ≡ s = ap (child_or p) (let q : i ≡ i + 0 = omega in q) ∙ h 0 in
+      let d = desc ν (norm_schema s) in
+      json_of_fields-eq_2 sp k d (descs ν (norm_schema rest)) (embed (normed false (child_or p i) 0 v)) (embeds (normed true p (suc i) vs))
+      ∙ one_more (json_of d (Spelling-part sp k) (embed (normed false (child_or p i) 0 v)))
+          (json_of_fields (descs ν (norm_schema rest)) sp (Nat-add k 1) (embeds (normed true p (suc i) vs)))
+          (lean_doc_at ν s (json whole s v).1) ((doc_at ν fields_of rest (json fields_of rest vs).1).1)
+          (ap (λ t. json_of d (Spelling-part sp k) (embed (normed false t 0 v))) e ∙ cov_whole ν s v (Spelling-part sp k) sh.0 sd.0 vb.0 ok.0)
+          (cov_fields ν p rest (Nat-add k 1) (suc i) vs sp sh.1 sd.1 vb.1 ok.1
+            (λ j. ap (child_or p) (let q : suc i + j ≡ i + suc j = omega in q) ∙ h (suc j)))
+  cov_fields ν p _ k i _ sp sh sd vb ok h = absurd ok
+
+-- The numbers of a byte list each fit a uint8.
+byte_numbers_fit : (bs : List ℕ) → Bytes bs → El (all_fit (Desc-uint 1) (embeds (byte_numbers bs)))
+byte_numbers_fit [] vb = ⊤ᵖ_intro
+byte_numbers_fit (b ∷ bs) vb =
+    ∧ᵖ_intro (FitsP (Desc-uint 1) (Value-uint b)) (all_fit (Desc-uint 1) (embeds (byte_numbers bs)))
+        (Fits-uint {width = 1} {n = b} (uint_bound 1 b vb.0)).out (byte_numbers_fit bs vb.1)
+
+-- As many normalized values as normalized fields.
+cov_paired : (ν : Naming) (ss p : Schema) (i : ℕ) (vs : Value) → (json fields_of ss vs).0
+    → List-length {0} {α = EthLib-Serialization-Ssz-Desc} (descs ν (norm_schema ss)) ≡ List-length {0} {α = V.Value} (embeds (normed true p i vs))
+cov_paired ν no_fields p i empty_values _ = refl
+cov_paired ν (field _ s rest) p i (more_values v vs) ok = ap suc (cov_paired ν rest p (suc i) vs ok.1)
+cov_paired ν _ p i _ ok = absurd ok
+
+-- EthLib admits the normalized value at the normalized type, wherever our mapping writes the value.
+mutual
+  pub cov_fit : (ν : Naming) (s : Schema) (v : Value) → Shape false (norm_schema s) → ValueBytes v → (json whole s v).0
+      → EthLib-Serialization-Ssz-Fits (desc ν (norm_schema s)) (embed (normed false s 0 v))
+  cov_fit ν boolean (truth b) sh vb ok = fit ν whole boolean (truth b) sh vb ok
+  cov_fit ν (unsigned w) (number k x) sh vb ok = fit ν whole (unsigned w) (number k x) sh vb ok
+  cov_fit ν (unsigned w) (wide bs) sh vb ok = fit ν whole (unsigned w) (wide bs) sh vb ok
+  cov_fit ν (byte_vector n) (octets bs) sh vb ok = fit ν whole (byte_vector n) (octets bs) sh vb ok
+  cov_fit ν (byte_list n) (octets bs) sh vb ok = fit ν whole (byte_list n) (octets bs) sh vb ok
+  cov_fit ν (bit_vector n) (bits_value bs) sh vb ok = fit ν whole (bit_vector n) (bits_value bs) sh vb ok
+  cov_fit ν (bit_list n) (bits_value bs) sh vb ok = fit ν whole (bit_list n) (bits_value bs) sh vb ok
+  cov_fit ν (progressive_of (bit_list n) m) (bits_value bs) sh vb ok = fit ν whole (progressive_of (bit_list n) m) (bits_value bs) sh vb ok
+  cov_fit ν (progressive_of (byte_list n) m) (octets bs) sh vb ok =
+      let xs = embeds (byte_numbers bs) in
+      let len = List-length {0} {α = V.Value} xs in
+      Fits-progressive_list {element = Desc-uint 1} {limit = Option-some-con n} {elements = xs}
+          (ble_true len n (omega only (embeds_length (byte_numbers bs), byte_numbers_count bs, ok)))
+          (each_fit (Desc-uint 1) xs (byte_numbers_fit bs vb))
+  cov_fit ν (vector_of s n) (sequence vs) sh vb ok =
+      let nvs = normed true (vector_of s n) 0 vs in
+      Fits-vector {element = desc ν (norm_schema s)} {length = n} {elements = embeds nvs}
+          (embeds_length nvs ∙ normed_count (vector_of s n) 0 vs ∙ ok.0)
+          (each_fit (desc ν (norm_schema s)) (embeds nvs) (cov_fit_items ν (vector_of s n) s 0 vs sh vb ok.1
+            (λ j lt. vector_child s n j (subst (λ c. j < c) ok.0 lt))))
+  cov_fit ν (list_of s n) (sequence vs) sh vb ok =
+      let nvs = normed true (list_of s n) 0 vs in
+      let len = List-length {0} {α = V.Value} (embeds nvs) in
+      Fits-list {element = desc ν (norm_schema s)} {limit = n} {elements = embeds nvs}
+          (record { out = le_in len n (omega only (embeds_length nvs, normed_count (list_of s n) 0 vs, ok.0)) })
+          (each_fit (desc ν (norm_schema s)) (embeds nvs) (cov_fit_items ν (list_of s n) s 0 vs sh vb ok.1
+            (λ j lt. list_child s n j (omega only (lt, ok.0)))))
+  cov_fit ν (progressive_of (list_of s n) m) (sequence vs) sh vb ok =
+      let nvs = normed true (progressive_of (list_of s n) m) 0 vs in
+      let len = List-length {0} {α = V.Value} (embeds nvs) in
+      Fits-progressive_list {element = desc ν (norm_schema s)} {limit = Option-some-con n} {elements = embeds nvs}
+          (ble_true len n (omega only (embeds_length nvs, normed_count (progressive_of (list_of s n) m) 0 vs, ok.0)))
+          (each_fit (desc ν (norm_schema s)) (embeds nvs) (cov_fit_items ν (progressive_of (list_of s n) m) s 0 vs sh vb ok.1
+            (λ j lt. list_child s n j (omega only (lt, ok.0)))))
+  cov_fit ν (container ss) (sequence vs) sh vb ok =
+      let nvs = normed true (container ss) 0 vs in
+      Fits-container {names = ν (field_count (norm_schema ss))} {fields = descs ν (norm_schema ss)} {values = embeds nvs}
+          (cov_paired ν ss (container ss) 0 vs ok)
+          (λ q mem. each_pair _ (cov_fit_fields ν (container ss) ss 0 vs sh vb ok
+              (λ j. ap (child_or (container ss)) (let e : 0 + j ≡ j = omega in e))) q mem)
+  cov_fit ν (progressive_of (container ss) mask) (sequence vs) sh vb ok =
+      let p = progressive_of (container ss) mask in
+      let nvs = normed true p 0 vs in
+      Fits-progressive_container {active = ml_bools mask} {names = prog_names ν ss mask} {fields = descs ν (norm_schema ss)}
+          {values = embeds nvs} (cov_paired ν ss p 0 vs ok)
+          (λ q mem. each_pair _ (cov_fit_fields ν p ss 0 vs sh vb ok
+              (λ j. ap (child_or p) (let e : 0 + j ≡ j = omega in e))) q mem)
+  cov_fit ν (compatible_union ss) (compat_selected tag v) sh vb ok =
+      elim (option_cases (select ss tag)) [
+        inl e ↦ absurd (subst (λ r. r.0) (json_none ss tag v e) ok)
+      | inr found ↦
+          let s = found.0 in
+          let hit = found.1 in
+          let ss2 = norm_schema ss in
+          let s2 = norm_schema s in
+          let hit2 : select ss2 tag ≡ some s2 = norm_select ss tag s hit in
+          let got : Selector tag × (json whole s v).0 = subst (λ r. r.0) (json_some ss tag v s hit) ok in
+          let nv = normed false s 0 v in
+          let inner = cov_fit ν s v (chain_shape_at ss2 sh tag s2 hit2) vb got.1 in
+          let ev : normed false (option_or ss tag) 0 v ≡ nv =
+              ap (λ o. normed false (elim o as (λ _. Schema) [ none ↦ none_option | some t ↦ t ]) 0 v) hit in
+          subst (λ x. EthLib-Serialization-Ssz-Fits (desc ν (compatible_union ss2)) (Value-union tag (embed x))) (sym ev)
+            (subst (λ dd. EthLib-Serialization-Ssz-Fits dd (Value-union tag (embed nv))) (sym (compat_desc_chain ν ss2))
+              (Fits-compatible_union {selectors = chain_selectors ss2} {options = chain_options (desc ν) ss2} {selector = tag}
+                  {option = desc ν s2} {data' = embed nv}
+                  (record { out = le_in min_selector tag (omega only (got.0.0)) }, record { out = le_in tag max_selector (omega only (got.0.1)) })
+                  (lookup_chain (desc ν) ss2 tag s2 hit2) inner)) ]
+  cov_fit ν _ _ sh vb ok = absurd ok
+
+  cov_fit_items : (ν : Naming) (p s : Schema) (i : ℕ) (vs : Value) → Shape false (norm_schema s) → ValueBytes vs → (json items s vs).0
+      → ((j : ℕ) → j < value_count vs → child_or p (i + j) ≡ s)
+      → El (all_fit (desc ν (norm_schema s)) (embeds (normed true p i vs)))
+  cov_fit_items ν p s i empty_values sh vb ok h = ⊤ᵖ_intro
+  cov_fit_items ν p s i (more_values v vs) sh vb ok h =
+      let e : child_or p i ≡ s = ap (child_or p) (let q : i ≡ i + 0 = omega in q) ∙ h 0 (omega) in
+      let d = desc ν (norm_schema s) in
+      ∧ᵖ_intro (FitsP d (embed (normed false (child_or p i) 0 v))) (all_fit d (embeds (normed true p (suc i) vs)))
+          (subst (λ t. EthLib-Serialization-Ssz-Fits d (embed (normed false t 0 v))) (sym e) (cov_fit ν s v sh vb.0 ok.0)).out
+          (cov_fit_items ν p s (suc i) vs sh vb.1 ok.1
+            (λ j lt. ap (child_or p) (let q : suc i + j ≡ i + suc j = omega in q) ∙ h (suc j) (omega only (lt))))
+  cov_fit_items ν p s i _ sh vb ok h = absurd ok
+
+  cov_fit_fields : (ν : Naming) (p ss : Schema) (i : ℕ) (vs : Value) → Shape true (norm_schema ss) → ValueBytes vs
+      → (json fields_of ss vs).0 → ((j : ℕ) → child_or p (i + j) ≡ child_or (container ss) j)
+      → El (pairs_fit (List-zip {0, 0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄
+          {β = V.Value} ⦃cβ = V.Value-coded⦄ (descs ν (norm_schema ss)) (embeds (normed true p i vs))))
+  cov_fit_fields ν p no_fields i empty_values sh vb ok h = ⊤ᵖ_intro
+  cov_fit_fields ν p (field t s rest) i (more_values v vs) sh vb ok h =
+      let e : child_or p i ≡ s = ap (child_or p) (let q : i ≡ i + 0 = omega in q) ∙ h 0 in
+      let d = desc ν (norm_schema s) in
+      ∧ᵖ_intro (FitsP d (embed (normed false (child_or p i) 0 v))) (pairs_fit (List-zip {0, 0} {α = EthLib-Serialization-Ssz-Desc}
+          ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ {β = V.Value} ⦃cβ = V.Value-coded⦄ (descs ν (norm_schema rest))
+          (embeds (normed true p (suc i) vs))))
+          (subst (λ t. EthLib-Serialization-Ssz-Fits d (embed (normed false t 0 v))) (sym e) (cov_fit ν s v sh.0 vb.0 ok.0)).out
+          (cov_fit_fields ν p rest (suc i) vs sh.1 vb.1 ok.1
+            (λ j. ap (child_or p) (let q : suc i + j ≡ i + suc j = omega in q) ∙ h (suc j)))
+  cov_fit_fields ν p _ i _ sh vb ok h = absurd ok
+
+-- ---- the covered theorems
+
+-- The JSON refinement on the covered domain, progressive byte lists included. Every document our mapping writes for a
+-- value of a covered schema is the one EthLib's `jsonOf` writes for that value at the schema's type (`desc_at`,
+-- `embed_at`), under the spelling `spell s` that marks each progressive byte list's elements as bytes; ν names the
+-- fields.
+pub maps_covered : (ν : Naming) (s : Schema) (v : Value) → Covered s → ValueBytes v → (json whole s v).0
+    → json_of (desc_at ν s) (spell s) (embed_at s v) ≡ ok1 (lean_doc_at ν s (json whole s v).1)
+maps_covered ν s v cv vb ok = cov_whole ν s v (spell s) cv (spell_spelled s cv) vb ok
+
+-- The round trip on the covered domain, inherited from EthLib's `valueOf_jsonOf`: what our mapping writes for a value,
+-- EthLib reads back, under the same spelling, as that value at the schema's type.
+pub round_trip_covered : (ν : Naming) (s : Schema) (v : Value) → Covered s → ValueBytes v → (json whole s v).0
+    → Desc-well_formed (desc_at ν s) ≡ Except-ok-con Unit-unit
+    → value_of (desc_at ν s) (spell s) (lean_doc_at ν s (json whole s v).1) ≡ Except-ok-con (embed_at s v)
+round_trip_covered ν s v cv vb ok formed =
+    let fits = cov_fit ν s v cv vb ok in
+    let t = desc_at ν s in
+    let sp = spell s in
+    let d = lean_doc_at ν s (json whole s v).1 in
+    let wrote = ≡ᵖ_intro Doc1 (json_of t sp (embed_at s v)) (ok1 d) (maps_covered ν s v cv vb ok) in
+    let r = (value_of-json_of t formed).out in
+    let read = ∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ r sp) (embed_at s v)) d) fits.out) wrote in
+    ≡ᵖ_elim (P.Except {0, 0} EthLib-Serialization-Ssz-Err V.Value)
+        (P.Except-coded {0, 0} {ε = EthLib-Serialization-Ssz-Err} ⦃cε = EthLib-Serialization-Ssz-Err-coded⦄ {α = V.Value} ⦃cα = V.Value-coded⦄)
+        (value_of t sp d) (Except-ok-con (embed_at s v)) read
+
+-- The decoder refinement on the covered domain: a document our reader accepts is read by EthLib's `valueOf`, at the
+-- schema's type and spelling, as the value we read. So where `valueOf` refuses a document, we refuse it.
+pub reads_covered_json : (ν : Naming) (s : Schema) (d : Doc) → Covered s → (read whole s d).0
+    → Desc-well_formed (desc_at ν s) ≡ Except-ok-con Unit-unit
+    → value_of (desc_at ν s) (spell s) (lean_doc_at ν s d) ≡ Except-ok-con (embed_at s (read whole s d).1)
+reads_covered_json ν s d cv ok formed =
+    let v = (read whole s d).1 in
+    let back = read_sound whole s d ok in
+    subst (λ e. value_of (desc_at ν s) (spell s) (lean_doc_at ν s e) ≡ Except-ok-con (embed_at s v)) back.1
+        (round_trip_covered ν s v cv (read_bytes whole s d ok) back.0 formed)
+
+-- The premises can be met, and a progressive byte list is written as hex: a container of a uint16 and a progressive
+-- byte list of at most four bytes is written as an object with the members "258" and "0x0709".
+abbrev pbl_schema : Schema
+pbl_schema = container (field 0 (unsigned 2) (field 1 (progressive_of (byte_list 4) []) no_fields))
+
+pub json_covered_smoke : (ν : Naming) → json_of (desc_at ν pbl_schema) (spell pbl_schema) (embed_at pbl_schema smoke_value)
+    ≡ ok1 (Json-mk_obj (List-zip {0, 0} {α = String} ⦃cα = P.String-coded⦄ {β = Lean-Json} ⦃cβ = Lean-Json-coded⦄ (ν 2)
+        (List-cons-con (Json-str (lean_text (50 ∷ 53 ∷ 56 ∷ [])))
+          (List-cons-con (Json-str (lean_text (48 ∷ 120 ∷ 48 ∷ 55 ∷ 48 ∷ 57 ∷ []))) List-nil-con))))
+json_covered_smoke ν = maps_covered ν pbl_schema smoke_value (tt, (tt, tt)) (tt, ((omega, (omega, tt)), tt)) ((refl, omega), (omega, tt))
