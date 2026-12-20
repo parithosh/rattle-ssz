@@ -160,6 +160,46 @@ fn unpack_refusals_match_decode() {
     }
 }
 
+// The packed path holds no union. It refuses one as a schema where it reaches it, after the faults it meets first:
+// a field written in place, then the offset table. A union it never reaches, in an empty list, refuses nothing.
+#[test]
+fn unpack_refuses_unions_as_schemas() {
+    let choice = || Schema::CompatibleUnion(vec![(1, Schema::Uint8), (2, Schema::Uint8)]);
+    let legacy = Schema::Union(vec![(1, Schema::Uint8)]);
+    let holder = Schema::Container(vec![Schema::Bool, choice()]);
+    let many = Schema::List(Box::new(choice()), 4);
+    let top = choice();
+    // (schema, bytes, what `decode` refuses for, what `unpack` refuses for)
+    let cases: Vec<(&Schema, Vec<u8>, Option<Error>, Option<Error>)> = vec![
+        (&top, vec![1, 7], None, Some(Error::Schema)),
+        (&top, vec![2, 7], None, Some(Error::Schema)),
+        (&top, vec![], Some(Error::Length), Some(Error::Schema)),
+        (&top, vec![3, 7], Some(Error::Type), Some(Error::Schema)),
+        (&legacy, vec![1, 7], None, Some(Error::Schema)),
+        (&holder, vec![1, 5, 0, 0, 0, 1, 7], None, Some(Error::Schema)),
+        (&holder, vec![1, 5, 0, 0, 0, 3, 7], Some(Error::Type), Some(Error::Schema)),
+        (&holder, vec![2, 5, 0, 0, 0, 1, 7], Some(Error::Boolean), Some(Error::Boolean)),
+        (&holder, vec![1, 6, 0, 0, 0, 1, 7], Some(Error::Offset), Some(Error::Offset)),
+        (&holder, vec![1, 5, 0, 0], Some(Error::Length), Some(Error::Length)),
+        (&many, vec![], None, None),
+        (&many, vec![4, 0, 0, 0, 1, 7], None, Some(Error::Schema)),
+        (&many, vec![4, 0, 0], Some(Error::Length), Some(Error::Length)),
+    ];
+    for (schema, bytes, decoded, unpacked) in cases {
+        assert_eq!(schema.decode(&bytes).err(), decoded);
+        assert_eq!(schema.unpack(&bytes).err(), unpacked);
+    }
+    // A schema with a fault is refused for it first, by both, whatever the bytes are: here a union without options.
+    let empty = Schema::CompatibleUnion(vec![]);
+    let around = Schema::Container(vec![Schema::Bool, Schema::CompatibleUnion(vec![])]);
+    for bad in [&empty, &around] {
+        for bytes in [vec![], vec![2, 9, 0, 0, 0]] {
+            assert_eq!(bad.decode(&bytes).err(), Some(Error::Schema));
+            assert_eq!(bad.unpack(&bytes).err(), Some(Error::Schema));
+        }
+    }
+}
+
 #[test]
 fn reject_wrong_shapes_and_widths() {
     assert_eq!(Schema::Bool.decode(&[2]), Err(Error::Boolean));

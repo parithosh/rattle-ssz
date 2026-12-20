@@ -55,7 +55,11 @@ the loops to the mathematical recurrences.
   `refusals_all` ties `decode_kind` to EthLib's refusal for inputs under
   4 GiB.
 - The [packed codec](src/packed.rt) accepts exactly the same bytes as `decode`
-  for `Packable` schemas (no unions; progressive types included). Every successful
+  for `Packable` schemas (no unions; progressive types included). `unpack`
+  refuses with the kind `pack_refusal` names (specs/Refusal.antt), for every
+  schema; a union or compatible union is refused as `Error::Schema` where it
+  is reached, and on the covered domain the verdict is EthLib's
+  (`unpack_refusals`, `unpack_accepts` in refine/Packed.antt). Every successful
   `unpack` preserves the schema and input bytes. `encode` rebuilds those bytes,
   `expand` produces the recursive decoder's value, and `variable` selects the
   requested variable child in declaration order or returns `None` out of range.

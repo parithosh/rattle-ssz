@@ -1,0 +1,84 @@
+-- The packed path against EthLib. Owned by worker A.
+-- `Schema::unpack` (src/packed.rt) reports `pack_refusal`: its contract gives `pack_refusal s b ≡ none` where it
+-- accepts and `pack_refusal s b ≡ some k`, k the kind of its error, where it refuses, with no premise on the schema.
+-- On the covered domain, which holds no union (`covered_packable`), that is the verdict of EthLib's `deserialize`
+-- below 2 ^ 32 bytes: nothing where it accepts (`unpack_accepts`), the kind of its refusal where it refuses
+-- (`unpack_refusals`). Outside that domain the packed path differs on purpose: it refuses a union as a schema.
+use ml.EthLib.Serialization.Ssz.Type'.Value as V
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, ◌∙◌
+from std.List use List, [], ◌∷◌
+from std.Option use some, none
+from native.List use length
+from ml.Init.Prelude use Except-ok-con, Except-error-con
+from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err
+from ml.EthLib.Serialization.Ssz.Codec.Deserialize use deserialize
+from Rattle.ssz.specs use Schema, err_length, Valid, NativeSchema, Bytes,
+    unsigned, byte_list, container, progressive_of, vector_of, list_of, no_fields, field,
+    Packable, packable_kind, accepted_kind
+from Rattle.ssz.specs.Refusal use pack_refusal, pack_refusal_valid
+from Rattle.ssz.specs.Progressive use norm_schema
+from Refine.Embed use Naming, bytes
+from Refine.Codec use kind, Shape
+from Refine.Progressive use desc_at, Covered
+from Refine.DecodeCovered use accepts_covered, refusals_covered, refusals_covered_smoke
+
+-- ---- the covered domain holds no union
+
+shape_packable : (c : Bool) (s : Schema) → Shape c (norm_schema s) → Packable s
+shape_packable true no_fields _ = tt
+shape_packable true (field _ s rest) sh = (shape_packable false s sh.0, shape_packable true rest sh.1)
+shape_packable false (progressive_of (byte_list _) _) _ = tt
+shape_packable false (progressive_of s _) sh = grind (shape_packable false s (grind))
+shape_packable false (vector_of s _) sh = shape_packable false s sh
+shape_packable false (list_of s _) sh = shape_packable false s sh
+shape_packable false (container ss) sh = shape_packable true ss sh
+shape_packable c s sh = grind
+
+pub covered_packable : (s : Schema) → Covered s → Packable s
+covered_packable s cov = shape_packable false s cov
+
+-- ---- the theorems
+
+-- Errors. Where `deserialize` refuses, `unpack` refuses, and for the kind of fault `deserialize` names.
+pub unpack_refusals : (ν : Naming) (s : Schema) → Covered s → Valid s → NativeSchema s → (b : List ℕ) → Bytes b → length b < 2 ^ 32
+    → (e : EthLib-Serialization-Ssz-Err) → deserialize (desc_at ν s) (bytes b) ≡ Except-error-con e
+    → pack_refusal s b ≡ some (kind e)
+unpack_refusals ν s cov valid native b small short e refused =
+    pack_refusal_valid s b valid native
+    ∙ packable_kind s (covered_packable s cov) b
+    ∙ refusals_covered ν s cov valid native b small short e refused
+
+-- What `deserialize` accepts, `unpack` refuses nothing in.
+pub unpack_accepts : (ν : Naming) (s : Schema) → Covered s → Valid s → NativeSchema s → (b : List ℕ) → Bytes b → length b < 2 ^ 32
+    → (w : V.Value) → deserialize (desc_at ν s) (bytes b) ≡ Except-ok-con w
+    → pack_refusal s b ≡ none
+unpack_accepts ν s cov valid native b small short w accepted =
+    pack_refusal_valid s b valid native
+    ∙ packable_kind s (covered_packable s cov) b
+    ∙ accepted_kind s b (accepts_covered ν s cov valid native b small short w accepted).0
+
+-- ---- the premises can be met: `DecodeCovered`'s container of a uint16 and a progressive byte list, one byte too long
+
+abbrev smoke_schema : Schema
+smoke_schema = container (field 0 (unsigned 2) (field 1 (progressive_of (byte_list 4) []) no_fields))
+
+abbrev long_wire : List ℕ
+long_wire = 2 ∷ 1 ∷ 6 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ 9 ∷ 7 ∷ 9 ∷ 7 ∷ []
+
+smoke_native : NativeSchema smoke_schema
+smoke_native = grind
+
+smoke_valid : Valid smoke_schema
+smoke_valid = grind
+
+-- EthLib refuses these eleven bytes, and `unpack` reports the kind of that refusal: a length.
+pub unpack_refusals_smoke : (ν : Naming) → (e : EthLib-Serialization-Ssz-Err)
+    × (deserialize (desc_at ν smoke_schema) (bytes long_wire) ≡ Except-error-con e)
+    × (pack_refusal smoke_schema long_wire ≡ some (kind e)) × (kind e ≡ err_length)
+unpack_refusals_smoke ν =
+    let found = refusals_covered_smoke ν in
+    (found.0, found.1,
+     unpack_refusals ν smoke_schema (tt, (tt, tt)) smoke_valid smoke_native long_wire grind grind found.0 found.1,
+     found.2)

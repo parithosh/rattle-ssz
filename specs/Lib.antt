@@ -5526,3 +5526,108 @@ accepted_below (suc n) s lt = accepted_step s (λ t smaller. accepted_below n t 
 
 pub accepted_kind : (s : Schema) → Accepted s
 accepted_kind s = accepted_below (suc (schema_size s)) s omega
+
+-- The packed path's refusals. `unpack` reads as `decode` does, except that it holds no union: a union or a
+-- compatible union is refused as a schema, wherever it stands and whatever its bytes are, when it is reached.
+abbrev pub pack_body : ErrReader → ErrReader
+pack_body er (union_of _) _ = some err_schema
+pack_body er (compatible_union _) _ = some err_schema
+pack_body er s bs = kind_body er s bs
+
+abbrev pub pack_step : ErrReader → ErrReader
+pack_step er s bs = cond (ltb (length bs) (2 ^ 32)) (pack_body er s bs) (some err_overflow)
+
+abbrev pub smaller_pack : Schema → ErrReader
+smaller_pack s = interpret pack_step (λ _. some err_type) (schema_size s)
+
+abbrev pub pack_kind : ErrReader
+pack_kind s = pack_step (smaller_pack s) s
+
+pub pack_child : (p s : Schema) → schema_size s < schema_size p → smaller_pack p s ≡ pack_kind s
+pack_child p s less = stable pack_step (λ _. some err_type) (schema_size p) s less
+
+-- Where no part is refused, no field written in place is: they are among the parts.
+pub parts_inline_none : (er : ErrReader) (p : Schema) (i : ℕ) (ss : List Slot) (xs : List (List ℕ)) →
+    decode_parts_err er p i xs ≡ none → inline_kind er p i ss xs ≡ none
+parts_inline_none er p i (inline_bytes n ∷ ss) (x ∷ xs) quiet = grind (parts_inline_none er p (suc i) ss xs)
+parts_inline_none er p i (pointer ∷ ss) (x ∷ xs) quiet = grind (parts_inline_none er p (suc i) ss xs)
+parts_inline_none er p i [] xs quiet = refl
+parts_inline_none er p i (inline_bytes _ ∷ _) [] quiet = refl
+parts_inline_none er p i (pointer ∷ _) [] quiet = refl
+
+-- On a schema without a union anywhere (`Packable`), the packed path refuses exactly as `decode` does.
+abbrev pub PackAgrees : Schema → Type 0
+PackAgrees s = (b : List ℕ) → pack_kind s b ≡ decode_kind s b
+
+child_agrees : (p : Schema) → Packable p → ((s : Schema) → schema_size s < schema_size p → Packable s → PackAgrees s) →
+    (i : ℕ) (s : Schema) → child p i ≡ some s → (x : List ℕ) → smaller_pack p s x ≡ smaller_kind p s x
+child_agrees p pk ih i s hit x =
+    let lt = child_smaller p i s hit in
+    grind (pack_child p s lt, kind_child p s lt, ih s lt (packable_child p i s hit pk) x)
+
+parts_agree : (p : Schema) → Packable p → ((s : Schema) → schema_size s < schema_size p → Packable s → PackAgrees s) →
+    (i : ℕ) (xs : List (List ℕ)) → decode_parts_err (smaller_pack p) p i xs ≡ decode_parts_err (smaller_kind p) p i xs
+parts_agree p pk ih i [] = refl
+parts_agree p pk ih i (x ∷ xs) = grind (child_agrees p pk ih i, parts_agree p pk ih (suc i) xs)
+
+inline_agree : (p : Schema) → Packable p → ((s : Schema) → schema_size s < schema_size p → Packable s → PackAgrees s) →
+    (i : ℕ) (ss : List Slot) (xs : List (List ℕ)) →
+    inline_kind (smaller_pack p) p i ss xs ≡ inline_kind (smaller_kind p) p i ss xs
+inline_agree p pk ih i (inline_bytes n ∷ ss) (x ∷ xs) = grind (child_agrees p pk ih i, inline_agree p pk ih (suc i) ss xs)
+inline_agree p pk ih i (pointer ∷ ss) (x ∷ xs) = inline_agree p pk ih (suc i) ss xs
+inline_agree p pk ih i [] xs = refl
+inline_agree p pk ih i (inline_bytes _ ∷ _) [] = refl
+inline_agree p pk ih i (pointer ∷ _) [] = refl
+
+table_agree : (p : Schema) → Packable p → ((s : Schema) → schema_size s < schema_size p → Packable s → PackAgrees s) →
+    (bs : List ℕ) (n : ℕ) (early : Bool) →
+    table_kind (smaller_pack p) p bs n early ≡ table_kind (smaller_kind p) p bs n early
+table_agree p pk ih bs n early =
+    let ss = widths (field_widths p n) in let xs = parse_fields ss bs in
+    grind (inline_agree p pk ih 0 ss xs, parts_agree p pk ih 0 xs)
+
+agree_step : (s : Schema) → ((t : Schema) → schema_size t < schema_size s → Packable t → PackAgrees t) →
+    Packable s → PackAgrees s
+agree_step (progressive_of s mask) ih pk b =
+    let p = progressive_of s mask in
+    grind (pack_child p s omega, kind_child p s omega, ih s omega pk b)
+agree_step (union_of ss) ih pk b = absurd pk
+agree_step (compatible_union ss) ih pk b = absurd pk
+agree_step (container ss) ih pk b =
+    grind (table_agree (container ss) pk ih b (field_count ss) (has_offsets ss))
+agree_step (vector_of e n) ih pk b = grind (table_agree (vector_of e n) pk ih b n false)
+agree_step (list_of e n) ih pk b =
+    grind (table_agree (list_of e n) pk ih b (list_count (fixed e) b) false)
+agree_step boolean ih pk b = refl
+agree_step (unsigned _) ih pk b = refl
+agree_step (byte_vector _) ih pk b = refl
+agree_step (byte_list _) ih pk b = refl
+agree_step (bit_vector _) ih pk b = refl
+agree_step (bit_list _) ih pk b = refl
+agree_step none_option ih pk b = refl
+agree_step no_fields ih pk b = refl
+agree_step (field _ _ _) ih pk b = refl
+
+agree_below : (n : ℕ) (s : Schema) → schema_size s < n → Packable s → PackAgrees s
+agree_below zero s bad = absurd omega
+agree_below (suc n) s lt = agree_step s (λ t smaller. agree_below n t omega)
+
+pub packable_kind : (s : Schema) → Packable s → PackAgrees s
+packable_kind s = agree_below (suc (schema_size s)) s omega
+
+pub packable_table : (p : Schema) → Packable p → (bs : List ℕ) (n : ℕ) (early : Bool) →
+    table_kind (smaller_pack p) p bs n early ≡ table_kind (smaller_kind p) p bs n early
+packable_table p pk = table_agree p pk (λ s _ ps. packable_kind s ps)
+
+-- What `read_sequence` accepts, the table's model refuses nothing in.
+pub table_accepted : (p : Schema) (bs : List ℕ) (n : ℕ) (early : Bool) →
+    (read_sequence (smaller_reads p) p bs n).0 → table_kind (smaller_kind p) p bs n early ≡ none
+table_accepted p = sequence_accepted p (λ s _. accepted_kind s)
+
+-- A union is refused as a schema below 2 ^ 32 bytes, and the packed path reads what `decode` reads elsewhere.
+pub pack_union : (ss : Schema) (b : List ℕ) → length b < 2 ^ 32 → pack_kind (union_of ss) b ≡ some err_schema
+pack_union ss b small = grind
+
+pub pack_compatible_union : (ss : Schema) (b : List ℕ) → length b < 2 ^ 32 →
+    pack_kind (compatible_union ss) b ≡ some err_schema
+pack_compatible_union ss b small = grind
