@@ -212,6 +212,17 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   to our `Collision`). `helpers_exact`, `helpers_bound` and `helpers_cut`
   count a multiproof's helpers, from EthLib's helper-index theorems.
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
+- Roots: `roots_all` proves that our tree root equals EthLib's
+  `hash_tree_root` of the embedded value for every schema in the domain,
+  given only `PairIsSha` (discharged by `pair_is_sha`).
+  `beacon_state_root` and the block, signed-block and state corollaries for
+  Deneb, Electra, Fulu and Gloas take their domain premises from the
+  computational checks, both presets.
+- Decoding: `reads_all` shows that what our decoder accepts, EthLib's
+  `deserialize` accepts with the same value; `accepts_all` shows the
+  converse; `refusals_all` shows that EthLib's refusals map to our model's
+  `decode_kind`. Refusal kinds hold for inputs under 4 GiB: at or above that,
+  we report `Overflow` first, while EthLib's bit lists can still accept.
 - Merkleization cost: `hashes_cost` equates the number of `pair` calls in our
   tree with EthLib's `subtree_cost`, giving `merkleize_cost` and `packed_cost`
   (fewer than 2·chunks + depth hashes) and `hashes_full`. Zero subtrees count
@@ -225,9 +236,10 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 
 Excluded from the translation, by name: EthLib's random-oracle proofs (the
 collision-extraction theorems above cover the same ground) and its typed
-layer. Its JSON codec is translated. In progress: codec refinement (`encode`/`decode` against
-`serialize`/`deserialize`, with EthLib's error kinds), tree-root and
-multiproof refinement, and the theorems inherited through them.
+layer. Its JSON codec is translated. In progress: Rust contracts tying `Schema::encode` and `Schema::decode`
+to these model results (three decode paths still report `Offset` where
+EthLib reports a length error), per-node roots, progressive byte lists,
+compatible unions and the JSON codec.
 
 These proofs establish functional correctness against the local model.
 They do not verify its transcription from Ethereum's specifications, the
