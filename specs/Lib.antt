@@ -5244,3 +5244,76 @@ parts_inline_reads read p ss bs ok =
     let hp = head_size ss in
     let vs = split hp (drop 1 (starts ss (take hp bs) ++ [ length bs ])) (drop hp bs) in
     reads_prefix read p 0 ss bs hp omega (reads_parts read p 0 ss (take hp bs) vs (parsed_count ss bs) ok)
+
+-- What `read_value` accepts, `decode_kind` reports no refusal for: the reader's own checks are among the model's.
+abbrev pub Accepted : Schema → Type 0
+Accepted s = (b : List ℕ) → (read_value s b).0 → decode_kind s b ≡ none
+
+inline_accepted : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Accepted s) →
+    (i : ℕ) (ss : List Slot) (xs : List (List ℕ)) → (read_parts (smaller_reads p) p i xs).0 →
+    inline_kind (smaller_kind p) p i ss xs ≡ none
+inline_accepted p ih i (inline_bytes n ∷ ss) (x ∷ xs) ok =
+    let found : (s : Schema) × (child p i ≡ some s) = grind in
+    let s = found.0 in let lt = child_smaller p i s found.1 in
+    let read = read_child p s lt in let kind = kind_child p s lt in
+    grind (ih s lt x grind, inline_accepted p ih (suc i) ss xs grind)
+inline_accepted p ih i (pointer ∷ ss) (x ∷ xs) ok =
+    let found : (s : Schema) × (child p i ≡ some s) = grind in
+    grind (inline_accepted p ih (suc i) ss xs grind)
+inline_accepted p ih i [] xs ok = refl
+inline_accepted p ih i (inline_bytes _ ∷ _) [] ok = refl
+inline_accepted p ih i (pointer ∷ _) [] ok = refl
+
+parts_accepted : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Accepted s) →
+    (i : ℕ) (xs : List (List ℕ)) → (read_parts (smaller_reads p) p i xs).0 →
+    decode_parts_err (smaller_kind p) p i xs ≡ none
+parts_accepted p ih i [] ok = refl
+parts_accepted p ih i (x ∷ xs) ok =
+    let found : (s : Schema) × (child p i ≡ some s) = grind in
+    let s = found.0 in let lt = child_smaller p i s found.1 in
+    let read = read_child p s lt in let kind = kind_child p s lt in
+    grind (ih s lt x grind, parts_accepted p ih (suc i) xs grind)
+
+sequence_accepted : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Accepted s) →
+    (bs : List ℕ) (n : ℕ) (early : Bool) → (read_sequence (smaller_reads p) p bs n).0 →
+    table_kind (smaller_kind p) p bs n early ≡ none
+sequence_accepted p ih bs n true (count, children, accepted, parts) =
+    let ss = widths (field_widths p n) in let xs = parse_fields ss bs in
+    grind (inline_accepted p ih 0 ss xs parts, parts_accepted p ih 0 xs parts, accept_fields_ok_iff ss bs)
+sequence_accepted p ih bs n false (count, children, accepted, parts) =
+    let ss = widths (field_widths p n) in let xs = parse_fields ss bs in
+    grind (parts_accepted p ih 0 xs parts, accept_fields_ok_iff ss bs)
+
+accepted_step : (s : Schema) → ((t : Schema) → schema_size t < schema_size s → Accepted t) → Accepted s
+accepted_step (progressive_of s mask) ih b ok =
+    let p = progressive_of s mask in
+    let read = read_child p s omega in let kind = kind_child p s omega in
+    grind (ih s omega b grind)
+accepted_step (union_of ss) ih [] ok = absurd ok.3
+accepted_step (union_of ss) ih (tag ∷ tail) ok =
+    let p = union_of ss in
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in
+    let s = found.0 in let lt = option_smaller p tag s found.1 in
+    let read = read_child p s lt in let kind = kind_child p s lt in
+    grind (ih s lt tail grind)
+accepted_step (container ss) ih b ok =
+    grind (sequence_accepted (container ss) ih b (field_count ss) (has_offsets ss) ok.3)
+accepted_step (vector_of e n) ih b ok = grind (sequence_accepted (vector_of e n) ih b n false ok.3)
+accepted_step (list_of e n) ih b ok =
+    grind (sequence_accepted (list_of e n) ih b (list_count (fixed e) b) false ok.3.1, countable_ok_iff (fixed e) n b)
+accepted_step boolean ih b ok = grind
+accepted_step (unsigned _) ih b ok = grind
+accepted_step (byte_vector _) ih b ok = grind
+accepted_step (byte_list _) ih b ok = grind
+accepted_step (bit_vector _) ih b ok = grind
+accepted_step (bit_list _) ih b ok = grind
+accepted_step none_option ih b ok = grind
+accepted_step no_fields ih b ok = absurd ok.3
+accepted_step (field _ _ _) ih b ok = absurd ok.3
+
+accepted_below : (n : ℕ) (s : Schema) → schema_size s < n → Accepted s
+accepted_below zero s bad = absurd omega
+accepted_below (suc n) s lt = accepted_step s (λ t smaller. accepted_below n t omega)
+
+pub accepted_kind : (s : Schema) → Accepted s
+accepted_kind s = accepted_below (suc (schema_size s)) s omega

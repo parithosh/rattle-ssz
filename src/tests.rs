@@ -127,6 +127,39 @@ fn decode_refusals_in_ethlib_order() {
     assert_eq!(list.decode(&[5, 0, 0, 0, 0]), Err(Error::Offset));
 }
 
+// The packed path refuses for the same reason as `decode`, wherever the two meet a fault in a different order.
+#[test]
+fn unpack_refusals_match_decode() {
+    let plain = Schema::Container(vec![Schema::Uint16, Schema::ByteList(4)]);
+    let flagged = Schema::Container(vec![Schema::Bool, Schema::ByteList(4)]);
+    let late = Schema::Container(vec![Schema::ByteList(1), Schema::Bool]);
+    let fixed = Schema::Container(vec![Schema::Bool, Schema::Bool]);
+    let list = Schema::List(Box::new(Schema::ByteList(4)), 4);
+    let nested = Schema::List(Box::new(Schema::Container(vec![Schema::ByteList(1), Schema::Bool])), 4);
+    let cases: Vec<(&Schema, Vec<u8>, Option<Error>)> = vec![
+        (&plain, vec![2, 1, 6, 0, 0, 0, 7, 9], None),
+        (&plain, vec![2, 1, 6, 0], Some(Error::Length)),
+        (&plain, vec![2, 1], Some(Error::Length)),
+        (&flagged, vec![2, 9, 0, 0, 0], Some(Error::Boolean)),
+        (&flagged, vec![1, 9, 0, 0, 0], Some(Error::Offset)),
+        (&flagged, vec![2, 5, 0, 0], Some(Error::Length)),
+        (&late, vec![5, 0, 0, 0, 2, 1, 2], Some(Error::Boolean)),
+        (&late, vec![5, 0, 0, 0, 1, 1, 2], Some(Error::Length)),
+        (&late, vec![5, 0, 0, 0, 1, 1], None),
+        (&fixed, vec![2, 3], Some(Error::Boolean)),
+        (&fixed, vec![2], Some(Error::Length)),
+        (&list, vec![4, 0, 0], Some(Error::Length)),
+        (&list, vec![5, 0, 0, 0, 0], Some(Error::Offset)),
+        (&list, vec![4, 0, 0, 0], None),
+        (&nested, vec![4, 0, 0, 0, 5, 0, 0, 0, 2, 1, 2], Some(Error::Boolean)),
+        (&nested, vec![4, 0, 0, 0, 9, 0, 0, 0, 2], Some(Error::Boolean)),
+    ];
+    for (schema, bytes, refusal) in cases {
+        assert_eq!(schema.decode(&bytes).err(), refusal);
+        assert_eq!(schema.unpack(&bytes).err(), refusal);
+    }
+}
+
 #[test]
 fn reject_wrong_shapes_and_widths() {
     assert_eq!(Schema::Bool.decode(&[2]), Err(Error::Boolean));

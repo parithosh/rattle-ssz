@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 
 ghost { from std.List use map };
+ghost { from Rattle.ssz.types use Error };
 
 use crate::{Error, Schema, Value, bitlist_length, codec::list_count};
 mod hash;
@@ -35,16 +36,20 @@ impl Drop for Packed<'_> {
 impl Schema {
     #[total]
     pub fn unpack(&self, bytes: &[u8]) -> Result<Packed<'_>, Error>
-        ensures { let ok = (specs.read_value self.now bytes.now).0 in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) | Err e ↦ (specs.Packable self.now → ok → ⊥) ] }
+        ensures { let ok = (specs.read_value self.now bytes.now).0 in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.Valid self.now → specs.Packable self.now → specs.decode_kind self.now bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         let size = bytes.len();
         if let Err(e) = crate::add(0, size) { return Err(e); }
         let width = match self.fixed() { Ok(w) => w, Err(e) => return Err(e) };
-        if let Some(w) = width {
-            if size != w { return Err(Error::Length); }
-        }
         // A progressive schema has its inner schema's wire format and layout.
         let kind = if let Self::Progressive(inner, _) = self { inner.as_ref() } else { self };
+        // A container or a vector of a fixed size has exactly that size; a leaf checks its own.
+        let sized = match kind { Self::Container(_) | Self::Vector(_, _) => width, _ => None };
+        if let Some(w) = sized {
+            if size != w { return Err(Error::Length); }
+        }
+        // Only a container with an offset has fields written in place whose refusals come before its table's.
+        let early = matches!(kind, Self::Container(_)) && width.is_none();
         let count = match kind {
             Self::Progressive(_, _) | Self::Union(_) => return Err(Error::Schema),
             Self::Container(parts) => Some(parts.len()),
@@ -56,7 +61,7 @@ impl Schema {
             _ => None,
         };
         let (fixed_bytes, fields) = if let Some(n) = count {
-            match kind.pack_sequence(bytes, n) { Ok(layout) => layout, Err(e) => return Err(e) }
+            match kind.pack_sequence(bytes, n, early) { Ok(layout) => layout, Err(e) => return Err(e) }
         } else {
             if let Err(e) = kind.check_leaf(bytes) { return Err(e); }
             let mut bs = Vec::new();
@@ -68,7 +73,7 @@ impl Schema {
 
     #[total]
     fn check_leaf(&self, bytes: &[u8]) -> Result<(), Error>
-        ensures { elim result [ Ok _ ↦ specs.LeafBytes self.now bytes.now | Err e ↦ (specs.LeafBytes self.now bytes.now → ⊥) ] }
+        ensures { elim result [ Ok _ ↦ specs.LeafBytes self.now bytes.now | Err e ↦ (specs.LeafBytes self.now bytes.now → ⊥) × (length bytes.now < 2 ^ 32 → specs.leaf_decode_err self.now bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         match self {
             Self::Bool => if let Err(e) = crate::decode_bool(bytes) { return Err(e); },
@@ -88,9 +93,9 @@ impl Schema {
     }
 
     #[total]
-    fn pack_sequence(&self, bytes: &[u8], count: usize) -> Result<(Vec<u8>, Vec<(usize, Packed<'_>)>), Error>
+    fn pack_sequence(&self, bytes: &[u8], count: usize, early: bool) -> Result<(Vec<u8>, Vec<(usize, Packed<'_>)>), Error>
         requires { specs.Valid self.now × (length bytes.now < 2 ^ 32) × specs.Sized self.now bytes.now × specs.SequenceInput self.now count bytes.now }
-        ensures { let ok = (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 in elim result [ Ok r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in ok × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count | Err e ↦ (specs.Packable self.now → ok → ⊥) ] }
+        ensures { let ok = (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 in elim result [ Ok r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in ok × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.Packable self.now → specs.NativeSchema self.now → specs.Arity self.now count → specs.table_kind (specs.smaller_kind self.now) self.now bytes.now count early ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         if let Self::List(item, _) | Self::Vector(item, _) = self {
             if let Some(_w) = item.fixed().unwrap() {
@@ -104,7 +109,17 @@ impl Schema {
         }
         if count > bytes.len() { return Err(Error::Length); }
         let widths = match self.field_widths(count) { Ok(ws) => ws, Err(e) => return Err(e) };
-        let parts = match crate::parse_fields(&widths, bytes) { Ok(ps) => ps, Err(e) => return Err(e) };
+        let parts = match crate::parse_fields(&widths, bytes) {
+            Ok(ps) => ps,
+            Err(e) => {
+                // A short header is a length. A bad offset comes after the fields written in place, as in EthLib
+                // (checkInline before structBodies); they are read only here, where something is refused already.
+                if early && matches!(e, Error::Offset) {
+                    if let Err(first) = self.inline_refusal(&widths, bytes) { return Err(first); }
+                }
+                return Err(e);
+            }
+        };
         let mut rest = parts.as_slice();
         let mut slots = widths.as_slice();
         let mut bs = Vec::new();
@@ -113,8 +128,17 @@ impl Schema {
         while !rest.is_empty() {
             let (part, more) = rest.split_first().unwrap();
             let (width, next) = slots.split_first().unwrap();
-            let field = match self.child(i) { Ok(s) => s, Err(e) => return Err(e) };
-            let child = match field.unpack(*part) { Ok(c) => c, Err(e) => return Err(e) };
+            let field = match self.child(i) { Ok(s) => s, Err(_) => return Err(Error::Length) };
+            let child = match field.unpack(*part) {
+                Ok(c) => c,
+                Err(e) => {
+                    // A field written in place that is refused comes first, wherever it stands.
+                    if early {
+                        if let Err(first) = self.inline_refusal(&widths, bytes) { return Err(first); }
+                    }
+                    return Err(e);
+                }
+            };
             if width.is_some() {
                 crate::append_bytes(&mut bs, *part);
             } else {
@@ -125,6 +149,32 @@ impl Schema {
             rest = more;
         }
         Ok((bs, fields))
+    }
+
+    /// The first refusal among the fields written in place, read from the header in order.
+    #[total]
+    fn inline_refusal(&self, widths: &[Option<usize>], bytes: &[u8]) -> Result<(), Error>
+        requires { specs.head_size (specs.widths widths.now) ≤ length bytes.now }
+        ensures { let refusal = specs.inline_raw (specs.smaller_kind self.now) self.now 0 (specs.widths widths.now) bytes.now in elim result [ Ok _ ↦ refusal ≡ None | Err e ↦ (specs.Valid self.now → specs.Packable self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
+    {
+        let mut slots = widths;
+        let mut head = bytes;
+        let mut index = 0;
+        while !slots.is_empty() {
+            let (slot, next) = slots.split_first().unwrap();
+            match *slot {
+                Some(n) => {
+                    let (part, after) = head.split_at(n);
+                    let field = match self.child(index) { Ok(s) => s, Err(_) => return Err(Error::Length) };
+                    if let Err(e) = field.unpack(part) { return Err(e); }
+                    head = after;
+                }
+                None => { head = head.split_at(4).1; }
+            }
+            index += 1;
+            slots = next;
+        }
+        Ok(())
     }
 }
 
