@@ -11,15 +11,25 @@ from native.Bool use eqb
 from std.List use List, [], ◌∷◌, map
 from std.Bool use Bool, false, true, cond
 from std.Logic use inl, inr
-from std.Option use some
+from std.Option use some, none
+from std.Logic use ◌⊎◌
+from native.List use get_or, replicate
+from Rattle.ssz.specs use ErrKind, err_schema, err_type, err_length, err_offset, err_boolean, err_overflow,
+    fixed_err, smaller_fixed_err, fixed_err_child, fixed_compat_union_err, is_none_option, is_empty_fields, compatible_union
+from Rattle.ssz.specs.Refusal use compat_option_bad, compat_option_refused, compat_option_passes,
+    compat_union_refused, compat_union_passes
+from Rattle.ssz.types use Error
 from std.Path use ◌≡◌
 
 pub codec-impl-Schema-fixed-returns-then-matches {𝓁} : codec-impl-Schema-fixed-returns-then-matches-goal {𝓁}
-codec-impl-Schema-fixed-returns-then-matches known = λ valid.
+codec-impl-Schema-fixed-returns-then-matches known =
     let inv = known.loop-choices.invariant in
-    let tags = (inv.2.0 valid).1 in
     let split : known.loop-choices.choices.now ≡ known.unwrap-id.result.0.now ∷ known.unwrap-id.result.1.now =
         grind (known.split_first.ensures.value, known.unwrap-id.ensures.value) in
+    let model = inv.3 in
+    -- the schema is not valid
+    (λ valid.
+    let tags = (inv.2.0 valid).1 in
     elim known.after-if-id-gt127-in-Union.branch [
       inl way ↦ elim way.after-if-id-gt127-in-Union-2.branch [
         inl way2 ↦ elim way2.after-if-id-gt127-in-Union-3.branch [
@@ -47,7 +57,38 @@ codec-impl-Schema-fixed-returns-then-matches known = λ valid.
         ]
       | inr n ↦ absurd (grind (n.if-id-eq0.is, way.if-id-ne0.is))
       ]
-    ]
+    ],
+    -- and the model refuses it as a schema fault, at the same test
+    elim known.after-if-id-gt127-in-Union.branch [
+      inl way ↦ elim way.after-if-id-gt127-in-Union-2.branch [
+        inl way2 ↦ elim way2.after-if-id-gt127-in-Union-3.branch [
+          inl way3 ↦ grind (model, split, way3.if-id-gt127.is)
+        | inr way3 ↦ grind (model, split, way3.if-id-gt127.is, way3.if-seen.is, way3.element-seen.is,
+            get_elem?-eq-get_or {A = Bool} known.loop-choices.seen false)
+        ]
+      | inr way2 ↦ elim way2.«matches!match-option».branch [
+          inl w ↦ elim way2.after-match-option.branch [
+            inl a ↦ absurd (grind (a.if-not-matches.is, w.value-is))
+          | inr a ↦ grind (model, split, way2.if-id-gt127.is, way2.if-seen.is, way2.element-seen.is, way2.if-id-eq0.is, w.«matches!in-None».is,
+                a.if-is_empty-else-not-matches.is, a.is_empty-else-not-matches.ensures.value,
+                length-eq-zero_iff known.unwrap-id.result.1.now, get_elem?-eq-get_or {A = Bool} known.loop-choices.seen false)
+          ]
+        | inr w ↦ elim way2.after-match-option.branch [
+            inl a ↦ grind (model, split, way2.if-id-gt127.is, way2.if-seen.is, way2.element-seen.is, way2.if-id-eq0.is, w.«matches!in_default».is, a.if-not-matches.is,
+                get_elem?-eq-get_or {A = Bool} known.loop-choices.seen false)
+          | inr a ↦ absurd (grind (a.if-not-matches.is, w.value-is))
+          ]
+        ]
+      ]
+    | inr way ↦ elim way.not-then-id-eq0.branch [
+        inl n ↦ elim way.«matches!match-option-then-id-ne0».branch [
+          inl w ↦ grind (model, split, way.if-id-gt127.is, way.if-seen.is, way.element-seen.is, n.if-id-eq0.is, way.if-id-ne0.is, w.«matches!in-None-option».is,
+                get_elem?-eq-get_or {A = Bool} known.loop-choices.seen false)
+        | inr w ↦ absurd (grind (w.value-is, way.«matches!if».is))
+        ]
+      | inr n ↦ absurd (grind (n.if-id-eq0.is, way.if-id-ne0.is))
+      ]
+    ])
 
 
 choice-smaller : (ss : List (ℕ × Schema)) (i : ℕ) (s : ℕ × Schema) → get_elem? ss i ≡ some s →
@@ -85,16 +126,24 @@ codec-layout_right-returns known =
           known.layout_right.ensures.value)
     ]
 
+-- the model's kind of an error
+abbrev kind_of : Error → ErrKind
+kind_of e = elim e [ Error.Schema ↦ err_schema | Error.Type ↦ err_type | Error.Length ↦ err_length
+    | Error.Offset ↦ err_offset | Error.Boolean ↦ err_boolean | Error.Overflow ↦ err_overflow ]
+
+-- the options of a union that has some
+some_choices : (options : List (ℕ × Schema)) → eqb (length options) 0 ≡ false →
+    is_empty_fields (choices (map (λ x. (x.0, x.1)) options)) ≡ false
+some_choices [] bad = absurd (grind only (bad))
+some_choices (x ∷ xs) _ = grind (choices_cons (x.0, x.1) xs)
+
 pub codec-impl-Schema-fixed-loop-rest-init {𝓁} : needs.codec-impl-Schema-fixed-loop-rest-init-goal {𝓁}
 unfolding Rattle.ssz.specs.Valid Rattle.ssz.specs.PositiveTags Rattle.ssz.specs.NativeSchema Rattle.ssz.specs.Tags
 codec-impl-Schema-fixed-loop-rest-init known = grind (known.as_slice-rest.ensures.value)
 
 pub codec-impl-Schema-fixed-returns-then-matches-2 {𝓁} : needs.codec-impl-Schema-fixed-returns-then-matches-2-goal {𝓁}
-codec-impl-Schema-fixed-returns-then-matches-2 known = λ valid.
+codec-impl-Schema-fixed-returns-then-matches-2 known =
     let inv = known.loop-rest.invariant in
-    let dyn = inv.3 valid in
-    let tags = dyn.1 in
-    let pos = dyn.2 in
     let split : known.loop-rest.rest.now ≡ known.unwrap-id-in-CompatibleUnion.result.0.now ∷ known.unwrap-id-in-CompatibleUnion.result.1.now =
         grind (known.split_first-in-CompatibleUnion.ensures.value, known.unwrap-id-in-CompatibleUnion.ensures.value) in
     let ch : choices (map (λ x. (x.0, x.1)) known.loop-rest.rest.now) ≡
@@ -102,6 +151,37 @@ codec-impl-Schema-fixed-returns-then-matches-2 known = λ valid.
           (choices (map (λ x. (x.0, x.1)) known.unwrap-id-in-CompatibleUnion.result.1.now)) =
         grind (split, choices_cons (known.unwrap-id-in-CompatibleUnion.result.0.now.0,
           known.unwrap-id-in-CompatibleUnion.result.0.now.1) known.unwrap-id-in-CompatibleUnion.result.1.now) in
+    let p = known.args.self.now in
+    let id = known.unwrap-id-in-CompatibleUnion.result.0.now.0 in
+    let o = known.unwrap-id-in-CompatibleUnion.result.0.now.1 in
+    let more = choices (map (λ x. (x.0, x.1)) known.unwrap-id-in-CompatibleUnion.result.1.now) in
+    let all = choices (map (λ x. (x.0, x.1)) known.in-CompatibleUnion.field-0) in
+    let full : is_empty_fields all ≡ false = some_choices known.in-CompatibleUnion.field-0
+        (grind only (known.if-is_empty-in-CompatibleUnion.is, known.is_empty-in-CompatibleUnion.ensures.value)) in
+    -- the model refuses this option as a schema fault, at whichever test the code failed
+    let bad : (id ≡ 0) ⊎ ((127 < id) ⊎ ((get_or known.loop-rest.seen id false ≡ true) ⊎ (is_none_option o ≡ true))) =
+        elim known.after-if-id-eq0-in-CompatibleUnion.branch [
+          inl w1 ↦ elim w1.after-if-id-eq0-in-CompatibleUnion-2.branch [
+            inl w2 ↦ elim w2.after-if-id-eq0-in-CompatibleUnion-3.branch [
+              inl w3 ↦ inl w3.if-id-eq0-in-CompatibleUnion.is
+            | inr w3 ↦ inr (inl w3.if-id-gt127-else-id-eq0.is)
+            ]
+          | inr w2 ↦ inr (inr (inl (grind only (w2.if-seen-else-id-gt127.is, w2.element-seen.is,
+                get_elem?-eq-get_or {A = Bool} known.loop-rest.seen false {n = id}
+                  (omega only (known.ranges-loop-rest.seen-length, w2.if-id-gt127-else-id-eq0.is))))))
+          ]
+        | inr w ↦ elim w.«matches!match-option-else-seen».branch [
+            inl m ↦ inr (inr (inr (grind only (m.«matches!in-None-option-2».is))))
+          | inr m ↦ absurd (grind (m.value-is, w.matches!if-else-seen.is))
+          ]
+        ] in
+    let here = compat_option_bad (smaller_fixed_err p) id o more known.loop-rest.seen bad in
+    let refused : fixed_compat_union_err (smaller_fixed_err p) all (replicate 128 false) ≡ some err_schema =
+        grind only (inv.4, ch, here, known.as_slice-rest.ensures.value) in
+    (λ valid.
+    let dyn = inv.3 valid in
+    let tags = dyn.1 in
+    let pos = dyn.2 in
     elim known.after-if-id-eq0-in-CompatibleUnion.branch [
       inl w1 ↦ elim w1.after-if-id-eq0-in-CompatibleUnion-2.branch [
         inl w2 ↦ elim w2.after-if-id-eq0-in-CompatibleUnion-3.branch [
@@ -115,13 +195,14 @@ codec-impl-Schema-fixed-returns-then-matches-2 known = λ valid.
         inl m ↦ grind (tags, ch, w.if-id-eq0-in-CompatibleUnion.is, m.«matches!in-None-option-2».is)
       | inr m ↦ absurd (grind (m.value-is, w.matches!if-else-seen.is))
       ]
-    ]
+    ],
+     (let shape : p ≡ compatible_union all = grind only (known.in-CompatibleUnion.is) in
+      grind only (compat_union_refused all err_schema full (grind only (refused, shape)), shape)))
 
 pub codec-impl-Schema-fixed-returns-in-Err-2 {𝓁} : needs.codec-impl-Schema-fixed-returns-in-Err-2-goal {𝓁}
 unfolding Rattle.ssz.specs.Valid
-codec-impl-Schema-fixed-returns-in-Err-2 known = λ valid.
+codec-impl-Schema-fixed-returns-in-Err-2 known =
     let inv = known.loop-rest.invariant in
-    let valid_rest = (inv.3 valid).0 in
     let split : known.loop-rest.rest.now ≡ known.unwrap-id-in-CompatibleUnion.result.0.now ∷ known.unwrap-id-in-CompatibleUnion.result.1.now =
         grind (known.split_first-in-CompatibleUnion.ensures.value, known.unwrap-id-in-CompatibleUnion.ensures.value) in
     let ch : choices (map (λ x. (x.0, x.1)) known.loop-rest.rest.now) ≡
@@ -129,8 +210,35 @@ codec-impl-Schema-fixed-returns-in-Err-2 known = λ valid.
           (choices (map (λ x. (x.0, x.1)) known.unwrap-id-in-CompatibleUnion.result.1.now)) =
         grind (split, choices_cons (known.unwrap-id-in-CompatibleUnion.result.0.now.0,
           known.unwrap-id-in-CompatibleUnion.result.0.now.1) known.unwrap-id-in-CompatibleUnion.result.1.now) in
+    let p = known.args.self.now in
+    let id = known.unwrap-id-in-CompatibleUnion.result.0.now.0 in
+    let o = known.unwrap-id-in-CompatibleUnion.result.0.now.1 in
+    let more = choices (map (λ x. (x.0, x.1)) known.unwrap-id-in-CompatibleUnion.result.1.now) in
+    let all = choices (map (λ x. (x.0, x.1)) known.in-CompatibleUnion.field-0) in
+    let k = kind_of known.in-Err-fixed.field-0 in
+    let full : is_empty_fields all ≡ false = some_choices known.in-CompatibleUnion.field-0
+        (grind only (known.if-is_empty-in-CompatibleUnion.is, known.is_empty-in-CompatibleUnion.ensures.value)) in
+    let smaller : schema_size o < schema_size p = grind (inv.1, ch) in
+    let option_refused : smaller_fixed_err p o ≡ some k =
+        grind only (fixed_err_child p o smaller, known.in-Err-fixed.is, known.fixed-in-CompatibleUnion.ensures.value) in
+    let fresh : get_or known.loop-rest.seen id false ≡ false =
+        grind only (known.if-seen-else-id-gt127.is, known.element-seen.is,
+            get_elem?-eq-get_or {A = Bool} known.loop-rest.seen false {n = id}
+              (omega only (known.ranges-loop-rest.seen-length, known.if-id-gt127-else-id-eq0.is))) in
+    let some_option : is_none_option o ≡ false =
+        elim known.«matches!match-option-else-seen».branch [
+          inl m ↦ absurd (grind (m.value-is, known.matches!if-else-seen.is))
+        | inr m ↦ grind (m.«matches!in_default-option-2».is) ] in
+    let here = compat_option_refused (smaller_fixed_err p) id o more known.loop-rest.seen k
+        known.if-id-eq0-in-CompatibleUnion.is (omega only known.if-id-gt127-else-id-eq0.is) fresh some_option option_refused in
+    let refused : fixed_compat_union_err (smaller_fixed_err p) all (replicate 128 false) ≡ some k =
+        grind only (inv.4, ch, here, known.as_slice-rest.ensures.value) in
+    (λ valid.
+    let valid_rest = (inv.3 valid).0 in
     absurd (grind (known.in-Err-fixed.is, known.fixed-in-CompatibleUnion.ensures.value,
-        valid_rest, ch))
+        valid_rest, ch)),
+     (let shape : p ≡ compatible_union all = grind only (known.in-CompatibleUnion.is) in
+      grind only (compat_union_refused all k full (grind only (refused, shape)), shape)))
 
 pub codec-compatible-returns {𝓁} : needs.codec-compatible-returns-goal {𝓁}
 unfolding Rattle.ssz.specs.compatible Rattle.ssz.specs.compat_step Rattle.ssz.specs.smaller_compat Rattle.ssz.specs.fields_compatible Rattle.ssz.specs.options_against Rattle.ssz.specs.options_agree Rattle.ssz.specs.layout_right Rattle.ssz.specs.layout_left Rattle.ssz.specs.members Rattle.ssz.specs.choices
@@ -147,7 +255,20 @@ codec-impl-Schema-fixed-returns known =
     elim known.match-self.branch [
       inl w ↦ grind (w.loop-choices.invariant, w.loop-choices-test.is,
           w.is_empty-in-Union.ensures.value, length-eq-zero_iff w.loop-choices.choices.now, w.value-is)
-    | inr (inl w) ↦ grind (w.loop-rest.invariant, w.loop-rest-test.is,
+    | inr (inl w) ↦
+        let p = known.args.self.now in
+        let all = choices (map (λ x. (x.0, x.1)) w.in-CompatibleUnion.field-0) in
+        let full : is_empty_fields all ≡ false = some_choices w.in-CompatibleUnion.field-0
+            (grind only (w.if-is_empty-in-CompatibleUnion.is, w.is_empty-in-CompatibleUnion.ensures.value)) in
+        let shape : p ≡ compatible_union all = grind only (w.in-CompatibleUnion.is) in
+        -- every option passed, and the options agree pairwise: the model finds no fault
+        let passed : fixed_compat_union_err (smaller_fixed_err p) all (replicate 128 false) ≡ none =
+            grind (w.loop-rest.invariant.4, w.loop-rest-test.is, w.is_empty-in-CompatibleUnion-2.ensures.value,
+                length-eq-zero_iff w.loop-rest.rest.now, w.as_slice-rest.ensures.value) in
+        let fine : fixed_err p ≡ none =
+            grind only (compat_union_passes all full (grind only (passed, shape)), shape,
+                w.options_pairwise.ensures.value, w.if-not-options_pairwise.is, w.deref.ensures.value) in
+        grind (fine, w.loop-rest.invariant, w.loop-rest-test.is,
           w.is_empty-in-CompatibleUnion-2.ensures.value, length-eq-zero_iff w.loop-rest.rest.now,
           w.options_pairwise.ensures.value, w.if-not-options_pairwise.is, w.deref.ensures.value,
           w.if-is_empty-in-CompatibleUnion.is, w.is_empty-in-CompatibleUnion.ensures.value, w.value-is,
@@ -167,7 +288,8 @@ codec-impl-Schema-fixed-returns known =
               w.add.ensures.value, w.value-is)
         | inr m ↦ rw (w.value-is, m.value-is) (λ valid. absurd (grind (valid,
               w.in-BitVector.is, w.if-n-eq0.is, m.in-Err-add.is,
-              w.add.ensures.value)))
+              w.add.ensures.value)),
+            grind (w.in-BitVector.is, w.if-n-eq0.is, m.in-Err-add.is, w.add.ensures.value))
         ]
     | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))))) ↦
         elim w.match-add-in-ByteVector.branch [
@@ -175,7 +297,9 @@ codec-impl-Schema-fixed-returns known =
               m.value-is, w.add-in-ByteVector.ensures.value, w.value-is)
         | inr m ↦ rw (w.value-is, m.value-is) (λ valid. absurd (grind (valid,
               w.in-ByteVector.is, w.if-n-eq0-in-ByteVector.is, m.in-Err-add-2.is,
-              w.add-in-ByteVector.ensures.value)))
+              w.add-in-ByteVector.ensures.value)),
+            grind (w.in-ByteVector.is, w.if-n-eq0-in-ByteVector.is, m.in-Err-add-2.is,
+              w.add-in-ByteVector.ensures.value))
         ]
     | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))))) ↦
         elim w.in-ByteList.is [
@@ -187,7 +311,8 @@ codec-impl-Schema-fixed-returns known =
           inl m ↦ grind (w.in-List.is, w.fixed-in-List.ensures.value, m.in-Ok-fixed-2.is,
               m.value-is, w.value-is)
         | inr m ↦ rw (w.value-is, m.value-is) (λ valid. absurd (grind (valid,
-              w.in-List.is, w.fixed-in-List.ensures.value, m.in-Err-fixed-2.is)))
+              w.in-List.is, w.fixed-in-List.ensures.value, m.in-Err-fixed-2.is)),
+            grind (w.in-List.is, w.fixed-in-List.ensures.value, m.in-Err-fixed-2.is, fixed_err_child))
         ]
     | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))))))) ↦
         elim w.match-width.branch [
@@ -204,7 +329,10 @@ codec-impl-Schema-fixed-returns known =
             | inr mv ↦ rw (w.value-is, mv.value-is) (λ valid. absurd (grind (valid,
                   w.in-Vector.is, w.if-n-eq0-in-Vector.is, w.fixed-in-Vector.ensures.value,
                   w.in-Ok-fixed-3.is, mw.in-Some.is, mw.slot-is,
-                  w.vector_size.ensures.value, mv.in-Err-vector_size.is)))
+                  w.vector_size.ensures.value, mv.in-Err-vector_size.is)),
+                grind (w.in-Vector.is, w.if-n-eq0-in-Vector.is, w.fixed-in-Vector.ensures.value,
+                  w.in-Ok-fixed-3.is, mw.in-Some.is, mw.slot-is,
+                  w.vector_size.ensures.value, mv.in-Err-vector_size.is, fixed_err_child))
             ]
         | inr mw ↦
             elim w.match-vector_size.branch [
@@ -219,7 +347,10 @@ codec-impl-Schema-fixed-returns known =
             | inr mv ↦ rw (w.value-is, mv.value-is) (λ valid. absurd (grind (valid,
                   w.in-Vector.is, w.if-n-eq0-in-Vector.is, w.fixed-in-Vector.ensures.value,
                   w.in-Ok-fixed-3.is, mw.in-None-width.is, mw.slot-is,
-                  w.vector_size.ensures.value, mv.in-Err-vector_size.is)))
+                  w.vector_size.ensures.value, mv.in-Err-vector_size.is)),
+                grind (w.in-Vector.is, w.if-n-eq0-in-Vector.is, w.fixed-in-Vector.ensures.value,
+                  w.in-Ok-fixed-3.is, mw.in-None-width.is, mw.slot-is,
+                  w.vector_size.ensures.value, mv.in-Err-vector_size.is, fixed_err_child))
             ]
         ]
     | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr w)))))))))))))) ↦
@@ -255,7 +386,23 @@ codec-impl-Schema-fixed-loop-rest-preserved known =
               known.in-Ok-fixed.is, known.fixed-in-CompatibleUnion.ensures.value))),
          λ valid. grind (inv.3 valid, ch, swap, known.if-id-eq0-in-CompatibleUnion.is,
               known.if-id-gt127-else-id-eq0.is, known.if-seen-else-id-gt127.is,
-              known.element-seen.is, get_elem?-eq-get_or {A = Bool} known.loop-rest.seen false))
+              known.element-seen.is, get_elem?-eq-get_or {A = Bool} known.loop-rest.seen false),
+         -- the model passes this option too, and goes on with the same marks
+         (let p = known.args.self.now in
+          let id = known.unwrap-id-in-CompatibleUnion.result.0.now.0 in
+          let o = known.unwrap-id-in-CompatibleUnion.result.0.now.1 in
+          let more = choices (map (λ x. (x.0, x.1)) known.unwrap-id-in-CompatibleUnion.result.1.now) in
+          let smaller : schema_size o < schema_size p = grind (inv.1, ch) in
+          let option_fine : smaller_fixed_err p o ≡ none =
+              grind only (fixed_err_child p o smaller, known.in-Ok-fixed.is, known.fixed-in-CompatibleUnion.ensures.value) in
+          let fresh : get_or known.loop-rest.seen id false ≡ false =
+              grind only (known.if-seen-else-id-gt127.is, known.element-seen.is,
+            get_elem?-eq-get_or {A = Bool} known.loop-rest.seen false {n = id}
+              (omega only (known.ranges-loop-rest.seen-length, known.if-id-gt127-else-id-eq0.is))) in
+          let some_option : is_none_option o ≡ false = grind (m.«matches!in_default-option-2».is) in
+          let here = compat_option_passes (smaller_fixed_err p) id o more known.loop-rest.seen
+              known.if-id-eq0-in-CompatibleUnion.is (omega only known.if-id-gt127-else-id-eq0.is) fresh some_option option_fine in
+          grind only (inv.4, ch, here, swap)))
     ]
 
 valid_option : (ss : Schema) (tag : ℕ) (s : Schema) → Valid ss → select ss tag ≡ some s → Valid s

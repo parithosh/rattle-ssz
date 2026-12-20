@@ -30,6 +30,8 @@ from Prim.Native.Nat use log2
 from native.List use take, drop
 
 from package.Rattle.ssz.specs use Countable, read_sequence, list_rows, free_rows, row_fields, fields_round_trip, serialize_fields, AcceptFields
+from package.Rattle.ssz.specs use ErrReader, decode_kind, smaller_kind, kind_child, inline_kind, decode_parts_err, fixed_width,
+    accept_fields_ok, accept_fields_ok_iff
 
 pub child_limit : (s : Schema) (n k i : ℕ) → i < n → i < k → child (list_of s n) i ≡ child (list_of s k) i
 child_limit s n k i ln lk = grind
@@ -1203,3 +1205,127 @@ norm_err_below (suc n) s lt = norm_err_step s (λ t smaller. norm_err_below n t 
 
 pub norm_err : (s : Schema) → NormErr s
 norm_err s = norm_err_below (suc (schema_size s)) s omega
+
+-- ---- the kind of refusal, at the normalized schema (worker G)
+
+abbrev pub NormKind : Schema → Type 0
+NormKind s = Valid s → (b : List ℕ) → decode_kind (norm_schema s) b ≡ decode_kind s b
+
+-- the fields written in place
+norm_inline : (p : Schema) → is_pbl p ≡ false → Valid p → ((s : Schema) → schema_size s < schema_size p → NormKind s) →
+    (i : ℕ) (ss : List Slot) (xs : List (List ℕ)) →
+    inline_kind (smaller_kind (norm_schema p)) (norm_schema p) i ss xs ≡ inline_kind (smaller_kind p) p i ss xs
+norm_inline p np valid ih i (inline_bytes w ∷ ss) (x ∷ xs) =
+    let same = norm_child p i np valid in
+    let tail = norm_inline p np valid ih (suc i) ss xs in
+    let cases : (child p i ≡ none) ⊎ ((t : Schema) × (child p i ≡ some t)) = grind in
+    elim cases [
+      inl miss ↦ grind
+    | inr (t, hit) ↦
+        let lt = child_smaller p i t hit in
+        let nhit : child (norm_schema p) i ≡ some (norm_schema t) = grind in
+        let nlt = child_smaller (norm_schema p) i (norm_schema t) nhit in
+        let k = kind_child p t lt in let nk = kind_child (norm_schema p) (norm_schema t) nlt in
+        let head = ih t lt (valid_child p i t valid hit) x in
+        grind ]
+norm_inline p np valid ih i (pointer ∷ ss) (x ∷ xs) = norm_inline p np valid ih (suc i) ss xs
+norm_inline p np valid ih i [] xs = refl
+norm_inline p np valid ih i (inline_bytes w ∷ ss) [] = refl
+norm_inline p np valid ih i (pointer ∷ ss) [] = refl
+
+-- each part in turn
+norm_parts_kind : (p : Schema) → is_pbl p ≡ false → Valid p → ((s : Schema) → schema_size s < schema_size p → NormKind s) →
+    (i : ℕ) (xs : List (List ℕ)) →
+    decode_parts_err (smaller_kind (norm_schema p)) (norm_schema p) i xs ≡ decode_parts_err (smaller_kind p) p i xs
+norm_parts_kind p np valid ih i [] = refl
+norm_parts_kind p np valid ih i (x ∷ xs) =
+    let same = norm_child p i np valid in
+    let tail = norm_parts_kind p np valid ih (suc i) xs in
+    let cases : (child p i ≡ none) ⊎ ((t : Schema) × (child p i ≡ some t)) = grind in
+    elim cases [
+      inl miss ↦ grind
+    | inr (t, hit) ↦
+        let lt = child_smaller p i t hit in
+        let nhit : child (norm_schema p) i ≡ some (norm_schema t) = grind in
+        let nlt = child_smaller (norm_schema p) i (norm_schema t) nhit in
+        let k = kind_child p t lt in let nk = kind_child (norm_schema p) (norm_schema t) nlt in
+        let head = ih t lt (valid_child p i t valid hit) x in
+        grind ]
+
+-- a sequence of n parts: the same slots, so the same table, and the parts by the two lemmas above
+norm_sequence_kind : (p : Schema) → is_pbl p ≡ false → Valid p → ((s : Schema) → schema_size s < schema_size p → NormKind s) →
+    (b : List ℕ) (n : ℕ) →
+    (widths (field_widths (norm_schema p) n) ≡ widths (field_widths p n)) ×
+    ((ss : List Slot) → inline_kind (smaller_kind (norm_schema p)) (norm_schema p) 0 ss (parse_fields ss b) ≡ inline_kind (smaller_kind p) p 0 ss (parse_fields ss b)) ×
+    ((ss : List Slot) → decode_parts_err (smaller_kind (norm_schema p)) (norm_schema p) 0 (parse_fields ss b) ≡ decode_parts_err (smaller_kind p) p 0 (parse_fields ss b))
+norm_sequence_kind p np valid ih b n =
+    (ap widths (norm_widths p n np valid),
+     λ ss. norm_inline p np valid ih 0 ss (parse_fields ss b),
+     λ ss. norm_parts_kind p np valid ih 0 (parse_fields ss b))
+
+-- one byte, read as a uint8, is never refused
+byte_kinds : (er : ErrReader) (p : Schema) (i n : ℕ) (b : List ℕ) → ((j : ℕ) → j < n → child p (i + j) ≡ some (unsigned 1)) →
+    ((x : ℕ) → er (unsigned 1) (x ∷ []) ≡ none) → length b ≡ n →
+    decode_parts_err er p i (interleave (fixed_slots 1 n) b []) ≡ none
+byte_kinds er p i zero [] all one size = refl
+byte_kinds er p i (suc n) (x ∷ b) all one size =
+    let hit : child p i ≡ some (unsigned 1) = grind (all 0 omega) in
+    let ih = byte_kinds er p (suc i) n b (λ j lt. grind (all (suc j) omega)) one (omega only size) in
+    grind (one x)
+byte_kinds er p i zero (x ∷ b) all one size = absurd (omega only size)
+byte_kinds er p i (suc n) [] all one size = absurd (omega only size)
+
+-- A progressive byte list is refused for its length alone, and so is the progressive list of its bytes.
+byte_list_kind : (n : ℕ) (m : List Bool) (b : List ℕ) →
+    decode_kind (progressive_of (list_of (unsigned 1) n) m) b ≡ decode_kind (progressive_of (byte_list n) m) b
+byte_list_kind n m b =
+    let p = progressive_of (byte_list n) m in let q = progressive_of (list_of (unsigned 1) n) m in
+    let l = list_of (unsigned 1) n in
+    let kp = kind_child p (byte_list n) omega in let kq = kind_child q l omega in
+    let c = length b in
+    let cases : ((c < 2 ^ 32) × (c < suc n)) ⊎ ((c < 2 ^ 32) × (n < c)) ⊎ ((c < 2 ^ 32) → ⊥) = omega in
+    elim cases [
+      inl (small, within) ↦
+        let table = byte_table n b within small in
+        let ss = widths (field_widths l c) in
+        let head : head_size (fixed_slots 1 c) ≡ c * 1 = fixed_width 1 c in
+        let accepted : accept_fields_ok ss b ≡ true = (accept_fields_ok_iff ss b).1 table.1 in
+        let one : (x : ℕ) → smaller_kind l (unsigned 1) (x ∷ []) ≡ none = λ x. grind (kind_child l (unsigned 1) omega) in
+        let parts = byte_kinds (smaller_kind l) l 0 c b (λ j lt. grind) one refl in
+        let cnt : c / 1 ≡ c = omega in
+        grind
+    | inr (inl (small, over)) ↦ grind
+    | inr (inr big) ↦ grind ]
+
+norm_kind_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → NormKind s) → NormKind p
+norm_kind_step (progressive_of (byte_list n) m) ih valid b = byte_list_kind n m b
+norm_kind_step (progressive_of (list_of e k) m) ih valid b =
+    let p = progressive_of (list_of e k) m in let s = list_of e k in
+    let kp = kind_child p s omega in let kq = kind_child (norm_schema p) (norm_schema s) omega in
+    grind (ih s omega valid.1 b)
+norm_kind_step (progressive_of (bit_list n) m) ih valid b = refl
+norm_kind_step (progressive_of (container ss) m) ih valid b =
+    let p = progressive_of (container ss) m in let s = container ss in
+    let kp = kind_child p s omega in let kq = kind_child (norm_schema p) (norm_schema s) omega in
+    grind (ih s omega valid.1 b)
+norm_kind_step (progressive_of s m) ih valid b = absurd grind
+norm_kind_step (list_of e k) ih valid b =
+    let seq = norm_sequence_kind (list_of e k) refl valid ih b (list_count (fixed e) b) in
+    grind (norm_fixed e)
+norm_kind_step (vector_of e k) ih valid b =
+    let seq = norm_sequence_kind (vector_of e k) refl valid ih b k in
+    grind (norm_fixed e)
+norm_kind_step (container ss) ih valid b =
+    let seq = norm_sequence_kind (container ss) refl valid ih b (field_count ss) in
+    grind (norm_fixed ss, norm_count ss)
+norm_kind_step (union_of ss) ih valid b = refl
+norm_kind_step p ih valid b = grind
+
+norm_kind_below : (n : ℕ) (s : Schema) → schema_size s < n → NormKind s
+norm_kind_below zero s bad = absurd omega
+norm_kind_below (suc n) s lt = norm_kind_step s (λ t smaller. norm_kind_below n t omega)
+
+-- The error side of `norm_read`: at a valid schema, the model names the same kind of refusal for the
+-- normalized schema as for the schema itself, on every input.
+pub norm_kind : (s : Schema) → Valid s → (b : List ℕ) → decode_kind (norm_schema s) b ≡ decode_kind s b
+norm_kind s = norm_kind_below (suc (schema_size s)) s omega

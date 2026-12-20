@@ -1,0 +1,183 @@
+-- The kind of refusal `Schema::encode` and `Schema::decode` report, at every schema. Owned by worker G.
+-- `encode_err` and `decode_kind` model the refusal of a value or of bytes at a valid schema. An invalid schema is
+-- refused first, by `Schema::fixed`, with `fixed_err`. Layering the two gives a model with no premise on the
+-- schema; at a valid native schema it is the old one (`encode_refusal_valid`, `decode_refusal_valid`).
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌
+from native.Bool use ltb, eqb
+from native.List use length, set, replicate, get_or
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl
+from package.Rattle.ssz.specs use compatible_union, PositiveTags, fixed_compat_union_err, options_pairwise, compatible, err_schema
+from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list,
+    list_of, vector_of, container, field, no_fields, progressive_of, union_of, none_option,
+    Value, Valid, NativeSchema, FieldsOnly, Tags, TagOk, fixed, slot_size, section_size, schema_size,
+    ErrKind, err_overflow, fixed_err, smaller_fixed_err, fixed_err_child, fixed_members_err, fixed_union_err,
+    is_none_option, is_empty_fields, prog_ok_iff, encode_err, decode_kind
+
+-- What `encode` reports: the schema's fault, or else the value's.
+abbrev pub encode_refusal : Schema → Value → Option ErrKind
+encode_refusal s v = elim (fixed_err s) [ some e ↦ some e | none ↦ encode_err s v ]
+
+-- What `decode` reports: the 2 ^ 32 bound, then the schema's fault, or else the bytes'.
+abbrev pub decode_refusal : Schema → List ℕ → Option ErrKind
+decode_refusal s b =
+    cond (ltb (length b) (2 ^ 32)) (elim (fixed_err s) [ some e ↦ some e | none ↦ decode_kind s b ]) (some err_overflow)
+
+-- ---- a valid native schema has no fault
+
+abbrev FixedOk : Schema → Type 0
+FixedOk s = Valid s → NativeSchema s → fixed_err s ≡ none
+
+some_fields : (ss : Schema) → ss ≢ no_fields → is_empty_fields ss ≡ false
+some_fields no_fields full = absurd (full refl)
+some_fields boolean _ = refl
+some_fields (unsigned _) _ = refl
+some_fields (byte_vector _) _ = refl
+some_fields (byte_list _) _ = refl
+some_fields (bit_vector _) _ = refl
+some_fields (bit_list _) _ = refl
+some_fields (vector_of _ _) _ = refl
+some_fields (list_of _ _) _ = refl
+some_fields (container _) _ = refl
+some_fields (progressive_of _ _) _ = refl
+some_fields (union_of _) _ = refl
+some_fields (compatible_union _) _ = refl
+some_fields (field _ _ _) _ = refl
+some_fields none_option _ = refl
+
+-- the tag of a union option: zero for the empty option, and only for it
+tag_kind : (s : Schema) (tag : ℕ) → TagOk s tag →
+    ((is_none_option s ≡ true) × (tag ≡ 0)) ⊎ ((is_none_option s ≡ false) × (0 < tag) × (tag < 128))
+tag_kind none_option tag ok = inl (refl, ok)
+tag_kind boolean tag ok = inr (refl, ok.0, ok.1)
+tag_kind (unsigned _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (byte_vector _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (byte_list _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (bit_vector _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (bit_list _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (vector_of _ _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (list_of _ _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (container _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (progressive_of _ _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (union_of _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (compatible_union _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind (field _ _ _) tag ok = inr (refl, ok.0, ok.1)
+tag_kind no_fields tag ok = inr (refl, ok.0, ok.1)
+
+members_ok : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → FixedOk s) →
+    (ss : Schema) (size : ℕ) → schema_size ss < schema_size p → FieldsOnly ss → Valid ss → NativeSchema ss →
+    size + section_size ss < 2 ^ 32 → fixed_members_err (smaller_fixed_err p) size ss ≡ none
+members_ok p ih no_fields size lt only valid native small = refl
+members_ok p ih (field t s rest) size lt only valid native small =
+    let k = fixed_err_child p s omega in
+    let head = ih s omega valid.0 native.1 in
+    let tail = members_ok p ih rest (size + slot_size (fixed s)) omega only valid.1 native.2 omega in
+    grind
+members_ok p ih ss size lt only valid native small = absurd only
+
+options_ok : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → FixedOk s) →
+    (ss : Schema) (seen : List Bool) → schema_size ss < schema_size p → Valid ss → NativeSchema ss → Tags ss seen →
+    fixed_union_err (smaller_fixed_err p) ss seen ≡ none
+options_ok p ih no_fields seen lt valid native tags = refl
+options_ok p ih (field tag s rest) seen lt valid native tags =
+    let k = fixed_err_child p s omega in
+    let head = ih s omega valid.0 native.1 in
+    let tail = options_ok p ih rest (set (set seen 0 true) tag true) omega valid.1 native.2 tags.4 in
+    let rest_some : tag ≡ 0 → is_empty_fields rest ≡ false = λ zero. some_fields rest (tags.3 zero) in
+    elim (tag_kind s tag tags.1) [ inl empty ↦ grind | inr full ↦ grind ]
+options_ok p ih ss seen lt valid native tags = absurd tags
+
+compat_options_ok : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → FixedOk s) →
+    (ss : Schema) (seen : List Bool) → schema_size ss < schema_size p → Valid ss → NativeSchema ss → Tags ss seen →
+    PositiveTags ss → fixed_compat_union_err (smaller_fixed_err p) ss seen ≡ none
+compat_options_ok p ih no_fields seen lt valid native tags pos = refl
+compat_options_ok p ih (field tag s rest) seen lt valid native tags pos =
+    let k = fixed_err_child p s omega in
+    let head = ih s omega valid.0 native.1 in
+    let tail = compat_options_ok p ih rest (set (set seen 0 true) tag true) omega valid.1 native.2 tags.4 pos.1 in
+    let big : ltb 127 tag ≡ false = grind (tags.0) in
+    let nonzero : eqb tag 0 ≡ false = grind (pos.0) in
+    elim (tag_kind s tag tags.1) [ inl empty ↦ absurd (omega only (empty.1, pos.0)) | inr full ↦ grind ]
+compat_options_ok p ih ss seen lt valid native tags pos = absurd tags
+
+fixed_ok_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → FixedOk s) → FixedOk p
+fixed_ok_step (union_of ss) ih valid native =
+    let full = some_fields ss valid.0 in
+    grind (options_ok (union_of ss) ih ss (replicate 128 false) omega valid.1 native valid.2)
+fixed_ok_step (compatible_union ss) ih valid native =
+    let full = some_fields ss valid.0 in
+    grind (compat_options_ok (compatible_union ss) ih ss (replicate 128 false) omega valid.1 native valid.2 valid.3)
+fixed_ok_step (progressive_of s mask) ih valid native =
+    let k = fixed_err_child (progressive_of s mask) s omega in
+    let fine = (prog_ok_iff s mask).1 valid.0 in
+    grind (ih s omega valid.1 native)
+fixed_ok_step (bit_vector n) ih valid native = grind
+fixed_ok_step (byte_vector n) ih valid native = grind
+fixed_ok_step (list_of s n) ih valid native =
+    let k = fixed_err_child (list_of s n) s omega in
+    grind (ih s omega valid native.1)
+fixed_ok_step (vector_of s n) ih valid native =
+    let k = fixed_err_child (vector_of s n) s omega in
+    grind (ih s omega valid.1 native.1)
+fixed_ok_step (container ss) ih valid native =
+    let full = some_fields ss valid.0 in
+    grind (members_ok (container ss) ih ss 0 omega native.0 valid.1 native.1 (omega only valid.2))
+fixed_ok_step boolean ih valid native = refl
+fixed_ok_step (unsigned _) ih valid native = refl
+fixed_ok_step (byte_list _) ih valid native = refl
+fixed_ok_step (bit_list _) ih valid native = refl
+fixed_ok_step no_fields ih valid native = refl
+fixed_ok_step (field _ _ _) ih valid native = refl
+fixed_ok_step none_option ih valid native = refl
+
+fixed_ok_below : (n : ℕ) (s : Schema) → schema_size s < n → FixedOk s
+fixed_ok_below zero s bad = absurd omega
+fixed_ok_below (suc n) s lt = fixed_ok_step s (λ t smaller. fixed_ok_below n t omega)
+
+-- `Schema::fixed` finds no fault in a valid native schema.
+pub valid_fixed_err : (s : Schema) → Valid s → NativeSchema s → fixed_err s ≡ none
+valid_fixed_err s = fixed_ok_below (suc (schema_size s)) s omega
+
+-- At a valid native schema the layered models are the models of the refinement theorems.
+pub encode_refusal_valid : (s : Schema) (v : Value) → Valid s → NativeSchema s → encode_refusal s v ≡ encode_err s v
+encode_refusal_valid s v valid native = grind (valid_fixed_err s valid native)
+
+pub decode_refusal_valid : (s : Schema) (b : List ℕ) → Valid s → NativeSchema s → decode_refusal s b ≡ decode_kind s b
+decode_refusal_valid s b valid native = grind (valid_fixed_err s valid native)
+
+-- ---- a compatible union, option by option (for the proof of `Schema::fixed`)
+
+-- an option with a bad selector, a repeated one, or the empty option
+pub compat_option_bad : (fe : Schema → Option ErrKind) (tag : ℕ) (s rest : Schema) (seen : List Bool) →
+    (tag ≡ 0) ⊎ (127 < tag) ⊎ (get_or seen tag false ≡ true) ⊎ (is_none_option s ≡ true) →
+    fixed_compat_union_err fe (field tag s rest) seen ≡ some err_schema
+compat_option_bad fe tag s rest seen (inl none_tag) = grind
+compat_option_bad fe tag s rest seen (inr (inl big)) = grind
+compat_option_bad fe tag s rest seen (inr (inr (inl again))) = grind
+compat_option_bad fe tag s rest seen (inr (inr (inr empty))) = grind
+
+-- an option that is itself refused
+pub compat_option_refused : (fe : Schema → Option ErrKind) (tag : ℕ) (s rest : Schema) (seen : List Bool) (e : ErrKind) →
+    (tag ≡ 0 → ⊥) → tag < 128 → get_or seen tag false ≡ false → is_none_option s ≡ false → fe s ≡ some e →
+    fixed_compat_union_err fe (field tag s rest) seen ≡ some e
+compat_option_refused fe tag s rest seen e nonzero small fresh full refused = grind
+
+-- an option that passes: on to the rest
+pub compat_option_passes : (fe : Schema → Option ErrKind) (tag : ℕ) (s rest : Schema) (seen : List Bool) →
+    (tag ≡ 0 → ⊥) → tag < 128 → get_or seen tag false ≡ false → is_none_option s ≡ false → fe s ≡ none →
+    fixed_compat_union_err fe (field tag s rest) seen ≡ fixed_compat_union_err fe rest (set (set seen 0 true) tag true)
+compat_option_passes fe tag s rest seen nonzero small fresh full fine = grind
+
+-- the union, from its options: an option's refusal is the union's, and the pairwise test comes last
+pub compat_union_refused : (ss : Schema) (e : ErrKind) → is_empty_fields ss ≡ false →
+    fixed_compat_union_err (smaller_fixed_err (compatible_union ss)) ss (replicate 128 false) ≡ some e →
+    fixed_err (compatible_union ss) ≡ some e
+compat_union_refused ss e full refused = grind
+
+pub compat_union_passes : (ss : Schema) → is_empty_fields ss ≡ false →
+    fixed_compat_union_err (smaller_fixed_err (compatible_union ss)) ss (replicate 128 false) ≡ none →
+    fixed_err (compatible_union ss) ≡ cond (options_pairwise compatible ss) none (some err_schema)
+compat_union_passes ss full fine = grind

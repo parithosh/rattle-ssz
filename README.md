@@ -45,8 +45,13 @@ the loops to the mathematical recurrences.
   valid schema, its error is the kind the model's `encode_err` names, which
   `refuses_or_outside` (refine/Codec.antt) ties to EthLib's refusal. The one
   exception is written into that statement: an integer variant of the wrong
-  width, or a bit list of 2^32 packed bytes or more. When `decode` refuses
-  a valid schema, its error is the kind the model's `decode_kind` names, and
+  width, or a bit list of 2^32 packed bytes or more. For every schema,
+  `encode` and `decode` refuse with the kind the total models
+  `encode_refusal` and `decode_refusal` name (specs/Refusal.antt), which
+  check the schema itself first (`fixed_err`, in EthLib's `wellFormed`
+  order) and reduce to `encode_err` and `decode_kind` on valid schemas.
+  When `decode` refuses a valid schema, its error is the kind `decode_kind`
+  names, and
   `refusals_all` ties `decode_kind` to EthLib's refusal for inputs under
   4 GiB.
 - The [packed codec](src/packed.rt) accepts exactly the same bytes as `decode`
