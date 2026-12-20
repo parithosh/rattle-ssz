@@ -61,7 +61,7 @@ chmod +x "$HOME/.nanocode/bin/nanocode"
 #    and the shared trial kit.
 bazel test --override_module=rattle="$HOME/rattle/rattle" //:ssz_test //bench:deneb > "$climb/warm.log" 2>&1
 bazel build --override_module=rattle="$HOME/rattle/rattle" //:ssz.dev >> "$climb/warm.log" 2>&1
-rm -rf "$climb/devkit"; mkdir -p "$climb/devkit"; (cd bazel-bin && tar chf - ssz.dev ssz.dev.runfiles ssz.dev.repo_mapping) | tar -x -C "$climb/devkit"
+[ -d "$climb/devkit" ] && chmod -R u+w "$climb/devkit"; rm -rf "$climb/devkit"; mkdir -p "$climb/devkit"; (cd bazel-bin && tar chf - ssz.dev ssz.dev.runfiles ssz.dev.repo_mapping) | tar -x -C "$climb/devkit"
 
 if [ -n "${SAT_STOP_BEFORE_SWARM:-}" ]; then echo "set up; swarm not started (SAT_STOP_BEFORE_SWARM)"; exit 0; fi
 
