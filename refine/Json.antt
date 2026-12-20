@@ -28,7 +28,7 @@ from ml.Base.Nat use Nat-beq, Nat-add
 from ml.Lean.Data.Json.Basic use Lean-Json, Lean-Json-coded, Json-str, Json-arr, Json-bool, Json-null, Json-mk_obj
 from ml.Init.Data.List.Basic use List-zip
 from ml.Init.Control.Except use Except-bind, Except-pure
-from ml.EthLib.Serialization.Ssz.Codec.Json use value_of, json_of, json_of_each, json_of_fields, json_of_sequence, Spelling, Spelling-unmarked,
+from ml.EthLib.Serialization.Ssz.Codec.Json use Spelling-plain, Spelling-byte, value_of, json_of, json_of_each, json_of_fields, json_of_sequence, Spelling, Spelling-unmarked,
     Spelling-part, Spelling-is_digits, Spelling-is_text, Spelling-is_byte, Desc-is_one_byte, byte_run, byte_digits_json
 from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize, bound_check
 from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err, Err-uint_range-con, EthLib-Serialization-Ssz-Err-coded
@@ -58,7 +58,7 @@ from Refine.Codec use Ok, Shape, Shared, fits_true, ble_true, beq_self, ml_lengt
     write_progressive_bit_list
 from Rattle.core.specs.Numbers.Bits use of_little_endian
 from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of, container,
-    progressive_of, compatible_union, no_fields, field, field_count, Value, truth, number, wide, octets, bits_value, sequence, empty_values,
+    progressive_of, compatible_union, union_of, none_option, no_fields, field, field_count, Value, truth, number, wide, octets, bits_value, sequence, empty_values,
     more_values, ValueBytes, decoded_bound, bytes_pack_bits, pack_bits
 from Rattle.ssz.specs.Json use read, read_sound, read_bytes, selection, Doc, flag, text, array, object, no_docs, more_docs, doc_count, Part, whole, items, fields_of, json
 
@@ -216,31 +216,8 @@ then_text r d cs e t =
         (λ x. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = Lean-Json} (Json-str (to_hex x)))) e
     ∙ ap (λ s. ok1 (Json-str s)) t
 
-pub uint_doc : (w x : ℕ) → x < 256 ^ w
-    → json_of (Desc-uint w) U (Value-uint x) ≡ ok1 (Json-str (lean_text (decimal x)))
-uint_doc w x small =
-    json_of-eq_2 U w x
-    ∙ if_false (P.inst_decidable_eq_bool (P.Bool-not (uint_fits w x)) true)
-        {t = Except-error-con (Err-uint_range-con (Nat-pow 2 (Nat-mul 8 w)) x)} (ap P.Bool-not (fits_true w x small))
-    ∙ if_false (P.inst_decidable_eq_bool (P.Bool-and (Spelling-is_byte U) (Nat-beq w 1)) true)
-        {t = Except-ok-con (Json-str (to_hex (record { data' = List-to_array {0} {α = P.UInt8} (List-cons-con (UInt8-of_nat x) List-nil-con) })))}
-        refl
-    ∙ ap (λ s. ok1 (Json-str s)) (repr_decimal x)
-
 pub bound_some : (n size : ℕ) → size < suc n → bound_check (Option-some-con n) size ≡ Except-ok-con Unit-unit
 bound_some n size h = if_true (P.Nat-dec_le size n) (ble_true size n omega)
-
--- An array of the documents of the elements.
-pub sequence_doc : (e : EthLib-Serialization-Ssz-Desc) (xs : P.List {0} V.Value) (js : P.List {0} Lean-Json)
-    → json_of_each e U xs ≡ oks js
-    → json_of_sequence e (Spelling-part U 0) xs ≡ ok1 (Json-arr (List-to_array {0} {α = Lean-Json} js))
-sequence_doc e xs js each =
-    json_of_sequence-eq_1 e U xs
-    ∙ if_false (P.inst_decidable_eq_bool (P.Bool-and (Spelling-is_byte U) (Desc-is_one_byte e)) true)
-        {t = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = ByteArray} {β = Lean-Json} (byte_run xs)
-            (λ x. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = Lean-Json} (Json-str (to_hex x)))} refl
-    ∙ ap (λ q. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} Lean-Json} {β = Lean-Json} q
-        (λ x. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = Lean-Json} (Json-arr (List-to_array {0} {α = Lean-Json} x)))) each
 
 -- One document, then the rest, as `jsonOfEach` and `jsonOfFields` both go.
 pub one_more : (h : Doc1) (t : Docs) (j : Lean-Json) (js : P.List {0} Lean-Json) → h ≡ ok1 j → t ≡ oks js
@@ -272,7 +249,166 @@ members_count _ _ ok = absurd ok
 
 -- ---- the theorem
 
--- What is to be proved of each part: what our mapping accepts, EthLib's maps to the same document.
+-- ---- spellings
+
+-- What a spelling must say for EthLib to write a value of a schema as our mapping does: nowhere the byte alias over
+-- an integer or a sequence of them, and no byte list as digits or text. The index is a chain of fields' position.
+-- Every spelling that marks nothing, `U` among them, says so of every schema (`unmarked_spelled`).
+abbrev pub Spelled : Schema → Spelling → ℕ → Type 0
+Spelled (unsigned _) sp _ = Spelling-is_byte sp ≡ false
+Spelled (byte_list _) sp _ = (Spelling-is_digits sp ≡ false) × (Spelling-is_text sp ≡ false)
+Spelled (vector_of s _) sp _ = (Spelling-is_byte (Spelling-part sp 0) ≡ false) × Spelled s (Spelling-part sp 0) 0
+Spelled (list_of s _) sp _ = (Spelling-is_byte (Spelling-part sp 0) ≡ false) × Spelled s (Spelling-part sp 0) 0
+Spelled (container ss) sp _ = Spelled ss sp 0
+Spelled (progressive_of (list_of s _) _) sp _ = (Spelling-is_byte (Spelling-part sp 0) ≡ false) × Spelled s (Spelling-part sp 0) 0
+Spelled (progressive_of (container ss) _) sp _ = Spelled ss sp 0
+Spelled (field _ s rest) sp i = Spelled s (Spelling-part sp i) 0 × Spelled rest sp (Nat-add i 1)
+Spelled _ _ _ = Unit {0}
+
+pub unmarked_spelled : (s : Schema) (i : ℕ) → Spelled s U i
+unmarked_spelled (unsigned _) i = refl
+unmarked_spelled (byte_list _) i = (refl, refl)
+unmarked_spelled (vector_of s _) i = (refl, unmarked_spelled s 0)
+unmarked_spelled (list_of s _) i = (refl, unmarked_spelled s 0)
+unmarked_spelled (container ss) i = unmarked_spelled ss 0
+unmarked_spelled (progressive_of (list_of s _) _) i = (refl, unmarked_spelled s 0)
+unmarked_spelled (progressive_of (container ss) _) i = unmarked_spelled ss 0
+unmarked_spelled (field _ s rest) i =
+    (subst (λ sp. Spelled s sp 0) (sym (part_unmarked i)) (unmarked_spelled s 0), unmarked_spelled rest (Nat-add i 1))
+unmarked_spelled boolean i = tt
+unmarked_spelled (byte_vector _) i = tt
+unmarked_spelled (bit_vector _) i = tt
+unmarked_spelled (bit_list _) i = tt
+unmarked_spelled (progressive_of _ _) i = tt
+unmarked_spelled (union_of _) i = tt
+unmarked_spelled (compatible_union _) i = tt
+unmarked_spelled no_fields i = tt
+unmarked_spelled none_option i = tt
+
+pub uint_doc_at : (sp : Spelling) (w x : ℕ) → Spelling-is_byte sp ≡ false → x < 256 ^ w
+    → json_of (Desc-uint w) sp (Value-uint x) ≡ ok1 (Json-str (lean_text (decimal x)))
+uint_doc_at sp w x plain small =
+    json_of-eq_2 sp w x
+    ∙ if_false (P.inst_decidable_eq_bool (P.Bool-not (uint_fits w x)) true)
+        {t = Except-error-con (Err-uint_range-con (Nat-pow 2 (Nat-mul 8 w)) x)} (ap P.Bool-not (fits_true w x small))
+    ∙ if_false (P.inst_decidable_eq_bool (P.Bool-and (Spelling-is_byte sp) (Nat-beq w 1)) true)
+        {t = Except-ok-con (Json-str (to_hex (record { data' = List-to_array {0} {α = P.UInt8} (List-cons-con (UInt8-of_nat x) List-nil-con) })))}
+        (ap (λ b. P.Bool-and b (Nat-beq w 1)) plain)
+    ∙ ap (λ s. ok1 (Json-str s)) (repr_decimal x)
+
+pub sequence_doc_at : (e : EthLib-Serialization-Ssz-Desc) (sp : Spelling) (xs : P.List {0} V.Value) (js : P.List {0} Lean-Json)
+    → Spelling-is_byte sp ≡ false → json_of_each e sp xs ≡ oks js
+    → json_of_sequence e sp xs ≡ ok1 (Json-arr (List-to_array {0} {α = Lean-Json} js))
+sequence_doc_at e sp xs js plain each =
+    json_of_sequence-eq_1 e sp xs
+    ∙ if_false (P.inst_decidable_eq_bool (P.Bool-and (Spelling-is_byte sp) (Desc-is_one_byte e)) true)
+        {t = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = ByteArray} {β = Lean-Json} (byte_run xs)
+            (λ x. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = Lean-Json} (Json-str (to_hex x)))}
+        (ap (λ b. P.Bool-and b (Desc-is_one_byte e)) plain)
+    ∙ ap (λ q. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} Lean-Json} {β = Lean-Json} q
+        (λ x. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = Lean-Json} (Json-arr (List-to_array {0} {α = Lean-Json} x)))) each
+
+-- ---- the theorem
+
+-- What is to be proved of each part, under a spelling `sp`: what our mapping accepts, EthLib maps to the same document.
+abbrev pub MapsAt : Naming → Part → Schema → Value → Spelling → Type 0
+MapsAt ν whole s v sp = Shape false s → Spelled s sp 0 → ValueBytes v → (json whole s v).0
+    → json_of (desc ν s) sp (embed v) ≡ ok1 (lean_doc ν (json whole s v).1)
+MapsAt ν items s vs sp = Shape false s → Spelled s sp 0 → ValueBytes vs → (json items s vs).0
+    → json_of_each (desc ν s) sp (embeds vs) ≡ oks (lean_docs ν (json items s vs).1)
+MapsAt ν fields_of ss vs sp = (i : ℕ) → Shape true ss → Spelled ss sp i → ValueBytes vs → (json fields_of ss vs).0
+    → json_of_fields (descs ν ss) sp i (embeds vs) ≡ oks (lean_docs ν (json fields_of ss vs).1)
+
+-- The JSON refinement, under every spelling that marks nothing where our mapping writes plainly. Every document our
+-- mapping writes for a value of a schema without unions is the one EthLib's `jsonOf` writes for that value at the
+-- schema's type; ν names the fields.
+pub maps_at : (ν : Naming) (p : Part) (s : Schema) (v : Value) (sp : Spelling) → MapsAt ν p s v sp
+maps_at ν whole boolean (truth b) sp = λ sh sd vb ok. json_of-eq_1 sp b
+maps_at ν whole (unsigned w) (number k x) sp = λ sh sd vb ok. uint_doc_at sp w x sd ok.1
+maps_at ν whole (unsigned w) (wide bs) sp = λ sh sd vb ok.
+    let small : of_little_endian bs < 256 ^ w =
+        subst (λ k. of_little_endian bs < 256 ^ k) (ok.1 ∙ sym ok.0) (decoded_bound bs vb) in
+    uint_doc_at sp w (of_little_endian bs) sd small
+maps_at ν whole (byte_vector n) (octets bs) sp = λ sh sd vb ok.
+    json_of-eq_3 sp n (bytes bs)
+    ∙ if_true (P.inst_decidable_eq_bool (Nat-beq (ByteArray-size (bytes bs)) n) true)
+        (ap (λ q. Nat-beq q n) (ml_length bs ∙ ok) ∙ beq_self n)
+    ∙ ap (λ t. ok1 (Json-str t)) (hex_text bs vb)
+maps_at ν whole (byte_list n) (octets bs) sp = λ sh sd vb ok.
+    let size = ByteArray-size (bytes bs) in
+    json_of-eq_4 sp n (bytes bs)
+    ∙ if_true (P.Nat-dec_le size n) (ble_true size n (omega only (ml_length bs, ok)))
+    ∙ ap ok1 (if_false (P.inst_decidable_eq_bool (Spelling-is_digits sp) true) {t = byte_digits_json (bytes bs)} sd.0
+        ∙ if_false (P.inst_decidable_eq_bool (Spelling-is_text sp) true)
+            {t = elim (String-from_utf8? (bytes bs)) as (λ _. Lean-Json) [ Option-none-con ↦ byte_digits_json (bytes bs)
+                | Option-some-con s ↦ Json-str s ]} sd.1)
+    ∙ ap (λ t. ok1 (Json-str t)) (hex_text bs vb)
+maps_at ν whole (bit_vector n) (bits_value bs) sp = λ sh sd vb ok.
+    json_of-eq_5 sp n (bit_array bs)
+    ∙ then_text (serialize (Desc-bit_vector n) (Value-bits (bit_array bs))) (bytes (pack_bits bs false)) (hex (pack_bits bs false))
+        (write_bit_vector n bs ok) (hex_text (pack_bits bs false) (bytes_pack_bits bs false))
+maps_at ν whole (bit_list n) (bits_value bs) sp = λ sh sd vb ok.
+    json_of-eq_6 sp n (bit_array bs)
+    ∙ then_text (serialize (Desc-bit_list n) (Value-bits (bit_array bs))) (bytes (pack_bits bs true)) (hex (pack_bits bs true))
+        (write_bit_list n bs ok) (hex_text (pack_bits bs true) (bytes_pack_bits bs true))
+maps_at ν whole (vector_of s n) (sequence vs) sp = λ sh sd vb ok.
+    let len = List-length {0} {α = V.Value} (embeds vs) in
+    json_of-eq_8 sp (desc ν s) n (embeds vs)
+    ∙ if_true (P.inst_decidable_eq_bool (Nat-beq len n) true) (ap (λ q. Nat-beq q n) (embeds_length vs ∙ ok.0) ∙ beq_self n)
+    ∙ sequence_doc_at (desc ν s) (Spelling-part sp 0) (embeds vs) (lean_docs ν (json items s vs).1) sd.0
+        (maps_at ν items s vs (Spelling-part sp 0) sh sd.1 vb ok.1)
+maps_at ν whole (list_of s n) (sequence vs) sp = λ sh sd vb ok.
+    let len = List-length {0} {α = V.Value} (embeds vs) in
+    json_of-eq_9 sp (desc ν s) n (embeds vs)
+    ∙ if_true (P.Nat-dec_le len n) (ble_true len n (omega only (embeds_length vs, ok.0)))
+    ∙ sequence_doc_at (desc ν s) (Spelling-part sp 0) (embeds vs) (lean_docs ν (json items s vs).1) sd.0
+        (maps_at ν items s vs (Spelling-part sp 0) sh sd.1 vb ok.1)
+maps_at ν whole (container ss) (sequence vs) sp = λ sh sd vb ok.
+    let names = ν (field_count ss) in
+    json_of-eq_11 sp names (descs ν ss) (embeds vs)
+    ∙ then_object names (json_of_fields (descs ν ss) sp 0 (embeds vs)) (lean_docs ν (json fields_of ss vs).1)
+        (maps_at ν fields_of ss vs sp 0 sh sd vb ok)
+    ∙ ap (λ k. ok1 (Json-mk_obj (List-zip {0, 0} {α = String} ⦃cα = P.String-coded⦄ {β = Lean-Json} ⦃cβ = Lean-Json-coded⦄
+        (ν k) (lean_docs ν (json fields_of ss vs).1)))) (sym (members_count ss vs ok))
+maps_at ν whole (progressive_of (list_of s n) _) (sequence vs) sp = λ sh sd vb ok.
+    let len = List-length {0} {α = V.Value} (embeds vs) in
+    json_of-eq_10 sp (desc ν s) (Option-some-con n) (embeds vs)
+    ∙ ap (λ q. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = Lean-Json} q
+        (λ _. json_of_sequence (desc ν s) (Spelling-part sp 0) (embeds vs)))
+        (bound_some n len (subst (λ k. k < suc n) (sym (embeds_length vs)) ok.0))
+    ∙ sequence_doc_at (desc ν s) (Spelling-part sp 0) (embeds vs) (lean_docs ν (json items s vs).1) sd.0
+        (maps_at ν items s vs (Spelling-part sp 0) sh sd.1 vb ok.1)
+maps_at ν whole (progressive_of (bit_list n) _) (bits_value bs) sp = λ sh sd vb ok.
+    json_of-eq_7 sp (Option-some-con n) (bit_array bs)
+    ∙ then_text (serialize (Desc-progressive_bit_list (Option-some-con n)) (Value-bits (bit_array bs))) (bytes (pack_bits bs true))
+        (hex (pack_bits bs true)) (write_progressive_bit_list n bs ok) (hex_text (pack_bits bs true) (bytes_pack_bits bs true))
+maps_at ν whole (progressive_of (container ss) mask) (sequence vs) sp = λ sh sd vb ok.
+    let names = ν (field_count ss) in
+    json_of-eq_12 sp (ml_bools mask) names (descs ν ss) (embeds vs)
+    ∙ then_object names (json_of_fields (descs ν ss) sp 0 (embeds vs)) (lean_docs ν (json fields_of ss vs).1)
+        (maps_at ν fields_of ss vs sp 0 sh sd vb ok)
+    ∙ ap (λ k. ok1 (Json-mk_obj (List-zip {0, 0} {α = String} ⦃cα = P.String-coded⦄ {β = Lean-Json} ⦃cβ = Lean-Json-coded⦄
+        (ν k) (lean_docs ν (json fields_of ss vs).1)))) (sym (members_count ss vs ok))
+maps_at ν whole (compatible_union _) _ sp = λ sh sd vb ok. absurd sh
+maps_at ν whole (progressive_of (byte_list _) _) _ sp = λ sh sd vb ok. absurd sh
+maps_at ν whole _ _ sp = λ sh sd vb ok. absurd ok
+maps_at ν items s empty_values sp = λ sh sd vb ok. json_of_each-eq_1 (desc ν s) sp
+maps_at ν items s (more_values v vs) sp = λ sh sd vb ok.
+    json_of_each-eq_2 (desc ν s) sp (embed v) (embeds vs)
+    ∙ one_more (json_of (desc ν s) sp (embed v)) (json_of_each (desc ν s) sp (embeds vs))
+        (lean_doc ν (json whole s v).1) (lean_docs ν (json items s vs).1)
+        (maps_at ν whole s v sp sh sd vb.0 ok.0) (maps_at ν items s vs sp sh sd vb.1 ok.1)
+maps_at ν items _ _ sp = λ sh sd vb ok. absurd ok
+maps_at ν fields_of no_fields empty_values sp = λ i sh sd vb ok. json_of_fields-eq_1 sp i
+maps_at ν fields_of (field _ s rest) (more_values v vs) sp = λ i sh sd vb ok.
+    json_of_fields-eq_2 sp i (desc ν s) (descs ν rest) (embed v) (embeds vs)
+    ∙ one_more (json_of (desc ν s) (Spelling-part sp i) (embed v)) (json_of_fields (descs ν rest) sp (Nat-add i 1) (embeds vs))
+        (lean_doc ν (json whole s v).1) (lean_docs ν (json fields_of rest vs).1)
+        (maps_at ν whole s v (Spelling-part sp i) sh.0 sd.0 vb.0 ok.0)
+        (maps_at ν fields_of rest vs sp (Nat-add i 1) sh.1 sd.1 vb.1 ok.1)
+maps_at ν fields_of _ _ sp = λ i sh sd vb ok. absurd ok
+
+-- What is to be proved of each part under the unmarked spelling.
 abbrev pub Maps : Naming → Part → Schema → Value → Type 0
 Maps ν whole s v = Shape false s → ValueBytes v → (json whole s v).0
     → json_of (desc ν s) U (embed v) ≡ ok1 (lean_doc ν (json whole s v).1)
@@ -281,88 +417,11 @@ Maps ν items s vs = Shape false s → ValueBytes vs → (json items s vs).0
 Maps ν fields_of ss vs = Shape true ss → ValueBytes vs → (json fields_of ss vs).0
     → (i : ℕ) → json_of_fields (descs ν ss) U i (embeds vs) ≡ oks (lean_docs ν (json fields_of ss vs).1)
 
--- The JSON refinement. Every document our mapping writes for a value of a schema without unions is the one
--- EthLib's `jsonOf` writes for that value at the schema's type, under the unmarked spelling; ν names the fields.
+-- The JSON refinement under the unmarked spelling, which marks nothing anywhere.
 pub maps : (ν : Naming) (p : Part) (s : Schema) (v : Value) → Maps ν p s v
-maps ν whole boolean (truth b) = λ sh vb ok. json_of-eq_1 U b
-maps ν whole (unsigned w) (number k x) = λ sh vb ok. uint_doc w x ok.1
-maps ν whole (unsigned w) (wide bs) = λ sh vb ok.
-    let small : of_little_endian bs < 256 ^ w =
-        subst (λ k. of_little_endian bs < 256 ^ k) (ok.1 ∙ sym ok.0) (decoded_bound bs vb) in
-    uint_doc w (of_little_endian bs) small
-maps ν whole (byte_vector n) (octets bs) = λ sh vb ok.
-    json_of-eq_3 U n (bytes bs)
-    ∙ if_true (P.inst_decidable_eq_bool (Nat-beq (ByteArray-size (bytes bs)) n) true)
-        (ap (λ q. Nat-beq q n) (ml_length bs ∙ ok) ∙ beq_self n)
-    ∙ ap (λ t. ok1 (Json-str t)) (hex_text bs vb)
-maps ν whole (byte_list n) (octets bs) = λ sh vb ok.
-    let size = ByteArray-size (bytes bs) in
-    json_of-eq_4 U n (bytes bs)
-    ∙ if_true (P.Nat-dec_le size n) (ble_true size n (omega only (ml_length bs, ok)))
-    ∙ ap ok1 (if_false (P.inst_decidable_eq_bool (Spelling-is_digits U) true) {t = byte_digits_json (bytes bs)} refl
-        ∙ if_false (P.inst_decidable_eq_bool (Spelling-is_text U) true)
-            {t = elim (String-from_utf8? (bytes bs)) as (λ _. Lean-Json) [ Option-none-con ↦ byte_digits_json (bytes bs)
-                | Option-some-con s ↦ Json-str s ]} refl)
-    ∙ ap (λ t. ok1 (Json-str t)) (hex_text bs vb)
-maps ν whole (bit_vector n) (bits_value bs) = λ sh vb ok.
-    json_of-eq_5 U n (bit_array bs)
-    ∙ then_text (serialize (Desc-bit_vector n) (Value-bits (bit_array bs))) (bytes (pack_bits bs false)) (hex (pack_bits bs false))
-        (write_bit_vector n bs ok) (hex_text (pack_bits bs false) (bytes_pack_bits bs false))
-maps ν whole (bit_list n) (bits_value bs) = λ sh vb ok.
-    json_of-eq_6 U n (bit_array bs)
-    ∙ then_text (serialize (Desc-bit_list n) (Value-bits (bit_array bs))) (bytes (pack_bits bs true)) (hex (pack_bits bs true))
-        (write_bit_list n bs ok) (hex_text (pack_bits bs true) (bytes_pack_bits bs true))
-maps ν whole (vector_of s n) (sequence vs) = λ sh vb ok.
-    let len = List-length {0} {α = V.Value} (embeds vs) in
-    json_of-eq_8 U (desc ν s) n (embeds vs)
-    ∙ if_true (P.inst_decidable_eq_bool (Nat-beq len n) true) (ap (λ q. Nat-beq q n) (embeds_length vs ∙ ok.0) ∙ beq_self n)
-    ∙ sequence_doc (desc ν s) (embeds vs) (lean_docs ν (json items s vs).1) (maps ν items s vs sh vb ok.1)
-maps ν whole (list_of s n) (sequence vs) = λ sh vb ok.
-    let len = List-length {0} {α = V.Value} (embeds vs) in
-    json_of-eq_9 U (desc ν s) n (embeds vs)
-    ∙ if_true (P.Nat-dec_le len n) (ble_true len n (omega only (embeds_length vs, ok.0)))
-    ∙ sequence_doc (desc ν s) (embeds vs) (lean_docs ν (json items s vs).1) (maps ν items s vs sh vb ok.1)
-maps ν whole (container ss) (sequence vs) = λ sh vb ok.
-    let names = ν (field_count ss) in
-    json_of-eq_11 U names (descs ν ss) (embeds vs)
-    ∙ then_object names (json_of_fields (descs ν ss) U 0 (embeds vs)) (lean_docs ν (json fields_of ss vs).1)
-        (maps ν fields_of ss vs sh vb ok 0)
-    ∙ ap (λ k. ok1 (Json-mk_obj (List-zip {0, 0} {α = String} ⦃cα = P.String-coded⦄ {β = Lean-Json} ⦃cβ = Lean-Json-coded⦄
-        (ν k) (lean_docs ν (json fields_of ss vs).1)))) (sym (members_count ss vs ok))
-maps ν whole (progressive_of (list_of s n) _) (sequence vs) = λ sh vb ok.
-    let len = List-length {0} {α = V.Value} (embeds vs) in
-    json_of-eq_10 U (desc ν s) (Option-some-con n) (embeds vs)
-    ∙ ap (λ q. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = Lean-Json} q
-        (λ _. json_of_sequence (desc ν s) (Spelling-part U 0) (embeds vs)))
-        (bound_some n len (subst (λ k. k < suc n) (sym (embeds_length vs)) ok.0))
-    ∙ sequence_doc (desc ν s) (embeds vs) (lean_docs ν (json items s vs).1) (maps ν items s vs sh vb ok.1)
-maps ν whole (progressive_of (bit_list n) _) (bits_value bs) = λ sh vb ok.
-    json_of-eq_7 U (Option-some-con n) (bit_array bs)
-    ∙ then_text (serialize (Desc-progressive_bit_list (Option-some-con n)) (Value-bits (bit_array bs))) (bytes (pack_bits bs true))
-        (hex (pack_bits bs true)) (write_progressive_bit_list n bs ok) (hex_text (pack_bits bs true) (bytes_pack_bits bs true))
-maps ν whole (progressive_of (container ss) mask) (sequence vs) = λ sh vb ok.
-    let names = ν (field_count ss) in
-    json_of-eq_12 U (ml_bools mask) names (descs ν ss) (embeds vs)
-    ∙ then_object names (json_of_fields (descs ν ss) U 0 (embeds vs)) (lean_docs ν (json fields_of ss vs).1)
-        (maps ν fields_of ss vs sh vb ok 0)
-    ∙ ap (λ k. ok1 (Json-mk_obj (List-zip {0, 0} {α = String} ⦃cα = P.String-coded⦄ {β = Lean-Json} ⦃cβ = Lean-Json-coded⦄
-        (ν k) (lean_docs ν (json fields_of ss vs).1)))) (sym (members_count ss vs ok))
-maps ν items s empty_values = λ sh vb ok. json_of_each-eq_1 (desc ν s) U
-maps ν items s (more_values v vs) = λ sh vb ok.
-    json_of_each-eq_2 (desc ν s) U (embed v) (embeds vs)
-    ∙ one_more (json_of (desc ν s) U (embed v)) (json_of_each (desc ν s) U (embeds vs))
-        (lean_doc ν (json whole s v).1) (lean_docs ν (json items s vs).1)
-        (maps ν whole s v sh vb.0 ok.0) (maps ν items s vs sh vb.1 ok.1)
-maps ν fields_of no_fields empty_values = λ sh vb ok i. json_of_fields-eq_1 U i
-maps ν fields_of (field _ s rest) (more_values v vs) = λ sh vb ok i.
-    json_of_fields-eq_2 U i (desc ν s) (descs ν rest) (embed v) (embeds vs)
-    ∙ one_more (json_of (desc ν s) (Spelling-part U i) (embed v)) (json_of_fields (descs ν rest) U (Nat-add i 1) (embeds vs))
-        (lean_doc ν (json whole s v).1) (lean_docs ν (json fields_of rest vs).1)
-        (ap (λ sp. json_of (desc ν s) sp (embed v)) (part_unmarked i) ∙ maps ν whole s v sh.0 vb.0 ok.0)
-        (maps ν fields_of rest vs sh.1 vb.1 ok.1 (Nat-add i 1))
-maps ν whole (compatible_union _) _ = λ sh vb ok. absurd sh
-maps ν whole (progressive_of (byte_list _) _) _ = λ sh vb ok. absurd sh
-maps ν _ _ _ = λ sh vb ok. absurd ok
+maps ν whole s v = λ sh vb ok. maps_at ν whole s v U sh (unmarked_spelled s 0) vb ok
+maps ν items s vs = λ sh vb ok. maps_at ν items s vs U sh (unmarked_spelled s 0) vb ok
+maps ν fields_of ss vs = λ sh vb ok i. maps_at ν fields_of ss vs U i sh (unmarked_spelled ss i) vb ok
 
 -- The premises of the refinement can be met: a container of a uint16 and a list of at most four bytes is written as
 -- an object with the members "258" and "0x0709", under the names ν gives two fields.
@@ -500,27 +559,51 @@ fit ν _ _ _ = λ sh vb ok. absurd ok
 -- EthLib reads every document its mapping writes back as the value it came from, for a well-formed type (field
 -- names distinct, among others) and a value that fits it, which every value our mapping writes does (`fit`). So our
 -- documents read back too: what our mapping writes for a value, EthLib's `valueOf` reads as that value.
-pub round_trip : (ν : Naming) (s : Schema) (v : Value) → Shared s → ValueBytes v → (json whole s v).0
+pub round_trip_at : (ν : Naming) (s : Schema) (v : Value) (sp : Spelling) → Shared s → Spelled s sp 0 → ValueBytes v → (json whole s v).0
     → Desc-well_formed (desc ν s) ≡ Except-ok-con Unit-unit
-    → value_of (desc ν s) U (lean_doc ν (json whole s v).1) ≡ Except-ok-con (embed v)
-round_trip ν s v sh vb ok formed =
+    → value_of (desc ν s) sp (lean_doc ν (json whole s v).1) ≡ Except-ok-con (embed v)
+round_trip_at ν s v sp sh sd vb ok formed =
     let fits = fit ν whole s v sh vb ok in
     let t = desc ν s in
     let d = lean_doc ν (json whole s v).1 in
-    let wrote = ≡ᵖ_intro Doc1 (json_of t U (embed v)) (ok1 d) (maps ν whole s v sh vb ok) in
+    let wrote = ≡ᵖ_intro Doc1 (json_of t sp (embed v)) (ok1 d) (maps_at ν whole s v sp sh sd vb ok) in
     let r = (value_of-json_of t formed).out in
-    let read = ∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ r U) (embed v)) d) fits.out) wrote in
+    let read = ∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ r sp) (embed v)) d) fits.out) wrote in
     ≡ᵖ_elim (P.Except {0, 0} EthLib-Serialization-Ssz-Err V.Value)
         (P.Except-coded {0, 0} {ε = EthLib-Serialization-Ssz-Err} ⦃cε = EthLib-Serialization-Ssz-Err-coded⦄ {α = V.Value} ⦃cα = V.Value-coded⦄)
-        (value_of t U d) (Except-ok-con (embed v)) read
+        (value_of t sp d) (Except-ok-con (embed v)) read
 
--- The decoder refinement. A document our reader accepts is read by EthLib's `valueOf`, under the unmarked spelling
--- and the names ν gives, as the embedding of the value we read. So where `valueOf` refuses a document, we refuse it.
+pub round_trip : (ν : Naming) (s : Schema) (v : Value) → Shared s → ValueBytes v → (json whole s v).0
+    → Desc-well_formed (desc ν s) ≡ Except-ok-con Unit-unit
+    → value_of (desc ν s) U (lean_doc ν (json whole s v).1) ≡ Except-ok-con (embed v)
+round_trip ν s v sh vb ok formed = round_trip_at ν s v U sh (unmarked_spelled s 0) vb ok formed
+
+-- The decoder refinement, under every spelling that marks nothing where our mapping writes plainly. A document our
+-- reader accepts is read by EthLib's `valueOf`, under the names ν gives, as the embedding of the value we read. So
+-- where `valueOf` refuses a document, we refuse it.
+pub reads_at : (ν : Naming) (s : Schema) (d : Doc) (sp : Spelling) → Shared s → Spelled s sp 0 → (read whole s d).0
+    → Desc-well_formed (desc ν s) ≡ Except-ok-con Unit-unit
+    → value_of (desc ν s) sp (lean_doc ν d) ≡ Except-ok-con (embed (read whole s d).1)
+reads_at ν s d sp sh sd ok formed =
+    let v = (read whole s d).1 in
+    let back = read_sound whole s d ok in
+    subst (λ e. value_of (desc ν s) sp (lean_doc ν e) ≡ Except-ok-con (embed v)) back.1
+        (round_trip_at ν s v sp sh sd (read_bytes whole s d ok) back.0 formed)
+
+-- The decoder refinement under the unmarked spelling.
 pub reads : (ν : Naming) (s : Schema) (d : Doc) → Shared s → (read whole s d).0
     → Desc-well_formed (desc ν s) ≡ Except-ok-con Unit-unit
     → value_of (desc ν s) U (lean_doc ν d) ≡ Except-ok-con (embed (read whole s d).1)
-reads ν s d sh ok formed =
-    let v = (read whole s d).1 in
-    let back = read_sound whole s d ok in
-    subst (λ e. value_of (desc ν s) U (lean_doc ν e) ≡ Except-ok-con (embed v)) back.1
-        (round_trip ν s v sh (read_bytes whole s d ok) back.0 formed)
+reads ν s d sh ok formed = reads_at ν s d U sh (unmarked_spelled s 0) ok formed
+
+-- `maps_at` holds under marked spellings too: a container of a bool, marked as the byte alias, and a uint16.
+abbrev marked : Spelling
+marked = Spelling-plain (List-cons-con Spelling-byte (List-cons-con U List-nil-con))
+
+pub json_marked_smoke : (ν : Naming) → json_of (desc ν (container (field 0 boolean (field 1 (unsigned 2) no_fields)))) marked
+        (embed (sequence (more_values (truth true) (more_values (number 2 258) empty_values))))
+    ≡ ok1 (Json-mk_obj (List-zip {0, 0} {α = String} ⦃cα = P.String-coded⦄ {β = Lean-Json} ⦃cβ = Lean-Json-coded⦄ (ν 2)
+        (List-cons-con (Json-bool true) (List-cons-con (Json-str (lean_text (50 ∷ 53 ∷ 56 ∷ []))) List-nil-con))))
+json_marked_smoke ν = maps_at ν whole (container (field 0 boolean (field 1 (unsigned 2) no_fields)))
+    (sequence (more_values (truth true) (more_values (number 2 258) empty_values))) marked
+    (tt, (tt, tt)) (tt, (refl, tt)) (tt, (tt, tt)) (tt, ((refl, omega), tt))
