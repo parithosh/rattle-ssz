@@ -124,6 +124,12 @@ from std.Option use Option, some, none
 from std.Path use ap, refl, sym, subst, ◌≡◌, ◌∙◌
 from Rattle.ssz.specs use Tree, tip, fork, root, lookup, lookup_step, lookup_one, descend, padded, tree_root, empty_tree
 from Rattle.ssz.specs use AllRoot32, depth, ByteRoot, walk
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-compatible_union
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-union
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use lookup_option
+from ml.EthLib.Serialization.Ssz.Codec.Layout use selector_word
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Aliases use merkle_layout-eq_13
+from native.List use replicate
 
 -- ---- our tree, read by generalized index
 
@@ -2478,6 +2484,87 @@ step_progressive_container sha ν ss mask fn sh legal S.empty_values nv vb good 
 step_progressive_container sha ν ss mask fn sh legal (S.more_values _ _) nv vb good = absurd good.1.0
 step_progressive_container sha ν ss mask fn sh legal S.none_value nv vb good = absurd good.1.0
 
+-- ---- compatible unions (EIP-8016): the selected option under index 2, the selector word at index 3
+
+-- EthLib lays a compatible union out as one nested leaf, the selected option with its value, in a tree bounded by
+-- one, with the selector word mixed in.
+layout_compatible : (selectors : P.List {0} ℕ) (options : P.List {0} Desc) (tag : ℕ) (c : Desc) (y : Value) →
+    lookup_option selectors options tag ≡ P.Except-ok-con c → 1 ≤ tag → tag ≤ 127 →
+    merkle_layout (Desc-compatible_union selectors options) (Value-union tag y)
+    ≡ P.Except-ok-con (record { leaves = Leaves-nested-con (P.List-cons-con (P.Option-some-con (c, y)) P.List-nil-con);
+        limit = P.Option-some-con 1; mixin = P.Option-some-con (M.bytes (S.length_chunk tag)) })
+layout_compatible selectors options tag c y found lo hi =
+    merkle_layout-eq_13 selectors options tag y
+    ∙ ap (λ o. X.Except-bind {0, 0, 0} {ε = Err} {α = Desc} {β = MerkleLayout} o
+        (λ chosen. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} (selector_word tag)
+            (λ w. X.Except-pure {0, 0} {ε = Err} {α = MerkleLayout}
+                (MerkleLayout-nesting (P.List-cons-con (P.Option-some-con (chosen, y)) P.List-nil-con) (P.Option-some-con 1) (P.Option-some-con w))))) found
+    ∙ ap (λ W. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} W
+        (λ w. X.Except-pure {0, 0} {ε = Err} {α = MerkleLayout}
+            (MerkleLayout-nesting (P.List-cons-con (P.Option-some-con (c, y)) P.List-nil-con) (P.Option-some-con 1) (P.Option-some-con w))))
+        (M.selector_word_chunk tag lo hi)
+
+-- Our tree for a selected option: the option's tree with the selector mixed in.
+compat_tree : (ss : S.Schema) (tag : ℕ) (s : S.Schema) (v : S.Value) → S.select ss tag ≡ some s →
+    M.tree_of (S.compatible_union ss) (S.compat_selected tag v) ≡ S.mix_node (M.tree_of s v) tag
+compat_tree ss tag s v hit =
+    let lt : S.schema_size s < S.schema_size (S.compatible_union ss) = omega only (S.selected_smaller ss tag s hit) in
+    ap (λ o. elim o as (λ _. Tree) [ none ↦ S.padded 0 | some x ↦ S.mix_node (S.smaller_trees (S.compatible_union ss) x v false []) tag ]) hit
+    ∙ ap (λ f. S.mix_node (f v false []) tag) (S.tree_child (S.compatible_union ss) s lt)
+
+-- A compatible union whose selector names the option `s`, given both sides for that option: index 1 is the root
+-- `H(r || selector)`, index 3 the selector word, index 2 the option's root, and an index below 2 is the same index
+-- of the option's own tree. EthLib refuses every index below the selector word, and every index the option refuses.
+pub nodes_compatible : M.PairIsSha → (ν : E.Naming) (ss : S.Schema) (tag : ℕ) (s : S.Schema) (v : S.Value) →
+    S.select ss tag ≡ some s → 1 ≤ tag → tag ≤ 127 → BothAgree ν s v → S.Root32Tree (M.tree_of s v) →
+    BothAgree ν (S.compatible_union ss) (S.compat_selected tag v)
+unfolding tree_root
+nodes_compatible sha ν ss tag s v hit lo hi option r32 =
+    let c = E.desc ν s in
+    let y = E.embed v in
+    let selectors = E.chain_selectors ss in
+    let options = E.chain_options (E.desc ν) ss in
+    let d = Desc-compatible_union selectors options in
+    let x = Value-union tag y in
+    let slots : P.List {0} Slot = P.List-cons-con (P.Option-some-con (c, y)) P.List-nil-con in
+    let ts : List Tree = M.tree_of s v ∷ [] in
+    let laid = layout_compatible selectors options tag c y (M.lookup_chain (E.desc ν) ss tag s hit) lo hi in
+    let mixed : Both d x (S.mix_node (S.reduce_nodes ts 1) tag) =
+        nested_mixed_nodes sha d x slots ts 1 tag laid (option, tt) (r32, refl) omega in
+    let ours : Both d x (M.tree_of (S.compatible_union ss) (S.compat_selected tag v)) =
+        subst (λ t. Both d x t) (sym (compat_tree ss tag s v hit)) mixed in
+    subst (λ dd. Both dd x (M.tree_of (S.compatible_union ss) (S.compat_selected tag v))) (sym (E.compat_desc_chain ν ss)) ours
+
+step_compatible : M.PairIsSha → (ν : E.Naming) (ss : S.Schema) →
+    ((t : S.Schema) → S.schema_size t < S.schema_size (S.compatible_union ss) → BothNoding ν t) →
+    S.NativeSchema (S.compatible_union ss) → M.Widths (S.compatible_union ss) → BothNodes ν (S.compatible_union ss)
+step_compatible sha ν ss ih native wd sh (S.compat_selected tag v) nv vb (vp, body) =
+    at (S.select ss tag) refl body
+  where
+    at : (o : Option S.Schema) → S.select ss tag ≡ o →
+        (elim o as (λ _. Type 0 × List ℕ) [ none ↦ (⊥, []) | some x ↦
+            S.bounded_wire ((S.smaller_writes (S.compatible_union ss) x v).0, tag ∷ (S.smaller_writes (S.compatible_union ss) x v).1) ]).0 →
+        BothAgree ν (S.compatible_union ss) (S.compat_selected tag v)
+    at none _ bad = absurd bad
+    at (some s) hit inner =
+        let p = S.compatible_union ss in
+        let (ne, vss, tg, pt, pw) = vp in
+        let lt : S.schema_size s < S.schema_size p = omega only (S.selected_smaller ss tag s hit) in
+        let facts = M.select_facts ss tag s (replicate 128 false) sh native wd tg pt hit in
+        let wv : (S.write_value s v).0 = subst (λ f. (f v).0) (S.write_child p s lt) inner.0 in
+        nodes_compatible sha ν ss tag s v hit facts.3 facts.4 (ih s lt facts.1 facts.2 facts.0 v nv vb wv)
+            (S.build_tree_32 s v false [] vb wv)
+step_compatible sha ν ss ih native wd sh (S.truth _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.number _ _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.wide _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.octets _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.bits_value _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.selected _ _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh S.empty_values nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.more_values _ _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh S.none_value nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.sequence _) nv vb good = absurd good.1.0.0
+
 pub nodes_step : M.PairIsSha → (ν : E.Naming) (s : S.Schema) → ((t : S.Schema) → S.schema_size t < S.schema_size s → BothNoding ν t) → BothNoding ν s
 nodes_step sha ν S.boolean ih native wd sh v nv vb good = step_boolean sha ν v nv vb good
 nodes_step sha ν (S.unsigned n) ih native wd sh v nv vb good = step_unsigned sha ν n v nv vb good
@@ -2508,12 +2595,12 @@ nodes_step sha ν (S.progressive_of (S.bit_vector _) mask) ih native wd sh v nv 
 nodes_step sha ν (S.progressive_of (S.vector_of _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
 nodes_step sha ν (S.progressive_of (S.progressive_of _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
 nodes_step sha ν (S.progressive_of (S.union_of _) mask) ih native wd sh v nv vb good = absurd good.0.0
-nodes_step sha ν (S.progressive_of (S.compatible_union _) mask) ih native wd sh v nv vb good = elim sh [ ]
+nodes_step sha ν (S.progressive_of (S.compatible_union _) mask) ih native wd sh v nv vb good = absurd good.0.0
 nodes_step sha ν (S.progressive_of S.no_fields mask) ih native wd sh v nv vb good = absurd good.0.0
 nodes_step sha ν (S.progressive_of (S.field _ _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
 nodes_step sha ν (S.progressive_of S.none_option mask) ih native wd sh v nv vb good = absurd good.0.0
 nodes_step sha ν (S.union_of _) ih native wd sh v nv vb good = absurd sh
-nodes_step sha ν (S.compatible_union _) ih native wd sh v nv vb good = elim sh [ ]
+nodes_step sha ν (S.compatible_union ss) ih native wd sh v nv vb good = step_compatible sha ν ss ih native wd sh v nv vb good
 nodes_step sha ν S.no_fields ih native wd sh v nv vb good = absurd sh
 nodes_step sha ν (S.field _ _ _) ih native wd sh v nv vb good = absurd sh
 nodes_step sha ν S.none_option ih native wd sh v nv vb good = elim sh [ ]
@@ -2522,8 +2609,9 @@ nodes_below : M.PairIsSha → (ν : E.Naming) (n : ℕ) (s : S.Schema) → S.sch
 nodes_below sha ν zero s bad = absurd (omega only bad)
 nodes_below sha ν (suc n) s lt = nodes_step sha ν s (λ t smaller. nodes_below sha ν n t (omega only (lt, smaller)))
 
--- Item 1, per node, both sides. On the shared domain (no legacy unions, no progressive byte lists), for a
--- schema that is native and whose integers have SSZ's widths, and every value our encoder accepts:
+-- Item 1, per node, both sides. On the shared domain (compatible unions included; no legacy unions, no
+-- progressive byte lists), for a schema that is native and whose integers have SSZ's widths, and every value our
+-- encoder accepts:
 -- at every generalized index where our tree has a node, EthLib's `nodeRoot` at the embedded schema and
 -- value answers that node's root; and at every other index that names a node (`0 < g`), it answers an error.
 pub both_all : M.PairIsSha → (ν : E.Naming) (s : S.Schema) → C.Shared s → S.NativeSchema s → M.Widths s → BothNodes ν s
@@ -2550,6 +2638,8 @@ node_root_agrees sha ν s sh native wd v nv vb good g live = at_node (lookup (M.
         ∙ ap (λ p. rooted (elim p [ none ↦ [] | some u ↦ root u ])) (sym present)
 
 -- ---- item 1, end to end: the proofs EthLib builds are the ones we build
+-- These are stated over `Domain`, so they hold for every schema of the shared domain, compatible unions included
+-- (`build_proof_smoke_union` and `build_multiproof_smoke_union` below are instances through one).
 
 abbrev Listing : Type 0
 Listing = P.Except {0, 0} Err (P.List {0} ByteArray)
@@ -2795,6 +2885,97 @@ pub refuses_smoke_progressive : M.PairIsSha → (ν : E.Naming) →
 refuses_smoke_progressive sha ν =
     let dead = (both_all sha ν smoke_progressive (tt, tt) smoke_progressive_native refl (tt, tt) smoke_items smoke_items_native smoke_items_bytes smoke_items_good).1 in
     (dead 8 omega smoke_progressive_gone.0, dead 22 omega smoke_progressive_gone.1)
+
+-- ---- compatible unions, below the root
+
+-- A compatible union of two options of one shape, the container above, holding it under selector 1. Its tree:
+-- node 3 is the selector word and node 2 the option; below the option, node 4 is the uint16, node 5 the list,
+-- node 10 the list's one chunk and node 11 its count.
+abbrev smoke_union : S.Schema
+smoke_union = S.compatible_union (S.field 1 smoke_schema (S.field 2 smoke_schema S.no_fields))
+
+abbrev smoke_chosen : S.Value
+smoke_chosen = S.compat_selected 1 smoke_value
+
+smoke_union_native : S.NativeSchema smoke_union
+smoke_union_native = grind
+
+smoke_union_good : (S.write_value smoke_union smoke_chosen).0
+unfolding native.List.replicate
+smoke_union_good = grind
+
+smoke_union_shared : C.Shared smoke_union
+smoke_union_shared = ((tt, (tt, tt)), ((tt, (tt, tt)), tt))
+
+smoke_union_domain : Domain smoke_union smoke_chosen
+smoke_union_domain = (smoke_union_shared, smoke_union_native, refl, smoke_native, smoke_bytes, smoke_union_good)
+
+smoke_union_nodes : let t = M.tree_of smoke_union smoke_chosen in
+    (lookup t 3 ≡ some (tip (S.length_chunk 1) 0)) × (lookup t 2 ≡ some (M.tree_of smoke_schema smoke_value)) ×
+    (lookup t 11 ≡ some (tip (S.length_chunk 2) 0))
+unfolding walk tree_root S.chunks
+smoke_union_nodes = (refl, refl, refl)
+
+-- EthLib reads the selector word at index 3, the selected option's root at index 2, and, inside the option, the
+-- count of its list at index 11 (index 7 of the option's own tree).
+pub nodes_smoke_union : M.PairIsSha → (ν : E.Naming) →
+    (node_root (E.desc ν smoke_union) (E.embed smoke_chosen) 3 ≡ P.Except-ok-con (M.bytes (S.length_chunk 1))) ×
+    (node_root (E.desc ν smoke_union) (E.embed smoke_chosen) 2 ≡ P.Except-ok-con (M.bytes (root (M.tree_of smoke_schema smoke_value)))) ×
+    (node_root (E.desc ν smoke_union) (E.embed smoke_chosen) 11 ≡ P.Except-ok-con (M.bytes (S.length_chunk 2)))
+nodes_smoke_union sha ν =
+    let good = domain_nodes sha ν smoke_union smoke_chosen smoke_union_domain in
+    (good 3 (tip (S.length_chunk 1) 0) smoke_union_nodes.0, good 2 (M.tree_of smoke_schema smoke_value) smoke_union_nodes.1,
+     good 11 (tip (S.length_chunk 2) 0) smoke_union_nodes.2)
+
+-- The branch for index 11: the list's chunk (node 10), the uint16 (node 4), then the selector word (node 3).
+abbrev smoke_union_branch : List (List ℕ)
+smoke_union_branch = S.chunk_at (7 ∷ 9 ∷ []) 0 ∷ S.chunk_at (little_endian 2 258) 0 ∷ S.length_chunk 1 ∷ []
+
+smoke_union_proof : let t = M.tree_of smoke_union smoke_chosen in
+    (1 < 11) × HasRoot (lookup t 11) (S.length_chunk 2) × Branch 11 (S.length_chunk 2) smoke_union_branch (root t) × Beside t 11 smoke_union_branch
+unfolding walk tree_root S.chunks
+smoke_union_proof = (omega, refl, (omega, (omega, (omega, (refl, refl)))), (omega, refl, (omega, refl, (omega, refl, refl))))
+
+-- `buildProof` through a compatible union: EthLib's branch for the count of the selected option's list is ours.
+pub build_proof_smoke_union : M.PairIsSha → (ν : E.Naming) →
+    build_proof (E.desc ν smoke_union) (E.embed smoke_chosen) 11 ≡ P.Except-ok-con (M.chunks smoke_union_branch)
+build_proof_smoke_union sha ν =
+    build_proof_agrees sha ν smoke_union smoke_chosen smoke_union_domain 11 (S.length_chunk 2) smoke_union_branch smoke_union_proof
+
+-- A multiproof for the count of the option's list (index 11) and the selector word (index 3): what is left to
+-- carry is the list's chunk (node 10) and the uint16 (node 4), in decreasing order of index.
+abbrev smoke_union_helpers : List (List ℕ)
+smoke_union_helpers = S.chunk_at (7 ∷ 9 ∷ []) 0 ∷ S.chunk_at (little_endian 2 258) 0 ∷ []
+
+abbrev smoke_union_claims : List (List ℕ)
+smoke_union_claims = S.length_chunk 2 ∷ S.length_chunk 1 ∷ []
+
+smoke_union_many : let t = M.tree_of smoke_union smoke_chosen in
+    Feasible t [] (11 ∷ 3 ∷ []) × Witness t [] (11 ∷ 3 ∷ []) smoke_union_claims smoke_union_helpers ×
+    Located t (wanted (11 ∷ 3 ∷ [])) smoke_union_helpers
+unfolding walk tree_root S.chunks
+smoke_union_many = grind
+
+-- `buildMultiproof` through a compatible union: EthLib's helpers for those two indices are ours.
+pub build_multiproof_smoke_union : M.PairIsSha → (ν : E.Naming) →
+    build_multiproof (E.desc ν smoke_union) (E.embed smoke_chosen) (M.pack (11 ∷ 3 ∷ [])) ≡ P.Except-ok-con (M.chunks smoke_union_helpers)
+build_multiproof_smoke_union sha ν =
+    build_multiproof_agrees sha ν smoke_union smoke_chosen smoke_union_domain (11 ∷ 3 ∷ []) smoke_union_claims smoke_union_helpers smoke_union_many
+
+-- The second side: index 6 is below the selector word, index 8 below the option's uint16 (a packed chunk), and
+-- index 22 below the count of the option's list.
+smoke_union_gone : let t = M.tree_of smoke_union smoke_chosen in
+    (lookup t 6 ≡ none) × (lookup t 8 ≡ none) × (lookup t 22 ≡ none)
+unfolding walk tree_root S.chunks
+smoke_union_gone = (refl, refl, refl)
+
+pub refuses_smoke_union : M.PairIsSha → (ν : E.Naming) →
+    IsErr (node_root (E.desc ν smoke_union) (E.embed smoke_chosen) 6) ×
+    IsErr (node_root (E.desc ν smoke_union) (E.embed smoke_chosen) 8) ×
+    IsErr (node_root (E.desc ν smoke_union) (E.embed smoke_chosen) 22)
+refuses_smoke_union sha ν =
+    let dead = (both_all sha ν smoke_union smoke_union_shared smoke_union_native refl smoke_union_shared smoke_chosen smoke_native smoke_bytes smoke_union_good).1 in
+    (dead 6 omega smoke_union_gone.0, dead 8 omega smoke_union_gone.1, dead 22 omega smoke_union_gone.2)
 
 -- So on the domain, at every index: EthLib's `nodeRoot` answers exactly where our tree has a node.
 pub node_root_answers_iff : M.PairIsSha → (ν : E.Naming) (s : S.Schema) (v : S.Value) → Domain s v → (g : ℕ) →
