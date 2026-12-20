@@ -4,7 +4,6 @@ pub(crate) use crate::pair;
 use crate::Root;
 
 ghost { from Rattle.core.specs.Numbers.Bits use rotate_right };
-ghost { from Prim.Native.Nat use bit_xor };
 
 // FIPS 180-4, specialized to a pair of 32-byte SSZ nodes.
 pub(crate) const K: [u32; 64] = [
@@ -42,22 +41,20 @@ pub fn padding() -> [Word; 64]
     let mut w = [Word::splat(0); 64];
     w[0] = Word::splat(0x80000000);
     w[15] = Word::splat(512);
-    expand(w)
+    expand(&mut w);
+    w
 }
 
 #[inline(always)]
 #[total]
-fn round(a: Word, b: Word, c: Word, d: Word, e: Word, f: Word, g: Word, h: Word, kw: Word, bc: Word) -> (Batch, Word)
-    requires { (i : ℕ) → i < 8 → specs.at bc i ≡ bit_xor (specs.at b i) (specs.at c i) }
-    ensures { ((i : ℕ) → i < 8 → specs.column result.0 i ≡ specs.sha_round (specs.at a i) (specs.at b i) (specs.at c i) (specs.at d i) (specs.at e i) (specs.at f i) (specs.at g i) (specs.at h i) (specs.at kw i)) × ((i : ℕ) → i < 8 → specs.at result.1 i ≡ bit_xor (specs.at a i) (specs.at b i)) }
+fn round(a: Word, b: Word, c: Word, d: Word, e: Word, f: Word, g: Word, h: Word, kw: Word) -> Batch
+    ensures { (i : ℕ) → i < 8 → specs.column result i ≡ specs.sha_round (specs.at a i) (specs.at b i) (specs.at c i) (specs.at d i) (specs.at e i) (specs.at f i) (specs.at g i) (specs.at h i) (specs.at kw i) }
 {
     let s1 = rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25);
     let t1 = (h + kw) + (s1 + ((e & f) ^ (!e & g)));
     let s0 = rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22);
-    // The majority: b where a and b agree, c where they differ. This round's a ^ b is the next one's b ^ c.
-    let ab = a ^ b;
-    let t2 = s0 + (b ^ (ab & bc));
-    ([t1 + t2, a, b, c, d + t1, e, f, g], ab)
+    let t2 = s0 + ((a & b) ^ (a & c) ^ (b & c));
+    [t1 + t2, a, b, c, d + t1, e, f, g]
 }
 
 #[inline(always)]
@@ -75,13 +72,10 @@ fn rounds(state: Batch, k: &[u32; 64], w: &[Word; 64]) -> Batch
     ensures { (j : ℕ) → j < 8 → specs.column result j ≡ specs.rounds (specs.column state j) k.now (specs.column w.now j) 64 }
 {
     let mut v = state;
-    let mut bc = state[1] ^ state[2];
     let mut i = 0;
     while i < 64 {
         let [a, b, c, d, e, f, g, h] = v;
-        let (next, ab) = round(a, b, c, d, e, f, g, h, w[i] + Word::splat(k[i]), bc);
-        v = next;
-        bc = ab;
+        v = round(a, b, c, d, e, f, g, h, w[i] + Word::splat(k[i]));
         i += 1;
     }
     v
@@ -101,16 +95,14 @@ fn feed(state: Batch, v: Batch) -> Batch
 }
 
 #[total]
-fn expand(input: [Word; 64]) -> [Word; 64]
-    ensures { (j : ℕ) → j < 8 → specs.column result j ≡ specs.expand (specs.column input j) 48 }
+fn expand(w: &mut [Word; 64])
+    ensures { (j : ℕ) → j < 8 → specs.column w.new j ≡ specs.expand (specs.column w.old j) 48 }
 {
-    let mut w = input;
     let mut i = 16;
     while i < 64 {
         w[i] = schedule(w[i - 16], w[i - 15], w[i - 7], w[i - 2]);
         i += 1;
     }
-    w
 }
 
 #[total]
@@ -164,7 +156,23 @@ pub fn pairs(left: &[Root; 8], right: &[Root; 8], pad: &[Word; 64]) -> Batch
         Word::splat(IV[0]), Word::splat(IV[1]), Word::splat(IV[2]), Word::splat(IV[3]),
         Word::splat(IV[4]), Word::splat(IV[5]), Word::splat(IV[6]), Word::splat(IV[7]),
     ];
-    compress(compress(state, &expand(message(left, right))), pad)
+    let mut w = message(left, right);
+    expand(&mut w);
+    compress(compress(state, &w), pad)
+}
+
+/// Every lane's digest, with each word read out of its vector once.
+#[total]
+pub fn extract_all(batch: &Batch) -> [Root; 8]
+    ensures { (j : ℕ) → j < 8 → specs.row result j ≡ specs.digest (specs.column batch.now j) 8 }
+{
+    let mut out = [[0u8; 32]; 8];
+    let mut j = 0;
+    while j < 8 {
+        out[j] = extract(batch, j);
+        j += 1;
+    }
+    out
 }
 
 #[total]
