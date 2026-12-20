@@ -15,10 +15,10 @@ from ml.Init.Prelude use Except-ok-con, Except-error-con, List-cons-con, UInt8, 
 from ml.Init.Control.Except use Except-bind, Except-pure
 from ml.Init.Data.List.Basic use List-replicate
 from ml.Base.Codes use Bool-coded
-from Refine.Embed use Naming, desc, descs, embed, embeds, ml_list, ml_bools, placed_names
+from Refine.Embed use compat_desc_chain, chain_selectors, chain_options, Naming, desc, descs, embed, embeds, ml_list, ml_bools, placed_names
 from native.List use length
 from Refine.Codec use Shape, Shared
-from ml.EthLib.Serialization.Proofs.Ssz.Codec.DefaultLaws use Desc-default-eq_11, Desc-default-eq_12
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.DefaultLaws use Desc-default-eq_11, Desc-default-eq_12, Desc-default-eq_13
 use ml.EthLib.Serialization.Ssz.Type'.Value as V
 use ml.EthLib.Serialization.Ssz.Error as E
 use ml.Init.Prelude as P
@@ -121,7 +121,8 @@ default_ok ν false (progressive_of no_fields mask) shape valid = absurd valid.0
 default_ok ν false (progressive_of (field _ _ _) mask) shape valid = absurd valid.0
 default_ok ν false (progressive_of none_option mask) shape valid = absurd valid.0
 default_ok ν false (union_of _) shape valid = absurd shape
-default_ok ν false (compatible_union _) shape valid = absurd shape
+default_ok ν false (compatible_union ss) shape valid =
+    ap Desc-default (compat_desc_chain ν ss) ∙ Desc-default-eq_13 (chain_selectors ss) (chain_options (desc ν) ss)
 default_ok ν false no_fields shape valid = absurd shape
 default_ok ν false (field _ _ _) shape valid = absurd shape
 default_ok ν false none_option shape valid = absurd shape
@@ -157,47 +158,63 @@ some_field (some v) none _ nope = nope
 some_field (some v) (some vs) _ _ = tt
 
 -- Unions and the none option are the only types without a default, and the domain has neither.
-pub has_default : (c : Bool) (s : Schema) → Shape c s → IsSome (default_of s)
-has_default true no_fields _ = tt
-has_default true (field t s rest) shape =
-    some_field (default_of s) (default_of rest) (has_default false s shape.0) (has_default true rest shape.1)
-has_default false boolean _ = tt
-has_default false (unsigned w) _ = tt
-has_default false (byte_vector n) _ = tt
-has_default false (byte_list n) _ = tt
-has_default false (bit_vector n) _ = tt
-has_default false (bit_list n) _ = tt
-has_default false (vector_of s k) shape = some_vector (default_of s) k (has_default false s shape)
-has_default false (list_of s k) _ = tt
-has_default false (container ss) shape = some_sequence (default_of ss) (has_default true ss shape)
-has_default false (progressive_of (byte_list _) mask) shape = absurd shape
-has_default false (progressive_of s mask) shape = has_default false s shape
-has_default false (union_of _) shape = absurd shape
-has_default false (compatible_union _) shape = absurd shape
-has_default false no_fields shape = absurd shape
-has_default false (field _ _ _) shape = absurd shape
-has_default false none_option shape = absurd shape
-has_default true boolean shape = absurd shape
-has_default true (unsigned _) shape = absurd shape
-has_default true (byte_vector _) shape = absurd shape
-has_default true (byte_list _) shape = absurd shape
-has_default true (bit_vector _) shape = absurd shape
-has_default true (bit_list _) shape = absurd shape
-has_default true (vector_of _ _) shape = absurd shape
-has_default true (list_of _ _) shape = absurd shape
-has_default true (container _) shape = absurd shape
-has_default true (progressive_of _ _) shape = absurd shape
-has_default true (union_of _) shape = absurd shape
-has_default true (compatible_union _) shape = absurd shape
-has_default true none_option shape = absurd shape
+-- Where no compatible union occurs (EIP-8016 gives them no default; EthLib's `Desc.default` refuses with `no_default`).
+abbrev pub Unionless : Bool → Schema → Type 0
+Unionless true (field _ s rest) = Unionless false s × Unionless true rest
+Unionless true _ = Unit {0}
+Unionless false (compatible_union _) = ⊥
+Unionless false (vector_of s _) = Unionless false s
+Unionless false (container ss) = Unionless true ss
+Unionless false (progressive_of s _) = Unionless false s
+Unionless false _ = Unit {0}
 
--- The headline: every valid schema in the domain has a default, and it is EthLib's `Desc.default`.
+pub has_default : (c : Bool) (s : Schema) → Shape c s → Unionless c s → IsSome (default_of s)
+has_default true no_fields _ _ = tt
+has_default true (field t s rest) shape un =
+    some_field (default_of s) (default_of rest) (has_default false s shape.0 un.0) (has_default true rest shape.1 un.1)
+has_default false boolean _ un = tt
+has_default false (unsigned w) _ un = tt
+has_default false (byte_vector n) _ un = tt
+has_default false (byte_list n) _ un = tt
+has_default false (bit_vector n) _ un = tt
+has_default false (bit_list n) _ un = tt
+has_default false (vector_of s k) shape un = some_vector (default_of s) k (has_default false s shape un)
+has_default false (list_of s k) _ un = tt
+has_default false (container ss) shape un = some_sequence (default_of ss) (has_default true ss shape un)
+has_default false (progressive_of (byte_list _) mask) shape un = absurd shape
+has_default false (progressive_of s mask) shape un = has_default false s shape un
+has_default false (union_of _) shape un = absurd shape
+has_default false (compatible_union _) shape un = absurd un
+has_default false no_fields shape un = absurd shape
+has_default false (field _ _ _) shape un = absurd shape
+has_default false none_option shape un = absurd shape
+has_default true boolean shape un = absurd shape
+has_default true (unsigned _) shape un = absurd shape
+has_default true (byte_vector _) shape un = absurd shape
+has_default true (byte_list _) shape un = absurd shape
+has_default true (bit_vector _) shape un = absurd shape
+has_default true (bit_list _) shape un = absurd shape
+has_default true (vector_of _ _) shape un = absurd shape
+has_default true (list_of _ _) shape un = absurd shape
+has_default true (container _) shape un = absurd shape
+has_default true (progressive_of _ _) shape un = absurd shape
+has_default true (union_of _) shape un = absurd shape
+has_default true (compatible_union _) shape un = absurd shape
+has_default true none_option shape un = absurd shape
+
+-- The headline: every valid schema in the domain has a default, and it is EthLib's `Desc.default`, unless a
+-- compatible union occurs, where neither has one.
 pub default_refines : (ν : Naming) (s : Schema) → Shared s → Valid s → (v : Value) → default_of s ≡ some v →
     Desc-default (desc ν s) ≡ Except-ok-con (embed v)
 default_refines ν s shared valid v same = default_ok ν false s shared valid ∙ ap lift same
 
-pub default_exists : (s : Schema) → Shared s → default_of s ≡ none → ⊥
-default_exists s shared nope = subst IsSome nope (has_default false s shared)
+pub default_exists : (s : Schema) → Shared s → Unionless false s → default_of s ≡ none → ⊥
+default_exists s shared un nope = subst IsSome nope (has_default false s shared un)
+
+-- Where our schema has no default (a compatible union is reached), EthLib's `Desc.default` refuses too.
+pub default_none_refines : (ν : Naming) (s : Schema) → Shared s → Valid s → default_of s ≡ none →
+    Desc-default (desc ν s) ≡ Except-error-con Err-no_default-con
+default_none_refines ν s shared valid nope = default_ok ν false s shared valid ∙ ap lift nope
 
 -- So a value `Schema::default_value` returns, and every value `Schema::is_zero` accepts, is EthLib's default.
 pub default_value_refines : (ν : Naming) (s : Schema) (v : Value) → Shared s → IsDefault s v →
