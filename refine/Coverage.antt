@@ -34,6 +34,8 @@ use ml.Init.Prelude as P
 from Rattle.ssz.specs use Collision
 from ml.Base.Data use Prod, Prod-coded
 from ml.Base.Explicit use Eqᵖ
+from ml.EthLib.Serialization.Ssz.Type'.Valid use is_compatible
+from ml.EthLib.Serialization.Proofs.Ssz.Type'.Equality use is_compatible_self
 from ml.Base.Nat use Nat-beq, Nat-add
 from ml.Base.NatLaws use Nat-add_native, Nat-sub_native, Nat-pow_native
 from ml.Base.Nat use Nat-pow, Nat-sub
@@ -49,9 +51,11 @@ from ml.Init.Prelude use ite, inst_decidable_eq_bool, Option-map
 from ml.Init.Data.List.Basic use List-idx_of?
 from ml.Init.Data.List.Find use List-idx_of?-cons
 from Refine.Embed use chain_selectors
-from Refine.Codec use beq_self, lt_in
+from Refine.Codec use beq_self, lt_in, Shape
 from Refine.Decode use beq_ne
-from Rattle.ssz.specs use compatible, boolean, select, field, no_fields, compatible_union, compat_selected, root, bounded_wire, smaller_writes,
+from Rattle.ssz.specs use options_against, options_agree, layout_left, layout_right, fields_compatible, slot_index
+from Rattle.ssz.specs use smaller_compat, compat_child, container, progressive_of,
+    member_at, field_count, active, options_pairwise, compatible, boolean, select, field, no_fields, compatible_union, compat_selected, root, bounded_wire, smaller_writes,
     write_child, schema_size, selected_smaller, root_byte_root, build_tree_32
 from Refine.Embed use descs
 from native.List use replicate
@@ -562,3 +566,280 @@ helpers_run first count d ls hs r accepted positive lower upper =
         (M.le_in (subst (λ m. m ≤ first) (sym (Nat-pow_native 2 d)) lower))
         (M.le_in (subst (λ m. Nat-add first count ≤ m) (sym top) (omega only (upper, Nat-add_native first count))))) in
     omega only (theirs, Nat-sub_native d (Nat-log2 count), M.log_native count, many, M.pack_length (wanted is))
+
+-- ---- Compatibility (Type/CompatibilitySymmetry): our rule is symmetric and reflexive
+
+-- Every member of a chain of fields, with its position from `j` on, passes `f`.
+abbrev pub all_from : (ℕ → Schema → Bool) → Schema → ℕ → Bool
+all_from f no_fields j = true
+all_from f (field _ t ts) j = cond (f j t) (all_from f ts (suc j)) false
+all_from f _ j = false
+
+-- A member of a chain: in the domain, and smaller than the chain.
+abbrev pub InChain : Schema → Schema → Type 0
+InChain ts t = Shared t × (schema_size t < schema_size ts)
+
+later_in : (tag : ℕ) (u ts t : Schema) → InChain ts t → InChain (field tag u ts) t
+later_in tag u ts t (sh, lt) = (sh, omega only (lt))
+
+all_congr : (f g : ℕ → Schema → Bool) (ts : Schema) (j : ℕ) → Shape true ts →
+    ((i : ℕ) (t : Schema) → InChain ts t → f i t ≡ g i t) → all_from f ts j ≡ all_from g ts j
+all_congr f g no_fields j sh same = refl
+all_congr f g (field tag t ts) j sh same =
+    ap₂ (λ a b. cond a b false) (same j t (sh.0, omega)) (all_congr f g ts (suc j) sh.1 (λ i u inside. same i u (later_in tag t ts u inside)))
+all_congr f g _ j sh same = absurd (grind only (sh))
+
+all_true : (ts : Schema) (j : ℕ) → Shape true ts → all_from (λ _ _. true) ts j ≡ true
+all_true no_fields j sh = refl
+all_true (field _ t ts) j sh = all_true ts (suc j) sh.1
+all_true _ j sh = absurd (grind only (sh))
+
+split_inner : (f g : ℕ → Schema → Bool) (ts : Schema) (j : ℕ) → Shape true ts →
+    all_from (λ i t. cond (f i t) (g i t) false) ts j ≡ cond (all_from f ts j) (all_from g ts j) false
+split_inner f g no_fields j sh = refl
+split_inner f g (field _ t ts) j sh = grind (split_inner f g ts (suc j) sh.1)
+split_inner f g _ j sh = absurd (grind only (sh))
+
+-- Two nested checks over two chains, in either order.
+pub all_swap : (h : ℕ → Schema → ℕ → Schema → Bool) (ss ts : Schema) (i j : ℕ) → Shape true ss → Shape true ts →
+    all_from (λ a s. all_from (λ b t. h a s b t) ts j) ss i ≡ all_from (λ b t. all_from (λ a s. h a s b t) ss i) ts j
+all_swap h no_fields ts i j shs sht = sym (all_true ts j sht)
+all_swap h (field _ u ss) ts i j shs sht =
+    ap (λ x. cond (all_from (λ b t. h i u b t) ts j) x false) (all_swap h ss ts (suc i) j shs.1 sht)
+    ∙ sym (split_inner (λ b t. h i u b t) (λ b t. all_from (λ a s. h a s b t) ss (suc i)) ts j sht)
+all_swap h _ ts i j shs sht = absurd (grind only (shs))
+
+against_all : (r : Schema → Schema → Bool) (ts s : Schema) (j : ℕ) → Shape true ts →
+    options_against r ts s ≡ all_from (λ _ t. r s t) ts j
+against_all r no_fields s j sh = refl
+against_all r (field _ t ts) s j sh = ap (λ x. cond (r s t) x false) (against_all r ts s (suc j) sh.1)
+against_all r _ s j sh = absurd (grind only (sh))
+
+agree_all : (r : Schema → Schema → Bool) (ss ts : Schema) (i : ℕ) → Shape true ss → Shape true ts →
+    options_agree r ss ts ≡ all_from (λ _ s. all_from (λ _ t. r s t) ts 0) ss i
+agree_all r no_fields ts i shs sht = refl
+agree_all r (field _ s ss) ts i shs sht =
+    ap₂ (λ a b. cond a b false) (against_all r ts s 0 sht) (agree_all r ss ts (suc i) shs.1 sht)
+agree_all r _ ts i shs sht = absurd (grind only (shs))
+
+-- Every option of one union against every option of the other, in either order.
+pub options_symmetric : (r q : Schema → Schema → Bool) (ss ts : Schema) → Shape true ss → Shape true ts →
+    ((s t : Schema) → InChain ss s → InChain ts t → r s t ≡ q t s) → options_agree r ss ts ≡ options_agree q ts ss
+options_symmetric r q ss ts shs sht same =
+    agree_all r ss ts 0 shs sht
+    ∙ all_swap (λ _ s _ t. r s t) ss ts 0 0 shs sht
+    ∙ all_congr (λ _ t. all_from (λ _ s. r s t) ss 0) (λ _ t. all_from (λ _ s. q t s) ss 0) ts 0 sht
+        (λ _ t tin. all_congr (λ _ s. r s t) (λ _ s. q t s) ss 0 shs (λ _ s sin. same s t sin tin))
+    ∙ sym (agree_all q ts ss 0 sht shs)
+
+eqb_comm : (a b : ℕ) → eqb a b ≡ eqb b a
+eqb_comm a b = grind
+
+right_all : (r : Schema → Schema → Bool) (ts : Schema) (m1 : List Bool) (j : ℕ) (s : Schema) (m2 : List Bool) (i : ℕ) →
+    Shape true ts →
+    layout_right r ts m1 j s m2 i ≡ all_from (λ b t. cond (eqb (slot_index m1 b) (slot_index m2 i)) (r s t) true) ts j
+right_all r no_fields m1 j s m2 i sh = refl
+right_all r (field _ t ts) m1 j s m2 i sh =
+    ap (λ x. cond (cond (eqb (slot_index m1 j) (slot_index m2 i)) (r s t) true) x false) (right_all r ts m1 (suc j) s m2 i sh.1)
+right_all r _ m1 j s m2 i sh = absurd (grind only (sh))
+
+left_all : (r : Schema → Schema → Bool) (ss : Schema) (m1 : List Bool) (i : ℕ) (ts : Schema) (m2 : List Bool) →
+    Shape true ss → Shape true ts →
+    layout_left r ss m1 i ts m2 ≡
+        all_from (λ a s. all_from (λ b t. cond (eqb (slot_index m2 b) (slot_index m1 a)) (r s t) true) ts 0) ss i
+left_all r no_fields m1 i ts m2 shs sht = refl
+left_all r (field _ s ss) m1 i ts m2 shs sht =
+    ap₂ (λ a b. cond a b false) (right_all r ts m2 0 s m1 i sht) (left_all r ss m1 (suc i) ts m2 shs.1 sht)
+left_all r _ m1 i ts m2 shs sht = absurd (grind only (shs))
+
+-- Two progressive layouts compared from either side.
+pub layouts_symmetric : (r q : Schema → Schema → Bool) (ss ts : Schema) (m1 m2 : List Bool) → Shape true ss → Shape true ts →
+    ((s t : Schema) → InChain ss s → InChain ts t → r s t ≡ q t s) → layout_left r ss m1 0 ts m2 ≡ layout_left q ts m2 0 ss m1
+layouts_symmetric r q ss ts m1 m2 shs sht same =
+    left_all r ss m1 0 ts m2 shs sht
+    ∙ all_swap (λ a s b t. cond (eqb (slot_index m2 b) (slot_index m1 a)) (r s t) true) ss ts 0 0 shs sht
+    ∙ all_congr (λ b t. all_from (λ a s. cond (eqb (slot_index m2 b) (slot_index m1 a)) (r s t) true) ss 0)
+        (λ b t. all_from (λ a s. cond (eqb (slot_index m1 a) (slot_index m2 b)) (q t s) true) ss 0) ts 0 sht
+        (λ b t tin. all_congr (λ a s. cond (eqb (slot_index m2 b) (slot_index m1 a)) (r s t) true)
+            (λ a s. cond (eqb (slot_index m1 a) (slot_index m2 b)) (q t s) true) ss 0 shs
+            (λ a s sin. ap₂ (λ x y. cond x y true) (eqb_comm (slot_index m2 b) (slot_index m1 a)) (same s t sin tin)))
+    ∙ sym (left_all q ts m2 0 ss m1 sht shs)
+
+-- Two containers' fields compared from either side.
+pub fields_symmetric : (r q : Schema → Schema → Bool) (ss ts : Schema) → Shape true ss → Shape true ts →
+    ((s t : Schema) → InChain ss s → InChain ts t → r s t ≡ q t s) → fields_compatible r ss ts ≡ fields_compatible q ts ss
+fields_symmetric r q no_fields no_fields shs sht same = refl
+fields_symmetric r q no_fields (field _ _ _) shs sht same = refl
+fields_symmetric r q (field _ _ _) no_fields shs sht same = refl
+fields_symmetric r q (field ta s ss) (field tb t ts) shs sht same =
+    ap₂ (λ a b. cond a b false) (same s t (shs.0, omega) (sht.0, omega))
+        (fields_symmetric r q ss ts shs.1 sht.1 (λ u w uin win. same u w (later_in ta s ss u uin) (later_in tb t ts w win)))
+fields_symmetric r q ss ts shs sht same = absurd (grind only (shs, sht))
+
+abbrev pub Symmetric : Schema → Type 0
+Symmetric s = (t : Schema) → Shared s → Shared t → compatible s t ≡ compatible t s
+
+-- On the members of two chains below `p` and `q`, the comparisons `p` and `q` make are mirror images.
+mirrored : (p q ss ts : Schema) → schema_size ss < schema_size p → schema_size ts < schema_size q →
+    ((u : Schema) → schema_size u < schema_size p → Symmetric u) →
+    (s t : Schema) → InChain ss s → InChain ts t → smaller_compat p s t ≡ smaller_compat q t s
+mirrored p q ss ts below_p below_q ih s t (shs, lts) (sht, ltt) =
+    let lp : schema_size s < schema_size p = omega only (lts, below_p) in
+    let lq : schema_size t < schema_size q = omega only (ltt, below_q) in
+    compat_child p s t lp ∙ ih s lp t shs sht ∙ sym (compat_child q t s lq)
+
+sym_step : (s : Schema) → ((u : Schema) → schema_size u < schema_size s → Symmetric u) → Symmetric s
+sym_step (vector_of e a) ih (vector_of f b) shs sht =
+    grind (compat_child (vector_of e a) e f omega, compat_child (vector_of f b) f e omega, ih e omega f shs sht)
+sym_step (list_of e a) ih (list_of f b) shs sht =
+    grind (compat_child (list_of e a) e f omega, compat_child (list_of f b) f e omega, ih e omega f shs sht)
+sym_step (progressive_of (list_of e a) m1) ih (progressive_of (list_of f b) m2) shs sht =
+    grind (compat_child (progressive_of (list_of e a) m1) e f omega, compat_child (progressive_of (list_of f b) m2) f e omega,
+        ih e omega f shs sht)
+sym_step (container ss) ih (container ts) shs sht =
+    fields_symmetric (smaller_compat (container ss)) (smaller_compat (container ts)) ss ts shs sht
+        (mirrored (container ss) (container ts) ss ts omega omega ih)
+sym_step (progressive_of (container ss) m1) ih (progressive_of (container ts) m2) shs sht =
+    layouts_symmetric (smaller_compat (progressive_of (container ss) m1)) (smaller_compat (progressive_of (container ts) m2)) ss ts m1 m2
+        shs sht (mirrored (progressive_of (container ss) m1) (progressive_of (container ts) m2) ss ts omega omega ih)
+sym_step (compatible_union ss) ih (compatible_union ts) shs sht =
+    options_symmetric (smaller_compat (compatible_union ss)) (smaller_compat (compatible_union ts)) ss ts shs sht
+        (mirrored (compatible_union ss) (compatible_union ts) ss ts omega omega ih)
+sym_step s ih t shs sht = grind
+
+sym_below : (n : ℕ) (s : Schema) → schema_size s < n → Symmetric s
+sym_below zero s bad = absurd (omega only bad)
+sym_below (suc n) s lt = sym_step s (λ u smaller. sym_below n u (omega only (lt, smaller)))
+
+-- Our compatibility rule (EIP-8016's) is symmetric on the shared domain.
+pub compatible_symmetric : (s t : Schema) → Shared s → Shared t → compatible s t ≡ compatible t s
+compatible_symmetric s t = sym_below (suc (schema_size s)) s omega t
+
+-- What a chain says of its member at a position.
+at_facts : (ss : Schema) (k : ℕ) (s : Schema) → Shape true ss → Valid ss → member_at ss k ≡ some s →
+    Shared s × Valid s × (schema_size s < schema_size ss) × (k < field_count ss)
+at_facts (field tg t rest) zero s sh va hit =
+    subst (λ x. Shared x × Valid x × (schema_size x < schema_size (field tg t rest)) × (0 < field_count (field tg t rest)))
+        (some_schema t s hit) (sh.0, va.0, omega, omega)
+at_facts (field tg t rest) (suc k) s sh va hit =
+    let r = at_facts rest k s sh.1 va.1 hit in (r.0, r.1, omega only (r.2), omega only (r.3))
+at_facts no_fields k s sh va hit = absurd (no_option s hit)
+at_facts _ k s sh va hit = absurd (grind only (sh))
+
+all_from_true : (f : ℕ → Schema → Bool) (ts : Schema) (j : ℕ) → Shape true ts →
+    ((k : ℕ) (t : Schema) → member_at ts k ≡ some t → f (j + k) t ≡ true) → all_from f ts j ≡ true
+all_from_true f no_fields j sh each = refl
+all_from_true f (field tg t ts) j sh each =
+    let head : f j t ≡ true = subst (λ n. f n t ≡ true) (let e : j + 0 ≡ j = omega in e) (each 0 t refl) in
+    ap (λ c. cond c (all_from f ts (suc j)) false) head
+    ∙ all_from_true f ts (suc j) sh.1 (λ k u hit. subst (λ n. f n u ≡ true) (let e : j + suc k ≡ suc j + k = omega in e) (each (suc k) u hit))
+all_from_true f _ j sh each = absurd (grind only (sh))
+
+-- A legal layout puts the fields it has at distinct positions.
+slot_injective : (m : List Bool) (a b : ℕ) → a < active m → b < active m → slot_index m a ≡ slot_index m b → a ≡ b
+slot_injective [] a b la lb same = absurd (omega only (la))
+slot_injective (false ∷ m) a b la lb same = slot_injective m a b (omega only (la)) (omega only (lb)) (omega only (same))
+slot_injective (true ∷ m) zero zero la lb same = refl
+slot_injective (true ∷ m) zero (suc b) la lb same = absurd (omega only (same))
+slot_injective (true ∷ m) (suc a) zero la lb same = absurd (omega only (same))
+slot_injective (true ∷ m) (suc a) (suc b) la lb same =
+    ap suc (slot_injective m a b (omega only (la)) (omega only (lb)) (omega only (same)))
+
+when_equal : (x y : ℕ) (g : Bool) → (x ≡ y → g ≡ true) → cond (eqb x y) g true ≡ true
+when_equal x y g h =
+    let split : (x ≡ y) ⊎ (x ≢ y) = omega in
+    elim split [ inl e ↦ grind (h e, e) | inr ne ↦ grind (ne) ]
+
+abbrev Reflexive : Schema → Schema → Type 0
+Reflexive p u = schema_size u < schema_size p → Shared u → Valid u → compatible u u ≡ true
+
+layout_reflexive : (p ss : Schema) (m : List Bool) → Shape true ss → Valid ss → active m ≡ field_count ss →
+    ((u : Schema) → Reflexive p u) → schema_size ss < schema_size p →
+    layout_left (smaller_compat p) ss m 0 ss m ≡ true
+layout_reflexive p ss m sh va count ih below =
+    let r = smaller_compat p in
+    left_all r ss m 0 ss m sh sh
+    ∙ all_from_true (λ a s. all_from (λ b t. cond (eqb (slot_index m b) (slot_index m a)) (r s t) true) ss 0) ss 0 sh
+        (λ a s ha. all_from_true (λ b t. cond (eqb (slot_index m b) (slot_index m (0 + a))) (r s t) true) ss 0 sh
+            (λ b t hb.
+                let fa = at_facts ss a s sh va ha in
+                let fb = at_facts ss b t sh va hb in
+                when_equal (slot_index m (0 + b)) (slot_index m (0 + a)) (r s t) (λ same.
+                    let one : b ≡ a = slot_injective m b a (omega only (fb.3, count)) (omega only (fa.3, count))
+                        (let e : 0 + b ≡ b = omega in let f : 0 + a ≡ a = omega in ap (slot_index m) (sym e) ∙ same ∙ ap (slot_index m) f) in
+                    let st : t ≡ s = some_schema t s (sym hb ∙ ap (member_at ss) one ∙ ha) in
+                    let lt : schema_size s < schema_size p = omega only (fa.2, below) in
+                    ap (r s) st ∙ compat_child p s s lt ∙ ih s lt fa.0 fa.1)))
+
+against_at : (r : Schema → Schema → Bool) (ts u : Schema) (b : ℕ) (y : Schema) → options_against r ts u ≡ true →
+    member_at ts b ≡ some y → r u y ≡ true
+against_at r (field tg t ts) u zero y h hit = subst (λ x. r u x ≡ true) (some_schema t y hit) (grind only (h))
+against_at r (field tg t ts) u (suc b) y h hit = against_at r ts u b y (grind only (h)) hit
+against_at r no_fields u b y h hit = absurd (no_option y hit)
+against_at r _ u b y h hit = absurd (grind only (h))
+
+pairwise_at : (ss : Schema) (a b : ℕ) (x y : Schema) → options_pairwise compatible ss ≡ true →
+    member_at ss a ≡ some x → member_at ss b ≡ some y → a < b → compatible x y ≡ true
+pairwise_at (field tg u rest) zero (suc b) x y pw ha hb lt =
+    subst (λ z. compatible z y ≡ true) (some_schema u x ha) (against_at compatible rest u b y (grind only (pw)) hb)
+pairwise_at (field tg u rest) (suc a) (suc b) x y pw ha hb lt = pairwise_at rest a b x y (grind only (pw)) ha hb (omega only (lt))
+pairwise_at (field tg u rest) a zero x y pw ha hb lt = absurd (omega only (lt))
+pairwise_at no_fields a b x y pw ha hb lt = absurd (no_option x ha)
+pairwise_at _ a b x y pw ha hb lt = absurd (grind only (pw))
+
+union_reflexive : (p ss : Schema) → Shape true ss → Valid ss → options_pairwise compatible ss ≡ true →
+    ((u : Schema) → Reflexive p u) → schema_size ss < schema_size p → options_agree (smaller_compat p) ss ss ≡ true
+union_reflexive p ss sh va pw ih below =
+    let r = smaller_compat p in
+    agree_all r ss ss 0 sh sh
+    ∙ all_from_true (λ _ x. all_from (λ _ y. r x y) ss 0) ss 0 sh
+        (λ a x ha. all_from_true (λ _ y. r x y) ss 0 sh
+            (λ b y hb.
+                let fa = at_facts ss a x sh va ha in
+                let fb = at_facts ss b y sh va hb in
+                let lt : schema_size x < schema_size p = omega only (fa.2, below) in
+                let order : (a ≡ b) ⊎ ((a < b) ⊎ (b < a)) = omega in
+                compat_child p x y lt ∙ elim order
+                  [ inl same ↦ ap (compatible x) (some_schema y x (sym hb ∙ ap (member_at ss) (sym same) ∙ ha)) ∙ ih x lt fa.0 fa.1
+                  | inr other ↦ elim other
+                      [ inl less ↦ pairwise_at ss a b x y pw ha hb less
+                      | inr more ↦ compatible_symmetric x y fa.0 fb.0 ∙ pairwise_at ss b a y x pw hb ha more ] ]))
+
+fields_reflexive : (p ss : Schema) → Shape true ss → Valid ss → ((u : Schema) → Reflexive p u) → schema_size ss < schema_size p →
+    fields_compatible (smaller_compat p) ss ss ≡ true
+fields_reflexive p no_fields sh va ih below = refl
+fields_reflexive p (field tg s rest) sh va ih below =
+    let lt : schema_size s < schema_size p = omega only (below) in
+    ap (λ c. cond c (fields_compatible (smaller_compat p) rest rest) false) (compat_child p s s lt ∙ ih s lt sh.0 va.0)
+    ∙ fields_reflexive p rest sh.1 va.1 ih (omega only (below))
+fields_reflexive p _ sh va ih below = absurd (grind only (sh))
+
+refl_step : (s : Schema) → ((u : Schema) → Reflexive s u) → Shared s → Valid s → compatible s s ≡ true
+refl_step (vector_of e a) ih sh va = grind (compat_child (vector_of e a) e e omega, ih e omega sh va.1)
+refl_step (list_of e a) ih sh va = grind (compat_child (list_of e a) e e omega, ih e omega sh va)
+refl_step (progressive_of (list_of e a) m) ih sh va =
+    grind (va.0, compat_child (progressive_of (list_of e a) m) e e omega, ih e omega sh va.1)
+refl_step (container ss) ih sh va = fields_reflexive (container ss) ss sh va.1 ih omega
+refl_step (progressive_of (container ss) m) ih sh va =
+    layout_reflexive (progressive_of (container ss) m) ss m sh va.1.1 va.0.3 ih omega
+refl_step (compatible_union ss) ih sh va = union_reflexive (compatible_union ss) ss sh va.1 va.4 ih omega
+refl_step s ih sh va = grind
+
+refl_below : (n : ℕ) (s : Schema) → schema_size s < n → Shared s → Valid s → compatible s s ≡ true
+refl_below zero s bad = absurd (omega only bad)
+refl_below (suc n) s lt = refl_step s (λ u smaller. refl_below n u (omega only (lt, smaller)))
+
+-- Our compatibility rule is reflexive on valid schemas of the shared domain.
+pub compatible_reflexive : (s : Schema) → Shared s → Valid s → compatible s s ≡ true
+compatible_reflexive s = refl_below (suc (schema_size s)) s omega
+
+-- The converse of `compatible_refines` fails on the shared domain: EthLib's `isCompatible` holds of every type and
+-- itself (its first rule), while ours compares a union's options pairwise. A union of a bool and a uint16 is in
+-- the shared domain, EthLib finds it compatible with itself, and our rule does not. It is not valid, which is
+-- where `compatible_reflexive` needs `Valid`.
+abbrev pub clash_union : Schema
+clash_union = compatible_union (field 1 boolean (field 2 (unsigned 2) no_fields))
+
+pub converse_fails : (ν : Naming) → Shared clash_union × (is_compatible (desc ν clash_union) (desc ν clash_union) ≡ true)
+    × (compatible clash_union clash_union ≡ false) × (Valid clash_union → ⊥)
+converse_fails ν = ((tt, (tt, tt)), is_compatible_self (desc ν clash_union), refl, λ va. absurd (grind only (va.4)))
