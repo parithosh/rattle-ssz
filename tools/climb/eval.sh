@@ -46,7 +46,7 @@ tools/check-forks.sh "$climb/cst" > "$log/forks.txt" 2>&1 || fail "check-forks" 
 rg -q 'validated 768 fork fixtures' "$log/forks.txt" || fail "check-forks: fixtures not validated" "$log/forks.txt"
 
 # Timing: three samples per case, each at least one second of work, the median counts.
-cp -L bazel-bin/bench/deneb "$climb/deneb.bin"
+rm -f "$climb/deneb.bin"; cp -L bazel-bin/bench/deneb "$climb/deneb.bin"
 res=$climb/res
 : > "$log/bench.txt"
 for case in block-mainnet block-minimal state-mainnet state-minimal; do
