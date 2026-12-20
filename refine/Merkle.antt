@@ -1606,7 +1606,7 @@ composite_desc ν (S.progressive_of S.no_fields _) sh valid _ = absurd valid.0
 composite_desc ν (S.progressive_of (S.field _ _ _) _) sh valid _ = absurd valid.0
 composite_desc ν (S.progressive_of S.none_option _) sh valid _ = absurd valid.0
 composite_desc ν (S.union_of _) sh valid _ = absurd sh
-composite_desc ν (S.compatible_union _) sh valid _ = absurd sh
+composite_desc ν (S.compatible_union _) sh valid _ = refl
 composite_desc ν S.no_fields sh valid _ = absurd sh
 composite_desc ν (S.field _ _ _) sh valid _ = absurd sh
 composite_desc ν S.none_option sh valid _ = elim sh [ ]
@@ -2508,6 +2508,179 @@ step_progressive_container sha ν ss mask fr sh legal S.none_value nv vb good = 
 pub inner_ok : (s : S.Schema) (mask : List Bool) (v : S.Value) → (S.write_value (S.progressive_of s mask) v).0 → (S.write_value s v).0
 inner_ok s mask v good = subst (λ f. (f v).0) (S.write_child (S.progressive_of s mask) s omega) good.1
 
+-- ---- Compatible unions (EIP-8016), EthLib's side
+-- What EthLib's `hashTreeRoot` computes for a compatible union: `H(r || s)`, with `r` the root of the value as the
+-- option its selector names and `s` the selector as a little-endian 32-byte word. Our tree mixes the selector in
+-- the same way (`mix_node (build s v false []) tag`, whose root is `pair r (length_chunk tag)`).
+
+-- A selector in EthLib's range 1 ..= 127 is its own word, as our `length_chunk` writes it.
+pub selector_word_chunk : (n : ℕ) → 1 ≤ n → n ≤ 127 → selector_word n ≡ rooted (S.length_chunk n)
+selector_word_chunk n lo hi =
+    let checked = check_selector_of_range n (le_in lo, le_in hi) in
+    ap (λ c. X.Except-bind {0, 0, 0} {ε = Err} {α = P.PUnit {0}} {β = ByteArray} c (λ _. length_word n)) checked
+    ∙ length_word_chunk n (omega only hi)
+
+-- The root of a compatible union whose selector names an option of root `r`.
+pub root_compatible_ethlib : PairIsSha → (selectors : P.List {0} ℕ) (options : P.List {0} EthLib-Serialization-Ssz-Desc)
+    (selector : ℕ) (option : EthLib-Serialization-Ssz-Desc) (dv : Value) (r : List ℕ) →
+    lookup_option selectors options selector ≡ P.Except-ok-con option → 1 ≤ selector → selector ≤ 127 →
+    hash_tree_root option dv ≡ rooted r → ByteRoot r →
+    hash_tree_root (Desc-compatible_union selectors options) (Value-union selector dv) ≡ rooted (pair r (S.length_chunk selector))
+root_compatible_ethlib sha selectors options selector option dv r found lo hi rooted_r br =
+    hash_tree_root-compatible_union selectors options selector dv
+    ∙ ap (λ o. X.Except-bind {0, 0, 0} {ε = Err} {α = EthLib-Serialization-Ssz-Desc} {β = ByteArray} o
+        (λ opt. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (selector_word selector)
+            (λ word. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (hash_tree_root opt dv)
+                (λ top. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in top word))))) found
+    ∙ mixed sha (selector_word selector) (hash_tree_root option dv) (S.length_chunk selector) r
+        (selector_word_chunk selector lo hi) rooted_r br (S.length_chunk_byte_root selector)
+
+-- Our tree for a selected option: its root is the option's root with the selector mixed in.
+pub compat_tree_root : (ss : S.Schema) (tag : ℕ) (s : S.Schema) (v : S.Value) → S.select ss tag ≡ some s →
+    root (S.build_tree (S.compatible_union ss) (S.compat_selected tag v) false []) ≡
+    pair (root (S.build_tree s v false [])) (S.length_chunk tag)
+compat_tree_root ss tag s v hit =
+    let lt : S.schema_size s < S.schema_size (S.compatible_union ss) = omega only (S.selected_smaller ss tag s hit) in
+    let built = S.tree_child (S.compatible_union ss) s lt in
+    ap (λ o. root (elim o as (λ _. Tree) [ none ↦ S.padded 0 | some x ↦ S.mix_node (S.smaller_trees (S.compatible_union ss) x v false []) tag ])) hit
+    ∙ ap (λ f. pair (root (f v false [])) (S.length_chunk tag)) built
+
+-- A union's selectors and options, read off a chain of fields: Embed's `chain_selectors` and `chain_options`.
+
+abbrev find_go : P.List {0} ℕ → ℕ → ℕ → P.Option {0} ℕ
+find_go l tag k = List-find_idx?-go {0} {α = ℕ} (λ x. (P.closed-1b866a419d70).beq x tag) l k
+
+schema_some_inj : (a b : S.Schema) → some a ≡ some b → a ≡ b
+schema_some_inj a b e = ap (λ o. elim o as (λ _. S.Schema) [ none ↦ a | some x ↦ x ]) e
+
+schema_none_some : (b : S.Schema) → ◌≡◌ {A = Option S.Schema} none (some b) → ⊥
+schema_none_some b e = subst (λ o. elim o as (λ _. Type 0) [ none ↦ Unit {0} | some _ ↦ ⊥ ]) e tt
+
+-- EthLib finds the first position of a selector, as `select` takes the first option of its tag.
+pub find_chain : (f : S.Schema → EthLib-Serialization-Ssz-Desc) (ss : S.Schema) (tag : ℕ) (s : S.Schema) (k : ℕ) →
+    S.select ss tag ≡ some s →
+    (i : ℕ) × (find_go (E.chain_selectors ss) tag k ≡ P.Option-some-con (k + i)) ×
+    (List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (E.chain_options f ss) i ≡ P.Option-some-con (f s))
+find_chain f (S.field t s' rest) tag s k hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split
+      [ inl same ↦
+          let b : Nat-beq t tag ≡ true = ap (Nat-beq t) (sym same) ∙ C.beq_self t in
+          let pick : s' ≡ s = schema_some_inj s' s (grind only (hit, same)) in
+          (0, ite_bool (Nat-beq t tag) (P.Option-some-con k) (find_go (E.chain_selectors rest) tag (Nat-add k 1))
+                ∙ ap (λ c. cond c (P.Option-some-con k) (find_go (E.chain_selectors rest) tag (Nat-add k 1))) b ∙ ap P.Option-some-con (let e : k ≡ k + 0 = omega in e),
+           ap (λ x. P.Option-some-con (f x)) pick)
+      | inr other ↦
+          let b : Nat-beq t tag ≡ false = Dec.beq_ne t tag other in
+          let later : S.select rest tag ≡ some s = grind only (hit, other) in
+          let up = find_chain f rest tag s (k + 1) later in
+          let kk : Nat-add k 1 ≡ k + 1 = Nat-add_native k 1 ∙ omega in
+          (suc up.0,
+           ite_bool (Nat-beq t tag) (P.Option-some-con k) (find_go (E.chain_selectors rest) tag (Nat-add k 1))
+                ∙ ap (λ c. cond c (P.Option-some-con k) (find_go (E.chain_selectors rest) tag (Nat-add k 1))) b
+                ∙ ap (find_go (E.chain_selectors rest) tag) kk ∙ up.1 ∙ ap P.Option-some-con (let e : k + 1 + up.0 ≡ k + suc up.0 = omega in e),
+           up.2) ]
+find_chain f S.boolean tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.unsigned _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.byte_vector _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.byte_list _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.bit_vector _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.bit_list _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.vector_of _ _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.list_of _ _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.container _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.progressive_of _ _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.union_of _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f (S.compatible_union _) tag s k hit = absurd (schema_none_some s hit)
+find_chain f S.none_option tag s k hit = absurd (schema_none_some s hit)
+find_chain f S.no_fields tag s k hit = absurd (schema_none_some s hit)
+
+-- The option a selector names, as EthLib's `lookupOption` finds it.
+pub lookup_chain : (f : S.Schema → EthLib-Serialization-Ssz-Desc) (ss : S.Schema) (tag : ℕ) (s : S.Schema) →
+    S.select ss tag ≡ some s → lookup_option (E.chain_selectors ss) (E.chain_options f ss) tag ≡ P.Except-ok-con (f s)
+lookup_chain f ss tag s hit =
+    let (i, found, at) = find_chain f ss tag s 0 hit in
+    let found0 : find_go (E.chain_selectors ss) tag 0 ≡ P.Option-some-con i = found ∙ ap P.Option-some-con (let e : 0 + i ≡ i = omega in e) in
+    rw (found0, at) refl
+
+-- The root case, prepared for whichever map of options D lands: given EthLib's root of the option at `f s`,
+-- EthLib's root of the union is the root of our tree.
+pub root_compatible_at : PairIsSha → (f : S.Schema → EthLib-Serialization-Ssz-Desc) (ss : S.Schema) (tag : ℕ) (s : S.Schema) (v : S.Value) →
+    S.select ss tag ≡ some s → 1 ≤ tag → tag ≤ 127 →
+    hash_tree_root (f s) (E.embed v) ≡ rooted (root (S.build_tree s v false [])) → ByteRoot (root (S.build_tree s v false [])) →
+    hash_tree_root (Desc-compatible_union (E.chain_selectors ss) (E.chain_options f ss)) (Value-union tag (E.embed v))
+    ≡ rooted (root (S.build_tree (S.compatible_union ss) (S.compat_selected tag v) false []))
+root_compatible_at sha f ss tag s v hit lo hi option_root br =
+    root_compatible_ethlib sha (E.chain_selectors ss) (E.chain_options f ss) tag (f s) (E.embed v) (root (S.build_tree s v false []))
+        (lookup_chain f ss tag s hit) lo hi option_root br
+    ∙ ap rooted (sym (compat_tree_root ss tag s v hit))
+
+-- ---- compatible unions (EIP-8016) in the shared domain
+
+-- What a valid union's chain says of the option a selector names: it is in the domain, and the selector is in 1 ..= 127.
+pub select_facts : (ss : S.Schema) (tag : ℕ) (s : S.Schema) (seen : List Bool) → C.Shape true ss → S.NativeSchema ss →
+    D.widths_ok ss ≡ true → S.Tags ss seen → S.PositiveTags ss → S.select ss tag ≡ some s →
+    C.Shared s × S.NativeSchema s × (D.widths_ok s ≡ true) × (1 ≤ tag) × (tag ≤ 127)
+select_facts (S.field t u rest) tag s seen sh native wd tg pt hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split
+      [ inl same ↦
+          let pick : u ≡ s = schema_some_inj u s (grind only (hit, same)) in
+          let wu : D.widths_ok u ≡ true = grind only (wd) in
+          subst (λ x. C.Shared x × S.NativeSchema x × (D.widths_ok x ≡ true) × (1 ≤ tag) × (tag ≤ 127)) pick
+              (sh.0, native.1, wu, omega only (pt.0, same), omega only (tg.0, same))
+      | inr other ↦
+          let later : S.select rest tag ≡ some s = grind only (hit, other) in
+          let wr : D.widths_ok rest ≡ true = grind only (wd) in
+          select_facts rest tag s _ sh.1 native.2 wr tg.4 pt.1 later ]
+select_facts S.no_fields tag s seen sh native wd tg pt hit = absurd (schema_none_some s hit)
+select_facts S.boolean tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.unsigned _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.byte_vector _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.byte_list _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.bit_vector _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.bit_list _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.vector_of _ _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.list_of _ _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.container _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.progressive_of _ _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.union_of _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts (S.compatible_union _) tag s seen sh native wd tg pt hit = absurd sh
+select_facts S.none_option tag s seen sh native wd tg pt hit = elim sh [ ]
+
+-- Compatible union: EthLib's `H(r || s)` with `r` the root of the selected option, which is our `mix_node`.
+step_compatible : PairIsSha → (ν : E.Naming) (ss : S.Schema) →
+    ((t : S.Schema) → S.schema_size t < S.schema_size (S.compatible_union ss) → Rooting ν t) →
+    S.NativeSchema (S.compatible_union ss) → Widths (S.compatible_union ss) → Roots ν (S.compatible_union ss)
+step_compatible sha ν ss ih native wd sh (S.compat_selected tag v) nv vb (vp, body) =
+    at (S.select ss tag) refl body
+  where
+    at : (o : Option S.Schema) → S.select ss tag ≡ o →
+        (elim o as (λ _. Type 0 × List ℕ) [ none ↦ (⊥, []) | some x ↦
+            S.bounded_wire ((S.smaller_writes (S.compatible_union ss) x v).0, tag ∷ (S.smaller_writes (S.compatible_union ss) x v).1) ]).0 →
+        RootAgrees ν (S.compatible_union ss) (S.compat_selected tag v)
+    at none _ bad = absurd bad
+    at (some s) hit inner =
+        let p = S.compatible_union ss in
+        let (ne, vss, tg, pt, pw) = vp in
+        let lt : S.schema_size s < S.schema_size p = omega only (S.selected_smaller ss tag s hit) in
+        let facts = select_facts ss tag s (replicate 128 false) sh native wd tg pt hit in
+        let wv : (S.write_value s v).0 = subst (λ f. (f v).0) (S.write_child p s lt) inner.0 in
+        let option_root = ih s lt facts.1 facts.2 facts.0 v nv vb wv in
+        let br = root_byte_root (S.build_tree s v false []) (S.build_tree_32 s v false [] vb wv) in
+        ap (λ d. hash_tree_root d (Value-union tag (E.embed v))) (E.compat_desc_chain ν ss)
+        ∙ root_compatible_at sha (E.desc ν) ss tag s v hit facts.3 facts.4 option_root br
+step_compatible sha ν ss ih native wd sh (S.truth _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.number _ _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.wide _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.octets _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.bits_value _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.selected _ _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh S.empty_values nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.more_values _ _) nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh S.none_value nv vb good = absurd good.1.0
+step_compatible sha ν ss ih native wd sh (S.sequence _) nv vb good = absurd good.1.0.0
+
 pub roots_step : PairIsSha → (ν : E.Naming) (s : S.Schema) → ((t : S.Schema) → S.schema_size t < S.schema_size s → Rooting ν t) → Rooting ν s
 roots_step sha ν S.boolean ih native wd sh v nv vb good = step_boolean sha ν v nv vb good
 roots_step sha ν (S.unsigned n) ih native wd sh v nv vb good = step_unsigned sha ν n v nv vb good
@@ -2538,12 +2711,12 @@ roots_step sha ν (S.progressive_of (S.bit_vector _) mask) ih native wd sh v nv 
 roots_step sha ν (S.progressive_of (S.vector_of _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
 roots_step sha ν (S.progressive_of (S.progressive_of _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
 roots_step sha ν (S.progressive_of (S.union_of _) mask) ih native wd sh v nv vb good = absurd good.0.0
-roots_step sha ν (S.progressive_of (S.compatible_union _) mask) ih native wd sh v nv vb good = elim sh [ ]
+roots_step sha ν (S.progressive_of (S.compatible_union _) mask) ih native wd sh v nv vb good = absurd good.0.0
 roots_step sha ν (S.progressive_of S.no_fields mask) ih native wd sh v nv vb good = absurd good.0.0
 roots_step sha ν (S.progressive_of (S.field _ _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
 roots_step sha ν (S.progressive_of S.none_option mask) ih native wd sh v nv vb good = absurd good.0.0
 roots_step sha ν (S.union_of _) ih native wd sh v nv vb good = absurd sh
-roots_step sha ν (S.compatible_union _) ih native wd sh v nv vb good = elim sh [ ]
+roots_step sha ν (S.compatible_union ss) ih native wd sh v nv vb good = step_compatible sha ν ss ih native wd sh v nv vb good
 roots_step sha ν S.no_fields ih native wd sh v nv vb good = absurd sh
 roots_step sha ν (S.field _ _ _) ih native wd sh v nv vb good = absurd sh
 roots_step sha ν S.none_option ih native wd sh v nv vb good = elim sh [ ]
@@ -2669,118 +2842,4 @@ smoke_items_good = grind
 pub roots_smoke_progressive : PairIsSha → (ν : E.Naming) → RootAgrees ν smoke_progressive smoke_items
 roots_smoke_progressive sha ν =
     roots_all sha ν smoke_progressive (tt, tt) smoke_progressive_native refl (tt, tt) smoke_items smoke_items_native smoke_items_bytes smoke_items_good
-
--- ---- Compatible unions (EIP-8016), EthLib's side
--- What EthLib's `hashTreeRoot` computes for a compatible union: `H(r || s)`, with `r` the root of the value as the
--- option its selector names and `s` the selector as a little-endian 32-byte word. Our tree mixes the selector in
--- the same way (`mix_node (build s v false []) tag`, whose root is `pair r (length_chunk tag)`).
-
--- A selector in EthLib's range 1 ..= 127 is its own word, as our `length_chunk` writes it.
-pub selector_word_chunk : (n : ℕ) → 1 ≤ n → n ≤ 127 → selector_word n ≡ rooted (S.length_chunk n)
-selector_word_chunk n lo hi =
-    let checked = check_selector_of_range n (le_in lo, le_in hi) in
-    ap (λ c. X.Except-bind {0, 0, 0} {ε = Err} {α = P.PUnit {0}} {β = ByteArray} c (λ _. length_word n)) checked
-    ∙ length_word_chunk n (omega only hi)
-
--- The root of a compatible union whose selector names an option of root `r`.
-pub root_compatible_ethlib : PairIsSha → (selectors : P.List {0} ℕ) (options : P.List {0} EthLib-Serialization-Ssz-Desc)
-    (selector : ℕ) (option : EthLib-Serialization-Ssz-Desc) (dv : Value) (r : List ℕ) →
-    lookup_option selectors options selector ≡ P.Except-ok-con option → 1 ≤ selector → selector ≤ 127 →
-    hash_tree_root option dv ≡ rooted r → ByteRoot r →
-    hash_tree_root (Desc-compatible_union selectors options) (Value-union selector dv) ≡ rooted (pair r (S.length_chunk selector))
-root_compatible_ethlib sha selectors options selector option dv r found lo hi rooted_r br =
-    hash_tree_root-compatible_union selectors options selector dv
-    ∙ ap (λ o. X.Except-bind {0, 0, 0} {ε = Err} {α = EthLib-Serialization-Ssz-Desc} {β = ByteArray} o
-        (λ opt. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (selector_word selector)
-            (λ word. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (hash_tree_root opt dv)
-                (λ top. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in top word))))) found
-    ∙ mixed sha (selector_word selector) (hash_tree_root option dv) (S.length_chunk selector) r
-        (selector_word_chunk selector lo hi) rooted_r br (S.length_chunk_byte_root selector)
-
--- Our tree for a selected option: its root is the option's root with the selector mixed in.
-pub compat_tree_root : (ss : S.Schema) (tag : ℕ) (s : S.Schema) (v : S.Value) → S.select ss tag ≡ some s →
-    root (S.build_tree (S.compatible_union ss) (S.compat_selected tag v) false []) ≡
-    pair (root (S.build_tree s v false [])) (S.length_chunk tag)
-compat_tree_root ss tag s v hit =
-    let lt : S.schema_size s < S.schema_size (S.compatible_union ss) = omega only (S.selected_smaller ss tag s hit) in
-    let built = S.tree_child (S.compatible_union ss) s lt in
-    ap (λ o. root (elim o as (λ _. Tree) [ none ↦ S.padded 0 | some x ↦ S.mix_node (S.smaller_trees (S.compatible_union ss) x v false []) tag ])) hit
-    ∙ ap (λ f. pair (root (f v false [])) (S.length_chunk tag)) built
-
--- A union's selectors and options, read off a chain of fields, with any map `f` of an option's schema to EthLib's.
-abbrev pub chain_selectors : S.Schema → P.List {0} ℕ
-chain_selectors (S.field tag _ rest) = P.List-cons-con tag (chain_selectors rest)
-chain_selectors _ = P.List-nil-con
-
-abbrev pub chain_options : (S.Schema → EthLib-Serialization-Ssz-Desc) → S.Schema → P.List {0} EthLib-Serialization-Ssz-Desc
-chain_options f (S.field _ s rest) = P.List-cons-con (f s) (chain_options f rest)
-chain_options f _ = P.List-nil-con
-
-abbrev find_go : P.List {0} ℕ → ℕ → ℕ → P.Option {0} ℕ
-find_go l tag k = List-find_idx?-go {0} {α = ℕ} (λ x. (P.closed-1b866a419d70).beq x tag) l k
-
-schema_some_inj : (a b : S.Schema) → some a ≡ some b → a ≡ b
-schema_some_inj a b e = ap (λ o. elim o as (λ _. S.Schema) [ none ↦ a | some x ↦ x ]) e
-
-schema_none_some : (b : S.Schema) → ◌≡◌ {A = Option S.Schema} none (some b) → ⊥
-schema_none_some b e = subst (λ o. elim o as (λ _. Type 0) [ none ↦ Unit {0} | some _ ↦ ⊥ ]) e tt
-
--- EthLib finds the first position of a selector, as `select` takes the first option of its tag.
-pub find_chain : (f : S.Schema → EthLib-Serialization-Ssz-Desc) (ss : S.Schema) (tag : ℕ) (s : S.Schema) (k : ℕ) →
-    S.select ss tag ≡ some s →
-    (i : ℕ) × (find_go (chain_selectors ss) tag k ≡ P.Option-some-con (k + i)) ×
-    (List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (chain_options f ss) i ≡ P.Option-some-con (f s))
-find_chain f (S.field t s' rest) tag s k hit =
-    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
-    elim split
-      [ inl same ↦
-          let b : Nat-beq t tag ≡ true = ap (Nat-beq t) (sym same) ∙ C.beq_self t in
-          let pick : s' ≡ s = schema_some_inj s' s (grind only (hit, same)) in
-          (0, ite_bool (Nat-beq t tag) (P.Option-some-con k) (find_go (chain_selectors rest) tag (Nat-add k 1))
-                ∙ ap (λ c. cond c (P.Option-some-con k) (find_go (chain_selectors rest) tag (Nat-add k 1))) b ∙ ap P.Option-some-con (let e : k ≡ k + 0 = omega in e),
-           ap (λ x. P.Option-some-con (f x)) pick)
-      | inr other ↦
-          let b : Nat-beq t tag ≡ false = Dec.beq_ne t tag other in
-          let later : S.select rest tag ≡ some s = grind only (hit, other) in
-          let up = find_chain f rest tag s (k + 1) later in
-          let kk : Nat-add k 1 ≡ k + 1 = Nat-add_native k 1 ∙ omega in
-          (suc up.0,
-           ite_bool (Nat-beq t tag) (P.Option-some-con k) (find_go (chain_selectors rest) tag (Nat-add k 1))
-                ∙ ap (λ c. cond c (P.Option-some-con k) (find_go (chain_selectors rest) tag (Nat-add k 1))) b
-                ∙ ap (find_go (chain_selectors rest) tag) kk ∙ up.1 ∙ ap P.Option-some-con (let e : k + 1 + up.0 ≡ k + suc up.0 = omega in e),
-           up.2) ]
-find_chain f S.boolean tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.unsigned _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.byte_vector _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.byte_list _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.bit_vector _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.bit_list _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.vector_of _ _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.list_of _ _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.container _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.progressive_of _ _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.union_of _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f (S.compatible_union _) tag s k hit = absurd (schema_none_some s hit)
-find_chain f S.none_option tag s k hit = absurd (schema_none_some s hit)
-find_chain f S.no_fields tag s k hit = absurd (schema_none_some s hit)
-
--- The option a selector names, as EthLib's `lookupOption` finds it.
-pub lookup_chain : (f : S.Schema → EthLib-Serialization-Ssz-Desc) (ss : S.Schema) (tag : ℕ) (s : S.Schema) →
-    S.select ss tag ≡ some s → lookup_option (chain_selectors ss) (chain_options f ss) tag ≡ P.Except-ok-con (f s)
-lookup_chain f ss tag s hit =
-    let (i, found, at) = find_chain f ss tag s 0 hit in
-    let found0 : find_go (chain_selectors ss) tag 0 ≡ P.Option-some-con i = found ∙ ap P.Option-some-con (let e : 0 + i ≡ i = omega in e) in
-    rw (found0, at) refl
-
--- The root case, prepared for whichever map of options D lands: given EthLib's root of the option at `f s`,
--- EthLib's root of the union is the root of our tree.
-pub root_compatible_at : PairIsSha → (f : S.Schema → EthLib-Serialization-Ssz-Desc) (ss : S.Schema) (tag : ℕ) (s : S.Schema) (v : S.Value) →
-    S.select ss tag ≡ some s → 1 ≤ tag → tag ≤ 127 →
-    hash_tree_root (f s) (E.embed v) ≡ rooted (root (S.build_tree s v false [])) → ByteRoot (root (S.build_tree s v false [])) →
-    hash_tree_root (Desc-compatible_union (chain_selectors ss) (chain_options f ss)) (Value-union tag (E.embed v))
-    ≡ rooted (root (S.build_tree (S.compatible_union ss) (S.compat_selected tag v) false []))
-root_compatible_at sha f ss tag s v hit lo hi option_root br =
-    root_compatible_ethlib sha (chain_selectors ss) (chain_options f ss) tag (f s) (E.embed v) (root (S.build_tree s v false []))
-        (lookup_chain f ss tag s hit) lo hi option_root br
-    ∙ ap rooted (sym (compat_tree_root ss tag s v hit))
 

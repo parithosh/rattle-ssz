@@ -58,7 +58,7 @@ from ml.EthLib.Serialization.Proofs.Ssz.Codec.Size use Representable, representa
     size_of_representable_uint
 from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
 from ml.EthLib.Serialization.Ssz.Type'.Valid use Desc-well_formed
-from ml.EthLib.Serialization.Ssz.Type'.Value use Value-coded, Value-bool-inj, Value-uint-inj, Value-bytes-inj, Value-bits-inj, Value-seq-inj
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-coded, Value-union-inj, Value-bool-inj, Value-uint-inj, Value-bytes-inj, Value-bits-inj, Value-seq-inj
 from Rattle.core.specs.Numbers.Bits use of_little_endian
 from Rattle.ssz.specs use truth, wide, octets, bits_value, selected, empty_values, more_values, none_value, boolean, bit_vector, bit_list, byte_list
 from ml.Init.Prelude use Unit-unit
@@ -826,6 +826,55 @@ bools_ml : (bs : List Bool) → Dec.bools (E.ml_bools bs) ≡ bs
 bools_ml [] = refl
 bools_ml (b ∷ bs) = ap (λ t. b ∷ t) (bools_ml bs)
 
+-- What `write_value` accepts at a compatible union: a selected value, with the option its selector names accepting it.
+form_compat : (ss : Schema) (v : Value) → (write_value (SP.compatible_union ss) v).0 →
+    (tag : ℕ) × (u : Value) × (v ≡ SP.compat_selected tag u)
+form_compat ss (SP.compat_selected tag u) w = (tag, u, refl)
+form_compat ss (SP.truth _) w = absurd w.1.0
+form_compat ss (SP.number _ _) w = absurd w.1.0
+form_compat ss (SP.wide _) w = absurd w.1.0
+form_compat ss (SP.octets _) w = absurd w.1.0
+form_compat ss (SP.bits_value _) w = absurd w.1.0
+form_compat ss (SP.selected _ _) w = absurd w.1.0
+form_compat ss SP.empty_values w = absurd w.1.0
+form_compat ss (SP.more_values _ _) w = absurd w.1.0
+form_compat ss SP.none_value w = absurd w.1.0
+form_compat ss (SP.sequence _) w = absurd w.1.0.0
+
+compat_part : (ss : Schema) (tag : ℕ) (u : Value) → (write_value (SP.compatible_union ss) (SP.compat_selected tag u)).0 →
+    (s : Schema) × (SP.select ss tag ≡ some s) × (write_value s u).0
+compat_part ss tag u (vp, body) = at (SP.select ss tag) refl body
+  where
+    at : (o : Option Schema) → SP.select ss tag ≡ o →
+        (elim o as (λ _. Type 0 × List ℕ) [ none ↦ (⊥, []) | some x ↦
+            SP.bounded_wire ((SP.smaller_writes (SP.compatible_union ss) x u).0, tag ∷ (SP.smaller_writes (SP.compatible_union ss) x u).1) ]).0 →
+        (s : Schema) × (SP.select ss tag ≡ some s) × (write_value s u).0
+    at none _ bad = absurd bad
+    at (some s) hit inner =
+        let lt : schema_size s < schema_size (SP.compatible_union ss) = omega only (SP.selected_smaller ss tag s hit) in
+        (s, hit, subst (λ f. (f u).0) (SP.write_child (SP.compatible_union ss) s lt) inner.0)
+
+select_shape : (ss : Schema) (tag : ℕ) (s : Schema) → C.Shape true ss → SP.select ss tag ≡ some s → C.Shared s
+select_shape (SP.field t u rest) tag s sh hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split
+      [ inl same ↦ subst C.Shared (some_inj u s (grind only (hit, same))) sh.0
+      | inr other ↦ select_shape rest tag s sh.1 (grind only (hit, other)) ]
+select_shape SP.no_fields tag s sh hit = absurd (none_ne_some s hit)
+select_shape SP.boolean tag s sh hit = absurd sh
+select_shape (SP.unsigned _) tag s sh hit = absurd sh
+select_shape (SP.byte_vector _) tag s sh hit = absurd sh
+select_shape (SP.byte_list _) tag s sh hit = absurd sh
+select_shape (SP.bit_vector _) tag s sh hit = absurd sh
+select_shape (SP.bit_list _) tag s sh hit = absurd sh
+select_shape (SP.vector_of _ _) tag s sh hit = absurd sh
+select_shape (SP.list_of _ _) tag s sh hit = absurd sh
+select_shape (SP.container _) tag s sh hit = absurd sh
+select_shape (SP.progressive_of _ _) tag s sh hit = absurd sh
+select_shape (SP.union_of _) tag s sh hit = absurd sh
+select_shape (SP.compatible_union _) tag s sh hit = absurd sh
+select_shape SP.none_option tag s sh hit = elim sh [ ]
+
 abbrev pub EmbedInj : Schema → Type 0
 EmbedInj s = C.Shared s → (v1 v2 : Value) → NativeValue v1 → ValueBytes v1 → (write_value s v1).0 →
     NativeValue v2 → ValueBytes v2 → (write_value s v2).0 → E.embed v1 ≡ E.embed v2 → v1 ≡ v2
@@ -963,7 +1012,24 @@ inj_step (SP.progressive_of s m) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
     let same = SP.write_child (progressive_of s m) s omega in
     ih s omega (prog_shape s m sh) v1 v2 n1 b1 (subst (λ f. (f v1).0) same w1.1) n2 b2 (subst (λ f. (f v2).0) same w2.1) eq
 inj_step (SP.union_of _) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq = absurd sh
-inj_step (SP.compatible_union _) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq = absurd sh
+inj_step (SP.compatible_union ss) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    let p = SP.compatible_union ss in
+    let (t1, u1, h1) = form_compat ss v1 w1 in
+    let (t2, u2, h2) = form_compat ss v2 w2 in
+    let a1 : (write_value p (SP.compat_selected t1 u1)).0 = subst (λ x. (write_value p x).0) h1 w1 in
+    let a2 : (write_value p (SP.compat_selected t2 u2)).0 = subst (λ x. (write_value p x).0) h2 w2 in
+    let (tags, inner) = Value-union-inj t1 (E.embed u1) t2 (E.embed u2) (sym (ap E.embed h1) ∙ eq ∙ ap E.embed h2) in
+    let (s1, hit1, x1) = compat_part ss t1 u1 a1 in
+    let (s2, hit2, x2) = compat_part ss t2 u2 a2 in
+    let same_s : s1 ≡ s2 = some_inj s1 s2 (sym hit1 ∙ ap (SP.select ss) tags ∙ hit2) in
+    let lt : schema_size s1 < schema_size p = omega only (SP.selected_smaller ss t1 s1 hit1) in
+    let x2' : (write_value s1 u2).0 = subst (λ x. (write_value x u2).0) (sym same_s) x2 in
+    let n1' : NativeValue u1 = subst NativeValue h1 n1 in
+    let n2' : NativeValue u2 = subst NativeValue h2 n2 in
+    let b1' : ValueBytes u1 = subst ValueBytes h1 b1 in
+    let b2' : ValueBytes u2 = subst ValueBytes h2 b2 in
+    let us = ih s1 lt (select_shape ss t1 s1 sh hit1) u1 u2 n1' b1' x1 n2' b2' x2' inner in
+    h1 ∙ ap₂ SP.compat_selected tags us ∙ sym h2
 inj_step SP.no_fields ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq = absurd sh
 inj_step (SP.field _ _ _) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq = absurd sh
 inj_step SP.none_option ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq = absurd sh
@@ -1527,7 +1593,7 @@ abbrev pub compat_smoke_schema : Schema
 compat_smoke_schema = field 1 (unsigned 1) (field 2 (unsigned 1) no_fields)
 
 pub compat_root_smoke :
-    hash_tree_root (Desc-compatible_union (M.chain_selectors compat_smoke_schema) (M.chain_options (E.desc (λ _. P.List-nil-con)) compat_smoke_schema))
+    hash_tree_root (Desc-compatible_union (E.chain_selectors compat_smoke_schema) (E.chain_options (E.desc (λ _. P.List-nil-con)) compat_smoke_schema))
         (Value-union 1 (E.embed (number 1 42)))
     ≡ P.Except-ok-con (M.bytes (root (build_tree (SP.compatible_union compat_smoke_schema) (SP.compat_selected 1 (number 1 42)) false [])))
 compat_root_smoke =
@@ -1574,3 +1640,13 @@ compat_union_binding ss1 ss2 tag1 tag2 s1 s2 v1 v2 h1 h2 b1 w1 b2 w2 small1 smal
       | inl words ↦ elim (proof_binding 2 r1 (SP.length_chunk tag1 ∷ []) r2 (SP.length_chunk tag2 ∷ []) R br1 (c1, refl) br2 (c2, refl) opt1 opt2)
           [ inr col ↦ inr col
           | inl roots ↦ inl (SP.length_chunk_injective tag1 tag2 small1 small2 words, roots) ] ]
+
+-- `roots_all` now covers compatible unions: the union {1: uint8, 2: uint8} holding 42 under selector 1, with every
+-- premise of the domain discharged.
+pub compat_roots_all_smoke :
+    hash_tree_root (E.desc canon (SP.compatible_union compat_smoke_schema)) (E.embed (SP.compat_selected 1 (number 1 42)))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (SP.compatible_union compat_smoke_schema) (SP.compat_selected 1 (number 1 42)) false [])))
+unfolding native.List.replicate
+compat_roots_all_smoke =
+    M.roots_all B.pair_is_sha canon (SP.compatible_union compat_smoke_schema) (tt, (tt, tt)) grind refl (tt, (tt, tt))
+        (SP.compat_selected 1 (number 1 42)) (omega, omega) tt grind
