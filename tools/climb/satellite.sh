@@ -86,12 +86,12 @@ cat > "$climb/sync-best.sh" <<'EOF'
 #!/usr/bin/env bash
 out=REPO/.amp/in/orb-backup/climb-best
 while true; do
-  best=$(for f in $HOME/climb/ws/.nanoclimb/scratch/host-leg-*/best_score.json; do [ -f "$f" ] && echo "$(jq -r .score "$f") $(dirname "$f")"; done | sort -n | head -1)
+  best=$(bash REPO/tools/climb/best.sh)
   if [ -n "$best" ]; then
     score=${best%% *}; dir=${best#* }
     if [ "$score" != "$(cat "$out/score" 2>/dev/null)" ]; then
-      rm -rf "$out.tmp"; mkdir -p "$out.tmp"; cp -r "$dir/best_candidate/." "$out.tmp/"
-      (cd "$out.tmp" && tar czf ../climb-best.tgz . ) && echo "$score" > "$out.tmp/score" && rm -rf "$out" && mv "$out.tmp" "$out"
+      rm -rf "$out.tmp"; mkdir -p "$out.tmp"; cp -r "$dir/." "$out.tmp/"
+      tar czf "$out.tgz" -C "$out.tmp" . && echo "$score" > "$out.tmp/score" && rm -rf "$out" && mv "$out.tmp" "$out"
     fi
   fi
   sleep 120
