@@ -71,6 +71,10 @@ from ml.EthLib.Serialization.Proofs.Ssz.Merkle.CommitmentTree use CommitmentTree
 from Rattle.ssz.specs use NativeSchema, build_tree, wire_injective, write_value_bytes
 use ml.EthLib.Serialization.Ssz.Type'.Value as V
 use Refine.Decode as Dec
+from ml.EthLib.Serialization.Ssz.Codec.Deserialize use deserialize
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Canonicality use serialize_of_deserialize, deserialize_injective
+from Rattle.ssz.specs use read_value, typed_round_trip, Valid, list_of
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.RoundTrip use round_trip_of_encoding
 
 -- ---- Collisions: EthLib's form and ours are the same thing
 
@@ -694,3 +698,57 @@ root_binding_ethlib ν s wf shared native wd v1 v2 n1 b1 w1 n2 b2 w2 same =
         inr (p.0, p.1, search_valid (value_tree (E.desc ν s) (E.embed v1)) (value_tree (E.desc ν s) (E.embed v2)) p hit)
     decide P.Option-none-con miss images =
         inl (embed_injective ν s shared native v1 v2 n1 b1 w1 n2 b2 w2 (images miss))
+
+-- ---- 5. Round trip and canonicality
+
+-- 5b. What our encoder writes, EthLib's `deserialize` reads back as the embedded value: G's `reads_all` at our
+-- round trip (specs `typed_round_trip`).
+pub decode_refines : (ν : E.Naming) (s : Schema) → C.Shared s → NativeSchema s → (v : Value) →
+    NativeValue v → ValueBytes v → (write_value s v).0 →
+    deserialize (E.desc ν s) (E.bytes (write_value s v).1) ≡ P.Except-ok-con (E.embed v)
+decode_refines ν s shared native v nv bv ok =
+    let w = (write_value s v).1 in
+    let back = typed_round_trip s native v nv ok in
+    Dec.reads_all ν s shared native w (write_value_bytes s v bv ok) back.0 ∙ ap (λ u. P.Except-ok-con (E.embed u)) back.1
+
+-- 5c. Our reader is canonical: two byte strings it accepts with one value are one byte string.
+-- From EthLib's `deserialize_injective` (Proofs/Ssz/Codec/Canonicality), through G's `reads_all`.
+pub read_canonical : (ν : E.Naming) (s : Schema) → WellFormedAt ν s → C.Shared s → NativeSchema s →
+    (b1 b2 : List ℕ) → Bytes b1 → Bytes b2 → (read_value s b1).0 → (read_value s b2).0 →
+    (read_value s b1).1 ≡ (read_value s b2).1 → b1 ≡ b2
+read_canonical ν s wf shared native b1 b2 y1 y2 r1 r2 same =
+    let d1 = Dec.reads_all ν s shared native b1 y1 r1 in
+    let d2 = Dec.reads_all ν s shared native b2 y2 r2 ∙ ap (λ u. P.Except-ok-con (E.embed u)) (sym same) in
+    Dec.bytes_inj b1 b2 y1 y2 (deserialize_injective (E.desc ν s) (E.bytes b1) (E.bytes b2) (E.embed (read_value s b1).1) wf d1 d2)
+
+-- 5d. Every byte string our reader accepts is what our encoder writes for the value read, when that value is one the
+-- encoder accepts. From EthLib's `serialize_of_deserialize` (Canonicality), through `reads_all` and `writes_all`.
+pub read_is_written : (ν : E.Naming) (s : Schema) → WellFormedAt ν s → C.Shared s → NativeSchema s →
+    (b : List ℕ) → Bytes b → (read_value s b).0 →
+    NativeValue (read_value s b).1 → ValueBytes (read_value s b).1 → (write_value s (read_value s b).1).0 →
+    (write_value s (read_value s b).1).1 ≡ b
+read_is_written ν s wf shared native b yb rb nv bv ok =
+    let v = (read_value s b).1 in
+    let theirs = serialize_of_deserialize (E.desc ν s) wf (E.bytes b) (E.embed v) (Dec.reads_all ν s shared native b yb rb) in
+    let ours = C.writes_all ν s shared v nv bv ok in
+    Dec.bytes_inj (write_value s v).1 b (write_value_bytes s v bv ok) yb (ok_same _ _ (sym ours ∙ theirs))
+
+-- 5e. Our reader reads back what our encoder writes, up to the embedding. From EthLib's `roundTrip_of_encoding`
+-- (Proofs/Ssz/Codec/RoundTrip), through `writes_all` and G's `accepts_all`. (`decode_refines` gives the same
+-- EthLib-side fact from our own round trip; this direction rests on EthLib's.)
+pub round_trip_ethlib : (ν : E.Naming) (s : Schema) → WellFormedAt ν s → C.Shared s → Valid s → NativeSchema s → (v : Value) →
+    NativeValue v → ValueBytes v → (write_value s v).0 → length (write_value s v).1 < 2 ^ 32 →
+    (read_value s (write_value s v).1).0 × (E.embed (read_value s (write_value s v).1).1 ≡ E.embed v)
+round_trip_ethlib ν s wf shared valid native v nv bv ok short =
+    let w = (write_value s v).1 in
+    let theirs = round_trip_of_encoding (E.desc ν s) (E.embed v) (E.bytes w) wf (C.writes_all ν s shared v nv bv ok) in
+    Dec.accepts_all ν s shared valid native w (write_value_bytes s v bv ok) short (E.embed v) theirs
+
+-- The WellFormedAt premises can be met, with no field names, at List[uint64, 16].
+pub uint64_list_wf : WellFormedAt (λ _. P.List-nil-con) (list_of (unsigned 8) 16)
+uint64_list_wf = refl
+
+pub uint64_list_canonical : (b1 b2 : List ℕ) → Bytes b1 → Bytes b2 →
+    (read_value (list_of (unsigned 8) 16) b1).0 → (read_value (list_of (unsigned 8) 16) b2).0 →
+    (read_value (list_of (unsigned 8) 16) b1).1 ≡ (read_value (list_of (unsigned 8) 16) b2).1 → b1 ≡ b2
+uint64_list_canonical = read_canonical (λ _. P.List-nil-con) (list_of (unsigned 8) 16) uint64_list_wf tt (grind, omega)
