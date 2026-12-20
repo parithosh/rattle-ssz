@@ -19,7 +19,8 @@ from package.Rattle.ssz.specs use Schema, Value, Writer, Reader, Builder, list_o
     Id, Table, Forest, Holds, zero_root, positions, tree_root, spine, Schedule, Extends, Builds, Sound, Ready, Adds, fetch, table,
     number, unsigned, Fits, fixed_slots, header, variables, homogeneous, uniform_children,
     vector_of, container, field, union_of, none_option, member_at, field_count, section_size, Progressive,
-    NativeValue, ValueBytes, child_smaller, Arity, write_sequence, basic_width, no_fields, values, FieldsOnly
+    NativeValue, ValueBytes, child_smaller, Arity, write_sequence, basic_width, no_fields, values, FieldsOnly, truth,
+    encode_err, encode_parts_err, smaller_encode_err, encode_err_child, serialize_rest_err, fixed_width, write_parts
 from package.Rattle.ssz.specs.Defaults use default_of
 from native.List use replicate
 from Rattle.core.specs.Numbers.Bits use little_endian
@@ -385,9 +386,11 @@ is_pbl _ = false
 abbrev pub child_or : Schema → ℕ → Schema
 child_or p i = elim (child p i) [ none ↦ none_option | some t ↦ t ]
 
+-- A sequence where a byte list stands is refused as the wrong type on both sides, so it is sent to a boolean.
 -- `normed false s _ v` is the value at schema s; `normed true p i vs` are the elements of a sequence at p from the i-th.
 abbrev pub normed : Bool → Schema → ℕ → Value → Value
 normed false (progressive_of (byte_list _) _) _ (octets bs) = sequence (byte_numbers bs)
+normed false (progressive_of (byte_list _) _) _ (sequence _) = truth false
 normed false (union_of _) _ v = v
 normed false s _ (sequence vs) = sequence (normed true s 0 vs)
 normed false _ _ v = v
@@ -984,3 +987,219 @@ norm_read_below (suc n) s lt = norm_read_step s (λ t smaller. norm_read_below n
 -- the normalized value from them.
 pub norm_read : (s : Schema) → NormReads s
 norm_read s = norm_read_below (suc (schema_size s)) s omega
+-- On accepted values, normalizing forgets nothing.
+byte_numbers_injective : (a b : List ℕ) → byte_numbers a ≡ byte_numbers b → a ≡ b
+byte_numbers_injective [] [] _ = refl
+byte_numbers_injective (x ∷ xs) (y ∷ ys) e =
+    let head : x ≡ y = grind in let tail = byte_numbers_injective xs ys (grind) in grind
+byte_numbers_injective [] (y ∷ ys) e = absurd grind
+byte_numbers_injective (x ∷ xs) [] e = absurd grind
+
+abbrev pub NormInjective : Schema → Type 0
+NormInjective s = (v1 v2 : Value) → (write_value s v1).0 → (write_value s v2).0 → norm_value s v1 ≡ norm_value s v2 → v1 ≡ v2
+
+norm_parts_injective : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → NormInjective s) →
+    (i : ℕ) (vs1 vs2 : Value) → (write_parts (smaller_writes p) p i vs1).0 → (write_parts (smaller_writes p) p i vs2).0 →
+    normed true p i vs1 ≡ normed true p i vs2 → vs1 ≡ vs2
+norm_parts_injective p ih i (more_values v1 vs1) (more_values v2 vs2) ok1 ok2 e =
+    let at : (t : Schema) × (child p i ≡ some t) = grind in
+    let t = at.0 in let lt = child_smaller p i t at.1 in
+    let w = write_child p t lt in
+    let head = ih t lt v1 v2 (grind) (grind) (grind) in
+    let tail = norm_parts_injective p ih (suc i) vs1 vs2 (grind) (grind) (grind) in
+    grind
+norm_parts_injective p ih i empty_values empty_values _ _ _ = refl
+norm_parts_injective p ih i vs1 vs2 ok1 ok2 e = absurd grind
+
+pub norm_injective_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → NormInjective s) → NormInjective p
+norm_injective_step (progressive_of (byte_list n) m) ih (octets a) (octets b) ok1 ok2 e = grind (byte_numbers_injective a b (grind))
+norm_injective_step (progressive_of (byte_list n) m) ih v1 v2 ok1 ok2 e =
+    let w = write_child (progressive_of (byte_list n) m) (byte_list n) omega in absurd grind
+norm_injective_step (progressive_of (list_of x k) m) ih v1 v2 ok1 ok2 e =
+    let p = progressive_of (list_of x k) m in let s = list_of x k in let w = write_child p s omega in
+    ih s omega v1 v2 (grind) (grind) (grind (normed_prog s m v1 refl ok1.0.0, normed_prog s m v2 refl ok1.0.0))
+norm_injective_step (progressive_of (bit_list n) m) ih v1 v2 ok1 ok2 e =
+    let p = progressive_of (bit_list n) m in let s = bit_list n in let w = write_child p s omega in
+    ih s omega v1 v2 (grind) (grind) (grind (normed_prog s m v1 refl ok1.0.0, normed_prog s m v2 refl ok1.0.0))
+norm_injective_step (progressive_of (container ss) m) ih v1 v2 ok1 ok2 e =
+    let p = progressive_of (container ss) m in let s = container ss in let w = write_child p s omega in
+    ih s omega v1 v2 (grind) (grind) (grind (normed_prog s m v1 refl ok1.0.0, normed_prog s m v2 refl ok1.0.0))
+norm_injective_step (progressive_of s m) ih v1 v2 ok1 ok2 e = absurd grind
+norm_injective_step (list_of x k) ih (sequence vs1) (sequence vs2) ok1 ok2 e =
+    ap sequence (norm_parts_injective (list_of x k) ih 0 vs1 vs2 ok1.1.0.2 ok2.1.0.2 (grind))
+norm_injective_step (vector_of x k) ih (sequence vs1) (sequence vs2) ok1 ok2 e =
+    ap sequence (norm_parts_injective (vector_of x k) ih 0 vs1 vs2 ok1.1.0.2 ok2.1.0.2 (grind))
+norm_injective_step (container ss) ih (sequence vs1) (sequence vs2) ok1 ok2 e =
+    ap sequence (norm_parts_injective (container ss) ih 0 vs1 vs2 ok1.1.0.2 ok2.1.0.2 (grind))
+norm_injective_step (union_of ss) ih v1 v2 ok1 ok2 e = e
+norm_injective_step p ih v1 v2 ok1 ok2 e = grind
+
+norm_injective_below : (n : ℕ) (s : Schema) → schema_size s < n → NormInjective s
+norm_injective_below zero s bad = absurd omega
+norm_injective_below (suc n) s lt = norm_injective_step s (λ t smaller. norm_injective_below n t omega)
+
+pub norm_injective : (s : Schema) → NormInjective s
+norm_injective s = norm_injective_below (suc (schema_size s)) s omega
+
+-- ---- refusals: the normal form refuses what the schema refuses, for the same reason
+
+byte_parts_err : (n i : ℕ) (bs : List ℕ) → i + length bs < suc n →
+    encode_parts_err (smaller_encode_err (list_of (unsigned 1) n)) (list_of (unsigned 1) n) i (byte_numbers bs) ≡ none
+byte_parts_err n i [] _ = refl
+byte_parts_err n i (b ∷ bs) lt =
+    let p = list_of (unsigned 1) n in
+    let e = encode_err_child p (unsigned 1) omega in
+    let ih = byte_parts_err n (suc i) bs (omega only lt) in
+    grind
+
+byte_rest_err : (bs : List ℕ) (pos : ℕ) → serialize_rest_err (fixed_slots 1 (length bs)) (singletons bs) pos ≡ none
+byte_rest_err [] pos = refl
+byte_rest_err (b ∷ bs) pos = byte_rest_err bs pos
+
+pub byte_list_err : (n : ℕ) (m : List Bool) (bs : List ℕ) → Bytes bs →
+    encode_err (progressive_of (list_of (unsigned 1) n) m) (sequence (byte_numbers bs)) ≡
+    encode_err (progressive_of (byte_list n) m) (octets bs)
+byte_list_err n m bs vb =
+    let q = progressive_of (byte_list n) m in let pq = progressive_of (list_of (unsigned 1) n) m in
+    let p = list_of (unsigned 1) n in
+    let eq = encode_err_child q (byte_list n) omega in let ep = encode_err_child pq p omega in
+    let c = byte_numbers_count bs in
+    let cases : (length bs < suc n) ⊎ (n < length bs) = omega in
+    elim cases [
+      inl fits ↦
+        let all : (j : ℕ) → j < length bs → child p j ≡ some (unsigned 1) = λ j lt. grind in
+        let parts = byte_parts n 0 bs vb (omega only fits) in
+        let same = homogeneous p (unsigned 1) (length bs) all in
+        grind (byte_parts_err n 0 bs (omega only fits), byte_rest_err bs (length bs), fixed_width 1 (length bs))
+    | inr over ↦ grind ]
+
+pub byte_list_back : (n : ℕ) (m : List Bool) (bs : List ℕ) → Bytes bs → Valid (progressive_of (byte_list n) m) →
+    (write_value (progressive_of (list_of (unsigned 1) n) m) (sequence (byte_numbers bs))).0 →
+    (write_value (progressive_of (byte_list n) m) (octets bs)).0
+byte_list_back n m bs vb valid good =
+    let q = progressive_of (byte_list n) m in let pq = progressive_of (list_of (unsigned 1) n) m in
+    let p = list_of (unsigned 1) n in
+    let wq = write_child q (byte_list n) omega in let wp = write_child pq p omega in
+    let c = byte_numbers_count bs in
+    let inner : (write_value p (sequence (byte_numbers bs))).0 = grind in
+    let fits : length bs < suc n = grind in
+    let parts = byte_parts n 0 bs vb (omega only fits) in
+    let all : (j : ℕ) → j < length bs → child p j ≡ some (unsigned 1) = λ j lt. grind in
+    let same = homogeneous p (unsigned 1) (length bs) all in
+    let full = byte_fits bs (head_size (fixed_slots 1 (length bs))) in
+    grind (append-nil bs)
+
+abbrev pub NormErr : Schema → Type 0
+NormErr s = Valid s → (v : Value) → ValueBytes v →
+    let q = norm_schema s in let u = norm_value s v in
+    (encode_err q u ≡ encode_err s v) ×
+    (encode_err s v ≡ none → (write_value q u).1 ≡ (write_value s v).1) ×
+    ((write_value q u).0 → (write_value s v).0 × ((write_value q u).1 ≡ (write_value s v).1))
+
+pub child_valid_of : (p : Schema) (i : ℕ) (t : Schema) → Valid p → child p i ≡ some t → Valid t
+child_valid_of (container ss) i t ok hit = member_valid ss i t ok.1 hit
+child_valid_of (vector_of e k) i t ok hit = grind
+child_valid_of (list_of e k) i t ok hit = grind
+child_valid_of (progressive_of s m) i t ok hit = child_valid_of s i t ok.1 hit
+child_valid_of p i t ok hit = absurd grind
+
+norm_parts_all : (p : Schema) → is_pbl p ≡ false → Valid p → ((t : Schema) → schema_size t < schema_size p → NormErr t) →
+    (i : ℕ) (vs : Value) → ValueBytes vs →
+    let q = norm_schema p in let us = normed true p i vs in
+    (encode_parts_err (smaller_encode_err q) q i us ≡ encode_parts_err (smaller_encode_err p) p i vs) ×
+    (encode_parts_err (smaller_encode_err p) p i vs ≡ none →
+        (write_parts (smaller_writes q) q i us).1 ≡ (write_parts (smaller_writes p) p i vs).1) ×
+    ((write_parts (smaller_writes q) q i us).0 →
+        (write_parts (smaller_writes p) p i vs).0 × ((write_parts (smaller_writes q) q i us).1 ≡ (write_parts (smaller_writes p) p i vs).1))
+norm_parts_all p np valid ih i (more_values v vs) (vb, vbs) =
+    let q = norm_schema p in
+    let same = norm_child p i np valid in
+    let tail = norm_parts_all p np valid ih (suc i) vs vbs in
+    let cases : (child p i ≡ none) ⊎ ((t : Schema) × (child p i ≡ some t)) = grind in
+    elim cases [
+      inl miss ↦ grind
+    | inr (t, hit) ↦
+        let lt = child_smaller p i t hit in
+        let nhit : child q i ≡ some (norm_schema t) = grind in
+        let nlt = child_smaller q i (norm_schema t) nhit in
+        let w = write_child p t lt in let nw = write_child q (norm_schema t) nlt in
+        let e = encode_err_child p t lt in let ne = encode_err_child q (norm_schema t) nlt in
+        let head = ih t lt (child_valid_of p i t valid hit) v vb in
+        grind ]
+norm_parts_all p np valid ih i empty_values _ = (refl, (λ _. refl), (λ ok. (tt, refl)))
+norm_parts_all p np valid ih i vs vb = grind
+
+member_some_valid : (ss : Schema) (c : ℕ) → c < field_count ss → Valid ss →
+    elim (member_at ss c) [ none ↦ ⊥ | some s ↦ Valid s ]
+member_some_valid (field _ s rest) zero lt ok = ok.0
+member_some_valid (field _ s rest) (suc c) lt ok = member_some_valid rest c (omega only lt) ok.1
+member_some_valid ss c lt ok = absurd grind
+
+child_some_valid : (p : Schema) (n c : ℕ) → c < n → Valid p → Arity p n → elim (child p c) [ none ↦ ⊥ | some s ↦ Valid s ]
+child_some_valid (container ss) n c lt ok ar = member_some_valid ss c (omega only (lt, ar)) ok.1
+child_some_valid (list_of e k) n c lt ok ar = grind
+child_some_valid (vector_of e k) n c lt ok ar = grind
+child_some_valid p n c lt ok ar = absurd grind
+
+children_upto : (p : Schema) (n c : ℕ) → c < suc n → Valid p → Arity p n → Children p c
+children_upto p n zero _ ok ar = tt
+children_upto p n (suc c) lt ok ar = (children_upto p n c (omega only lt) ok ar, child_some_valid p n c (omega only lt) ok ar)
+
+pub children_of_valid : (p : Schema) (n : ℕ) → Valid p → Arity p n → Children p n
+children_of_valid p n ok ar = children_upto p n n omega ok ar
+
+pub norm_err_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → NormErr s) → NormErr p
+norm_err_step (progressive_of (byte_list n) m) ih valid (octets bs) vb =
+    let e = byte_list_err n m bs vb in
+    (e, (λ none_ok. (byte_list_write n m bs vb (grind (e))).1), (λ ok. let back = byte_list_back n m bs vb valid ok in (back, (byte_list_write n m bs vb back).1)))
+norm_err_step (progressive_of (byte_list n) m) ih valid v vb =
+    let q = progressive_of (byte_list n) m in let pq = progressive_of (list_of (unsigned 1) n) m in
+    let eq = encode_err_child q (byte_list n) omega in let ep = encode_err_child pq (list_of (unsigned 1) n) omega in
+    let wq = write_child q (byte_list n) omega in let wp = write_child pq (list_of (unsigned 1) n) omega in
+    grind
+norm_err_step (progressive_of (list_of e k) m) ih valid v vb =
+    let p = progressive_of (list_of e k) m in let s = list_of e k in
+    let w = write_child p s omega in let nw = write_child (norm_schema p) (norm_schema s) omega in
+    let x = encode_err_child p s omega in let nx = encode_err_child (norm_schema p) (norm_schema s) omega in
+    let same = normed_prog s m v refl valid.0 in
+    let r = ih s omega valid.1 v vb in
+    grind (norm_valid p valid)
+norm_err_step (progressive_of (bit_list n) m) ih valid v vb =
+    let p = progressive_of (bit_list n) m in let s = bit_list n in
+    let w = write_child p s omega in let nw = write_child (norm_schema p) (norm_schema s) omega in
+    let x = encode_err_child p s omega in let nx = encode_err_child (norm_schema p) (norm_schema s) omega in
+    let same = normed_prog s m v refl valid.0 in
+    let r = ih s omega valid.1 v vb in
+    grind (norm_valid p valid)
+norm_err_step (progressive_of (container ss) m) ih valid v vb =
+    let p = progressive_of (container ss) m in let s = container ss in
+    let w = write_child p s omega in let nw = write_child (norm_schema p) (norm_schema s) omega in
+    let x = encode_err_child p s omega in let nx = encode_err_child (norm_schema p) (norm_schema s) omega in
+    let same = normed_prog s m v refl valid.0 in
+    let r = ih s omega valid.1 v vb in
+    grind (norm_valid p valid)
+norm_err_step (progressive_of s m) ih valid v vb = absurd grind
+norm_err_step (list_of e k) ih valid (sequence vs) vb =
+    let p = list_of e k in let n = value_count vs in
+    let parts = norm_parts_all p refl valid ih 0 vs vb in
+    let wid = norm_widths p n refl valid in let cnt = normed_count p 0 vs in
+    (grind, (λ h. grind), (λ ok. let kids = children_of_valid p n valid (grind) in grind (norm_valid p valid)))
+norm_err_step (vector_of e k) ih valid (sequence vs) vb =
+    let p = vector_of e k in let n = value_count vs in
+    let parts = norm_parts_all p refl valid ih 0 vs vb in
+    let wid = norm_widths p n refl valid in let cnt = normed_count p 0 vs in
+    (grind, (λ h. grind), (λ ok. let kids = children_of_valid p n valid (grind) in grind (norm_valid p valid)))
+norm_err_step (container ss) ih valid (sequence vs) vb =
+    let p = container ss in let n = value_count vs in
+    let parts = norm_parts_all p refl valid ih 0 vs vb in
+    let wid = norm_widths p n refl valid in let cnt = normed_count p 0 vs in let fc = norm_count ss in
+    (grind, (λ h. grind), (λ ok. let kids = children_of_valid p n valid (grind) in grind (norm_valid p valid)))
+norm_err_step (union_of ss) ih valid v vb = (refl, (λ _. refl), (λ ok. (ok, refl)))
+norm_err_step p ih valid v vb = grind
+
+norm_err_below : (n : ℕ) (s : Schema) → schema_size s < n → NormErr s
+norm_err_below zero s bad = absurd omega
+norm_err_below (suc n) s lt = norm_err_step s (λ t smaller. norm_err_below n t omega)
+
+pub norm_err : (s : Schema) → NormErr s
+norm_err s = norm_err_below (suc (schema_size s)) s omega

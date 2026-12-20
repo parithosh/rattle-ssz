@@ -4,28 +4,43 @@
 -- value through `norm_schema` and `norm_value`, which turn each progressive byte list into that list. Everywhere
 -- else they are `desc` and `embed` (`desc_at_clean`, `embed_at_clean`). The domain `Covered` is the schemas whose
 -- normal form is `Shared`; it holds every `Shared` schema (`shared_covered`) and every progressive byte list.
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, suc, zero
 from std.Bool use Bool, true, false
-from std.Option use some
+from std.Option use Option, some
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
-from std.List use [], ◌∷◌
+from std.List use List, [], ◌∷◌
 from Rattle.ssz.specs use Schema, Value, Valid, NativeSchema, NativeValue, ValueBytes, write_value, build_tree, root, byte_list, list_of,
     unsigned, progressive_of, boolean, byte_vector, bit_vector, bit_list, vector_of, container, union_of, no_fields,
-    none_option, field, octets
+    none_option, field, octets, schema_size, child_smaller, child, sequence, more_values, empty_values
 from Rattle.ssz.specs.Defaults use default_of
 from Rattle.ssz.specs.Progressive use norm_schema, norm_value, normed, norm_write, norm_native, norm_tree, norm_valid,
-    norm_default, Chained, has_pbl, normed_clean, norm_clean, norm_native_schema
+    norm_default, Chained, has_pbl, normed_clean, norm_clean, norm_native_schema, norm_injective, norm_err,
+    byte_numbers, is_pbl, norm_child, child_valid_of, normed_prog
 from Refine.Embed use Naming, desc, embed, bytes
-from Refine.Codec use Shape, Shared, ok, writes_all
+from Refine.Codec use Shape, Shared, ok, writes_all, Legible
+use Refine.Codec as C
 from Refine.Merkle use roots_all, Widths, PairIsSha, bytes_embed
 from Refine.Defaults use default_refines
 from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
 from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
 from ml.EthLib.Serialization.Ssz.Type'.Default use Desc-default
 from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, Desc-progressive_list, Desc-uint
-from ml.Init.Prelude use Except-ok-con, Option-some-con
+from ml.Init.Prelude use Except-ok-con, Except-error-con, Option-some-con, ByteArray
+from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err
+from Rattle.ssz.specs use encode_err, ErrKind
 use ml.EthLib.Serialization.Ssz.Type'.Value as V
 use Refine.Merkle as M
+use Refine.Nodes as N
+use Refine.Domain as D
+use Refine.Statement as H
+from Rattle.ssz.specs use deneb_BeaconBlock, deneb_SignedBeaconBlock, deneb_BeaconState, lookup, HasRoot, Branch, Located, Witness, Feasible
+from Rattle.ssz.specs.Forks use electra_BeaconBlock, electra_SignedBeaconBlock, electra_BeaconState,
+    fulu_BeaconBlock, fulu_SignedBeaconBlock, fulu_BeaconState, gloas_BeaconBlock, gloas_SignedBeaconBlock, gloas_BeaconState
+from Rattle.ssz.specs.MerkleNodes use Beside, wanted
+from ml.EthLib.Serialization.Ssz.Codec.Proof use node_root, build_proof, build_multiproof
+from Prim.Native.Nat use ◌<◌
+from std.Option use none
+from std.Logic use ◌⊎◌, inl, inr
 
 abbrev pub desc_at : Naming → Schema → EthLib-Serialization-Ssz-Desc
 desc_at ν s = desc ν (norm_schema s)
@@ -114,3 +129,211 @@ pub writes_byte_list_smoke : (ν : Naming) →
     serialize (desc_at ν (progressive_of (byte_list 4) [])) (embed_at (progressive_of (byte_list 4) []) (octets (7 ∷ 9 ∷ [])))
         ≡ ok (bytes (7 ∷ 9 ∷ []))
 writes_byte_list_smoke ν = writes_covered ν (progressive_of (byte_list 4) []) tt (octets (7 ∷ 9 ∷ [])) tt (omega, (omega, tt)) (grind)
+
+-- ---- the beacon schemas we ship are covered
+
+pub deneb_covered : (minimal : Bool) →
+    Covered (deneb_BeaconBlock minimal) × Covered (deneb_SignedBeaconBlock minimal) × Covered (deneb_BeaconState minimal)
+deneb_covered minimal = let d = D.deneb_shared minimal in
+    (shared_covered (deneb_BeaconBlock minimal) d.0, shared_covered (deneb_SignedBeaconBlock minimal) d.1, shared_covered (deneb_BeaconState minimal) d.2)
+
+pub forks_covered : (minimal : Bool) →
+    Covered (electra_BeaconBlock minimal) × Covered (electra_SignedBeaconBlock minimal) × Covered (electra_BeaconState minimal) ×
+    Covered (fulu_BeaconBlock minimal) × Covered (fulu_SignedBeaconBlock minimal) × Covered (fulu_BeaconState minimal) ×
+    Covered (gloas_BeaconBlock minimal) × Covered (gloas_SignedBeaconBlock minimal) × Covered (gloas_BeaconState minimal)
+forks_covered minimal = let f = D.forks_shared minimal in
+    (shared_covered (electra_BeaconBlock minimal) f.0,
+     shared_covered (electra_SignedBeaconBlock minimal) f.1,
+     shared_covered (electra_BeaconState minimal) f.2,
+     shared_covered (fulu_BeaconBlock minimal) f.3,
+     shared_covered (fulu_SignedBeaconBlock minimal) f.4,
+     shared_covered (fulu_BeaconState minimal) f.5,
+     shared_covered (gloas_BeaconBlock minimal) f.6,
+     shared_covered (gloas_SignedBeaconBlock minimal) f.7,
+     shared_covered (gloas_BeaconState minimal) f.8)
+
+-- ---- tree nodes and proofs (refine/Nodes.antt) on the covered domain
+
+abbrev pub CoveredDomain : Schema → Value → Type 0
+CoveredDomain s v = Covered s × NativeSchema s × Widths s × NativeValue v × ValueBytes v × (write_value s v).0
+
+pub domain_norm : (s : Schema) (v : Value) → CoveredDomain s v → N.Domain (norm_schema s) (norm_value s v)
+domain_norm s v (cov, native, wd, nv, vb, good) =
+    let n = norm_native false s 0 v nv vb in
+    (cov, norm_native_schema s native, norm_widths_ok s wd, n.0, n.1, (norm_write s v vb good).0)
+
+pub tree_norm : (s : Schema) (v : Value) → CoveredDomain s v → M.tree_of (norm_schema s) (norm_value s v) ≡ M.tree_of s v
+tree_norm s v dom = norm_tree s v dom.4 dom.5 false []
+
+pub node_root_covered : (ν : Naming) (s : Schema) (v : Value) → CoveredDomain s v →
+    (g : ℕ) → (lookup (M.tree_of s v) g ≡ none → ⊥) →
+    node_root (desc_at ν s) (embed_at s v) g ≡ Except-ok-con (M.tree_node (M.tree_of s v) g)
+node_root_covered ν s v dom g there =
+    let tr = tree_norm s v dom in
+    N.node_root_refines ν (norm_schema s) (norm_value s v) (domain_norm s v dom) g
+        (λ miss. there (subst (λ t. lookup t g ≡ none) tr miss))
+    ∙ ap (λ t. Except-ok-con (M.tree_node t g)) tr
+
+pub build_proof_covered : (ν : Naming) (s : Schema) (v : Value) → CoveredDomain s v →
+    (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) →
+    let t = M.tree_of s v in
+    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) × Beside t i siblings →
+    build_proof (desc_at ν s) (embed_at s v) i ≡ Except-ok-con (M.chunks siblings)
+build_proof_covered ν s v dom i leaf siblings prem =
+    let tr = tree_norm s v dom in
+    N.build_proof_refines ν (norm_schema s) (norm_value s v) (domain_norm s v dom) i leaf siblings
+        (subst (λ t. (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) × Beside t i siblings) (sym tr) prem)
+
+pub build_multiproof_covered : (ν : Naming) (s : Schema) (v : Value) → CoveredDomain s v →
+    (is : List ℕ) (ls hs : List (List ℕ)) →
+    let t = M.tree_of s v in
+    Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs →
+    build_multiproof (desc_at ν s) (embed_at s v) (M.pack is) ≡ Except-ok-con (M.chunks hs)
+build_multiproof_covered ν s v dom is ls hs prem =
+    let tr = tree_norm s v dom in
+    N.build_multiproof_refines ν (norm_schema s) (norm_value s v) (domain_norm s v dom) is ls hs
+        (subst (λ t. Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs) (sym tr) prem)
+
+-- ---- the headline binding (refine/Statement.antt) on the covered domain
+
+pub hash_tree_root_binding_covered : (s : Schema) → Covered s → Valid s → NativeSchema s → Widths s →
+    (v1 v2 : Value) → H.Encodable s v1 → H.Encodable s v2 →
+    H.hash_tree_root s v1 ≡ H.hash_tree_root s v2 → (v1 ≡ v2) ⊎ H.Sha256Collision
+hash_tree_root_binding_covered s cov valid native wd v1 v2 (n1, b1, w1) (n2, b2, w2) same =
+    let e1 = norm_native false s 0 v1 n1 b1 in let e2 = norm_native false s 0 v2 n2 b2 in
+    let t1 = norm_tree s v1 b1 w1 false [] in let t2 = norm_tree s v2 b2 w2 false [] in
+    let roots : H.hash_tree_root (norm_schema s) (norm_value s v1) ≡ H.hash_tree_root (norm_schema s) (norm_value s v2) =
+        ap root t1 ∙ same ∙ sym (ap root t2) in
+    elim (H.hash_tree_root_binding (norm_schema s) cov (norm_valid s valid) (norm_native_schema s native) (norm_widths_ok s wd)
+            (norm_value s v1) (norm_value s v2) (e1.0, e1.1, (norm_write s v1 b1 w1).0) (e2.0, e2.1, (norm_write s v2 b2 w2).0) roots)
+      [ inl e ↦ inl (norm_injective s v1 v2 w1 w2 e)
+      | inr c ↦ inr c ]
+
+-- ---- refusals (refine/Codec.antt) on the covered domain
+
+abbrev pub NormLegible : Schema → Type 0
+NormLegible s = Valid s → (v : Value) → Legible s v → Legible (norm_schema s) (norm_value s v)
+
+byte_legible : (n i : ℕ) (bs : List ℕ) →
+    C.legible_parts (C.smaller_legible (list_of (unsigned 1) n)) (list_of (unsigned 1) n) i (byte_numbers bs)
+byte_legible n i [] = tt
+byte_legible n i (b ∷ bs) =
+    let p = list_of (unsigned 1) n in let l = C.legible_child p (unsigned 1) omega in
+    let ih = byte_legible n (suc i) bs in grind
+
+norm_legible_parts : (p : Schema) → is_pbl p ≡ false → Valid p → ((t : Schema) → schema_size t < schema_size p → NormLegible t) →
+    (i : ℕ) (vs : Value) → C.legible_parts (C.smaller_legible p) p i vs →
+    C.legible_parts (C.smaller_legible (norm_schema p)) (norm_schema p) i (normed true p i vs)
+norm_legible_parts p np valid ih i (more_values v vs) ok =
+    let q = norm_schema p in
+    let same = norm_child p i np valid in
+    let tail = norm_legible_parts p np valid ih (suc i) vs in
+    let cases : (child p i ≡ none) ⊎ ((t : Schema) × (child p i ≡ some t)) = grind in
+    elim cases [
+      inl miss ↦ grind
+    | inr (t, hit) ↦
+        let lt = child_smaller p i t hit in
+        let nhit : child q i ≡ some (norm_schema t) = grind in
+        let nlt = child_smaller q i (norm_schema t) nhit in
+        let l = C.legible_child p t lt in let nl = C.legible_child q (norm_schema t) nlt in
+        let head = ih t lt (child_valid_of p i t valid hit) v in
+        grind ]
+norm_legible_parts p np valid ih i empty_values ok = tt
+norm_legible_parts p np valid ih i vs ok = grind
+
+norm_legible_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → NormLegible s) → NormLegible p
+norm_legible_step (progressive_of (byte_list n) m) ih valid (octets bs) ok =
+    let pq = progressive_of (list_of (unsigned 1) n) m in
+    let l = C.legible_child pq (list_of (unsigned 1) n) omega in grind (byte_legible n 0 bs)
+norm_legible_step (progressive_of (byte_list n) m) ih valid v ok =
+    let q = progressive_of (byte_list n) m in let pq = progressive_of (list_of (unsigned 1) n) m in
+    let l = C.legible_child q (byte_list n) omega in let nl = C.legible_child pq (list_of (unsigned 1) n) omega in grind
+norm_legible_step (progressive_of (list_of e k) m) ih valid v ok =
+    let p = progressive_of (list_of e k) m in let s = list_of e k in
+    let l = C.legible_child p s omega in let nl = C.legible_child (norm_schema p) (norm_schema s) omega in
+    grind (normed_prog s m v refl valid.0, ih s omega valid.1 v (grind))
+norm_legible_step (progressive_of (bit_list n) m) ih valid v ok =
+    let p = progressive_of (bit_list n) m in let s = bit_list n in
+    let l = C.legible_child p s omega in let nl = C.legible_child (norm_schema p) (norm_schema s) omega in
+    grind (normed_prog s m v refl valid.0, ih s omega valid.1 v (grind))
+norm_legible_step (progressive_of (container ss) m) ih valid v ok =
+    let p = progressive_of (container ss) m in let s = container ss in
+    let l = C.legible_child p s omega in let nl = C.legible_child (norm_schema p) (norm_schema s) omega in
+    grind (normed_prog s m v refl valid.0, ih s omega valid.1 v (grind))
+norm_legible_step (progressive_of s m) ih valid v ok = absurd grind
+norm_legible_step (list_of e k) ih valid (sequence vs) ok = norm_legible_parts (list_of e k) refl valid ih 0 vs ok
+norm_legible_step (vector_of e k) ih valid (sequence vs) ok = norm_legible_parts (vector_of e k) refl valid ih 0 vs ok
+norm_legible_step (container ss) ih valid (sequence vs) ok = norm_legible_parts (container ss) refl valid ih 0 vs ok
+norm_legible_step (union_of ss) ih valid v ok = ok
+norm_legible_step p ih valid v ok = grind
+
+norm_legible_below : (n : ℕ) (s : Schema) → schema_size s < n → NormLegible s
+norm_legible_below zero s bad = absurd omega
+norm_legible_below (suc n) s lt = norm_legible_step s (λ t smaller. norm_legible_below n t omega)
+
+pub norm_legible : (s : Schema) → NormLegible s
+norm_legible s = norm_legible_below (suc (schema_size s)) s omega
+
+pub node_root_refuses_covered : (ν : Naming) (s : Schema) (v : Value) → CoveredDomain s v →
+    (g : ℕ) → lookup (M.tree_of s v) g ≡ none →
+    (e : EthLib-Serialization-Ssz-Err) × (node_root (desc_at ν s) (embed_at s v) g ≡ Except-error-con e)
+node_root_refuses_covered ν s v dom g gone =
+    N.node_root_refuses_refines ν (norm_schema s) (norm_value s v) (domain_norm s v dom) g
+        (subst (λ t. lookup t g ≡ none) (sym (tree_norm s v dom)) gone)
+
+pub node_root_answers_iff_covered : PairIsSha → (ν : Naming) (s : Schema) (v : Value) → CoveredDomain s v → (g : ℕ) →
+    ((lookup (M.tree_of s v) g ≡ none → ⊥) → node_root (desc_at ν s) (embed_at s v) g ≡ Except-ok-con (M.tree_node (M.tree_of s v) g)) ×
+    (lookup (M.tree_of s v) g ≡ none → (e : EthLib-Serialization-Ssz-Err) × (node_root (desc_at ν s) (embed_at s v) g ≡ Except-error-con e))
+node_root_answers_iff_covered sha ν s v dom g =
+    let tr = tree_norm s v dom in
+    let both = N.node_root_answers_iff sha ν (norm_schema s) (norm_value s v) (domain_norm s v dom) g in
+    ( (λ there. both.0 (λ miss. there (subst (λ t. lookup t g ≡ none) tr miss)) ∙ ap (λ t. Except-ok-con (M.tree_node t g)) tr)
+    , (λ gone. both.1 (subst (λ t. lookup t g ≡ none) (sym tr) gone)) )
+
+-- ---- the codec's report (refine/Codec.antt) on the covered domain
+
+-- The Codec headlines' `Agreement`, read through `desc_at` and `embed_at`.
+abbrev pub AgreementCovered : Naming → Schema → Value → Option ErrKind → Type 0
+AgreementCovered ν s v none = (write_value s v).0 × (serialize (desc_at ν s) (embed_at s v) ≡ ok (bytes (write_value s v).1))
+AgreementCovered ν s v (some k) = C.Refuses (desc_at ν s) (embed_at s v) k
+
+abbrev Premises : Schema → Value → Type 0
+Premises s v = Covered s × Valid s × NativeSchema s × NativeValue v × ValueBytes v × Legible s v
+
+norm_premises : (s : Schema) (v : Value) → Premises s v →
+    Valid (norm_schema s) × NativeSchema (norm_schema s) × NativeValue (norm_value s v) × ValueBytes (norm_value s v) ×
+    Legible (norm_schema s) (norm_value s v)
+norm_premises s v (cov, valid, ns, nv, vb, leg) =
+    let n = norm_native false s 0 v nv vb in
+    (norm_valid s valid, norm_native_schema s ns, n.0, n.1, norm_legible s valid v leg)
+
+pub refuses_all_covered : (ν : Naming) (s : Schema) → Covered s → Valid s → NativeSchema s → (v : Value) → NativeValue v → ValueBytes v →
+    Legible s v → (k : ErrKind) → encode_err s v ≡ some k → C.Refuses (desc_at ν s) (embed_at s v) k
+refuses_all_covered ν s cov valid ns v nv vb leg k h =
+    let n = norm_premises s v (cov, valid, ns, nv, vb, leg) in
+    C.refuses_all ν (norm_schema s) cov n.0 n.1 (norm_value s v) n.2 n.3 n.4 k ((norm_err s valid v vb).0 ∙ h)
+
+pub encode_agrees_covered : (ν : Naming) (s : Schema) → Covered s → Valid s → NativeSchema s → (v : Value) → NativeValue v → ValueBytes v →
+    Legible s v → AgreementCovered ν s v (encode_err s v)
+encode_agrees_covered ν s cov valid ns v nv vb leg =
+    let n = norm_premises s v (cov, valid, ns, nv, vb, leg) in
+    let r = norm_err s valid v vb in
+    let at : (o : Option ErrKind) → encode_err s v ≡ o → AgreementCovered ν s v o = λ o h. elim o as (λ o. encode_err s v ≡ o → AgreementCovered ν s v o) [
+        none ↦ λ h.
+            let a = C.encode_agrees ν (norm_schema s) cov n.0 n.1 (norm_value s v) n.2 n.3 n.4 in
+            let good : (write_value (norm_schema s) (norm_value s v)).0 = grind (a, r.0, h) in
+            let back = r.2 good in
+            let wire : serialize (desc_at ν s) (embed_at s v) ≡ ok (bytes (write_value (norm_schema s) (norm_value s v)).1) = grind (a, r.0, h) in
+            (back.0, wire ∙ ap (λ b. ok (bytes b)) back.1)
+      | some k ↦ λ h. refuses_all_covered ν s cov valid ns v nv vb leg k h ] h in
+    at (encode_err s v) refl
+
+pub accepts_back_covered : (ν : Naming) (s : Schema) → Covered s → Valid s → NativeSchema s → (v : Value) → NativeValue v → ValueBytes v →
+    Legible s v → (b : ByteArray) → serialize (desc_at ν s) (embed_at s v) ≡ ok b →
+    (encode_err s v ≡ none) × (write_value s v).0 × (b ≡ bytes (write_value s v).1)
+accepts_back_covered ν s cov valid ns v nv vb leg b got =
+    let n = norm_premises s v (cov, valid, ns, nv, vb, leg) in
+    let r = norm_err s valid v vb in
+    let a = C.accepts_back ν (norm_schema s) cov n.0 n.1 (norm_value s v) n.2 n.3 n.4 b got in
+    let back = r.2 a.1 in
+    (sym r.0 ∙ a.0, back.0, a.2 ∙ ap bytes back.1)
