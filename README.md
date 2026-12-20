@@ -22,7 +22,7 @@ sequences, vectors, lists, containers, progressive layouts and tagged unions.
 Union schemas assume the caller has checked option compatibility. This prototype
 does not implement Go code generation or tag expressions.
 
-For schemas without unions, `schema.unpack(&bytes)`
+For schemas without legacy unions, `schema.unpack(&bytes)`
 returns an owned `Packed` record. It validates offsets, sizes, booleans and bit
 padding, stores fixed fields contiguously, and splits out variable children.
 `record.encode()` rebuilds the offsets in a fresh buffer. `record.expand()`
@@ -55,11 +55,14 @@ the loops to the mathematical recurrences.
   `refusals_all` ties `decode_kind` to EthLib's refusal for inputs under
   4 GiB.
 - The [packed codec](src/packed.rt) accepts exactly the same bytes as `decode`
-  for `Packable` schemas (no unions; progressive types included). `unpack`
-  refuses with the kind `pack_refusal` names (specs/Refusal.antt), for every
-  schema; a union or compatible union is refused as `Error::Schema` where it
-  is reached, and on the covered domain the verdict is EthLib's
-  (`unpack_refusals`, `unpack_accepts` in refine/Packed.antt). Every successful
+  for `Packable` schemas (no legacy unions; compatible unions and progressive
+  types included). `unpack` refuses with the kind `pack_refusal` names
+  (specs/Refusal.antt), for every schema; a legacy union is refused as
+  `Error::Schema` where it is reached. A packed compatible union keeps its
+  bytes whole and its option is laid out again at each `hash_tree_root`, so
+  `variable` does not reach inside it. On the covered domain the packed
+  verdict is EthLib's (`covered_packable`, on the covered domain the verdict is EthLib's
+  `unpack_refusals`, `unpack_accepts` in refine/Packed.antt). Every successful
   `unpack` preserves the schema and input bytes. `encode` rebuilds those bytes,
   `expand` produces the recursive decoder's value, and `variable` selects the
   requested variable child in declaration order or returns `None` out of range.
@@ -172,9 +175,15 @@ the loops to the mathematical recurrences.
   127, distinct, no `None` option, options pairwise compatible under the
   spec's rules (`Valid`), wire = selector byte then the option's bytes, root =
   `mix_in_selector(option root, selector)`. The codec, tree and default
-  contracts cover them against the local model, and the ssz-specs v0.2.0
-  fixtures pass. Their refinement against EthLib's `compatible_union` is in
-  progress; until then they sit outside `Shared`.
+  contracts cover them, and the ssz-specs v0.2.0 fixtures pass. They are in
+  `Shared` and map to EthLib's `compatible_union` (`compat_desc_chain`), so
+  every refinement theorem above covers them: the encoder
+  (`step_compatible_union`), decoder (`verdict_compatible_union`), roots
+  (`roots_all`), per-node roots and proofs (`nodes_all`), defaults, JSON and
+  the headline binding. `compatible_refines` shows our compatibility rule
+  implies EthLib's `isCompatible`, given one name per field slot (`Slotted`,
+  which the canonical naming meets); progressive-container fields are named
+  by slot, as EIP-8016 compares them. Compatible unions have no default.
 - [Electra, Fulu and Gloas constructors](src/forks.rt) produce every container
   reachable from `BeaconBlock`, `SignedBeaconBlock` and `BeaconState` for both
   presets, from [consensus-specs v1.6.0-beta.0](https://github.com/ethereum/consensus-specs/tree/34ed95a58164d22b200df7ef4fb6dc1301599474)
@@ -305,7 +314,7 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 
 Excluded from the translation, by name: EthLib's random-oracle proofs (the
 collision-extraction theorems above cover the same ground) and its typed
-layer. Its JSON codec is translated. In progress: refining compatible unions against EthLib.
+layer. Its JSON codec is translated. 
 
 These proofs establish functional correctness against the local model.
 They do not verify its transcription from Ethereum's specifications, the
