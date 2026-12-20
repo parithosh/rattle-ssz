@@ -596,7 +596,29 @@ fn wide(values: &[Vec<Root>], group: &[(Ref, Ref)], start: &[u32; 128], pad: &[u
 }
 
 #[total]
-fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], start: &[u32; 128], wide_pad: &[u32; 1024], sched: &mut [u32; 1024]) -> Vec<Root>
+fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64]) -> Vec<Root>
+    requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) }
+    ensures { result ≡ specs.results values.now (map (λ x. (x.0, x.1)) jobs.now) }
+{
+    let mut out = Vec::with_capacity(jobs.len());
+    while !jobs.is_empty() {
+        if jobs.len() >= 2 {
+            // Even a short group is cheaper in the lanes than its pairs one at a time.
+            let n = if jobs.len() >= 8 { 8 } else { jobs.len() };
+            let (group, more) = jobs.split_at(n);
+            batch(values, group, pad, &mut out);
+            jobs = more;
+        } else {
+            let (&(a, b), more) = jobs.split_first().unwrap();
+            out.push(pair(fetch(values, a), fetch(values, b)));
+            jobs = more;
+        }
+    }
+    out
+}
+
+#[total]
+fn evaluate_wide(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], start: &[u32; 128], wide_pad: &[u32; 1024], sched: &mut [u32; 1024]) -> Vec<Root>
     requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane wide_pad.now j 64 ≡ specs.expand specs.pad_block 48) }
     ensures { result ≡ specs.results values.now (map (λ x. (x.0, x.1)) jobs.now) }
 {
@@ -646,6 +668,24 @@ fn execute(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) -> Op
     ensures { let r = specs.execute (leaves ∷ []) (map (λ js. map (λ x. (x.0, x.1)) js) levels.now) answer in elim result [ Some h ↦ r.0 × (h ≡ r.1) | None ↦ (r.0 → ⊥) ] }
 {
     let pad = sha256::padding();
+    let mut values = Vec::new();
+    values.push(leaves);
+    while !levels.is_empty() {
+        let (level, more) = levels.split_first().unwrap();
+        if !runnable(&values, level) { return None; }
+        let out = evaluate(&values, level, &pad);
+        values.push(out);
+        levels = more;
+    }
+    if !ready(&values, answer) { return None; }
+    Some(fetch(&values, answer))
+}
+
+#[total]
+fn execute_wide(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) -> Option<Root>
+    ensures { let r = specs.execute (leaves ∷ []) (map (λ js. map (λ x. (x.0, x.1)) js) levels.now) answer in elim result [ Some h ↦ r.0 × (h ≡ r.1) | None ↦ (r.0 → ⊥) ] }
+{
+    let pad = sha256::padding();
     let start = sha256::start16();
     let wide_pad = sha256::padding16();
     let mut sched = [0; 1024];
@@ -654,12 +694,23 @@ fn execute(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) -> Op
     while !levels.is_empty() {
         let (level, more) = levels.split_first().unwrap();
         if !runnable(&values, level) { return None; }
-        let out = evaluate(&values, level, &pad, &start, &wide_pad, &mut sched);
+        let out = evaluate_wide(&values, level, &pad, &start, &wide_pad, &mut sched);
         values.push(out);
         levels = more;
     }
     if !ready(&values, answer) { return None; }
     Some(fetch(&values, answer))
+}
+
+// Whether some level has more pairs than the eight lanes take at once. Then the wide kernels pay for their tables.
+#[total]
+fn crowded(mut levels: &[Vec<(Ref, Ref)>]) -> bool {
+    while !levels.is_empty() {
+        let (level, more) = levels.split_first().unwrap();
+        if level.len() > 8 { return true; }
+        levels = more;
+    }
+    false
 }
 
 #[total]
@@ -689,7 +740,12 @@ fn finish(plan: Plan, answer: Ref) -> Root
     panics_only_if { specs.Sound plan → specs.Ready (specs.table plan) answer → ⊥ }
     ensures { specs.Sound plan → specs.Ready (specs.table plan) answer → result ≡ specs.fetch (specs.table plan) answer }
 {
-    execute(plan.leaves, &plan.levels, answer).unwrap()
+    let root = if crowded(&plan.levels) {
+        execute_wide(plan.leaves, &plan.levels, answer)
+    } else {
+        execute(plan.leaves, &plan.levels, answer)
+    };
+    root.unwrap()
 }
 
 impl Packed<'_> {
