@@ -2,7 +2,7 @@
 
 ghost { use Rattle.ssz.specs.Json };
 use crate::{Error, Schema, Value};
-ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian, little_endian };
 ghost { from native.List use length };
 
 /// A JSON document, as the consensus-specs mapping writes SSZ values: strings are their UTF-8 bytes
@@ -191,6 +191,67 @@ impl Schema {
         }
         Ok(out)
     }
+
+    /// The value a document holds under this schema: the one whose document, as `to_json` writes it, it is.
+    /// So integers are decimal digits with no sign, padding or leading zero, and bytes and bits are lowercase hex
+    /// behind `0x`, two digits a byte, with clear padding bits.
+    #[total]
+    pub fn from_json(&self, doc: &Json) -> Result<Value, Error>
+        ensures { let r = Json.reading self.now doc.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match (self, doc) {
+            (Self::Bool, Json::Bool(b)) => Ok(Value::Bool(*b)),
+            (Self::Uint8, Json::Text(t)) => match read_uint(t, u8::MAX as u128) { Ok(n) => Ok(Value::Uint8(n as u8)), Err(e) => Err(e) },
+            (Self::Uint16, Json::Text(t)) => match read_uint(t, u16::MAX as u128) { Ok(n) => Ok(Value::Uint16(n as u16)), Err(e) => Err(e) },
+            (Self::Uint32, Json::Text(t)) => match read_uint(t, u32::MAX as u128) { Ok(n) => Ok(Value::Uint32(n as u32)), Err(e) => Err(e) },
+            (Self::Uint64, Json::Text(t)) => match read_uint(t, u64::MAX as u128) { Ok(n) => Ok(Value::Uint64(n as u64)), Err(e) => Err(e) },
+            (Self::Uint128, Json::Text(t)) => match read_uint(t, u128::MAX) { Ok(n) => Ok(Value::Uint128(n)), Err(e) => Err(e) },
+            (Self::Uint256, Json::Text(t)) => match read_wide(t) { Ok(b) => Ok(Value::Uint256(b)), Err(e) => Err(e) },
+            (Self::ByteVector(k), Json::Text(t)) => {
+                let bytes = match read_hex(t) { Ok(b) => b, Err(e) => return Err(e) };
+                if bytes.len() != *k { return Err(Error::Length); }
+                Ok(Value::Bytes(bytes))
+            }
+            (Self::ByteList(k), Json::Text(t)) => {
+                let bytes = match read_hex(t) { Ok(b) => b, Err(e) => return Err(e) };
+                if bytes.len() > *k { return Err(Error::Length); }
+                Ok(Value::Bytes(bytes))
+            }
+            (Self::BitVector(k), Json::Text(t)) => match read_bits(t, *k, false) { Ok(b) => Ok(Value::Bits(b)), Err(e) => Err(e) },
+            (Self::BitList(k), Json::Text(t)) => match read_bits(t, *k, true) { Ok(b) => Ok(Value::Bits(b)), Err(e) => Err(e) },
+            (Self::Vector(item, k), Json::Array(ds)) => {
+                if ds.len() != *k { return Err(Error::Length); }
+                match item.read_items(ds) { Ok(vs) => Ok(Value::Sequence(vs)), Err(e) => Err(e) }
+            }
+            (Self::List(item, k), Json::Array(ds)) => {
+                if ds.len() > *k { return Err(Error::Length); }
+                match item.read_items(ds) { Ok(vs) => Ok(Value::Sequence(vs)), Err(e) => Err(e) }
+            }
+            (Self::Container(fields), Json::Object(ds)) => {
+                match read_fields(fields, ds) { Ok(vs) => Ok(Value::Sequence(vs)), Err(e) => Err(e) }
+            }
+            (Self::Progressive(inner, _), _) => match **inner {
+                Self::List(_, _) | Self::BitList(_) | Self::Container(_) => inner.from_json(doc),
+                _ => Err(Error::Schema),
+            },
+            _ => Err(Error::Type),
+        }
+    }
+
+    /// The values of a sequence's documents, each under this schema.
+    #[total]
+    fn read_items(&self, docs: &[Json]) -> Result<Vec<Value>, Error>
+        ensures { let r = Json.read Json.items self.now (Json.docs docs.now) in elim result [ Ok vs ↦ r.0 × (specs.values vs ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let mut out = Vec::new();
+        let mut rest = docs;
+        while !rest.is_empty() {
+            let (d, more) = rest.split_first().unwrap();
+            match self.from_json(d) { Ok(v) => out.push(v), Err(e) => return Err(e) }
+            rest = more;
+        }
+        Ok(out)
+    }
 }
 
 /// The documents of a container's fields, each under its own schema.
@@ -206,6 +267,170 @@ fn json_fields(fields: &[Schema], items: &[Value]) -> Result<Vec<Json>, Error>
         let (v, more) = rest.split_first().unwrap();
         let (s, others) = schemas.split_first().unwrap();
         match s.to_json(v) { Ok(d) => out.push(d), Err(e) => return Err(e) }
+        rest = more;
+        schemas = others;
+    }
+    Ok(out)
+}
+
+// ---- reading documents back
+
+/// Whether two byte strings are equal.
+#[total]
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    match (a.split_first(), b.split_first()) {
+        (None, None) => true,
+        (Some((x, xs)), Some((y, ys))) => *x == *y && same(xs, ys),
+        _ => false,
+    }
+}
+
+/// The number that decimal text spells, read leniently: each character counts as its code less 48.
+/// The callers accept only text that `decimal` writes back unchanged.
+#[total]
+fn parse_decimal(mut text: &[u8]) -> Result<u128, Error>
+    ensures { elim result [ Ok n ↦ n ≡ Json.of_decimal text.now | Err e ↦ 2 ^ 128 ≤ Json.of_decimal text.now ] }
+{
+    let mut n: u128 = 0;
+    while !text.is_empty() {
+        let (&c, rest) = text.split_first().unwrap();
+        let d = if c < b'0' { 0 } else { c - b'0' } as u128;
+        if n > (u128::MAX - d) / 10 { return Err(Error::Overflow); }
+        n = 10 * n + d;
+        text = rest;
+    }
+    Ok(n)
+}
+
+/// An integer of at most `max`, written as `decimal` writes it.
+#[total]
+fn read_uint(text: &[u8], max: u128) -> Result<u128, Error>
+    ensures { let n = Json.of_decimal text.now in elim result [ Ok k ↦ (k ≡ n) × (Json.decimal n ≡ text.now) × (n ≤ max) | Err e ↦ ((Json.decimal n ≡ text.now) × (n ≤ max) → ⊥) ] }
+{
+    let n = match parse_decimal(text) { Ok(n) => n, Err(e) => return Err(e) };
+    if n > max { return Err(Error::Overflow); }
+    if !same(&decimal(n), text) { return Err(Error::Type); }
+    Ok(n)
+}
+
+/// 10 n + d for the little-endian number that `n` holds, in as many bytes, and what carries out of the top.
+#[total]
+fn mul10_add(n: &[u8], d: u8) -> (Vec<u8>, u16)
+    ensures { (of_little_endian result.0 + 256 ^ length n.now * result.1 ≡ 10 * of_little_endian n.now + d) × (length result.0 ≡ length n.now) × (result.1 < 256) }
+{
+    let Some((&b, rest)) = n.split_first() else { return (Vec::new(), d as u16); };
+    let c = 10 * b as u16 + d as u16;
+    let (q, carry) = mul10_add(rest, (c / 256) as u8);
+    let mut out = Vec::new();
+    out.push((c % 256) as u8);
+    crate::append_bytes(&mut out, &q);
+    (out, carry)
+}
+
+/// The 32 little-endian bytes of the number that decimal text spells, read leniently, below 2^256.
+#[total]
+fn parse_wide(mut text: &[u8]) -> Result<Vec<u8>, Error>
+    ensures { elim result [ Ok bs ↦ (of_little_endian bs ≡ Json.of_decimal text.now) × (length bs ≡ 32) | Err e ↦ 256 ^ 32 ≤ Json.of_decimal text.now ] }
+{
+    let mut n: Vec<u8> = vec![0; 32];
+    while !text.is_empty() {
+        let (&c, rest) = text.split_first().unwrap();
+        let d = if c < b'0' { 0 } else { c - b'0' };
+        let (m, carry) = mul10_add(&n, d);
+        if carry != 0 { return Err(Error::Overflow); }
+        n = m;
+        text = rest;
+    }
+    Ok(n)
+}
+
+/// A 256-bit integer, written as `decimal_wide` writes it.
+#[total]
+fn read_wide(text: &[u8]) -> Result<[u8; 32], Error>
+    ensures { let n = Json.of_decimal text.now in elim result [ Ok bs ↦ (bs ≡ little_endian 32 n) × (Json.decimal n ≡ text.now) × (n < 256 ^ 32) | Err e ↦ ((Json.decimal n ≡ text.now) × (n < 256 ^ 32) → ⊥) ] }
+{
+    let n = match parse_wide(text) { Ok(n) => n, Err(e) => return Err(e) };
+    let bytes = match crate::decode_fixed::<32>(&n) { Ok(b) => b, Err(e) => return Err(e) };
+    if !same(&decimal_wide(&bytes), text) { return Err(Error::Type); }
+    Ok(bytes)
+}
+
+/// The value of a hex digit, read leniently.
+#[total]
+fn hex_value(c: u8) -> u8
+    ensures { result ≡ Json.hex_value c }
+{
+    if c < 58 { if c < 48 { 0 } else { c - 48 } } else if c < 87 { 0 } else { c - 87 }
+}
+
+/// The bytes that hex text spells behind its marker, read leniently, two characters a byte.
+#[total]
+fn unhex(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ Json.of_hex text.now }
+{
+    let mut out = Vec::new();
+    if text.len() < 2 { return out; }
+    let mut rest = &text[2..];
+    while rest.len() >= 2 {
+        let (&a, more) = rest.split_first().unwrap();
+        let (&b, others) = more.split_first().unwrap();
+        out.push(((16 * hex_value(a) as u16 + hex_value(b) as u16) % 256) as u8);
+        rest = others;
+    }
+    out
+}
+
+/// Bytes written as `hex` writes them.
+#[total]
+fn read_hex(text: &[u8]) -> Result<Vec<u8>, Error>
+    ensures { elim result [ Ok bs ↦ (bs ≡ Json.of_hex text.now) × (Json.hex bs ≡ text.now) | Err e ↦ (Json.hex (Json.of_hex text.now) ≡ text.now → ⊥) ] }
+{
+    let bytes = unhex(text);
+    if !same(&hex(&bytes), text) { return Err(Error::Type); }
+    Ok(bytes)
+}
+
+/// Bits written as the hex of their packing, with or without the closing bit of a list.
+#[total]
+fn read_bits(text: &[u8], limit: usize, list: bool) -> Result<Vec<bool>, Error>
+    ensures {
+        let b = Json.of_hex text.now in let count = Json.bits_count list b limit in
+        let bits = specs.unpack_bits b count in
+        elim result [ Ok x ↦ (x ≡ bits) × (Json.hex (specs.pack_bits bits list) ≡ text.now) × (count ≤ limit) | Err e ↦ ((Json.hex (specs.pack_bits bits list) ≡ text.now) × (count ≤ limit) → ⊥) ]
+    }
+{
+    let b = unhex(text);
+    let count = if list {
+        if b.is_empty() { return Err(Error::Length); }
+        let last = b[b.len() - 1];
+        let top = if last == 0 { 0 } else { 7 - last.leading_zeros() as u128 };
+        8 * (b.len() as u128 - 1) + top
+    } else {
+        limit as u128
+    };
+    if count > limit as u128 { return Err(Error::Length); }
+    let bits = match crate::unpack_bits(&b, count as usize) { Ok(x) => x, Err(e) => return Err(e) };
+    let mut out = Vec::new();
+    crate::pack_bits(&bits, list, &mut out);
+    if !same(&hex(&out), text) { return Err(Error::Type); }
+    Ok(bits)
+}
+
+/// The values of a container's field documents, each under its own schema.
+#[total]
+fn read_fields(fields: &[Schema], docs: &[Json]) -> Result<Vec<Value>, Error>
+    ensures { let r = Json.read Json.fields_of (specs.members fields.now) (Json.docs docs.now) in elim result [ Ok vs ↦ r.0 × (specs.values vs ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    if fields.len() != docs.len() { return Err(Error::Length); }
+    let mut out = Vec::new();
+    let mut schemas = fields;
+    let mut rest = docs;
+    while !rest.is_empty() {
+        let (d, more) = rest.split_first().unwrap();
+        let (s, others) = schemas.split_first().unwrap();
+        match s.from_json(d) { Ok(v) => out.push(v), Err(e) => return Err(e) }
         rest = more;
         schemas = others;
     }

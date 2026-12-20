@@ -8,7 +8,7 @@ trap 'rm -rf "$work"' EXIT
 python3 ../tools/vectors.py "$fixtures" > "$work/vectors.rs"
 diff -u vectors.rs "$work/vectors.rs"
 strip_contracts() {
-    sed '/^#!\[dialect/d; /^[ ]*#\[total\]/d; /^[ ]*ghost /d; /^[ ]*ensures /d; /^[ ]*requires /d; /^[ ]*total_if /d; /^[ ]*panics_only_if /d; /^impl.* core::marker::Model /,/^}/d; /^impl Drop for /,/^}/d' "$1"
+    sed '/^[ ]*\(ensures\|requires\) {$/,/^[ ]*}$/d; /^#!\[dialect/d; /^[ ]*#\[total\]/d; /^[ ]*ghost /d; /^[ ]*ensures /d; /^[ ]*requires /d; /^[ ]*total_if /d; /^[ ]*panics_only_if /d; /^impl.* core::marker::Model /,/^}/d; /^impl Drop for /,/^}/d' "$1"
 }
 strip_contracts merkle.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/merkle.rs"
 strip_contracts codec.rt > "$work/codec.rs"

@@ -108,3 +108,84 @@ fn refusals() {
     let wrapped = Schema::Progressive(Box::new(Schema::Bool), vec![]);
     assert_eq!(wrapped.to_json(&Value::Bool(true)), Err(Error::Schema));
 }
+
+fn back(schema: &Schema, value: Value) {
+    let doc = schema.to_json(&value).unwrap();
+    assert_eq!(schema.from_json(&doc), Ok(value));
+}
+
+#[test]
+fn read_back() {
+    back(&Schema::Bool, Value::Bool(false));
+    back(&Schema::Uint8, Value::Uint8(0));
+    back(&Schema::Uint8, Value::Uint8(255));
+    back(&Schema::Uint32, Value::Uint32(4_000_000_000));
+    back(&Schema::Uint128, Value::Uint128(u128::MAX));
+    back(&Schema::Uint256, Value::Uint256([0xff; 32]));
+    let mut wide = [0u8; 32];
+    wide[16] = 1;
+    back(&Schema::Uint256, Value::Uint256(wide));
+    back(&Schema::ByteVector(3), Value::Bytes(vec![0, 0x7f, 0xff]));
+    back(&Schema::ByteList(4), Value::Bytes(vec![]));
+    back(&Schema::BitVector(10), Value::Bits(vec![true, false, false, true, true, false, true, false, false, true]));
+    back(&Schema::BitList(16), Value::Bits(vec![]));
+    back(&Schema::BitList(16), Value::Bits(vec![true; 9]));
+    let checkpoint = Schema::Container(vec![Schema::Uint64, Schema::ByteVector(2)]);
+    back(&checkpoint, Value::Sequence(vec![Value::Uint64(9), Value::Bytes(vec![1, 2])]));
+    let list = Schema::List(Box::new(Schema::List(Box::new(Schema::Uint16), 2)), 3);
+    back(&list, Value::Sequence(vec![Value::Sequence(vec![]), Value::Sequence(vec![Value::Uint16(7), Value::Uint16(8)])]));
+    let progressive = Schema::Progressive(Box::new(Schema::BitList(4)), vec![]);
+    back(&progressive, Value::Bits(vec![false, true]));
+}
+
+#[test]
+fn canonical_text() {
+    assert_eq!(Schema::Uint8.from_json(&text("7")), Ok(Value::Uint8(7)));
+    assert_eq!(Schema::Uint8.from_json(&text("07")), Err(Error::Type));
+    assert_eq!(Schema::Uint8.from_json(&text("")), Err(Error::Type));
+    assert_eq!(Schema::Uint8.from_json(&text("+7")), Err(Error::Type));
+    assert_eq!(Schema::Uint8.from_json(&text("7 ")), Err(Error::Type));
+    assert_eq!(Schema::Uint8.from_json(&text("256")), Err(Error::Overflow));
+    assert_eq!(Schema::Uint64.from_json(&text("18446744073709551616")), Err(Error::Overflow));
+    assert_eq!(Schema::Uint128.from_json(&text("340282366920938463463374607431768211456")), Err(Error::Overflow));
+    assert_eq!(
+        Schema::Uint256.from_json(&text("115792089237316195423570985008687907853269984665640564039457584007913129639936")),
+        Err(Error::Overflow)
+    );
+    assert_eq!(Schema::Uint256.from_json(&text("1000")), Ok(Value::Uint256({ let mut b = [0u8; 32]; b[0] = 0xe8; b[1] = 3; b })));
+    assert_eq!(Schema::ByteVector(1).from_json(&text("0xab")), Ok(Value::Bytes(vec![0xab])));
+    assert_eq!(Schema::ByteVector(1).from_json(&text("0xAB")), Err(Error::Type));
+    assert_eq!(Schema::ByteVector(1).from_json(&text("0Xab")), Err(Error::Type));
+    assert_eq!(Schema::ByteVector(1).from_json(&text("ab")), Err(Error::Type));
+    assert_eq!(Schema::ByteList(2).from_json(&text("0xabc")), Err(Error::Type));
+    assert_eq!(Schema::ByteList(2).from_json(&text("0xzz")), Err(Error::Type));
+    assert_eq!(Schema::ByteVector(2).from_json(&text("0xab")), Err(Error::Length));
+    assert_eq!(Schema::ByteList(1).from_json(&text("0xabcd")), Err(Error::Length));
+    // A padding bit above the fourth is set.
+    assert_eq!(Schema::BitVector(4).from_json(&text("0x1d")), Err(Error::Type));
+    assert_eq!(Schema::BitVector(4).from_json(&text("0x0d")), Ok(Value::Bits(vec![true, false, true, true])));
+    assert_eq!(Schema::BitVector(9).from_json(&text("0x0d")), Err(Error::Length));
+    // A bitlist needs its closing bit.
+    assert_eq!(Schema::BitList(8).from_json(&text("0x00")), Err(Error::Type));
+    assert_eq!(Schema::BitList(8).from_json(&text("0x")), Err(Error::Length));
+    assert_eq!(Schema::BitList(8).from_json(&text("0x0b")), Ok(Value::Bits(vec![true, true, false])));
+    assert_eq!(Schema::BitList(2).from_json(&text("0x0b")), Err(Error::Length));
+    assert_eq!(Schema::BitList(8).from_json(&text("0x0b00")), Err(Error::Type));
+}
+
+#[test]
+fn read_refusals() {
+    assert_eq!(Schema::Bool.from_json(&text("true")), Err(Error::Type));
+    assert_eq!(Schema::Uint8.from_json(&Json::Bool(true)), Err(Error::Type));
+    let vector = Schema::Vector(Box::new(Schema::Bool), 2);
+    assert_eq!(vector.from_json(&Json::Array(vec![Json::Bool(true)])), Err(Error::Length));
+    assert_eq!(vector.from_json(&Json::Object(vec![Json::Bool(true), Json::Bool(true)])), Err(Error::Type));
+    let pair = Schema::Container(vec![Schema::Bool, Schema::Uint8]);
+    assert_eq!(pair.from_json(&Json::Object(vec![Json::Bool(true)])), Err(Error::Length));
+    assert_eq!(pair.from_json(&Json::Object(vec![Json::Bool(true), text("x")])), Err(Error::Type));
+    assert_eq!(pair.from_json(&Json::Object(vec![Json::Bool(true), text("1")])), Ok(Value::Sequence(vec![Value::Bool(true), Value::Uint8(1)])));
+    let union = Schema::Union(vec![(0, Schema::None), (1, Schema::Bool)]);
+    assert_eq!(union.from_json(&Json::Bool(true)), Err(Error::Type));
+    let wrapped = Schema::Progressive(Box::new(Schema::Bool), vec![]);
+    assert_eq!(wrapped.from_json(&Json::Bool(true)), Err(Error::Schema));
+}

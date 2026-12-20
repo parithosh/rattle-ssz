@@ -276,12 +276,16 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   and `deneb_state_summary` instantiate them.
 - JSON: `Schema::to_json` in [src/json.rt](src/json.rt) produces the model's
   document; `maps` ties that document to EthLib's `jsonOf`, and
-  `round_trip` reads it back with EthLib's `valueOf`. There is no JSON
-  decoder yet.
+  `round_trip` reads it back with EthLib's `valueOf`. `Schema::from_json`
+  accepts exactly the model reader's documents; `read_sound` shows each is
+  what `to_json` writes for the value read, `read_write` that every written
+  document reads back, and `reads` that EthLib's `valueOf` reads each
+  accepted document as our value. The reader is stricter than EthLib: it
+  refuses uppercase hex.
 
 Excluded from the translation, by name: EthLib's random-oracle proofs (the
 collision-extraction theorems above cover the same ground) and its typed
-layer. Its JSON codec is translated. In progress: compatible unions, and a JSON decoder.
+layer. Its JSON codec is translated. In progress: compatible unions.
 
 These proofs establish functional correctness against the local model.
 They do not verify its transcription from Ethereum's specifications, the

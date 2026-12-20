@@ -5,7 +5,8 @@ use ml.Init.Prelude as P
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌/◌, ◌%◌
 from std.Path use ◌≡◌, refl, sym, ap, ap₂, ◌∙◌, subst
 from std.List use List, [], ◌∷◌
-from std.Bool use cond, true, false
+from native.List use length
+from std.Bool use Bool, cond, true, false
 from native.Bool use eqb
 from ml.Init.Prelude use Char, Char-of_nat, String, String-of_list, List-cons-con, List-nil-con, inst_decidable_eq_nat,
     inst_lt_nat, UInt8-of_nat
@@ -32,7 +33,17 @@ from ml.EthLib.Serialization.Ssz.Codec.Json use value_of, json_of, json_of_each,
 from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize, bound_check
 from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err, Err-uint_range-con, EthLib-Serialization-Ssz-Err-coded
 from ml.EthLib.Serialization.Ssz.Type'.Valid use Desc-well_formed
-from ml.EthLib.Serialization.Proofs.Ssz.Codec.Fits use EthLib-Serialization-Ssz-Fits
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Fits use EthLib-Serialization-Ssz-Fits, EthLib-Serialization-Ssz-Fitsᵖ, Fits-bool, Fits-uint,
+    Fits-byte_vector, Fits-byte_list, Fits-bit_vector, Fits-bit_list, Fits-progressive_bit_list, Fits-vector, Fits-list,
+    Fits-progressive_list, Fits-container, Fits-progressive_container
+from ml.Init.Data.List.Basic use List-Mem-unfold, List-inst_membership
+from ml.Base.Classes use Membership-mem
+from ml.Base.Data use Prod
+from ml.Init.Prelude use Array-size
+from ml.Base.Explicit use Andᵖ, Trueᵖ, Impᵖ, ∀ᵖ_intro, ∧ᵖ_intro, ∧ᵖ_left, ∧ᵖ_right, ⊤ᵖ_intro, El, Ω
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc-coded
+from ml.Base.NatLaws use Nat-mul_native
+from Refine.Codec use pow256, lt_in, le_in, bytes_size
 from ml.Base.Explicit use ≡ᵖ_intro, ≡ᵖ_elim, ∀ᵖ_elim
 from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, Desc-uint, Desc-bit_vector, Desc-bit_list,
     Desc-progressive_bit_list
@@ -49,7 +60,7 @@ from Rattle.core.specs.Numbers.Bits use of_little_endian
 from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of, container,
     progressive_of, no_fields, field, field_count, Value, truth, number, wide, octets, bits_value, sequence, empty_values,
     more_values, ValueBytes, decoded_bound, bytes_pack_bits, pack_bits
-from Rattle.ssz.specs.Json use Doc, flag, text, array, object, no_docs, more_docs, doc_count, Part, whole, items, fields_of, json
+from Rattle.ssz.specs.Json use read, read_sound, read_bytes, Doc, flag, text, array, object, no_docs, more_docs, doc_count, Part, whole, items, fields_of, json
 
 -- ---- text
 
@@ -348,24 +359,6 @@ maps ν fields_of (field _ s rest) (more_values v vs) = λ sh vb ok i.
         (maps ν fields_of rest vs sh.1 vb.1 ok.1 (Nat-add i 1))
 maps ν _ _ _ = λ sh vb ok. absurd ok
 
--- ---- the round trip, inherited
-
--- EthLib reads every document its mapping writes back as the value it came from, for a well-formed type (field
--- names distinct, among others) and a value that fits it. So our documents read back too: what our mapping writes for
--- a value, EthLib's `valueOf` reads as that value.
-pub round_trip : (ν : Naming) (s : Schema) (v : Value) → Shared s → ValueBytes v → (json whole s v).0
-    → Desc-well_formed (desc ν s) ≡ Except-ok-con Unit-unit → EthLib-Serialization-Ssz-Fits (desc ν s) (embed v)
-    → value_of (desc ν s) U (lean_doc ν (json whole s v).1) ≡ Except-ok-con (embed v)
-round_trip ν s v sh vb ok formed fits =
-    let t = desc ν s in
-    let d = lean_doc ν (json whole s v).1 in
-    let wrote = ≡ᵖ_intro Doc1 (json_of t U (embed v)) (ok1 d) (maps ν whole s v sh vb ok) in
-    let r = (value_of-json_of t formed).out in
-    let read = ∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ r U) (embed v)) d) fits.out) wrote in
-    ≡ᵖ_elim (P.Except {0, 0} EthLib-Serialization-Ssz-Err V.Value)
-        (P.Except-coded {0, 0} {ε = EthLib-Serialization-Ssz-Err} ⦃cε = EthLib-Serialization-Ssz-Err-coded⦄ {α = V.Value} ⦃cα = V.Value-coded⦄)
-        (value_of t U d) (Except-ok-con (embed v)) read
-
 -- The premises of the refinement can be met: a container of a uint16 and a list of at most four bytes is written as
 -- an object with the members "258" and "0x0709", under the names ν gives two fields.
 abbrev smoke_schema : Schema
@@ -379,3 +372,148 @@ pub json_smoke : (ν : Naming) → json_of (desc ν smoke_schema) U (embed smoke
         (List-cons-con (Json-str (lean_text (50 ∷ 53 ∷ 56 ∷ [])))
           (List-cons-con (Json-str (lean_text (48 ∷ 120 ∷ 48 ∷ 55 ∷ 48 ∷ 57 ∷ []))) List-nil-con))))
 json_smoke ν = maps ν whole smoke_schema smoke_value (tt, (tt, tt)) (tt, ((omega, (omega, tt)), tt)) ((refl, omega), (omega, tt))
+
+-- ---- EthLib admits every value our mapping writes
+
+abbrev FitsP : EthLib-Serialization-Ssz-Desc → V.Value → Ω
+FitsP e x = EthLib-Serialization-Ssz-Fitsᵖ e x
+
+-- Every element of a list fits one type; every pair of a list of types and values fits.
+abbrev pub all_fit : EthLib-Serialization-Ssz-Desc → P.List {0} V.Value → Ω
+all_fit e List-nil-con = Trueᵖ
+all_fit e (List-cons-con x l) = Andᵖ (FitsP e x) (all_fit e l)
+
+abbrev pub pairs_fit : P.List {0} (Prod {0, 0} EthLib-Serialization-Ssz-Desc V.Value) → Ω
+pairs_fit List-nil-con = Trueᵖ
+pairs_fit (List-cons-con p l) = Andᵖ (FitsP p.0 p.1) (pairs_fit l)
+
+pub each_fit : (e : EthLib-Serialization-Ssz-Desc) (l : P.List {0} V.Value) → El (all_fit e l) → (x : V.Value)
+    → Membership-mem {0, 0} {α = V.Value} {γ = P.List {0} V.Value} ⦃i = List-inst_membership {0} {α = V.Value}⦄ l x
+    → EthLib-Serialization-Ssz-Fits e x
+each_fit e l all x mem =
+    let goal : P.List {0} V.Value → Ω = λ l1. Impᵖ (all_fit e l1) (FitsP e x) in
+    let head : (bs : P.List {0} V.Value) → El (goal (List-cons-con x bs)) = λ bs.
+        ∀ᵖ_intro (El (all_fit e (List-cons-con x bs))) (λ _. FitsP e x) (λ a. ∧ᵖ_left (FitsP e x) (all_fit e bs) a) in
+    let tail : (b : V.Value) (bs : P.List {0} V.Value) → El (goal bs) → El (goal (List-cons-con b bs)) = λ b bs ih.
+        ∀ᵖ_intro (El (all_fit e (List-cons-con b bs))) (λ _. FitsP e x)
+            (λ a. ∀ᵖ_elim (El (all_fit e bs)) (λ _. FitsP e x) ih (∧ᵖ_right (FitsP e b) (all_fit e bs) a)) in
+    record { out = ∀ᵖ_elim (El (all_fit e l)) (λ _. FitsP e x) (List-Mem-unfold x l mem.out goal head tail) all }
+
+pub each_pair : (l : P.List {0} (Prod {0, 0} EthLib-Serialization-Ssz-Desc V.Value)) → El (pairs_fit l)
+    → (p : Prod {0, 0} EthLib-Serialization-Ssz-Desc V.Value)
+    → Membership-mem {0, 0} {α = Prod {0, 0} EthLib-Serialization-Ssz-Desc V.Value}
+        {γ = P.List {0} (Prod {0, 0} EthLib-Serialization-Ssz-Desc V.Value)}
+        ⦃i = List-inst_membership {0} {α = Prod {0, 0} EthLib-Serialization-Ssz-Desc V.Value}⦄ l p
+    → EthLib-Serialization-Ssz-Fits p.0 p.1
+each_pair l all p mem =
+    let goal : P.List {0} (Prod {0, 0} EthLib-Serialization-Ssz-Desc V.Value) → Ω = λ l1. Impᵖ (pairs_fit l1) (FitsP p.0 p.1) in
+    let head : (bs : P.List {0} (Prod {0, 0} EthLib-Serialization-Ssz-Desc V.Value)) → El (goal (List-cons-con p bs)) = λ bs.
+        ∀ᵖ_intro (El (pairs_fit (List-cons-con p bs))) (λ _. FitsP p.0 p.1) (λ a. ∧ᵖ_left (FitsP p.0 p.1) (pairs_fit bs) a) in
+    let tail : (b : Prod {0, 0} EthLib-Serialization-Ssz-Desc V.Value) (bs : P.List {0} (Prod {0, 0} EthLib-Serialization-Ssz-Desc V.Value))
+        → El (goal bs) → El (goal (List-cons-con b bs)) = λ b bs ih.
+        ∀ᵖ_intro (El (pairs_fit (List-cons-con b bs))) (λ _. FitsP p.0 p.1)
+            (λ a. ∀ᵖ_elim (El (pairs_fit bs)) (λ _. FitsP p.0 p.1) ih (∧ᵖ_right (FitsP b.0 b.1) (pairs_fit bs) a)) in
+    record { out = ∀ᵖ_elim (El (pairs_fit l)) (λ _. FitsP p.0 p.1) (List-Mem-unfold p l mem.out goal head tail) all }
+
+bools_length : (bs : List Bool) → List-length {0} {α = Bool} (ml_bools bs) ≡ length bs
+bools_length [] = refl
+bools_length (b ∷ bs) = ap suc (bools_length bs)
+
+-- As many values as fields, where our mapping accepts a container's fields.
+pub fields_paired : (ν : Naming) (ss : Schema) (vs : Value) → (json fields_of ss vs).0
+    → List-length {0} {α = EthLib-Serialization-Ssz-Desc} (descs ν ss) ≡ List-length {0} {α = V.Value} (embeds vs)
+fields_paired ν no_fields empty_values _ = refl
+fields_paired ν (field _ s rest) (more_values v vs) ok = ap suc (fields_paired ν rest vs ok.1)
+fields_paired ν _ _ ok = absurd ok
+
+-- A number below 256 ^ w, as Lean bounds a w-byte integer.
+uint_bound : (w x : ℕ) → x < 256 ^ w → ML.◌<◌ {0} {α = ℕ} ⦃i = inst_lt_nat⦄ x (Nat-pow 2 (Nat-mul 8 w))
+uint_bound w x h =
+    let p : Nat-pow 2 (Nat-mul 8 w) ≡ 256 ^ w = Nat-pow_native 2 (Nat-mul 8 w) ∙ ap (λ k. 2 ^ k) (Nat-mul_native 8 w) ∙ sym (pow256 w) in
+    lt_in x (Nat-pow 2 (Nat-mul 8 w)) (subst (λ q. x < q) (sym p) h)
+
+abbrev pub Fit : Naming → Part → Schema → Value → Type 0
+Fit ν whole s v = Shape false s → ValueBytes v → (json whole s v).0 → EthLib-Serialization-Ssz-Fits (desc ν s) (embed v)
+Fit ν items s vs = Shape false s → ValueBytes vs → (json items s vs).0 → El (all_fit (desc ν s) (embeds vs))
+Fit ν fields_of ss vs = Shape true ss → ValueBytes vs → (json fields_of ss vs).0
+    → El (pairs_fit (List-zip {0, 0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄
+        {β = V.Value} ⦃cβ = V.Value-coded⦄ (descs ν ss) (embeds vs)))
+
+-- EthLib admits every value our mapping writes: `Fits`, which its round trip asks for.
+pub fit : (ν : Naming) (p : Part) (s : Schema) (v : Value) → Fit ν p s v
+fit ν whole boolean (truth b) = λ sh vb ok. Fits-bool b
+fit ν whole (unsigned w) (number k x) = λ sh vb ok. Fits-uint {width = w} {n = x} (uint_bound w x ok.1)
+fit ν whole (unsigned w) (wide bs) = λ sh vb ok.
+    let small : of_little_endian bs < 256 ^ w = subst (λ k. of_little_endian bs < 256 ^ k) (ok.1 ∙ sym ok.0) (decoded_bound bs vb) in
+    Fits-uint {width = w} {n = of_little_endian bs} (uint_bound w (of_little_endian bs) small)
+fit ν whole (byte_vector n) (octets bs) = λ sh vb ok. Fits-byte_vector {length = n} {data' = bytes bs} (bytes_size bs ∙ ok)
+fit ν whole (byte_list n) (octets bs) = λ sh vb ok.
+    let size = ByteArray-size (bytes bs) in
+    Fits-byte_list {limit = n} {data' = bytes bs} (record { out = le_in size n (omega only (bytes_size bs, ok)) })
+fit ν whole (bit_vector n) (bits_value bs) = λ sh vb ok.
+    Fits-bit_vector {length = n} {data' = bit_array bs} (bools_length bs ∙ ok)
+fit ν whole (bit_list n) (bits_value bs) = λ sh vb ok.
+    let size = Array-size {0} {α = Bool} (bit_array bs) in
+    Fits-bit_list {limit = n} {data' = bit_array bs} (record { out = le_in size n (omega only (bools_length bs, ok)) })
+fit ν whole (vector_of s n) (sequence vs) = λ sh vb ok.
+    Fits-vector {element = desc ν s} {length = n} {elements = embeds vs} (embeds_length vs ∙ ok.0)
+        (each_fit (desc ν s) (embeds vs) (fit ν items s vs sh vb ok.1))
+fit ν whole (list_of s n) (sequence vs) = λ sh vb ok.
+    let len = List-length {0} {α = V.Value} (embeds vs) in
+    Fits-list {element = desc ν s} {limit = n} {elements = embeds vs}
+        (record { out = le_in len n (omega only (embeds_length vs, ok.0)) })
+        (each_fit (desc ν s) (embeds vs) (fit ν items s vs sh vb ok.1))
+fit ν whole (container ss) (sequence vs) = λ sh vb ok.
+    Fits-container {names = ν (field_count ss)} {fields = descs ν ss} {values = embeds vs} (fields_paired ν ss vs ok)
+        (λ q mem. each_pair _ (fit ν fields_of ss vs sh vb ok) q mem)
+fit ν whole (progressive_of (list_of s n) _) (sequence vs) = λ sh vb ok.
+    let len = List-length {0} {α = V.Value} (embeds vs) in
+    Fits-progressive_list {element = desc ν s} {limit = Option-some-con n} {elements = embeds vs}
+        (ble_true len n (omega only (embeds_length vs, ok.0)))
+        (each_fit (desc ν s) (embeds vs) (fit ν items s vs sh vb ok.1))
+fit ν whole (progressive_of (bit_list n) _) (bits_value bs) = λ sh vb ok.
+    let size = Array-size {0} {α = Bool} (bit_array bs) in
+    Fits-progressive_bit_list {limit = Option-some-con n} {data' = bit_array bs} (ble_true size n (omega only (bools_length bs, ok)))
+fit ν whole (progressive_of (container ss) mask) (sequence vs) = λ sh vb ok.
+    Fits-progressive_container {active = ml_bools mask} {names = ν (field_count ss)} {fields = descs ν ss} {values = embeds vs}
+        (fields_paired ν ss vs ok) (λ q mem. each_pair _ (fit ν fields_of ss vs sh vb ok) q mem)
+fit ν items s empty_values = λ sh vb ok. ⊤ᵖ_intro
+fit ν items s (more_values v vs) = λ sh vb ok.
+    ∧ᵖ_intro (FitsP (desc ν s) (embed v)) (all_fit (desc ν s) (embeds vs))
+        (fit ν whole s v sh vb.0 ok.0).out (fit ν items s vs sh vb.1 ok.1)
+fit ν fields_of no_fields empty_values = λ sh vb ok. ⊤ᵖ_intro
+fit ν fields_of (field _ s rest) (more_values v vs) = λ sh vb ok.
+    ∧ᵖ_intro (FitsP (desc ν s) (embed v)) (pairs_fit (List-zip {0, 0} {α = EthLib-Serialization-Ssz-Desc}
+        ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ {β = V.Value} ⦃cβ = V.Value-coded⦄ (descs ν rest) (embeds vs)))
+        (fit ν whole s v sh.0 vb.0 ok.0).out (fit ν fields_of rest vs sh.1 vb.1 ok.1)
+fit ν _ _ _ = λ sh vb ok. absurd ok
+
+-- ---- the round trip, inherited
+
+-- EthLib reads every document its mapping writes back as the value it came from, for a well-formed type (field
+-- names distinct, among others) and a value that fits it, which every value our mapping writes does (`fit`). So our
+-- documents read back too: what our mapping writes for a value, EthLib's `valueOf` reads as that value.
+pub round_trip : (ν : Naming) (s : Schema) (v : Value) → Shared s → ValueBytes v → (json whole s v).0
+    → Desc-well_formed (desc ν s) ≡ Except-ok-con Unit-unit
+    → value_of (desc ν s) U (lean_doc ν (json whole s v).1) ≡ Except-ok-con (embed v)
+round_trip ν s v sh vb ok formed =
+    let fits = fit ν whole s v sh vb ok in
+    let t = desc ν s in
+    let d = lean_doc ν (json whole s v).1 in
+    let wrote = ≡ᵖ_intro Doc1 (json_of t U (embed v)) (ok1 d) (maps ν whole s v sh vb ok) in
+    let r = (value_of-json_of t formed).out in
+    let read = ∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ (∀ᵖ_elim _ _ r U) (embed v)) d) fits.out) wrote in
+    ≡ᵖ_elim (P.Except {0, 0} EthLib-Serialization-Ssz-Err V.Value)
+        (P.Except-coded {0, 0} {ε = EthLib-Serialization-Ssz-Err} ⦃cε = EthLib-Serialization-Ssz-Err-coded⦄ {α = V.Value} ⦃cα = V.Value-coded⦄)
+        (value_of t U d) (Except-ok-con (embed v)) read
+
+-- The decoder refinement. A document our reader accepts is read by EthLib's `valueOf`, under the unmarked spelling
+-- and the names ν gives, as the embedding of the value we read. So where `valueOf` refuses a document, we refuse it.
+pub reads : (ν : Naming) (s : Schema) (d : Doc) → Shared s → (read whole s d).0
+    → Desc-well_formed (desc ν s) ≡ Except-ok-con Unit-unit
+    → value_of (desc ν s) U (lean_doc ν d) ≡ Except-ok-con (embed (read whole s d).1)
+reads ν s d sh ok formed =
+    let v = (read whole s d).1 in
+    let back = read_sound whole s d ok in
+    subst (λ e. value_of (desc ν s) U (lean_doc ν e) ≡ Except-ok-con (embed v)) back.1
+        (round_trip ν s v sh (read_bytes whole s d ok) back.0 formed)

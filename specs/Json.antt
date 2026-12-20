@@ -3,18 +3,20 @@
 -- vector or list as an array, and a container as an object with one member per field, in declaration order.
 -- Our schemas do not name fields, so an object here holds its members' documents in order; the field names
 -- come with the schema's naming, where the document is read (refine/Json.antt).
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌/◌, ◌%◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌^◌, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌, log2
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Bool use Bool, cond, true, false
-from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
 from native.Bool use ltb, eqb
-from native.List use length, get_elem?
+from native.List use length, get_elem?, drop, length-drop, replicate, get_elem?-eq-get_or
 from std.Option use some
 from Rattle.core.specs.Numbers.Bits use of_little_endian
 from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
     container, progressive_of, no_fields, field, union_of, none_option, members
 from package.Rattle.ssz.specs use Value, truth, number, wide, octets, bits_value, sequence, empty_values, more_values,
-    value_count, pack_bits, values
+    value_count, pack_bits, values, unpack_bits, bit_count, none_value, Bytes, ValueBytes, inverse, encoded_length,
+    bytes_little_endian, unpack_length, NativeValue, decoded_bound, canonical, bytes_pack_bits, bits_round_trip, bitlist_round_trip
+from Rattle.core.specs.Numbers.Bits use little_endian
 
 -- ---- text: a string is the list of its characters' codes, all of them ASCII here
 
@@ -176,3 +178,304 @@ members_len [] [] ok = refl
 members_len (f ∷ fs) (v ∷ vs) ok = ap suc (members_len fs vs ok.1)
 members_len [] (v ∷ vs) ok = absurd ok
 members_len (f ∷ fs) [] ok = absurd ok
+
+-- ---- reading a document back
+
+-- The number that decimal text spells, read leniently: each character counts as its code less 48.
+-- Only text that our writer gives back unchanged is accepted, so a stray character is refused there.
+abbrev pub digits_from : ℕ → List ℕ → ℕ
+digits_from n [] = n
+digits_from n (c ∷ cs) = digits_from (10 * n + (c - 48)) cs
+
+abbrev pub of_decimal : List ℕ → ℕ
+of_decimal cs = digits_from 0 cs
+
+-- The bytes that hex text spells behind its marker, read leniently, two characters a byte.
+abbrev pub hex_value : ℕ → ℕ
+hex_value c = cond (ltb c 58) (c - 48) (c - 87)
+
+abbrev pub of_hex_digits : List ℕ → List ℕ
+of_hex_digits (a ∷ b ∷ rest) = ((16 * hex_value a + hex_value b) % 256) ∷ of_hex_digits rest
+of_hex_digits _ = []
+
+abbrev pub of_hex : List ℕ → List ℕ
+of_hex t = of_hex_digits (drop 2 t)
+
+-- The value a document holds under a schema, and what it takes: the document is exactly the one our mapping
+-- writes for that value. So text is canonical: decimal digits with no sign, padding or leading zero, and
+-- lowercase hex behind `0x`, two digits a byte, with clear padding bits.
+abbrev pub read : Part → Schema → Doc → Type 0 × Value
+read whole boolean (flag b) = (Unit {0}, truth b)
+read whole (unsigned w) (text t) = let n = of_decimal t in
+    ((decimal n ≡ t) × (n < 256 ^ w), cond (eqb w 32) (wide (little_endian 32 n)) (number w n))
+read whole (byte_vector k) (text t) = let bs = of_hex t in ((hex bs ≡ t) × (length bs ≡ k), octets bs)
+read whole (byte_list k) (text t) = let bs = of_hex t in ((hex bs ≡ t) × (length bs < suc k), octets bs)
+read whole (bit_vector k) (text t) = let bits = unpack_bits (of_hex t) k in (hex (pack_bits bits false) ≡ t, bits_value bits)
+read whole (bit_list k) (text t) = let b = of_hex t in let bits = unpack_bits b (bit_count b) in
+    ((hex (pack_bits bits true) ≡ t) × (length bits < suc k), bits_value bits)
+read whole (vector_of s k) (array d) = let r = read items s d in ((doc_count d ≡ k) × r.0, sequence r.1)
+read whole (list_of s k) (array d) = let r = read items s d in ((doc_count d < suc k) × r.0, sequence r.1)
+read whole (container ss) (object d) = let r = read fields_of ss d in (r.0, sequence r.1)
+read whole (progressive_of (list_of s k) _) (array d) = let r = read items s d in ((doc_count d < suc k) × r.0, sequence r.1)
+read whole (progressive_of (bit_list k) _) (text t) = let b = of_hex t in let bits = unpack_bits b (bit_count b) in
+    ((hex (pack_bits bits true) ≡ t) × (length bits < suc k), bits_value bits)
+read whole (progressive_of (container ss) _) (object d) = let r = read fields_of ss d in (r.0, sequence r.1)
+read items _ no_docs = (Unit {0}, empty_values)
+read items s (more_docs a d) = let x = read whole s a in let r = read items s d in (x.0 × r.0, more_values x.1 r.1)
+read fields_of no_fields no_docs = (Unit {0}, empty_values)
+read fields_of (field _ s rest) (more_docs a d) = let x = read whole s a in let r = read fields_of rest d in (x.0 × r.0, more_values x.1 r.1)
+read _ _ _ = (⊥, none_value)
+
+abbrev pub reading : Schema → Doc → Type 0 × Value
+reading s d = read whole s d
+
+-- ---- what is read is written back
+
+pub read_count : (s : Schema) (d : Doc) → (read items s d).0 → value_count (read items s d).1 ≡ doc_count d
+read_count s no_docs _ = refl
+read_count s (more_docs a d) ok = ap suc (read_count s d ok.1)
+read_count s d ok = absurd ok
+
+uint_sound : (w n : ℕ) (t : List ℕ) (b : Bool) → eqb w 32 ≡ b → decimal n ≡ t → n < 256 ^ w
+    → let v = cond b (wide (little_endian 32 n)) (number w n) in (json whole (unsigned w) v).0 × ((json whole (unsigned w) v).1 ≡ text t)
+uint_sound w n t true e dec small =
+    let w32 : w ≡ 32 = grind in
+    let fit : n < 256 ^ 32 = subst (λ k. n < 256 ^ k) w32 small in
+    ((w32, encoded_length 32 n), ap text (ap decimal (inverse 32 n fit) ∙ dec))
+uint_sound w n t false e dec small = ((refl, small), ap text dec)
+
+-- What the reader accepts is the document our mapping writes for the value it reads.
+pub read_sound : (p : Part) (s : Schema) (d : Doc) → (read p s d).0
+    → (json p s (read p s d).1).0 × ((json p s (read p s d).1).1 ≡ d)
+read_sound whole boolean (flag b) = λ ok. (tt, refl)
+read_sound whole (unsigned w) (text t) = λ ok. uint_sound w (of_decimal t) t (eqb w 32) refl ok.0 ok.1
+read_sound whole (byte_vector k) (text t) = λ ok. (ok.1, ap text ok.0)
+read_sound whole (byte_list k) (text t) = λ ok. (ok.1, ap text ok.0)
+read_sound whole (bit_vector k) (text t) = λ ok. (unpack_length (of_hex t) k, ap text ok)
+read_sound whole (bit_list k) (text t) = λ ok. (ok.1, ap text ok.0)
+read_sound whole (vector_of s k) (array d) = λ ok.
+    let r = read_sound items s d ok.1 in ((read_count s d ok.1 ∙ ok.0, r.0), ap array r.1)
+read_sound whole (list_of s k) (array d) = λ ok.
+    let r = read_sound items s d ok.1 in ((subst (λ c. c < suc k) (sym (read_count s d ok.1)) ok.0, r.0), ap array r.1)
+read_sound whole (container ss) (object d) = λ ok. let r = read_sound fields_of ss d ok in (r.0, ap object r.1)
+read_sound whole (progressive_of (list_of s k) _) (array d) = λ ok.
+    let r = read_sound items s d ok.1 in ((subst (λ c. c < suc k) (sym (read_count s d ok.1)) ok.0, r.0), ap array r.1)
+read_sound whole (progressive_of (bit_list k) _) (text t) = λ ok. (ok.1, ap text ok.0)
+read_sound whole (progressive_of (container ss) _) (object d) = λ ok. let r = read_sound fields_of ss d ok in (r.0, ap object r.1)
+read_sound items s no_docs = λ ok. (tt, refl)
+read_sound items s (more_docs a d) = λ ok.
+    let x = read_sound whole s a ok.0 in let r = read_sound items s d ok.1 in ((x.0, r.0), ap₂ more_docs x.1 r.1)
+read_sound fields_of no_fields no_docs = λ ok. (tt, refl)
+read_sound fields_of (field _ s rest) (more_docs a d) = λ ok.
+    let x = read_sound whole s a ok.0 in let r = read_sound fields_of rest d ok.1 in ((x.0, r.0), ap₂ more_docs x.1 r.1)
+read_sound _ _ _ = λ ok. absurd ok
+
+-- ---- what is read holds bytes
+
+pub of_hex_digits_bytes : (cs : List ℕ) → Bytes (of_hex_digits cs)
+of_hex_digits_bytes (a ∷ b ∷ rest) = (omega, of_hex_digits_bytes rest)
+of_hex_digits_bytes (a ∷ []) = tt
+of_hex_digits_bytes [] = tt
+
+uint_bytes : (w n : ℕ) (b : Bool) → ValueBytes (cond b (wide (little_endian 32 n)) (number w n))
+uint_bytes w n true = bytes_little_endian 32 n
+uint_bytes w n false = tt
+
+pub read_bytes : (p : Part) (s : Schema) (d : Doc) → (read p s d).0 → ValueBytes (read p s d).1
+read_bytes whole boolean (flag b) = λ ok. tt
+read_bytes whole (unsigned w) (text t) = λ ok. uint_bytes w (of_decimal t) (eqb w 32)
+read_bytes whole (byte_vector k) (text t) = λ ok. of_hex_digits_bytes (drop 2 t)
+read_bytes whole (byte_list k) (text t) = λ ok. of_hex_digits_bytes (drop 2 t)
+read_bytes whole (bit_vector k) (text t) = λ ok. tt
+read_bytes whole (bit_list k) (text t) = λ ok. tt
+read_bytes whole (vector_of s k) (array d) = λ ok. read_bytes items s d ok.1
+read_bytes whole (list_of s k) (array d) = λ ok. read_bytes items s d ok.1
+read_bytes whole (container ss) (object d) = λ ok. read_bytes fields_of ss d ok
+read_bytes whole (progressive_of (list_of s k) _) (array d) = λ ok. read_bytes items s d ok.1
+read_bytes whole (progressive_of (bit_list k) _) (text t) = λ ok. tt
+read_bytes whole (progressive_of (container ss) _) (object d) = λ ok. read_bytes fields_of ss d ok
+read_bytes items s no_docs = λ ok. tt
+read_bytes items s (more_docs a d) = λ ok. (read_bytes whole s a ok.0, read_bytes items s d ok.1)
+read_bytes fields_of no_fields no_docs = λ ok. tt
+read_bytes fields_of (field _ s rest) (more_docs a d) = λ ok. (read_bytes whole s a ok.0, read_bytes fields_of rest d ok.1)
+read_bytes _ _ _ = λ ok. absurd ok
+
+-- ---- facts the reader's code needs
+
+pub digits_ge : (m : ℕ) (cs : List ℕ) → m ≤ digits_from m cs
+digits_ge m [] = omega
+digits_ge m (c ∷ cs) = omega only (digits_ge (10 * m + (c - 48)) cs)
+
+pub docs_count : (ds : List Doc) → doc_count (docs ds) ≡ length ds
+docs_count [] = refl
+docs_count (d ∷ ds) = ap suc (docs_count ds)
+
+-- A container's fields are read only as many as its schemas.
+pub read_fields_len : (fs : List Schema) (ds : List Doc) → (read fields_of (members fs) (docs ds)).0 → length fs ≡ length ds
+read_fields_len [] [] ok = refl
+read_fields_len (f ∷ fs) (d ∷ ds) ok = ap suc (read_fields_len fs ds ok.1)
+read_fields_len [] (d ∷ ds) ok = absurd ok
+read_fields_len (f ∷ fs) [] ok = absurd ok
+
+hex_digits_length : (bs : List ℕ) → length (hex_digits bs) ≡ 2 * length bs
+hex_digits_length [] = refl
+hex_digits_length (b ∷ bs) = omega only (hex_digits_length bs)
+
+pub hex_length : (bs : List ℕ) → length (hex bs) ≡ 2 + 2 * length bs
+hex_length bs = omega only (hex_digits_length bs)
+
+of_hex_digits_length : (cs : List ℕ) → length (of_hex_digits cs) ≡ length cs / 2
+of_hex_digits_length (a ∷ b ∷ rest) = omega only (of_hex_digits_length rest)
+of_hex_digits_length (a ∷ []) = refl
+of_hex_digits_length [] = refl
+
+pub of_hex_length : (t : List ℕ) → length (of_hex t) ≡ (length t - 2) / 2
+of_hex_length t = of_hex_digits_length (drop 2 t) ∙ ap (λ k. k / 2) (length-drop 2 t)
+
+-- Text our writer gives back unchanged spells bytes whose hex is that text, so its length is that of their hex.
+pub hex_back_length : (t bs : List ℕ) → hex bs ≡ t → length (of_hex t) ≡ length bs
+hex_back_length t bs e = of_hex_length t ∙ ap (λ u. (length u - 2) / 2) (sym e) ∙ omega only (hex_length bs)
+
+-- A list of values in front of a run of values.
+abbrev pub values_then : List Value → Value → Value
+values_then [] v = v
+values_then (x ∷ xs) v = more_values x (values_then xs v)
+
+pub values_then_nil : (vs : List Value) → values_then vs empty_values ≡ values vs
+values_then_nil [] = refl
+values_then_nil (v ∷ vs) = ap (more_values v) (values_then_nil vs)
+
+pub values_then_snoc : (vs : List Value) (x v : Value) → values_then (vs ++ [ x ]) v ≡ values_then vs (more_values x v)
+values_then_snoc [] x v = refl
+values_then_snoc (y ∷ ys) x v = ap (more_values y) (values_then_snoc ys x v)
+
+-- How many bits hex text holds: the count a list's closing bit gives, or a vector's length.
+abbrev pub bits_count : Bool → List ℕ → ℕ → ℕ
+bits_count list b limit = cond list (bit_count b) limit
+
+pub zeros_value : (k : ℕ) → of_little_endian (replicate k 0) ≡ 0
+unfolding replicate
+zeros_value zero = refl
+zeros_value (suc k) = ap (λ x. 0 + 256 * x) (zeros_value k)
+
+pub of_hex_short : (cs : List ℕ) → length cs < 2 → of_hex_digits cs ≡ []
+of_hex_short [] _ = refl
+of_hex_short (a ∷ []) _ = refl
+of_hex_short (a ∷ b ∷ rest) h = absurd omega
+
+-- A bitlist's bit count, read off its last byte.
+pub bit_count_last : (b : List ℕ) (x : ℕ) → 0 < length b → get_elem? b (length b - 1) ≡ some x
+    → bit_count b ≡ 8 * (length b - 1) + log2 x
+bit_count_last b x pos hit = grind (get_elem?-eq-get_or b 0 {n = length b - 1} omega)
+
+-- ---- what is written is read back
+
+decimal_step_back : (f n : ℕ) (ds : List ℕ) (b : Bool) → eqb (n / 10) 0 ≡ b → n < suc f
+    → ((m : ℕ) (es : List ℕ) → m < f → digits_from 0 (decimal_from f m es) ≡ digits_from m es)
+    → digits_from 0 (decimal_from (suc f) n ds) ≡ digits_from n ds
+decimal_step_back f n ds true e h rec =
+    let d = 48 + n % 10 in
+    let small : n / 10 ≡ 0 = grind in
+    let same : 10 * 0 + (d - 48) ≡ n = omega in
+    ap (λ c. digits_from 0 (cond c (d ∷ ds) (decimal_from f (n / 10) (d ∷ ds)))) e ∙ ap (λ k. digits_from k ds) same
+decimal_step_back f n ds false e h rec =
+    let d = 48 + n % 10 in
+    let big : 0 < n / 10 = grind in
+    let same : 10 * (n / 10) + (d - 48) ≡ n = omega in
+    ap (λ c. digits_from 0 (cond c (d ∷ ds) (decimal_from f (n / 10) (d ∷ ds)))) e
+    ∙ rec (n / 10) (d ∷ ds) omega
+    ∙ ap (λ k. digits_from k ds) same
+
+decimal_back : (f n : ℕ) (ds : List ℕ) → n < f → digits_from 0 (decimal_from f n ds) ≡ digits_from n ds
+decimal_back zero n ds h = absurd omega
+decimal_back (suc f) n ds h = decimal_step_back f n ds (eqb (n / 10) 0) refl h (λ m es. decimal_back f m es)
+
+pub of_decimal_decimal : (n : ℕ) → of_decimal (decimal n) ≡ n
+of_decimal_decimal n = decimal_back (suc n) n [] omega
+
+hex_digit_back : (x : ℕ) (b : Bool) → ltb x 10 ≡ b → x < 16 → hex_value (cond b (48 + x) (87 + x)) ≡ x
+hex_digit_back x true e h = grind
+hex_digit_back x false e h = grind
+
+pub hex_value_char : (x : ℕ) → x < 16 → hex_value (hex_char x) ≡ x
+hex_value_char x h = hex_digit_back x (ltb x 10) refl h
+
+hex_digits_back : (bs : List ℕ) → Bytes bs → of_hex_digits (hex_digits bs) ≡ bs
+hex_digits_back [] _ = refl
+hex_digits_back (b ∷ bs) small =
+    let hi = hex_value_char (b / 16) omega in
+    let lo = hex_value_char (b % 16) omega in
+    let byte : (16 * hex_value (hex_char (b / 16)) + hex_value (hex_char (b % 16))) % 256 ≡ b = omega in
+    ap₂ (λ x rest. x ∷ rest) byte (hex_digits_back bs small.1)
+
+pub of_hex_hex : (bs : List ℕ) → Bytes bs → of_hex (hex bs) ≡ bs
+of_hex_hex bs small = hex_digits_back bs small
+
+pub json_count : (s : Schema) (vs : Value) → (json items s vs).0 → doc_count (json items s vs).1 ≡ value_count vs
+json_count s empty_values _ = refl
+json_count s (more_values v vs) ok = ap suc (json_count s vs ok.1)
+json_count s vs ok = absurd ok
+
+uint_back : (w k x : ℕ) (b : Bool) → eqb w 32 ≡ b → w ≡ k → (k ≡ 32 → ⊥) → x < 256 ^ w
+    → let n = of_decimal (decimal x) in ((decimal n ≡ decimal x) × (n < 256 ^ w)) × (cond b (wide (little_endian 32 n)) (number w n) ≡ number k x)
+uint_back w k x true e same not32 small = absurd (not32 (sym same ∙ grind))
+uint_back w k x false e same not32 small =
+    let back = of_decimal_decimal x in
+    ((ap decimal back, subst (λ m. m < 256 ^ w) (sym back) small), ap (number w) back ∙ ap (λ j. number j x) same)
+
+wide_back : (w : ℕ) (bs : List ℕ) (b : Bool) → eqb w 32 ≡ b → w ≡ 32 → length bs ≡ 32 → Bytes bs
+    → let n = of_decimal (decimal (of_little_endian bs)) in
+      ((decimal n ≡ decimal (of_little_endian bs)) × (n < 256 ^ w)) × (cond b (wide (little_endian 32 n)) (number w n) ≡ wide bs)
+wide_back w bs false e w32 len small = absurd (grind)
+wide_back w bs true e w32 len small =
+    let back = of_decimal_decimal (of_little_endian bs) in
+    let bound : of_little_endian bs < 256 ^ w = subst (λ k. of_little_endian bs < 256 ^ k) (len ∙ sym w32) (decoded_bound bs small) in
+    ((ap decimal back, subst (λ m. m < 256 ^ w) (sym back) bound),
+     ap (λ m. wide (little_endian 32 m)) back ∙ ap (λ k. wide (little_endian k (of_little_endian bs))) (sym len) ∙ ap wide (canonical bs small))
+
+-- What our mapping writes, the reader reads back: it accepts the document and gives the value it was written from.
+pub read_write : (p : Part) (s : Schema) (v : Value) → NativeValue v → ValueBytes v → (json p s v).0
+    → (read p s (json p s v).1).0 × ((read p s (json p s v).1).1 ≡ v)
+read_write whole boolean (truth b) = λ nv vb ok. (tt, refl)
+read_write whole (unsigned w) (number k x) = λ nv vb ok. uint_back w k x (eqb w 32) refl ok.0 nv.0 ok.1
+read_write whole (unsigned w) (wide bs) = λ nv vb ok. wide_back w bs (eqb w 32) refl ok.0 ok.1 vb
+read_write whole (byte_vector n) (octets bs) = λ nv vb ok.
+    let back = of_hex_hex bs vb in ((ap hex back, ap length back ∙ ok), ap octets back)
+read_write whole (byte_list n) (octets bs) = λ nv vb ok.
+    let back = of_hex_hex bs vb in ((ap hex back, subst (λ k. k < suc n) (sym (ap length back)) ok), ap octets back)
+read_write whole (bit_vector n) (bits_value bs) = λ nv vb ok.
+    let w = pack_bits bs false in
+    let back : unpack_bits (of_hex (hex w)) n ≡ bs =
+        ap (λ c. unpack_bits c n) (of_hex_hex w (bytes_pack_bits bs false)) ∙ ap (unpack_bits w) (sym ok) ∙ bits_round_trip bs false in
+    (ap (λ c. hex (pack_bits c false)) back, ap bits_value back)
+read_write whole (bit_list n) (bits_value bs) = λ nv vb ok.
+    let w = pack_bits bs true in
+    let back : unpack_bits (of_hex (hex w)) (bit_count (of_hex (hex w))) ≡ bs =
+        ap (λ c. unpack_bits c (bit_count c)) (of_hex_hex w (bytes_pack_bits bs true)) ∙ bitlist_round_trip bs in
+    ((ap (λ c. hex (pack_bits c true)) back, subst (λ c. length c < suc n) (sym back) ok), ap bits_value back)
+read_write whole (vector_of s n) (sequence vs) = λ nv vb ok.
+    let r = read_write items s vs nv vb ok.1 in ((json_count s vs ok.1 ∙ ok.0, r.0), ap sequence r.1)
+read_write whole (list_of s n) (sequence vs) = λ nv vb ok.
+    let r = read_write items s vs nv vb ok.1 in
+    ((subst (λ c. c < suc n) (sym (json_count s vs ok.1)) ok.0, r.0), ap sequence r.1)
+read_write whole (container ss) (sequence vs) = λ nv vb ok.
+    let r = read_write fields_of ss vs nv vb ok in (r.0, ap sequence r.1)
+read_write whole (progressive_of (list_of s n) _) (sequence vs) = λ nv vb ok.
+    let r = read_write items s vs nv vb ok.1 in
+    ((subst (λ c. c < suc n) (sym (json_count s vs ok.1)) ok.0, r.0), ap sequence r.1)
+read_write whole (progressive_of (bit_list n) _) (bits_value bs) = λ nv vb ok.
+    let w = pack_bits bs true in
+    let back : unpack_bits (of_hex (hex w)) (bit_count (of_hex (hex w))) ≡ bs =
+        ap (λ c. unpack_bits c (bit_count c)) (of_hex_hex w (bytes_pack_bits bs true)) ∙ bitlist_round_trip bs in
+    ((ap (λ c. hex (pack_bits c true)) back, subst (λ c. length c < suc n) (sym back) ok), ap bits_value back)
+read_write whole (progressive_of (container ss) _) (sequence vs) = λ nv vb ok.
+    let r = read_write fields_of ss vs nv vb ok in (r.0, ap sequence r.1)
+read_write items s empty_values = λ nv vb ok. (tt, refl)
+read_write items s (more_values v vs) = λ nv vb ok.
+    let x = read_write whole s v nv.0 vb.0 ok.0 in let r = read_write items s vs nv.1 vb.1 ok.1 in
+    ((x.0, r.0), ap₂ more_values x.1 r.1)
+read_write fields_of no_fields empty_values = λ nv vb ok. (tt, refl)
+read_write fields_of (field _ s rest) (more_values v vs) = λ nv vb ok.
+    let x = read_write whole s v nv.0 vb.0 ok.0 in let r = read_write fields_of rest vs nv.1 vb.1 ok.1 in
+    ((x.0, r.0), ap₂ more_values x.1 r.1)
+read_write _ _ _ = λ nv vb ok. absurd ok
