@@ -2,14 +2,16 @@
 -- Each corollary applies a translated EthLib theorem to the images of our values under the refinement maps
 -- (Merkle's `bytes`/`chunks`/`pack`, Embed's `desc`/`embed`), then carries its conclusion back through the
 -- refinement theorems (`branch_refines`, `multiproof_refines`, `helpers_in`, `writes_all`) and `pair_is_sha`.
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌*◌, ◌-◌, ◌^◌, log2
-from native.Nat use pow-le-pow_right, mul_comm
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌*◌, ◌-◌, ◌^◌, log2, min
+from native.Nat use pow-le-pow_right, mul_comm, pow-succ'
+from native.Bits use log2_self-le, lt-log2_self
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Bool use true
 from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌, ∥∥₁_elim
-from std.Bool use Bool
-from native.List use length, length-append, take, drop, take-append-drop, take_left, drop_left, length-take_of_le, length-drop
+from std.Bool use Bool, cond, false
+from native.Bool use eqb
+from native.List use length, length-append, length-take, get_or, take, drop, take-append-drop, take_left, drop_left, length-take_of_le, length-drop
 use ml.Init.Prelude as P
 from ml.Init.Prelude use ByteArray
 from ml.Base.Data use Prod
@@ -23,6 +25,11 @@ from ml.Base.Explicit use Andᵖ, Eqᵖ, Notᵖ, ≡ᵖ_intro, ≡ᵖ_elim, ∧�
 from ml.Base.Nat use Nat-mul
 from ml.Base.NatLaws use Nat-mul_native, Nat-add_native, Nat-sub_native, Nat-pow_native
 from ml.Base.Nat use Nat-add, Nat-sub, Nat-pow
+from ml.Init.Prelude use Array
+from ml.EthLib.Serialization.Ssz.Merkle.Merkleize use depth_for, le_two_pow-depth_for, depth_for-le_of_le_two_pow
+from ml.EthLib.Serialization.Ssz.Type'.Paths use next_pow2
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MerkleizeCost use subtree_cost, subtree_cost-leaf, subtree_cost-node, subtree_cost_past,
+    subtree_cost-le_width, subtree_cost_saturated, subtree_cost-lt
 from ml.Init.Data.Nat.Log2 use Nat-log2
 from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofSize use shared_paths, shared_paths-length-le,
     get_helper_indices-length-le-depth, get_helper_indices-length-add-eq, get_helper_indices_full_level
@@ -35,7 +42,8 @@ from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Authentication use find_branch_co
     verify_merkle_proof_binding
 from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofBinding use find_multiproof_message_collision,
     find_multiproof_message_collision_valid, verify_merkle_multiproof_binding
-from Rattle.ssz.specs use pair, Bytes, ByteRoot, ByteRoots, Collision, list_eq_dec, bytes_concat, Branch, Collect, Tree, root, Feasible, Witness, Located
+from Rattle.ssz.specs use pair, Bytes, ByteRoot, ByteRoots, Collision, list_eq_dec, bytes_concat, Branch, Collect, Tree, tip, fork, padded, tree_root, depth, capacity,
+    depth_bound, chunk_roots, chunk_count, chunks, chunk_at, root, Feasible, Witness, Located
 from Rattle.ssz.specs.MerkleNodes use store, wanted
 use Rattle.ssz.specs.MerkleNodes as MN
 use Rattle.ssz.specs.Gindex as G
@@ -397,3 +405,161 @@ pub prove_many_helpers_exact : (t : Tree) (is : List ℕ) (ls hs : List (List �
     Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs → AtDepth d is →
     length hs + 2 * length is ≡ P.List-length {0} {α = ℕ} (shared_paths (M.pack is)) + 2
 prove_many_helpers_exact t is ls hs d (_, witness, _) depth = helpers_exact is ls hs (root t) d witness.1 depth
+
+-- ---- 3. What a root costs
+
+-- The SHA-256 evaluations a tree took: one `pair` per fork, each the hash of one 64-byte message (two compressions,
+-- by the definition of `pair`). A tip (a chunk, or a zero subtree, whose root EthLib reads from a table) takes none.
+abbrev pub hashes : Tree → ℕ
+hashes (tip _ _) = 0
+hashes (fork l r) = 1 + hashes l + hashes r
+
+-- Leaves that took no hashing themselves, such as the chunks of `chunk_roots`.
+abbrev pub Flat : List Tree → Type 0
+Flat [] = Unit {0}
+Flat (x ∷ xs) = (hashes x ≡ 0) × Flat xs
+
+flat_take : (n : ℕ) (xs : List Tree) → Flat xs → Flat (take n xs)
+flat_take zero xs _ = tt
+flat_take (suc n) [] _ = tt
+flat_take (suc n) (x ∷ xs) (hx, hxs) = (hx, flat_take n xs hxs)
+
+flat_drop : (n : ℕ) (xs : List Tree) → Flat xs → Flat (drop n xs)
+flat_drop zero xs f = f
+flat_drop (suc n) [] f = f
+flat_drop (suc n) (x ∷ xs) (_, hxs) = flat_drop n xs hxs
+
+flat_first : (xs : List Tree) → Flat xs → hashes (get_or xs 0 (padded 0)) ≡ 0
+flat_first [] _ = refl
+flat_first (x ∷ xs) (hx, _) = hx
+
+abbrev size_of : Array {0} ByteArray → ℕ
+size_of a = P.List-length {0} {α = ByteArray} a.to_list
+
+-- EthLib's cost of the subtree of depth `d` whose leaves start at `start` reads only how many chunks lie there.
+-- Our `tree_root` (what `balanced` in src/merkle.rt builds) splits the same way, so its forks are that cost.
+pub hashes_cost : (a : Array {0} ByteArray) (d start : ℕ) (xs : List Tree) → Flat xs →
+    length xs ≡ min (size_of a - start) (2 ^ d) → hashes (tree_root d xs) ≡ subtree_cost a d start
+unfolding tree_root
+hashes_cost a zero start xs flat len = flat_first xs flat ∙ sym (subtree_cost-leaf a start)
+hashes_cost a (suc d) start [] _ len =
+    let past : size_of a ≤ start = omega only (len, pow-succ' 2 d) in
+    sym (subtree_cost_past a (suc d) start (M.le_in past))
+hashes_cost a (suc d) start (x ∷ xs') flat len =
+    let xs = x ∷ xs' in
+    let w = 2 ^ d in
+    let inside : start < size_of a = omega only (len) in
+    let left = hashes_cost a d start (take w xs) (flat_take w xs flat)
+        (length-take w xs ∙ omega only (len, pow-succ' 2 d)) in
+    let right = hashes_cost a d (start + w) (drop w xs) (flat_drop w xs flat)
+        (length-drop w xs ∙ omega only (len, pow-succ' 2 d)) in
+    let node = subtree_cost-node a d start (M.lt_in inside) in
+    let level : Nat-add d 1 ≡ suc d = Nat-add_native d 1 ∙ omega in
+    let next : Nat-add start (Nat-pow 2 d) ≡ start + w = Nat-add_native start (Nat-pow 2 d) ∙ ap (λ m. m + start) (Nat-pow_native 2 d) ∙ omega in
+    let spelled : subtree_cost a (suc d) start ≡ 1 + subtree_cost a d start + subtree_cost a d (start + w) =
+        ap (λ k. subtree_cost a k start) (sym level) ∙ node
+        ∙ omega only (Nat-add_native (Nat-add 1 (subtree_cost a d start)) (subtree_cost a d (Nat-add start (Nat-pow 2 d))),
+            Nat-add_native 1 (subtree_cost a d start), ap (subtree_cost a d) next) in
+    let split : hashes (tree_root (suc d) xs) ≡ 1 + hashes (tree_root d (take w xs)) + hashes (tree_root d (drop w xs)) =
+        let nz : eqb (length xs) 0 ≡ false = grind in
+        ap (λ b. hashes (cond b (padded (suc d)) (fork (tree_root d (take w xs)) (tree_root d (drop w xs))))) nz in
+    omega only (left, right, spelled, split)
+
+abbrev leaf_bytes : List Tree → P.List {0} ByteArray
+leaf_bytes [] = P.List-nil-con
+leaf_bytes (x ∷ xs) = P.List-cons-con (M.bytes (root x)) (leaf_bytes xs)
+
+-- The array of the leaves' roots: what EthLib merkleizes, given what we do.
+abbrev pub leaf_array : List Tree → Array {0} ByteArray
+leaf_array xs = record { to_list = leaf_bytes xs }
+
+leaf_size : (xs : List Tree) → size_of (leaf_array xs) ≡ length xs
+leaf_size [] = refl
+leaf_size (x ∷ xs) = ap suc (leaf_size xs)
+
+pub hashes_of : (d : ℕ) (xs : List Tree) → Flat xs → length xs ≤ 2 ^ d → hashes (tree_root d xs) ≡ subtree_cost (leaf_array xs) d 0
+hashes_of d xs flat room = hashes_cost (leaf_array xs) d 0 xs flat (omega only (leaf_size xs, room))
+
+-- 3a. A tree of depth `d` over flat leaves takes fewer than `2 ^ d` hashes (MerkleizeCost `subtreeCost_le_width`).
+pub hashes_le_width : (d : ℕ) (xs : List Tree) → Flat xs → length xs ≤ 2 ^ d → hashes (tree_root d xs) + 1 ≤ 2 ^ d
+hashes_le_width d xs flat room =
+    let theirs = M.le_out (subtree_cost-le_width (leaf_array xs) d 0) in
+    omega only (theirs, hashes_of d xs flat room, Nat-add_native (subtree_cost (leaf_array xs) d 0) 1, Nat-pow_native 2 d)
+
+-- 3b. A full tree takes exactly one hash short of its width (MerkleizeCost `subtreeCost_saturated`).
+pub hashes_full : (d : ℕ) (xs : List Tree) → Flat xs → length xs ≡ 2 ^ d → hashes (tree_root d xs) + 1 ≡ 2 ^ d
+hashes_full d xs flat full =
+    let filled = M.le_in {a = Nat-add 0 (Nat-pow 2 d)} {b = size_of (leaf_array xs)}
+        (omega only (Nat-add_native 0 (Nat-pow 2 d), Nat-pow_native 2 d, leaf_size xs, full)) in
+    let theirs = subtree_cost_saturated (leaf_array xs) d 0 filled in
+    omega only (theirs, hashes_of d xs flat (omega only (full)), Nat-add_native (subtree_cost (leaf_array xs) d 0) 1, Nat-pow_native 2 d)
+
+-- Our depth for a capacity is EthLib's `depthFor`: both are the least `d` with `n ≤ 2 ^ d`.
+depth_least : (n k : ℕ) → n ≤ 2 ^ k → depth n ≤ k
+depth_least n k room =
+    let split : (n < 2) ⊎ (1 < n) = omega in
+    elim split
+      [ inl small ↦ let z : depth n ≡ 0 = grind only (small) in omega only (z)
+      | inr big ↦
+          let e : depth n ≡ log2 (n - 1) + 1 = grind only (big) in
+          let c : (log2 (n - 1) < k) ⊎ (k ≤ log2 (n - 1)) = omega in
+          elim c
+            [ inl lt ↦ omega only (e, lt)
+            | inr ge ↦ absurd (omega only (pow-le-pow_right {n = 2} omega {i = k} {j = log2 (n - 1)} ge, log2_self-le (n - 1) omega, room)) ] ]
+
+pub depth_same : (n : ℕ) → depth_for n ≡ depth n
+depth_same n =
+    let up : depth_for n ≤ depth n =
+        M.le_out (depth_for-le_of_le_two_pow n (depth n) (M.le_in (omega only (depth_bound n, Nat-pow_native 2 (depth n))))) in
+    let down : depth n ≤ depth_for n =
+        depth_least n (depth_for n) (omega only (M.le_out (le_two_pow-depth_for n), Nat-pow_native 2 (depth_for n))) in
+    omega only (up, down)
+
+log_pow : (k : ℕ) → log2 (2 ^ k) ≡ k
+log_pow k =
+    let low = log2_self-le (2 ^ k) (omega only (pow-le-pow_right {n = 2} omega {i = 0} {j = k} omega)) in
+    let high = lt-log2_self (2 ^ k) in
+    let c : (log2 (2 ^ k) < k) ⊎ (log2 (2 ^ k) ≡ k) ⊎ (k < log2 (2 ^ k)) = omega in
+    elim c
+      [ inl lt ↦ absurd (omega only (high, pow-le-pow_right {n = 2} omega {i = suc (log2 (2 ^ k))} {j = k} omega))
+      | inr rest ↦ elim rest
+          [ inl same ↦ same
+          | inr gt ↦ absurd (omega only (low, pow-le-pow_right {n = 2} omega {i = suc k} {j = log2 (2 ^ k)} omega, pow-succ' 2 k)) ] ]
+
+-- 3c. Merkleizing `n > 0` flat leaves under a limit, as `merkleize` in src/merkle.rt does, takes fewer than
+-- `2 n + depth` hashes, however large the limit (MerkleizeCost `subtreeCost_lt`).
+pub merkleize_cost : (limit : ℕ) (xs : List Tree) → Flat xs → 0 < length xs →
+    hashes (tree_root (depth (capacity limit xs)) xs) < 2 * length xs + depth (capacity limit xs)
+merkleize_cost limit xs flat nonempty =
+    let cap = capacity limit xs in
+    let room : length xs ≤ cap = grind in
+    let arr = leaf_array xs in
+    let theirs = M.le_out {a = suc (subtree_cost arr (depth_for cap) 0)} (record { out =
+        (subtree_cost-lt arr cap (M.lt_in (omega only (nonempty, leaf_size xs))) (M.le_in (omega only (room, leaf_size xs)))).out }) in
+    let same = depth_same cap in
+    let wide : Nat-log2 (next_pow2 cap) ≡ depth cap =
+        M.log_native (Nat-pow 2 (depth_for cap)) ∙ ap log2 (Nat-pow_native 2 (depth_for cap)) ∙ log_pow (depth_for cap) ∙ same in
+    let ours = hashes_of (depth cap) xs flat (omega only (room, depth_bound cap)) in
+    let cost : subtree_cost arr (depth_for cap) 0 ≡ subtree_cost arr (depth cap) 0 = ap (λ k. subtree_cost arr k 0) same in
+    omega only (theirs, wide, ours, cost, leaf_size xs, Nat-add_native (Nat-mul 2 (size_of arr)) (Nat-log2 (next_pow2 cap)),
+        Nat-mul_native 2 (size_of arr))
+
+flat_append : (xs ys : List Tree) → Flat xs → Flat ys → Flat (xs ++ ys)
+flat_append [] ys _ fy = fy
+flat_append (x ∷ xs) ys (hx, fx) fy = (hx, flat_append xs ys fx fy)
+
+flat_chunks : (b : List ℕ) (i : ℕ) → Flat (chunks b i) × (length (chunks b i) ≡ i)
+unfolding chunks
+flat_chunks b zero = (tt, refl)
+flat_chunks b (suc i) =
+    let up = flat_chunks b i in
+    (flat_append (chunks b i) (tip (chunk_at b i) 0 ∷ []) up.0 (refl, tt),
+     length-append (chunks b i) (tip (chunk_at b i) 0 ∷ []) ∙ omega only (up.1))
+
+-- 3d. `packed` in src/merkle.rt: hashing `n > 0` bytes under a limit takes fewer than `2 ⌈n / 32⌉ + depth` hashes.
+pub packed_cost : (limit : ℕ) (b : List ℕ) → 0 < length b →
+    let xs = chunk_roots b in hashes (tree_root (depth (capacity limit xs)) xs) < 2 * chunk_count (length b) + depth (capacity limit xs)
+packed_cost limit b nonempty =
+    let f = flat_chunks b (chunk_count (length b)) in
+    let cost = merkleize_cost limit (chunk_roots b) f.0 (omega only (f.1, nonempty)) in
+    omega only (cost, f.1)
