@@ -1,2 +1,198 @@
--- Defaults against EthLib (item 11). Owned by worker E.
-from Rattle.ssz.specs use Schema
+-- Defaults against EthLib (item 11): our default value is EthLib's `Desc.default`, through the embedding.
+from Prim.Native.Nat use ℕ, zero, suc
+from std.Bool use Bool, true, false, cond
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from native.List use replicate
+from native.Bool use eqb
+from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
+    container, progressive_of, union_of, no_fields, none_option, field, field_count, Valid, Value, sequence, values, number, wide
+from Rattle.ssz.specs.Defaults use default_of, cons_default, IsDefault
+from ml.EthLib.Serialization.Ssz.Error use Err-no_default-con, closed-f4924cd84591, closed-a970582924ff
+from ml.EthLib.Serialization.Ssz.Type'.Default use Desc-default, Desc-default_fields
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-seq, Value-uint, Value-coded
+from ml.Init.Prelude use Except-ok-con, Except-error-con, List-cons-con, UInt8, UInt8-coded, UInt8-of_nat
+from ml.Init.Control.Except use Except-bind, Except-pure
+from ml.Init.Data.List.Basic use List-replicate
+from ml.Base.Codes use Bool-coded
+from Refine.Embed use Naming, desc, descs, embed, embeds, ml_list, ml_bools
+from Refine.Codec use Shape, Shared
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.DefaultLaws use Desc-default-eq_11, Desc-default-eq_12
+use ml.EthLib.Serialization.Ssz.Type'.Value as V
+use ml.EthLib.Serialization.Ssz.Error as E
+use ml.Init.Prelude as P
+
+-- What EthLib's default should be, given ours: no default is EthLib's `no_default` error.
+abbrev pub lift : Option Value → closed-f4924cd84591
+lift none = Except-error-con Err-no_default-con
+lift (some v) = Except-ok-con (embed v)
+
+abbrev pub lifts : Option Value → closed-a970582924ff
+lifts none = Except-error-con Err-no_default-con
+lifts (some vs) = Except-ok-con (embeds vs)
+
+zeros : (n : ℕ) → ml_list (replicate n 0) ≡ List-replicate {0} {α = UInt8} ⦃cα = UInt8-coded⦄ n (UInt8-of_nat 0)
+unfolding replicate
+zeros zero = refl
+zeros (suc n) = ap (List-cons-con (UInt8-of_nat 0)) (zeros n)
+
+falses : (n : ℕ) → ml_bools (replicate n false) ≡ List-replicate {0} {α = Bool} ⦃cα = Bool-coded⦄ n false
+unfolding replicate
+falses zero = refl
+falses (suc n) = ap (List-cons-con false) (falses n)
+
+copies : (n : ℕ) (v : Value) → embeds (values (replicate n v)) ≡ List-replicate {0} {α = V.Value} ⦃cα = Value-coded⦄ n (embed v)
+unfolding replicate
+copies zero v = refl
+copies (suc n) v = ap (List-cons-con (embed v)) (copies n v)
+
+zero_uint : (b : Bool) (w : ℕ) → embed (cond b (wide (replicate 32 0)) (number w 0)) ≡ Value-uint 0
+unfolding replicate
+zero_uint true w = refl
+zero_uint false w = refl
+
+bind_vector : (o : Option Value) (n : ℕ) →
+    Except-bind {0, 0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = V.Value} {β = V.Value} (lift o)
+        (λ one. Except-pure {0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = V.Value} (Value-seq (List-replicate {0} {α = V.Value} ⦃cα = Value-coded⦄ n one)))
+    ≡ lift (elim o [ none ↦ none | some v ↦ some (sequence (values (replicate n v))) ])
+bind_vector none n = refl
+bind_vector (some v) n = ap (λ xs. Except-ok-con (Value-seq xs)) (sym (copies n v))
+
+bind_sequence : (o : Option Value) →
+    Except-bind {0, 0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = P.List {0} V.Value} {β = V.Value} (lifts o)
+        (λ xs. Except-pure {0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = V.Value} (Value-seq xs))
+    ≡ lift (elim o [ none ↦ none | some vs ↦ some (sequence vs) ])
+bind_sequence none = refl
+bind_sequence (some vs) = refl
+
+bind_field : (a b : Option Value) →
+    Except-bind {0, 0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = V.Value} {β = P.List {0} V.Value} (lift a)
+        (λ head. Except-bind {0, 0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = P.List {0} V.Value} {β = P.List {0} V.Value} (lifts b)
+            (λ tail. Except-pure {0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = P.List {0} V.Value} (List-cons-con head tail)))
+    ≡ lifts (cons_default a b)
+bind_field none b = refl
+bind_field (some v) none = refl
+bind_field (some v) (some vs) = refl
+
+-- A type's default is EthLib's; a chain of fields defaults field by field, as `Desc.default_fields` does.
+abbrev pub DefaultOk : Naming → Bool → Schema → Type 0
+DefaultOk ν false s = Desc-default (desc ν s) ≡ lift (default_of s)
+DefaultOk ν true s = Desc-default_fields (descs ν s) ≡ lifts (default_of s)
+
+pub default_ok : (ν : Naming) (c : Bool) (s : Schema) → Shape c s → Valid s → DefaultOk ν c s
+default_ok ν true no_fields _ _ = refl
+default_ok ν true (field t s rest) shape valid =
+    (λ i. Except-bind {0, 0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = V.Value} {β = P.List {0} V.Value} (default_ok ν false s shape.0 valid.0 i)
+        (λ head. Except-bind {0, 0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = P.List {0} V.Value} {β = P.List {0} V.Value} (default_ok ν true rest shape.1 valid.1 i)
+            (λ tail. Except-pure {0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = P.List {0} V.Value} (List-cons-con head tail))))
+    ∙ bind_field (default_of s) (default_of rest)
+default_ok ν false boolean _ _ = refl
+default_ok ν false (unsigned w) _ _ = ap Except-ok-con (sym (zero_uint (eqb w 32) w))
+default_ok ν false (byte_vector n) _ _ = ap (λ xs. Except-ok-con (V.Value-bytes (record { data' = record { to_list = xs } }))) (sym (zeros n))
+default_ok ν false (byte_list n) _ _ = refl
+default_ok ν false (bit_vector n) _ _ = ap (λ xs. Except-ok-con (V.Value-bits (record { to_list = xs }))) (sym (falses n))
+default_ok ν false (bit_list n) _ _ = refl
+default_ok ν false (vector_of s k) shape valid =
+    (λ i. Except-bind {0, 0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = V.Value} {β = V.Value} (default_ok ν false s shape valid.1 i)
+        (λ one. Except-pure {0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = V.Value} (Value-seq (List-replicate {0} {α = V.Value} ⦃cα = Value-coded⦄ k one))))
+    ∙ bind_vector (default_of s) k
+default_ok ν false (list_of s k) _ _ = refl
+default_ok ν false (container ss) shape valid =
+    Desc-default-eq_11 (ν (field_count ss)) (descs ν ss) ∙ (λ i. Except-bind {0, 0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = P.List {0} V.Value} {β = V.Value} (default_ok ν true ss shape valid.1 i)
+        (λ xs. Except-pure {0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = V.Value} (Value-seq xs)))
+    ∙ bind_sequence (default_of ss)
+default_ok ν false (progressive_of (list_of s k) mask) _ _ = refl
+default_ok ν false (progressive_of (bit_list n) mask) _ _ = refl
+default_ok ν false (progressive_of (container ss) mask) shape valid =
+    Desc-default-eq_12 (ml_bools mask) (ν (field_count ss)) (descs ν ss) ∙ (λ i. Except-bind {0, 0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = P.List {0} V.Value} {β = V.Value} (default_ok ν true ss shape valid.1.1 i)
+        (λ xs. Except-pure {0, 0} {ε = E.EthLib-Serialization-Ssz-Err} {α = V.Value} (Value-seq xs)))
+    ∙ bind_sequence (default_of ss)
+default_ok ν false (progressive_of boolean mask) shape valid = absurd valid.0
+default_ok ν false (progressive_of (unsigned _) mask) shape valid = absurd valid.0
+default_ok ν false (progressive_of (byte_vector _) mask) shape valid = absurd valid.0
+default_ok ν false (progressive_of (byte_list _) mask) shape valid = absurd valid.0
+default_ok ν false (progressive_of (bit_vector _) mask) shape valid = absurd valid.0
+default_ok ν false (progressive_of (vector_of _ _) mask) shape valid = absurd valid.0
+default_ok ν false (progressive_of (progressive_of _ _) mask) shape valid = absurd valid.0
+default_ok ν false (progressive_of (union_of _) mask) shape valid = absurd valid.0
+default_ok ν false (progressive_of no_fields mask) shape valid = absurd valid.0
+default_ok ν false (progressive_of (field _ _ _) mask) shape valid = absurd valid.0
+default_ok ν false (progressive_of none_option mask) shape valid = absurd valid.0
+default_ok ν false (union_of _) shape valid = absurd shape
+default_ok ν false no_fields shape valid = absurd shape
+default_ok ν false (field _ _ _) shape valid = absurd shape
+default_ok ν false none_option shape valid = absurd shape
+default_ok ν true boolean shape valid = absurd shape
+default_ok ν true (unsigned _) shape valid = absurd shape
+default_ok ν true (byte_vector _) shape valid = absurd shape
+default_ok ν true (byte_list _) shape valid = absurd shape
+default_ok ν true (bit_vector _) shape valid = absurd shape
+default_ok ν true (bit_list _) shape valid = absurd shape
+default_ok ν true (vector_of _ _) shape valid = absurd shape
+default_ok ν true (list_of _ _) shape valid = absurd shape
+default_ok ν true (container _) shape valid = absurd shape
+default_ok ν true (progressive_of _ _) shape valid = absurd shape
+default_ok ν true (union_of _) shape valid = absurd shape
+default_ok ν true none_option shape valid = absurd shape
+
+abbrev pub IsSome : Option Value → Type 0
+IsSome none = ⊥
+IsSome (some _) = Unit {0}
+
+some_vector : (o : Option Value) (k : ℕ) → IsSome o → IsSome (elim o [ none ↦ none | some v ↦ some (sequence (values (replicate k v))) ])
+some_vector none k nope = nope
+some_vector (some v) k _ = tt
+
+some_sequence : (o : Option Value) → IsSome o → IsSome (elim o [ none ↦ none | some vs ↦ some (sequence vs) ])
+some_sequence none nope = nope
+some_sequence (some vs) _ = tt
+
+some_field : (a b : Option Value) → IsSome a → IsSome b → IsSome (cons_default a b)
+some_field none b nope _ = nope
+some_field (some v) none _ nope = nope
+some_field (some v) (some vs) _ _ = tt
+
+-- Unions and the none option are the only types without a default, and the domain has neither.
+pub has_default : (c : Bool) (s : Schema) → Shape c s → IsSome (default_of s)
+has_default true no_fields _ = tt
+has_default true (field t s rest) shape =
+    some_field (default_of s) (default_of rest) (has_default false s shape.0) (has_default true rest shape.1)
+has_default false boolean _ = tt
+has_default false (unsigned w) _ = tt
+has_default false (byte_vector n) _ = tt
+has_default false (byte_list n) _ = tt
+has_default false (bit_vector n) _ = tt
+has_default false (bit_list n) _ = tt
+has_default false (vector_of s k) shape = some_vector (default_of s) k (has_default false s shape)
+has_default false (list_of s k) _ = tt
+has_default false (container ss) shape = some_sequence (default_of ss) (has_default true ss shape)
+has_default false (progressive_of s mask) shape = has_default false s shape
+has_default false (union_of _) shape = absurd shape
+has_default false no_fields shape = absurd shape
+has_default false (field _ _ _) shape = absurd shape
+has_default false none_option shape = absurd shape
+has_default true boolean shape = absurd shape
+has_default true (unsigned _) shape = absurd shape
+has_default true (byte_vector _) shape = absurd shape
+has_default true (byte_list _) shape = absurd shape
+has_default true (bit_vector _) shape = absurd shape
+has_default true (bit_list _) shape = absurd shape
+has_default true (vector_of _ _) shape = absurd shape
+has_default true (list_of _ _) shape = absurd shape
+has_default true (container _) shape = absurd shape
+has_default true (progressive_of _ _) shape = absurd shape
+has_default true (union_of _) shape = absurd shape
+has_default true none_option shape = absurd shape
+
+-- The headline: every valid schema in the domain has a default, and it is EthLib's `Desc.default`.
+pub default_refines : (ν : Naming) (s : Schema) → Shared s → Valid s → (v : Value) → default_of s ≡ some v →
+    Desc-default (desc ν s) ≡ Except-ok-con (embed v)
+default_refines ν s shared valid v same = default_ok ν false s shared valid ∙ ap lift same
+
+pub default_exists : (s : Schema) → Shared s → default_of s ≡ none → ⊥
+default_exists s shared nope = subst IsSome nope (has_default false s shared)
+
+-- So a value `Schema::default_value` returns, and every value `Schema::is_zero` accepts, is EthLib's default.
+pub default_value_refines : (ν : Naming) (s : Schema) (v : Value) → Shared s → IsDefault s v →
+    Desc-default (desc ν s) ≡ Except-ok-con (embed v)
+default_value_refines ν s v shared ok = default_refines ν s shared ok.0 v ok.1

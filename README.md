@@ -153,6 +153,11 @@ the loops to the mathematical recurrences.
   by [the extractor](tools/forks.py). `tools/check-forks.sh` validates the 768
   `ssz_static` block and state fixtures of those forks byte for byte, with
   their expected roots, on both the packed and the recursive paths.
+- [Defaults](src/defaults.rt): `default_value` returns the schema's default
+  value, whose encoding is `zero_encoding`, and errs exactly when the schema
+  has none. `is_zero` holds exactly when a value is that default.
+  `default_refines` proves the default equals EthLib's `Desc.default` of the
+  embedded schema on the whole `Shared` domain.
 - Storage bounds ([specs/Alloc.antt](specs/Alloc.antt)) bound what `decode`,
   `unpack`, `tree` and `hash_tree_root` return. `decode_storage`: fewer than
   `3 + 3 × (schema_size + 1) × n` value constructors. `unpack_storage`: fixed

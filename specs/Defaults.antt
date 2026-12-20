@@ -1,2 +1,65 @@
--- Defaults (item 11). Owned by worker E.
-from package.Rattle.ssz.specs use Schema
+from Prim.Native.Nat use ℕ, zero, suc
+from native.List use replicate
+from native.Bool use eqb
+from std.Bool use false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap
+from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list
+from package.Rattle.ssz.specs use list_of, vector_of, container, field, no_fields, progressive_of, union_of
+from package.Rattle.ssz.specs use Value, truth, number, wide, octets, bits_value, sequence, values, empty_values, more_values
+from package.Rattle.ssz.specs use write_value, Valid, none_option, none_value
+
+abbrev pub cons_default : Option Value → Option Value → Option Value
+cons_default (some v) (some vs) = some (more_values v vs)
+cons_default _ _ = none
+
+-- As in Desc.default, lists do not need a default for their element.
+-- A vector needs one even if its descriptor has length zero.
+abbrev pub default_of : Schema → Option Value
+default_of boolean = some (truth false)
+default_of (unsigned w) = some (cond (eqb w 32) (wide (replicate 32 0)) (number w 0))
+default_of (byte_vector n) = some (octets (replicate n 0))
+default_of (byte_list _) = some (octets [])
+default_of (bit_vector n) = some (bits_value (replicate n false))
+default_of (bit_list _) = some (bits_value [])
+default_of (list_of _ _) = some (sequence empty_values)
+default_of (vector_of s n) = elim (default_of s) [ none ↦ none | some v ↦ some (sequence (values (replicate n v))) ]
+default_of (container ss) = elim (default_of ss) [ none ↦ none | some vs ↦ some (sequence vs) ]
+default_of (progressive_of s _) = default_of s
+default_of (union_of _) = none
+default_of none_option = some none_value
+default_of no_fields = some empty_values
+default_of (field _ s ss) = cons_default (default_of s) (default_of ss)
+
+-- SSZ zero encodings include the actual offsets and bitlist delimiter.
+abbrev pub zero_encoding : Schema → List ℕ
+zero_encoding s = elim (default_of s) [ none ↦ [] | some v ↦ (write_value s v).1 ]
+
+abbrev pub IsDefault : Schema → Value → Type 0
+IsDefault s v = Valid s × (default_of s ≡ some v) × (write_value s v).0
+
+pub default_wire : (s : Schema) (v : Value) → IsDefault s v → (write_value s v).1 ≡ zero_encoding s
+default_wire s v ok = grind
+
+abbrev pub prefix : List Value → Option Value → Option Value
+prefix [] tail = tail
+prefix (v ∷ vs) tail = cons_default (some v) (prefix vs tail)
+
+pub push : (vs : List Value) (x : Value) (tail : Option Value) →
+    prefix (vs ++ [ x ]) tail ≡ prefix vs (cons_default (some x) tail)
+push [] x tail = refl
+push (v ∷ vs) x tail = ap (cons_default (some v)) (push vs x tail)
+
+pub finish : (vs : List Value) → prefix vs (some empty_values) ≡ some (values vs)
+finish [] = refl
+finish (v ∷ vs) = ap (cons_default (some v)) (finish vs)
+
+pub failed : (vs : List Value) → prefix vs none ≡ none
+failed [] = refl
+failed (v ∷ vs) = ap (cons_default (some v)) (failed vs)
+
+pub copy_more : (n : ℕ) (v : Value) → replicate n v ++ [ v ] ≡ replicate (suc n) v
+unfolding replicate
+copy_more zero v = refl
+copy_more (suc n) v = ap (◌∷◌ v) (copy_more n v)

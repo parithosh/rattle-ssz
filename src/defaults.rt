@@ -1,1 +1,71 @@
 #![dialect(Rust)]
+
+ghost { use Rattle.ssz.specs.Defaults };
+use crate::{Error, Schema, Value};
+
+impl Schema {
+    /// Compatible unions have no default selector. A list of them still defaults to empty.
+    #[total]
+    pub fn default_value(&self) -> Result<Value, Error>
+        ensures { elim result [ Ok v ↦ Defaults.IsDefault self.now v × ((specs.write_value self.now v).1 ≡ Defaults.zero_encoding self.now) | Err e ↦ ((v : specs.Value) → Defaults.IsDefault self.now v → ⊥) ] }
+    {
+        if let Err(e) = self.fixed() { return Err(e); }
+        let Some(value) = self.make_default() else { return Err(Error::Type); };
+        // Even a valid schema can overflow the offset space in its variable section.
+        if let Err(e) = self.encode(&value) { return Err(e); }
+        Ok(value)
+    }
+
+    #[total]
+    pub fn is_zero(&self, value: &Value) -> bool
+        ensures { (result ≡ true) ↔ Defaults.IsDefault self.now value.now }
+    {
+        let Ok(bytes) = self.encode(value) else { return false; };
+        let Some(zero) = self.make_default() else { return false; };
+        let Ok(expected) = self.encode(&zero) else { return false; };
+        crate::equal_root(&bytes, &expected)
+    }
+
+    #[total]
+    fn make_default(&self) -> Option<Value>
+        requires { specs.Valid self.now }
+        ensures { result ≡ Defaults.default_of self.now }
+    {
+        Some(match self {
+            Self::Bool => Value::Bool(false),
+            Self::Uint8 => Value::Uint8(0),
+            Self::Uint16 => Value::Uint16(0),
+            Self::Uint32 => Value::Uint32(0),
+            Self::Uint64 => Value::Uint64(0),
+            Self::Uint128 => Value::Uint128(0),
+            Self::Uint256 => Value::Uint256([0; 32]),
+            Self::ByteVector(n) => Value::Bytes(vec![0; *n]),
+            Self::ByteList(_) => Value::Bytes(Vec::new()),
+            Self::BitVector(n) => Value::Bits(vec![false; *n]),
+            Self::BitList(_) => Value::Bits(Vec::new()),
+            Self::List(_, _) => Value::Sequence(Vec::new()),
+            Self::Vector(item, n) => {
+                let mut items = Vec::new();
+                while items.len() < *n {
+                    let Some(v) = item.make_default() else { return None; };
+                    items.push(v);
+                }
+                Value::Sequence(items)
+            }
+            Self::Container(fields) => {
+                let mut rest = fields.as_slice();
+                let mut items = Vec::new();
+                while !rest.is_empty() {
+                    let (field, tail) = rest.split_first().unwrap();
+                    let Some(v) = field.make_default() else { return None; };
+                    items.push(v);
+                    rest = tail;
+                }
+                Value::Sequence(items)
+            }
+            Self::Progressive(inner, _) => return inner.make_default(),
+            Self::None => Value::None,
+            Self::Union(_) => return None,
+        })
+    }
+}
