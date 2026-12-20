@@ -17,7 +17,7 @@ from package.Rattle.ssz.specs use Schema, Value, Writer, Reader, Builder, list_o
     progressive, length_chunk, masked_tree, collection_walk, sequence_walk, typed_canonical, basic_flat,
     strip_marker, bytes_append, at, bit_count, bitlist_strip, unpack_length, Visit,
     Id, Table, Forest, Holds, zero_root, positions, tree_root, spine, Schedule, Extends, Builds, Sound, Ready, Adds, fetch, table,
-    number, unsigned, Fits, fixed_slots, header, variables, homogeneous, uniform_children,
+    number, unsigned, Fits, fixed_slots, header, variables, encoded_length, payload, SlotsAt, slots_all, homogeneous, uniform_children,
     vector_of, container, field, union_of, none_option, member_at, field_count, section_size, Progressive,
     compatible_union, compat_selected, select, selected_smaller, byte_vector, TagOk, Tags, PositiveTags, fields_compatible, options_against, options_agree,
     options_pairwise, layout_right, layout_left, compatible, compat_step, smaller_compat, compat_child, NativeValue, ValueBytes, child_smaller, Arity, write_sequence, basic_width, no_fields, values, FieldsOnly, truth,
@@ -1588,3 +1588,160 @@ pbl_union_normed = refl
 
 pub pbl_union_valid : Valid pbl_union → Valid (norm_schema pbl_union)
 pbl_union_valid ok = norm_valid pbl_union ok
+
+-- ---- the normal form never writes more bytes, accepted or not
+
+abbrev pub Shorter : List (List ℕ) → List (List ℕ) → Type 0
+Shorter [] [] = Unit {0}
+Shorter (x ∷ xs) (y ∷ ys) = (length x < suc (length y)) × Shorter xs ys
+Shorter _ _ = ⊥
+
+shorter_header : (ss : List Slot) (xs ys : List (List ℕ)) (p q : ℕ) → Shorter xs ys →
+    length (header ss xs p) < suc (length (header ss ys q))
+shorter_header (inline_bytes n ∷ ss) (x ∷ xs) (y ∷ ys) p q (h, t) =
+    grind (shorter_header ss xs ys p q t, length-append x (header ss xs p), length-append y (header ss ys q))
+shorter_header (pointer ∷ ss) (x ∷ xs) (y ∷ ys) p q (h, t) =
+    let a = shorter_header ss xs ys (p + length x) (q + length y) t in
+    grind (length-append (little_endian 4 p) (header ss xs (p + length x)), length-append (little_endian 4 q) (header ss ys (q + length y)),
+        encoded_length 4 p, encoded_length 4 q)
+shorter_header ss [] [] p q _ = grind
+shorter_header [] xs ys p q _ = grind
+shorter_header ss (x ∷ xs) [] p q bad = absurd bad
+shorter_header ss [] (y ∷ ys) p q bad = absurd bad
+
+shorter_payload : (ss : List Slot) (xs ys : List (List ℕ)) → Shorter xs ys →
+    length (payload (variables ss xs)) < suc (length (payload (variables ss ys)))
+shorter_payload (inline_bytes n ∷ ss) (x ∷ xs) (y ∷ ys) (h, t) = shorter_payload ss xs ys t
+shorter_payload (pointer ∷ ss) (x ∷ xs) (y ∷ ys) (h, t) =
+    grind (shorter_payload ss xs ys t, length-append x (payload (variables ss xs)), length-append y (payload (variables ss ys)))
+shorter_payload ss [] [] _ = grind
+shorter_payload [] xs ys _ = grind
+shorter_payload ss (x ∷ xs) [] bad = absurd bad
+shorter_payload ss [] (y ∷ ys) bad = absurd bad
+
+pub shorter_fields : (ss : List Slot) (xs ys : List (List ℕ)) → Shorter xs ys →
+    length (serialize_fields ss xs) < suc (length (serialize_fields ss ys))
+shorter_fields ss xs ys sh =
+    let h = shorter_header ss xs ys (head_size ss) (head_size ss) sh in let v = shorter_payload ss xs ys sh in
+    grind (length-append (header ss xs (head_size ss)) (payload (variables ss xs)),
+        length-append (header ss ys (head_size ss)) (payload (variables ss ys)))
+
+-- At a progressive byte list, the normal form writes at most the bytes.
+abbrev pub AllOne : List (List ℕ) → Type 0
+AllOne [] = Unit {0}
+AllOne (x ∷ xs) = (length x ≡ 1) × AllOne xs
+
+byte_parts_ones : (n i : ℕ) (bs : List ℕ) →
+    let r = (write_parts (smaller_writes (list_of (unsigned 1) n)) (list_of (unsigned 1) n) i (byte_numbers bs)).1 in
+    AllOne r × (length r < suc (length bs)) × (i + length r < suc (cond (ltb n i) i n))
+byte_parts_ones n i [] = grind
+byte_parts_ones n i (b ∷ bs) =
+    let p = list_of (unsigned 1) n in
+    let w = write_child p (unsigned 1) omega in
+    let ih = byte_parts_ones n (suc i) bs in
+    let one = encoded_length 1 b in
+    grind
+
+-- Slots at the children of a progressive list of uint8 below its limit are inline single bytes.
+inline_header : (n i : ℕ) (xs : List (List ℕ)) (ss : List Slot) (q : ℕ) → SlotsAt (list_of (unsigned 1) n) i ss → AllOne xs →
+    i + length xs < suc n → (length (header ss xs q) < suc (length xs)) × (variables ss xs ≡ [])
+inline_header n i [] ss q _ _ _ = grind
+inline_header n i (x ∷ xs) (a ∷ ss) q (slot, rest) (one, ones) lt =
+    let ih = inline_header n (suc i) xs ss q rest ones (omega only lt) in
+    let inl1 : a ≡ inline_bytes 1 = grind in grind (length-append x (header ss xs q))
+inline_header n i (x ∷ xs) [] q _ _ _ = grind
+
+pbl_norm_len : (n : ℕ) (m : List Bool) (bs : List ℕ) →
+    length (write_value (progressive_of (list_of (unsigned 1) n) m) (sequence (byte_numbers bs))).1 <
+    suc (length (write_value (progressive_of (byte_list n) m) (octets bs)).1)
+pbl_norm_len n m bs =
+    let q = progressive_of (byte_list n) m in let pq = progressive_of (list_of (unsigned 1) n) m in
+    let p = list_of (unsigned 1) n in
+    let wq = write_child q (byte_list n) omega in let wp = write_child pq p omega in
+    let c = byte_numbers_count bs in
+    let xs = (write_parts (smaller_writes p) p 0 (byte_numbers bs)).1 in
+    let parts = byte_parts_ones n 0 bs in
+    let ss = widths (field_widths p (length bs)) in
+    let hd = inline_header n 0 xs ss (head_size ss) (slots_all p (length bs)) parts.0 (grind) in
+    grind (length-append (header ss xs (head_size ss)) (payload (variables ss xs)))
+
+abbrev pub NormLen : Schema → Type 0
+NormLen s = Valid s → (v : Value) → length (write_value (norm_schema s) (norm_value s v)).1 < suc (length (write_value s v).1)
+
+norm_parts_len : (p : Schema) → is_pbl p ≡ false → Valid p → ((t : Schema) → schema_size t < schema_size p → NormLen t) →
+    (i : ℕ) (vs : Value) →
+    Shorter (write_parts (smaller_writes (norm_schema p)) (norm_schema p) i (normed true p i vs)).1 (write_parts (smaller_writes p) p i vs).1
+norm_parts_len p np valid ih i (more_values v vs) =
+    let q = norm_schema p in
+    let same = norm_child p i np valid in
+    let tail = norm_parts_len p np valid ih (suc i) vs in
+    let cases : (child p i ≡ none) ⊎ ((t : Schema) × (child p i ≡ some t)) = grind in
+    elim cases [
+      inl miss ↦ grind
+    | inr (t, hit) ↦
+        let lt = child_smaller p i t hit in
+        let nhit : child q i ≡ some (norm_schema t) = grind in
+        let nlt = child_smaller q i (norm_schema t) nhit in
+        let w = write_child p t lt in let nw = write_child q (norm_schema t) nlt in
+        let head = ih t lt (child_valid_of p i t valid hit) v in
+        grind ]
+norm_parts_len p np valid ih i vs = grind
+
+norm_seq_len : (p : Schema) → is_pbl p ≡ false → Valid p → ((t : Schema) → schema_size t < schema_size p → NormLen t) → (vs : Value) →
+    let q = norm_schema p in let us = normed true p 0 vs in
+    (write_value p (sequence vs)).1 ≡ serialize_fields (widths (field_widths p (value_count vs))) (write_parts (smaller_writes p) p 0 vs).1 →
+    (write_value q (sequence us)).1 ≡ serialize_fields (widths (field_widths q (value_count us))) (write_parts (smaller_writes q) q 0 us).1 →
+    length (write_value q (sequence us)).1 < suc (length (write_value p (sequence vs)).1)
+norm_seq_len p np valid ih vs e1 e2 =
+    let n = value_count vs in let q = norm_schema p in let us = normed true p 0 vs in
+    let parts = norm_parts_len p np valid ih 0 vs in
+    let wid : field_widths q (value_count us) ≡ field_widths p n = ap (field_widths q) (normed_count p 0 vs) ∙ norm_widths p n np valid in
+    let sh = shorter_fields (widths (field_widths p n)) (write_parts (smaller_writes q) q 0 us).1 (write_parts (smaller_writes p) p 0 vs).1 parts in
+    let e3 : (write_value q (sequence us)).1 ≡ serialize_fields (widths (field_widths p n)) (write_parts (smaller_writes q) q 0 us).1 =
+        e2 ∙ ap (λ w. serialize_fields (widths w) (write_parts (smaller_writes q) q 0 us).1) wid in
+    rw (e3, e1) sh
+
+pub norm_len_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → NormLen s) → NormLen p
+norm_len_step (progressive_of (byte_list n) m) ih valid (octets bs) = pbl_norm_len n m bs
+norm_len_step (progressive_of (byte_list n) m) ih valid v =
+    let q = progressive_of (byte_list n) m in let pq = progressive_of (list_of (unsigned 1) n) m in
+    let wq = write_child q (byte_list n) omega in let wp = write_child pq (list_of (unsigned 1) n) omega in
+    grind
+norm_len_step (progressive_of (list_of e k) m) ih valid v =
+    let p = progressive_of (list_of e k) m in let s = list_of e k in
+    let w = write_child p s omega in let nw = write_child (norm_schema p) (norm_schema s) omega in
+    grind (normed_prog s m v refl valid.0, ih s omega valid.1 v)
+norm_len_step (progressive_of (bit_list n) m) ih valid v =
+    let p = progressive_of (bit_list n) m in let s = bit_list n in
+    let w = write_child p s omega in let nw = write_child (norm_schema p) (norm_schema s) omega in
+    grind (normed_prog s m v refl valid.0, ih s omega valid.1 v)
+norm_len_step (progressive_of (container ss) m) ih valid v =
+    let p = progressive_of (container ss) m in let s = container ss in
+    let w = write_child p s omega in let nw = write_child (norm_schema p) (norm_schema s) omega in
+    grind (normed_prog s m v refl valid.0, ih s omega valid.1 v)
+norm_len_step (progressive_of s m) ih valid v = absurd grind
+norm_len_step (list_of e k) ih valid (sequence vs) = norm_seq_len (list_of e k) refl valid ih vs refl refl
+norm_len_step (vector_of e k) ih valid (sequence vs) = norm_seq_len (vector_of e k) refl valid ih vs refl refl
+norm_len_step (container ss) ih valid (sequence vs) = norm_seq_len (container ss) refl valid ih vs refl refl
+norm_len_step (compatible_union ss) ih valid (compat_selected tag v) =
+    let p = compatible_union ss in
+    let sel = norm_select ss tag in
+    let cases : (select ss tag ≡ none) ⊎ ((s : Schema) × (select ss tag ≡ some s)) = grind in
+    elim cases [
+      inl miss ↦ grind
+    | inr (s, hit) ↦
+        let c = compat_at ss tag s hit in
+        let w = write_child p s c.0 in let nw = write_child (norm_schema p) (norm_schema s) c.2 in
+        grind (ih s c.0 (select_valid ss tag s valid.1 hit) v) ]
+norm_len_step (compatible_union ss) ih valid (sequence (more_values u us)) = grind
+norm_len_step (compatible_union ss) ih valid (sequence vs) = grind
+norm_len_step (union_of ss) ih valid v = omega
+norm_len_step p ih valid (sequence vs) = norm_seq_len p (grind) valid ih vs refl refl
+norm_len_step p ih valid v = grind
+
+norm_len_below : (n : ℕ) (s : Schema) → schema_size s < n → NormLen s
+norm_len_below zero s bad = absurd omega
+norm_len_below (suc n) s lt = norm_len_step s (λ t smaller. norm_len_below n t omega)
+
+pub norm_len : (s : Schema) → NormLen s
+norm_len s = norm_len_below (suc (schema_size s)) s omega
