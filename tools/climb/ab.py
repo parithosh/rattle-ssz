@@ -17,7 +17,7 @@ p.add_argument('--res', default=os.path.expanduser('~/climb/res'))
 p.add_argument('--only', default='')
 p.add_argument('bins', nargs='+')
 a = p.parse_args()
-bins = [b.split('=', 1) for b in a.bins]
+bins = [(n, os.path.abspath(path)) for n, path in (b.split('=', 1) for b in a.bins)]
 cases = ['block-mainnet', 'block-minimal', 'state-mainnet', 'state-minimal']
 ops = ['HashTreeRoot', 'Marshal', 'Unmarshal']
 work = [(c, o) for c in cases for o in ops if a.only in f'{c} {o}']

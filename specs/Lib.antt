@@ -17,6 +17,7 @@ from Rattle.core.specs.Numbers.Bits use rotate_right, of_big_endian, big_endian
 pub from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
 from native.Bool use eqb, ltb
 from Prim.Native.Nat use log2
+from Prim.Native.Nat use ◌≤◌
 from native.List use take-nil, drop-nil, length-drop, length-eq-zero_iff
 from native.List use get_or-append, get_or-append_right
 from native.List use replicate-append-replicate, take-replicate, drop-replicate
@@ -26,6 +27,7 @@ from native.List use length-set, length-replicate, length-take
 from native.List use get_or-set_same, get_or-set-ne
 from native.List use get_or-drop, get_or-take, take-suc, get_elem?
 from native.List use drop-take, take-take, take-append, drop-drop, take_of_length-le
+from native.List use take-add
 from native.Nat use pow-succ', div-div-eq-div-mul, pow-le-pow_right
 from native.Bits use log2_self-le, lt-log2_self
 from native.Bits use bit_xor_step
@@ -522,6 +524,124 @@ accepted_fields ss wire valid (enough, origin, framed) =
     let (fit, back, parts) = header_canonical ss h vs p (length wire) (bytes_cut p wire valid).0
         (length-take_of_le p wire omega) grind in
     (fit, grind (take-append-drop p wire))
+
+-- The parts that a sequence has yet to read, and where they start in its bytes `b`: the next part in place
+-- at `h`, and the next part at an offset at `t`.
+pub record Placed (ss : List Slot) (b : List ℕ) (h t : ℕ) (ys : List (List ℕ)) : Type 0 where
+    pub qs : List ℕ
+    pub room : h + head_size ss < suc t
+    pub inside : t < suc (length b)
+    pub framed : Framed t qs (drop t b)
+    pub count : length qs ≡ variable_slots ss
+    pub parts : ys ≡ interleave ss (take (head_size ss) (drop h b)) (split t qs (drop t b))
+
+pub placed_parse : (ss : List Slot) (b : List ℕ) → AcceptFields ss b → Placed ss b 0 (head_size ss) (parse_fields ss b)
+placed_parse ss b accept =
+    let p = head_size ss in
+    let ready = table_ready ss b (starts ss b ++ [ length b ]) accept refl in
+    let rem = ready.1 in
+    record { qs = drop 1 (starts ss b ++ [ length b ]); room = grind; inside = grind (length-take p b, rem.0);
+        framed = rem.2; count = rem.1; parts = grind (ready.2) }
+
+pub placed_inline : (n : ℕ) (ss : List Slot) (b : List ℕ) (h t : ℕ) (y : List ℕ) (ys : List (List ℕ)) →
+    Placed (inline_bytes n ∷ ss) b h t (y ∷ ys) → (y ≡ take n (drop h b)) × (h + n < suc (length b)) × Placed ss b (h + n) t ys
+placed_inline n ss b h t y ys place =
+    let qs = place.qs in let parts = place.parts in
+    let hs = head_size ss in
+    let first : y ≡ take n (take (n + hs) (drop h b)) = grind (parts) in
+    let rest : ys ≡ interleave ss (drop n (take (n + hs) (drop h b))) (split t qs (drop t b)) = grind (parts) in
+    (grind (first, take-take n (n + hs) (drop h b)), grind,
+     record { qs = qs; room = grind (place.room); inside = place.inside; framed = place.framed; count = place.count;
+        parts = grind (rest, drop-take n (n + hs) (drop h b), drop-drop n h b) })
+
+placed_next : (ss : List Slot) (b : List ℕ) (h t : ℕ) (y : List ℕ) (ys : List (List ℕ)) (qs : List ℕ) →
+    h + head_size (pointer ∷ ss) < suc t → t < suc (length b) → Framed t qs (drop t b) → length qs ≡ variable_slots (pointer ∷ ss) →
+    y ∷ ys ≡ interleave (pointer ∷ ss) (take (head_size (pointer ∷ ss)) (drop h b)) (split t qs (drop t b)) →
+    (y ≡ take (length y) (drop t b)) × (t + length y < suc (length b)) × (h + 4 < suc (length b)) × Placed ss b (h + 4) (t + length y) ys
+placed_next ss b h t y ys [] room inside framed count parts = absurd (grind (count))
+placed_next ss b h t y ys (q ∷ qs) room inside (lo, hi, framed) count parts =
+    let hs = head_size ss in
+    let first : y ≡ take (q - t) (drop t b) = grind (parts) in
+    let rest : ys ≡ interleave ss (drop 4 (take (4 + hs) (drop h b))) (split q qs (drop (q - t) (drop t b))) = grind (parts) in
+    let size : length y ≡ q - t = grind (first, length-take (q - t) (drop t b), length-drop t b) in
+    let tail : drop (q - t) (drop t b) ≡ drop q b = grind (drop-drop (q - t) t b) in
+    (grind (first, size), grind (size, length-drop t b), grind,
+     record { qs = qs; room = grind (size); inside = grind (size, length-drop t b); framed = grind (tail, size, framed);
+        count = grind (count); parts = grind (rest, tail, size, drop-take 4 (4 + hs) (drop h b), drop-drop 4 h b) })
+
+pub placed_pointer : (ss : List Slot) (b : List ℕ) (h t : ℕ) (y : List ℕ) (ys : List (List ℕ)) →
+    Placed (pointer ∷ ss) b h t (y ∷ ys) →
+    (y ≡ take (length y) (drop t b)) × (t + length y < suc (length b)) × (h + 4 < suc (length b)) × Placed ss b (h + 4) (t + length y) ys
+placed_pointer ss b h t y ys place = placed_next ss b h t y ys place.qs place.room place.inside place.framed place.count place.parts
+
+pub window : (x b w : List ℕ) (s a : ℕ) → x ≡ take (length x) (drop s b) → s + length x < suc (length b) →
+    b ≡ take (length b) (drop a w) → a + length b < suc (length w) →
+    (a + s + length x < suc (length w)) × (x ≡ take (length x) (drop (a + s) w))
+window x b w s a part fits whole inside =
+    let inner : drop s b ≡ take (length b - s) (drop (a + s) w) =
+        grind (whole, drop-take s (length b) (drop a w), drop-drop s a w) in
+    (grind, grind (part, inner, take-take (length x) (length b - s) (drop (a + s) w)))
+
+pub placed_start : (ss : List Slot) (b : List ℕ) (t : ℕ) (ys : List (List ℕ)) → AcceptFields ss b →
+    t ≡ head_size ss → ys ≡ parse_fields ss b → Placed ss b 0 t ys
+placed_start ss b t ys accept size same =
+    subst (λ v. Placed ss b 0 v ys) (sym size) (subst (λ v. Placed ss b 0 (head_size ss) v) (sym same) (placed_parse ss b accept))
+
+-- One step of a sequence's walk: the part of slot `w` starts at `h` if it is in place, else at `t`.
+pub placed_step : (ws0 : List (Option ℕ)) (w : Option ℕ) (ws : List (Option ℕ)) (b : List ℕ) (h t : ℕ)
+    (ys0 ys : List (List ℕ)) (y : List ℕ) → Placed (widths ws0) b h t ys0 → ws0 ≡ w ∷ ws → ys0 ≡ y ∷ ys →
+    (y ≡ take (length y) (drop (elim w [ none ↦ t | some n ↦ h ]) b)) × (elim w [ none ↦ t | some n ↦ h ] + length y < suc (length b)) ×
+    Placed (widths ws) b (elim w [ none ↦ h + 4 | some n ↦ h + n ]) (elim w [ none ↦ t + length y | some n ↦ t ]) ys
+placed_step ws0 none ws b h t ys0 ys y place e1 e2 =
+    let moved = subst (λ v. Placed (widths ws0) b h t v) e2 place in
+    let r = placed_pointer (widths ws) b h t y ys (subst (λ v. Placed (widths v) b h t (y ∷ ys)) e1 moved) in (r.0, r.1, r.3)
+placed_step ws0 (some n) ws b h t ys0 ys y place e1 e2 =
+    let moved = subst (λ v. Placed (widths ws0) b h t v) e2 place in
+    let r = placed_inline n (widths ws) b h t y ys (subst (λ v. Placed (widths v) b h t (y ∷ ys)) e1 moved) in
+    let size : length y ≡ n = grind (r.0, length-take n (drop h b), length-drop h b) in
+    (grind (r.0, size), grind (size, r.1), r.2)
+
+-- A part that lies in its record's bytes lies in the buffer that holds those bytes, if one does.
+pub window_at : {W : Type 0} → (f : W → List ℕ) (wire : Option W) (x b : List ℕ) (s a : ℕ) →
+    x ≡ take (length x) (drop s b) → s + length x < suc (length b) → a + length b < 2 ^ 32 →
+    elim wire [ none ↦ Unit {0} | some w ↦ (a + length b ≤ length (f w)) × (b ≡ take (length b) (drop a (f w))) ] →
+    (a + s + length x < 2 ^ 32) × elim wire [ none ↦ Unit {0} | some w ↦ (a + s + length x ≤ length (f w)) × (x ≡ take (length x) (drop (a + s) (f w))) ]
+window_at f none x b s a part fits small given = (grind, given)
+window_at f (some w) x b s a part fits small given =
+    let r = window x b (f w) s a part fits given.1 (grind (given.0)) in (grind, (grind (r.0), r.1))
+
+-- One step of a sequence's walk, for the code that reads its parts in order: the part of slot `w` starts at
+-- `s`, which is `h` for a part in place and `t` for a part at an offset; `h'` and `t'` are the next ones.
+pub placed_walk : (ws0 ws : List (Option ℕ)) (w : Option ℕ) (b : List ℕ) (h t s h' t' : ℕ) (ys0 ys : List (List ℕ)) (y : List ℕ) →
+    Placed (widths ws0) b h t ys0 → ws0 ≡ w ∷ ws → ys0 ≡ y ∷ ys →
+    ((n : ℕ) → w ≡ some n → (s ≡ h) × (h' ≡ h + n) × (t' ≡ t)) →
+    (w ≡ none → (s ≡ t) × (h' ≡ h + 4) × (t' ≡ t + length y)) →
+    (y ≡ take (length y) (drop s b)) × (s + length y < suc (length b)) × Placed (widths ws) b h' t' ys
+placed_walk ws0 ws none b h t s h' t' ys0 ys y place e1 e2 at_some at_none =
+    let e = at_none refl in
+    let r = placed_step ws0 none ws b h t ys0 ys y place e1 e2 in
+    (grind (r.0, e.0), grind (r.1, e.0),
+     subst (λ v. Placed (widths ws) b v t' ys) (sym e.1) (subst (λ v. Placed (widths ws) b (h + 4) v ys) (sym e.2) r.2))
+placed_walk ws0 ws (some n) b h t s h' t' ys0 ys y place e1 e2 at_some at_none =
+    let e = at_some n refl in
+    let r = placed_step ws0 (some n) ws b h t ys0 ys y place e1 e2 in
+    (grind (r.0, e.0), grind (r.1, e.0),
+     subst (λ v. Placed (widths ws) b v t' ys) (sym e.1) (subst (λ v. Placed (widths ws) b (h + n) v ys) (sym e.2) r.2))
+
+-- An offset and two fields in place: where the three parts lie in the bytes.
+pub three_parts : (a c : ℕ) (ws : List (Option ℕ)) (b t x y : List ℕ) → ws ≡ [ none, some a, some c ] →
+    AcceptFields (widths ws) b → [ t, x, y ] ≡ parse_fields (widths ws) b →
+    (t ≡ take (length t) (drop (4 + a + c) b)) × (4 + a + c + length t < suc (length b)) ×
+    (x ++ y ≡ take (a + c) (drop 4 b)) × (4 + (a + c) < suc (length b))
+three_parts a c ws b t x y shape accept same =
+    let ss = [ pointer, inline_bytes a, inline_bytes c ] in
+    let acc : AcceptFields ss b = subst (λ v. AcceptFields (widths v) b) shape accept in
+    let eq : [ t, x, y ] ≡ parse_fields ss b = subst (λ v. [ t, x, y ] ≡ parse_fields (widths v) b) shape same in
+    let pl = subst (λ v. Placed ss b 0 (head_size ss) v) (sym eq) (placed_parse ss b acc) in
+    let p1 = placed_pointer [ inline_bytes a, inline_bytes c ] b 0 (head_size ss) t [ x, y ] pl in
+    let p2 = placed_inline a [ inline_bytes c ] b (0 + 4) (head_size ss + length t) x [ y ] p1.3 in
+    let p3 = placed_inline c [] b (0 + 4 + a) (head_size ss + length t) y [] p2.2 in
+    (grind (p1.0), grind (p1.1), grind (p2.0, p3.0, take-add a c (drop 4 b), drop-drop a 4 b), grind (p3.1))
 
 pub encoded_fields : (ss : List Slot) (xs : List (List ℕ)) → Fits ss xs (head_size ss) →
     AcceptFields ss (serialize_fields ss xs)
@@ -3924,6 +4044,13 @@ Repeats (list_of t _) s = t ≡ s
 Repeats (vector_of t _) s = t ≡ s
 Repeats _ _ = ⊥
 
+pub repeats_child : (p s : Schema) (n i : ℕ) → Repeats p s → Arity p n → i < n → child p i ≡ some s
+repeats_child (list_of t k) s n i same arity lt = grind (same)
+repeats_child (vector_of t k) s n i same arity lt = grind (same)
+repeats_child (container ss) s n i same arity lt = absurd same
+repeats_child _ s n i same arity lt = absurd same
+
+
 pub repeated_rows : (p s : Schema) (w n : ℕ) (b : List ℕ) → Valid p → Sized p b → SequenceInput p n b →
     Repeats p s → fixed s ≡ some w → 0 < w → (length b ≡ n * w) ×
     ((read_sequence (smaller_reads p) p b n).0 ↔ Rows s w n b)
@@ -4518,6 +4645,24 @@ Walk p i bs fs (t ∷ ts) = elim (child p i) [ none ↦ ⊥ | some s ↦ elim (f
 abbrev pub SlotsAt : Schema → ℕ → List Slot → Type 0
 SlotsAt p i [] = Unit {0}
 SlotsAt p i (a ∷ ss) = (a ≡ elim (child p i) [ none ↦ pointer | some s ↦ elim (fixed s) [ none ↦ pointer | some w ↦ inline_bytes w ] ]) × SlotsAt p (suc i) ss
+
+slot_pointer : (v : Option ℕ) → pointer ≡ elim v [ none ↦ pointer | some w ↦ inline_bytes w ] → none ≡ v
+slot_pointer none e = refl
+slot_pointer (some w) e = absurd (grind (e))
+
+slot_inline : (n : ℕ) (v : Option ℕ) → inline_bytes n ≡ elim v [ none ↦ pointer | some w ↦ inline_bytes w ] → some n ≡ v
+slot_inline n none e = absurd (grind (e))
+slot_inline n (some w) e = grind (e)
+
+-- The next slot of a sequence's walk is the width of its next field, if that field is `s`.
+pub slots_head : (p : Schema) (i : ℕ) (w : Option ℕ) (ws : List (Option ℕ)) (s : Schema) →
+    SlotsAt p i (widths (w ∷ ws)) → child p i ≡ some s → (w ≡ fixed s) × SlotsAt p (suc i) (widths ws)
+slots_head p i none ws s at hit =
+    let e : pointer ≡ elim (fixed s) [ none ↦ pointer | some w ↦ inline_bytes w ] = grind (at.0, hit) in
+    (slot_pointer (fixed s) e, at.1)
+slots_head p i (some n) ws s at hit =
+    let e : inline_bytes n ≡ elim (fixed s) [ none ↦ pointer | some w ↦ inline_bytes w ] = grind (at.0, hit) in
+    (slot_inline n (fixed s) e, at.1)
 
 pub slots_push : (p : Schema) (i : ℕ) (ss : List Slot) (a : Slot) → SlotsAt p i ss →
     SlotsAt p (i + length ss) [ a ] → SlotsAt p i (ss ++ [ a ])
