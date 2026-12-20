@@ -35,16 +35,23 @@ from Rattle.ssz.specs use Collision
 from ml.Base.Data use Prod, Prod-coded
 from ml.Base.Explicit use Eqᵖ
 from ml.Base.Nat use Nat-beq, Nat-add
-from ml.Base.NatLaws use Nat-add_native
+from ml.Base.NatLaws use Nat-add_native, Nat-sub_native, Nat-pow_native
+from ml.Base.Nat use Nat-pow, Nat-sub
+from ml.Init.Data.Nat.Log2 use Nat-log2
+from Prim.Native.Nat use ◌≤◌, ◌+◌, ◌-◌, log2
+from ml.Init.Data.List.Basic use List-range'
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use get_helper_indices
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofSize use get_helper_indices-length-ge-run
+from Rattle.ssz.specs.MerkleNodes use wanted
 from native.Bool use eqb
 from std.Bool use cond
 from ml.Init.Prelude use ite, inst_decidable_eq_bool, Option-map
 from ml.Init.Data.List.Basic use List-idx_of?
 from ml.Init.Data.List.Find use List-idx_of?-cons
 from Refine.Embed use chain_selectors
-from Refine.Codec use beq_self
+from Refine.Codec use beq_self, lt_in
 from Refine.Decode use beq_ne
-from Rattle.ssz.specs use select, field, no_fields, compatible_union, compat_selected, root, bounded_wire, smaller_writes,
+from Rattle.ssz.specs use compatible, boolean, select, field, no_fields, compatible_union, compat_selected, root, bounded_wire, smaller_writes,
     write_child, schema_size, selected_smaller, root_byte_root, build_tree_32
 from Refine.Embed use descs
 from native.List use replicate
@@ -526,3 +533,32 @@ union_summary ν ss tag s v shared native wd nv vb ok hit =
     hash_tree_root-union_congr (chain_selectors ss) (descs ν ss) tag (slot_of ss tag) (desc ν s) (Desc-byte_vector 32)
         (embed v) (Value-bytes (M.bytes r)) (M.bytes r) (slot_found ss tag s hit) (slot_option ν ss tag s hit) option_root summary_root
     ∙ M.roots_all B.pair_is_sha ν (compatible_union ss) shared native wd shared (compat_selected tag v) nv vb ok
+
+-- ---- The multiproof size of a run (Merkle/MultiproofSize `getHelperIndices_length_ge_run`)
+
+-- The `count` generalized indices from `first` on.
+abbrev pub run : ℕ → ℕ → List ℕ
+run first zero = []
+run first (suc n) = first ∷ run (suc first) n
+
+run_range : (first count : ℕ) → M.pack (run first count) ≡ List-range' first count 1
+run_range first zero = refl
+run_range first (suc n) =
+    let next : suc first ≡ Nat-add first 1 = omega only (Nat-add_native first 1) in
+    ap (λ l. P.List-cons-con first l) (run_range (suc first) n ∙ ap (λ k. List-range' k n 1) next)
+
+-- A run of `count` consecutive claims on the level at depth `d` still needs at least `d - log2 count` helpers: above the
+-- levels the run spans, it shares one branch, and each level of that branch costs a helper.
+pub helpers_run : (first count d : ℕ) (ls hs : List (List ℕ)) (r : List ℕ) → Collect [] (run first count) ls hs r →
+    0 < count → 2 ^ d ≤ first → first + count ≤ 2 ^ (d + 1) → d - log2 count ≤ length hs
+helpers_run first count d ls hs r accepted positive lower upper =
+    let is = run first count in
+    let (ok, many) = I.collect_facts is ls hs r accepted in
+    let built = subst (λ l. get_helper_indices l ≡ P.Except-ok-con (M.pack (wanted is))) (run_range first count) (M.helpers_in is ok) in
+    let level : Nat-add d 1 ≡ d + 1 = omega only (Nat-add_native d 1) in
+    let top : Nat-pow 2 (Nat-add d 1) ≡ 2 ^ (d + 1) = Nat-pow_native 2 (Nat-add d 1) ∙ ap (λ m. 2 ^ m) level in
+    let theirs = M.le_out (get_helper_indices-length-ge-run first count d (M.pack (wanted is)) built
+        (lt_in 0 count positive)
+        (M.le_in (subst (λ m. m ≤ first) (sym (Nat-pow_native 2 d)) lower))
+        (M.le_in (subst (λ m. Nat-add first count ≤ m) (sym top) (omega only (upper, Nat-add_native first count))))) in
+    omega only (theirs, Nat-sub_native d (Nat-log2 count), M.log_native count, many, M.pack_length (wanted is))
