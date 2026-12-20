@@ -6,7 +6,7 @@
 # Needs elan, git, cargo, python3. Steps: clone ethereum/EthLib at 91199f42 and build the deterministic
 # SSZ proofs with Lean 4.36.0; dump them with Rattle's Dump.lean; translate with Rattle's translator plus
 # tools/translator-patches; check with Rattle's check.py --all, which must pass. The library is WORK/tree.
-# Left out, by name: Proofs.Ssz.*RandomOracle*, Codec.Json*, and Proofs.Ssz.Typed.* (items 12 and 13).
+# Left out, by name: Proofs.Ssz.*RandomOracle* and Proofs.Ssz.Typed.* (item 13). The JSON codec (Codec.Json*) is in.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=$(realpath "${1:?pass the rattle checkout (with antt/ and rattle/)}")
@@ -28,7 +28,7 @@ mods=$(python3 - "$co" <<'PY'
 import re, sys
 text = open(sys.argv[1] + "/EthLib/Serialization/Proofs/Ssz.lean").read()
 mods = re.findall(r'^public import ([A-Za-z0-9_.]+)', text, re.M)
-print(" ".join(m for m in mods if "RandomOracle" not in m and "Json" not in m and ".Typed." not in m))
+print(" ".join(m for m in mods if "RandomOracle" not in m and ".Typed." not in m))
 PY
 )
 (cd "$co" && lake exe cache get Mathlib.Algebra.Order.BigOperators.Group.Finset Mathlib.Data.Nat.Log \
@@ -38,6 +38,7 @@ echo "== translator"
 rm -rf "$work/tr" "$work/base" "$work/lean"; mkdir -p "$work/lean"
 cp -rL "$tr_src" "$work/tr"
 patch -s -d "$work/tr" -p1 < "$patches/nested-list-inductives.patch"
+patch -s -d "$work/tr" -p1 < "$patches/nested-inductives.patch"
 cargo build --release --quiet --manifest-path "$work/tr/Cargo.toml" --target-dir "$work/target"
 cp -rL "$tr_src/base" "$work/base"
 cat "$patches/REPAIR-ssz.txt" >> "$work/base/REPAIR.txt"

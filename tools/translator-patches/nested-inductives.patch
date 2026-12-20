@@ -1,0 +1,964 @@
+
+--- a/src/ind.rs
++++ b/src/ind.rs
+@@ -614,7 +614,7 @@
+ fn data_ctor(tr: &mut Tr, b: &Block, k: &Ctor) -> A { let i = item_at(tr, k.c, b.ls); let n = crate::base::item_name(i, "con"); tr.l.o.global(&n, "") }
+ fn type_takes(tr: &mut Tr, item: ItemId, s: &mut Sig) {
+     let (c, ls) = tr.own(item);
+-    if is_list_nested(c) { return }
++    if is_list_nested(c) || is_gen_nested(c) { return }
+     let np = ind(c).params;
+     plain_indices(s, np, usize::MAX, true);
+     let t = tr.cx.const_type(c, ls);
+@@ -639,6 +639,7 @@
+ fn type_slots(tr: &mut Tr, item: ItemId) -> Vec<Slot> {
+     let (c, ls) = tr.own(item);
+     if is_list_nested(c) { return list_nested_type_slots(tr, item) }
++    if is_gen_nested(c) { return nest_type_slots(tr, item) }
+     let d = ind(c);
+     // The first type declares the whole block. Naming it makes this item depend on it.
+     records_alone(c);
+@@ -942,6 +943,7 @@
+ fn con_body(tr: &mut Tr, c: Name, ls: Ls, xs: &[E], r: E, res: Res) -> A {
+     let Kind::Ctor { ind: t, params, .. } = decl(c).kind else { unreachable!() };
+     if is_list_nested(t) { return list_nested_con_body(tr, t, c, ls, xs) }
++    if is_gen_nested(t) { return nest_con_body(tr, t, c, ls, xs) }
+     let b = open_block(tr, t, ls, &xs[..params], xs.len() as u32 + 1);
+     let k = b.cons.iter().position(|k| k.c == c).unwrap();
+     let (con, fields) = (&b.cons[k], &xs[params..]);
+@@ -992,6 +994,7 @@
+ fn rec_body(tr: &mut Tr, c: Name, ls: Ls, xs: &[E], r: E, res: Res) -> A {
+     let Kind::Rec(d) = &decl(c).kind else { unreachable!() };
+     if is_list_nested(d.all[0]) { return list_nested_rec_body(tr, c, ls, xs, res, false) }
++    if is_gen_nested(d.all[0]) { return nest_rec_body(tr, c, ls, xs, res) }
+     let own = tr.cx.ls(ls);
+     let ls = tr.cx.levels(&own[own.len() - decl(d.all[0]).levels.len()..]);
+     let b = open_block(tr, d.all[0], ls, &xs[..d.params], xs.len() as u32 + 1);
+@@ -1231,6 +1234,7 @@
+     if let Kind::Ind(_) = decl(c).kind { return type_slots(tr, item) }
+     if let Kind::Rec(d) = &decl(c).kind {
+         if is_list_nested(d.all[0]) { return list_nested_rec_slots(tr, item) }
++        if is_gen_nested(d.all[0]) { return nest_rec_slots(tr, item) }
+     }
+     let s = tr.sig(item);
+     let (xs, result, body, unfolding) = ctor_or_rec(tr, item, &s);
+@@ -1894,4 +1898,824 @@
+         out.push(slot(item, iota_name, "opaque", iota_bs, iota_res, Body::Term(body)));
+     }
+     out
++}
++
++// Inductive types nested through other inductive types, such as `Lean.Json` through `Array`, `List`,
++// `Std.TreeMap.Raw`, `Std.DTreeMap.Raw` and `Std.DTreeMap.Internal.Impl`.
++//
++// Lean's recursor T.rec has a motive for T and one for each type that T is nested through, an auxiliary C_k, and its
++// minor premises give the constructors of each auxiliary at the instance that T uses. T becomes a mutual data block
++// (T, T-aux1, …, T-auxn), where T-auxk has the constructors of C_k with T-auxj for each field of type C_j. Between
++// T-auxk and C_k go to_k and of_k, with the cubical paths to_of_k, of_to_k and of_to_of_k. T's constructors take C_k
++// and call of_k. T.rec eliminates the block and transports along of_to_k at T's constructors with a nested field;
++// T.rec_k eliminates C_k itself, so its iota rules hold by computation. T.rec's iota rule at such a constructor is the
++// path T.rec_k-iota{c}, which paths.rs follows, as for types nested through List alone (above).
++
++/// A constructor of T or of an auxiliary, by its minor premise, with each field's family (0 for T, k for C_k).
++pub struct NestCtor { pub c: Name, pub minor: usize, pub fams: Vec<Option<usize>> }
++pub struct Nest {
++    pub t: Name, pub rec: Name, pub n: usize,
++    /// Whether auxiliary k is a structure, which AnTT has as a record (index 0 is T).
++    pub record: Vec<bool>,
++    /// The constructors of T (index 0) and of each auxiliary, in the order of the minor premises.
++    pub cons: Vec<Vec<NestCtor>>,
++    /// The other auxiliaries that each one's constructors take, and an order where each comes after those.
++    pub kids: Vec<Vec<usize>>, pub order: Vec<usize>,
++}
++impl Nest {
++    /// The field of T's constructor ci that has an auxiliary type, and the auxiliary.
++    pub fn nested_field(&self, ci: usize) -> Option<(usize, usize)> {
++        self.cons[0][ci].fams.iter().enumerate().find_map(|(i, f)| match f { Some(k) if *k > 0 => Some((i, *k)), _ => None })
++    }
++}
++fn build_nest(t: Name) -> Option<Nest> {
++    let Kind::Ind(d) = &decl(t).kind else { return None };
++    if d.nested == 0 || d.all.len() != 1 || d.params != 0 || d.indices != 0 || d.structure_like() || !decl(t).levels.is_empty() || is_list_nested(t) { return None }
++    let rec = find(&format!("{}.rec", show(t)))?;
++    let Kind::Rec(r) = &decl(rec).kind else { return None };
++    let mut cx = Cx::default();
++    let empty = cx.levels(&[]);
++    let z = cx.lzero();
++    let one = cx.lsucc(z);
++    let ty = cx.const_type(t, empty);
++    if !matches!(cx.n(ty), Sort(l) if l == one) { return None }
++    let ls = cx.levels(&[one]);
++    let rt = cx.const_type(rec, ls);
++    let (xs, _) = cx.open_pis(rt, 1, r.motives + r.minors);
++    if xs.len() != r.motives + r.minors { return None }
++    let (ms, mins) = xs.split_at(r.motives);
++    let mut doms = vec![];
++    for &m in ms { let Pi(a, _) = cx.n(cx.local_type(m)) else { return None }; doms.push(a) }
++    if !matches!(cx.n(doms[0]), Const(c, _) if c == t) { return None }
++    let n = r.motives - 1;
++    let mut record = vec![false];
++    for &dk in &doms[1..] {
++        let (h, args) = cx.spine(dk);
++        let Const(i, _) = cx.n(h) else { return None };
++        let Kind::Ind(id) = &decl(i).kind else { return None };
++        if id.indices != 0 || args.len() != id.params || id.all.len() != 1 { return None }
++        record.push(id.structure_like());
++    }
++    let mut cons: Vec<Vec<NestCtor>> = (0..=n).map(|_| vec![]).collect();
++    for (mi, &m) in mins.iter().enumerate() {
++        let mt = cx.local_type(m);
++        let (ys, concl) = cx.open_pis(mt, 1 + xs.len() as u32, usize::MAX);
++        let (h, args) = cx.spine(concl);
++        let j = ms.iter().position(|&x| x == h)?;
++        if args.len() != 1 { return None }
++        let c = cx.head_const(args[0])?;
++        let Kind::Ctor { fields, .. } = decl(c).kind else { return None };
++        if ys.len() < fields { return None }
++        let mut fams = vec![];
++        for &y in &ys[..fields] {
++            let a = cx.local_type(y);
++            let a = cx.head_beta(a);
++            fams.push(doms.iter().position(|&dd| dd == a));
++        }
++        if ys.len() != fields + fams.iter().flatten().count() { return None }
++        cons[j].push(NestCtor { c, minor: mi, fams });
++    }
++    if !cons[0].iter().map(|k| k.c).eq(d.ctors.iter().copied()) { return None }
++    for k in 1..=n {
++        let i = cx.head_const(doms[k])?;
++        if !cons[k].iter().map(|k| k.c).eq(ind(i).ctors.iter().copied()) { return None }
++    }
++    let mut want = 0;
++    for j in 0..=n { for k in &cons[j] { if k.minor != want { return None } want += 1 } }
++    for ci in 0..cons[0].len() { if cons[0][ci].fams.iter().filter(|f| matches!(f, Some(j) if *j > 0)).count() > 1 { return None } }
++    let kids: Vec<Vec<usize>> = (0..=n).map(|k| {
++        let mut v: Vec<usize> = cons[k].iter().flat_map(|c| c.fams.iter().flatten().copied()).filter(|&j| j > 0 && j != k).collect();
++        v.sort();
++        v.dedup();
++        v
++    }).collect();
++    fn visit(k: usize, kids: &[Vec<usize>], state: &mut [u8], order: &mut Vec<usize>) -> bool {
++        if state[k] == 2 { return true }
++        if state[k] == 1 { return false }
++        state[k] = 1;
++        for &j in &kids[k] { if !visit(j, kids, state, order) { return false } }
++        state[k] = 2;
++        order.push(k);
++        true
++    }
++    let (mut order, mut state) = (vec![], vec![0u8; n + 1]);
++    for k in 1..=n { if !visit(k, &kids, &mut state, &mut order) { return None } }
++    Some(Nest { t, rec, n, record, cons, kids, order })
++}
++fn nests() -> &'static Map<Name, Nest> {
++    static TABLE: std::sync::OnceLock<Map<Name, Nest>> = std::sync::OnceLock::new();
++    TABLE.get_or_init(|| {
++        let mut m = Map::default();
++        for c in 0..env().decls.len() as Name {
++            let Some(d) = &env().decls[c as usize] else { continue };
++            if let Kind::Ind(i) = &d.kind { if i.nested > 0 { if let Some(x) = build_nest(c) { m.insert(c, x); } } }
++        }
++        m
++    })
++}
++pub fn gen_nest(t: Name) -> Option<&'static Nest> { nests().get(&t) }
++pub fn is_gen_nested(t: Name) -> bool { gen_nest(t).is_some() }
++/// For a constructor of such a type with a field of an auxiliary type: the type, the constructor's position, the field and the auxiliary.
++pub fn gen_nested_ctor(c: Name) -> Option<(Name, usize, usize, usize)> {
++    let Kind::Ctor { ind: t, .. } = decl(c).kind else { return None };
++    let nest = gen_nest(t)?;
++    let ci = nest.cons[0].iter().position(|k| k.c == c)?;
++    let (fi, k) = nest.nested_field(ci)?;
++    Some((t, ci, fi, k))
++}
++/// A name part made at run time.
++pub fn part(s: String) -> &'static str {
++    static PARTS: std::sync::LazyLock<std::sync::Mutex<Map<String, &'static str>>> = std::sync::LazyLock::new(Default::default);
++    let mut m = PARTS.lock().unwrap();
++    if let Some(&p) = m.get(&s) { return p }
++    let p: &'static str = Box::leak(s.clone().into_boxed_str());
++    m.insert(s, p);
++    p
++}
++/// Which of T.rec (0) and T.rec_k (k) the recursor c is.
++fn rec_index(c: Name) -> usize {
++    let s = show(c);
++    match s.rsplit_once(".rec_") { Some((_, k)) => k.parse().unwrap_or_else(|_| fail!("nested", "{s} isn't a recursor of a nested type")), None => 0 }
++}
++/// The types of T.rec's motives: T, then each auxiliary C_k, as closed Lean terms.
++fn nest_doms(tr: &mut Tr, nest: &Nest) -> Vec<E> {
++    let z = tr.cx.lzero();
++    let one = tr.cx.lsucc(z);
++    let ls = tr.cx.levels(&[one]);
++    let mut t = tr.cx.const_type(nest.rec, ls);
++    let mut r = vec![];
++    for _ in 0..=nest.n {
++        let Pi(m, b) = tr.cx.n(t) else { unreachable!() };
++        let Pi(a, _) = tr.cx.n(m) else { unreachable!() };
++        r.push(a);
++        t = b;
++    }
++    r
++}
++/// The levels at which auxiliary k's type constant is used.
++fn aux_levels(tr: &mut Tr, dom: E) -> (Name, Ls) {
++    let Const(i, ls) = tr.cx.n(tr.cx.head(dom)) else { unreachable!() };
++    (i, ls)
++}
++/// The fields of the constructor of minor premise mi, as locals from the level base on.
++fn nest_fields(tr: &mut Tr, nest: &Nest, k: &NestCtor, base: u32) -> Vec<E> {
++    let Kind::Ctor { fields, .. } = decl(k.c).kind else { unreachable!() };
++    let Kind::Rec(r) = &decl(nest.rec).kind else { unreachable!() };
++    let z = tr.cx.lzero();
++    let one = tr.cx.lsucc(z);
++    let ls = tr.cx.levels(&[one]);
++    let mut t = tr.cx.const_type(nest.rec, ls);
++    for _ in 0..r.motives + k.minor { let Pi(_, b) = tr.cx.n(t) else { unreachable!() }; t = b }
++    let Pi(mut m, _) = tr.cx.n(t) else { unreachable!() };
++    let (mut xs, mut top) = (vec![], base);
++    for _ in 0..fields {
++        let Pi(a, b) = tr.cx.n(m) else { unreachable!() };
++        if tr.cx.is_prop(a) { fail!("nested", "{} has a proof as a field, which a nested type isn't supported with", show(k.c)) }
++        let x = local_at(tr, m, top, a, DATA);
++        top = tr.cx.level(x) + 1;
++        xs.push(x);
++        m = tr.cx.inst(b, &[x]);
++    }
++    xs
++}
++fn aux_part(k: usize) -> &'static str { part(format!("aux{k}")) }
++fn aux_con_part(k: usize, c: Name) -> &'static str { part(format!("aux{k}_{}", show(c).rsplit('.').next().unwrap())) }
++fn fn_part(f: &str, k: usize) -> &'static str { part(format!("{f}{k}")) }
++/// Variables for a case of an elim: a new one for each field, and one for the hypothesis of each field in fams that `rec` says is recursive.
++fn case_vars(o: &mut Out, n: usize, rec: &dyn Fn(usize) -> bool) -> (Vec<V>, Vec<V>, Vec<Option<V>>, String) {
++    let (mut all, mut ws, mut ihs, mut shape) = (vec![], vec![], vec![], String::new());
++    for i in 0..n {
++        let w = o.new_var("x", 0);
++        all.push(w);
++        ws.push(w);
++        if rec(i) { let h = o.new_var("ih", 0); all.push(h); ihs.push(Some(h)); shape.push_str("rh") } else { ihs.push(None); shape.push('x') }
++    }
++    (all, ws, ihs, shape)
++}
++
++fn nest_type_slots(tr: &mut Tr, item: ItemId) -> Vec<Slot> {
++    let (c, ls) = tr.own(item);
++    let nest = gen_nest(c).unwrap();
++    let n = nest.n;
++    let name = |i: ItemId, p: &str| crate::base::item_name(i, p);
++    let ty_names: Vec<String> = (0..=n).map(|k| name(item, if k == 0 { "main" } else { aux_part(k) })).collect();
++    let heads: Vec<A> = ty_names.iter().map(|s| tr.l.o.global(s, "")).collect();
++    let univ0 = tr.l.o.univ("0");
++    let doms = nest_doms(tr, nest);
++
++    // The constructors of T and of each auxiliary, with their fields.
++    let mut datas: Vec<Vec<(String, A)>> = (0..=n).map(|_| vec![]).collect();
++    let mut all_cons: Vec<(usize, A, Vec<Field>)> = vec![];
++    let mut con_gs: Vec<Vec<A>> = (0..=n).map(|_| vec![]).collect();
++    for j in 0..=n {
++        for k in &nest.cons[j] {
++            let xs = nest_fields(tr, nest, k, 2);
++            let con_n = if j == 0 { let ki = item_at(tr, k.c, ls); name(ki, "con") } else { name(item, aux_con_part(j, k.c)) };
++            let (mut fields, mut ftys) = (vec![], vec![]);
++            for (&x, &f) in xs.iter().zip(&k.fams) {
++                let v = tr.v(x, false);
++                match f {
++                    Some(fam) => { fields.push(Field::Rec { v, fam, ys: vec![], idx: vec![] }); ftys.push((v, heads[fam])) }
++                    None => { let cv = coded_var(tr, x); ftys.push((v, cv.ty)); fields.push(Field::Data(cv)) }
++                }
++            }
++            let mut cty = heads[j];
++            for &(v, ft) in ftys.iter().rev() { cty = tr.l.o.mk(AN::Pi(v, ft, cty)) }
++            let con_g = tr.l.o.global(&con_n, "");
++            datas[j].push((con_n, cty));
++            con_gs[j].push(con_g);
++            all_cons.push((j, con_g, fields));
++        }
++    }
++    let mut r = vec![];
++    for j in 0..=n {
++        let ctors = std::mem::take(&mut datas[j]);
++        r.push(Slot { mutual: 1, ..slot(item, ty_names[j].clone(), "data", vec![], univ0, Body::Data { params: 0, ctors }) });
++    }
++
++    // Codes (vcode, list_vcode, vinj, list_vinj, coded) via by_paths on mutual (T, T-list).
++    let cs = Codes {
++        tau: "0".into(),
++        above: "1".into(),
++        heads: heads.clone(),
++        bundles: (0..=n).map(|_| Bundle { ty: NONE, code: NONE, lev: String::new(), n: 0 }).collect(),
++        i: new_var(tr, "i"),
++    };
++    let vc_names: Vec<String> = (0..=n).map(|j| if j == 0 { name(item, "vcode") } else { name(item, &format!("aux{j}_vcode")) }).collect();
++    let vi_names: Vec<String> = (0..=n).map(|j| if j == 0 { name(item, "vinj") } else { name(item, &format!("aux{j}_vinj")) }).collect();
++    let vcodes: Vec<A> = vc_names.iter().map(|s| tr.l.o.global(s, "")).collect();
++    let o = &mut tr.l.o;
++    let none = Map::default();
++    let universe = o.global("V⁰", "0");
++    let number = |idx: usize| all_cons[..idx].iter().filter(|c| c.0 == all_cons[idx].0).count();
++    let alone = |j: usize| all_cons.iter().filter(|c| c.0 == j).count() == 1;
++
++    let motives: Vec<A> = (0..=n).map(|_| { let v = o.blank(); o.lam(v, universe) }).collect();
++    let cases: Vec<A> = (0..all_cons.len()).map(|k| {
++        let (fam, con_g, fs) = &all_cons[k];
++        let (vs, shape, hyps) = pattern(o, fs);
++        let mut t = cs.fields_code(o, fs, &none, &hyps);
++        if !alone(*fam) { let n = o.nat(crate::big::Big::of(number(k) as u32)); t = o.call("ind_tag", "0", &[n, t]) }
++        o.case(*con_g, &shape, &vs, t)
++    }).collect();
++    for j in 0..=n {
++        let x = o.new_var("x", 0);
++        let xv = o.var(x);
++        let result = o.mk(AN::Pi(x, heads[j], universe));
++        let el = o.elim(xv, &motives, &cases);
++        let body = o.lam(x, el);
++        r.push(slot(item, vc_names[j].clone(), "def", vec![], result, Body::Term(body)));
++    }
++    let claim = |o: &mut Out, j: usize, x: A| {
++        let y = o.new_var("y", 0);
++        let yv = o.var(y);
++        let g = cs.goal(o, j, vcodes[j], false, (&[], x), (&[], yv));
++        o.mk(AN::Pi(y, heads[j], g))
++    };
++    let motives: Vec<A> = (0..=n).map(|j| { let x = o.new_var("x", 0); let xv = o.var(x); let cl = claim(o, j, xv); o.lam(x, cl) }).collect();
++    let cases: Vec<A> = (0..all_cons.len()).map(|k| {
++        let (j, con_g, fs) = (&all_cons[k].0, all_cons[k].1, &all_cons[k].2);
++        let (vs, shape, hyps) = pattern(o, fs);
++        let own: Vec<V> = fs.iter().map(|f| f.v()).collect();
++        let xs_a: Vec<A> = own.iter().map(|&v| o.var(v)).collect();
++        let x = o.apps(con_g, &xs_a);
++        let y = o.new_var("y", 0);
++        let yv = o.var(y);
++        let g = cs.goal(o, *j, vcodes[*j], false, (&[], x), (&[], yv));
++        let motive = o.lam(y, g);
++        let ((ws, _, m1), p) = (copies(o, &own), o.new_var("p", 0));
++        let px = o.var(p);
++        let any = o.global("_", "");
++        let q = if alone(*j) { px } else { o.call("ind_untag", "0", &[px]) };
++        let end = |o: &mut Out, mi: &Map<V, A>| subst(o, x, mi);
++        let same = if fs.len() < 2 || alone(*j) {
++            cs.paths(o, fs, &none, &m1, &hyps, q, end)
++        } else {
++            let w = o.new_var("p", 0);
++            let wx = o.var(w);
++            let t = cs.paths(o, fs, &none, &m1, &hyps, wx, end);
++            o.mk(AN::Let(w, any, q, t))
++        };
++        let same = o.lam(p, same);
++        let mut inner = vec![o.case(con_g, &"x".repeat(ws.len()), &ws, same)];
++        if !alone(*j) {
++            let tt = o.global("tt", "");
++            let ap = o.call("ind_apart", "", &[px, tt]);
++            let t = o.lam(p, ap);
++            inner.push(o.case(any, "", &[], t));
++        }
++        let y2 = o.new_var("y", 0);
++        let y2v = o.var(y2);
++        let el = o.elim(y2v, &[motive], &inner);
++        let body = o.lam(y2, el);
++        o.case(con_g, &shape, &vs, body)
++    }).collect();
++    for j in 0..=n {
++        let x = o.new_var("x", 0);
++        let xv = o.var(x);
++        let cl = claim(o, j, xv);
++        let result = o.mk(AN::Pi(x, heads[j], cl));
++        let el = o.elim(xv, &motives, &cases);
++        let body = o.lam(x, el);
++        r.push(Slot { unfolding: vc_names.clone(), ..slot(item, vi_names[j].clone(), "opaque", vec![], result, Body::Term(body)) });
++    }
++    let vi0 = o.global(&vi_names[0], "");
++    let coded_res = o.call("Coded", "0", &[heads[0]]);
++    let coded_body = by_paths(o, "0", heads[0], [vcodes[0], vi0]);
++    r.push(slot(item, name(item, "coded"), "opaque", vec![], coded_res, Body::Term(coded_body)));
++
++
++    // For each auxiliary, children first: to_k, of_k, to_of_k, of_to_k and of_to_of_k.
++    let ctys: Vec<A> = (0..=n).map(|k| if k == 0 { heads[0] } else { tr.ty(doms[k]) }).collect();
++    for &k in &nest.order {
++        let pats: Vec<A> = if nest.record[k] { vec![] } else {
++            let (_, lsk) = aux_levels(tr, doms[k]);
++            nest.cons[k].iter().map(|kc| con_name(tr, kc.c, lsk).unwrap_or_else(|| fail!("nested", "{} has no name in patterns", show(kc.c)))).collect()
++        };
++        let labels: Vec<String> = if nest.record[k] { let (i, _) = aux_levels(tr, doms[k]); crate::names::fields(i) } else { vec![] };
++        let g = |o: &mut Out, f: &str, j: usize| { let s = name(item, fn_part(f, j)); o.global(&s, "") };
++        let (a_ty, c_ty) = (heads[k], ctys[k]);
++        let fams: Vec<&[Option<usize>]> = nest.cons[k].iter().map(|kc| &kc.fams[..]).collect();
++        let o = &mut tr.l.o;
++        let (to_g, of_g, to_of_g, of_to_g) = (g(o, "to", k), g(o, "of", k), g(o, "to_of", k), g(o, "of_to", k));
++        let mut defs: Vec<(&'static str, Vec<Binder>, A, A, bool)> = vec![];
++        // A container's constructor with these fields, as a term where its type is known.
++        let container = |o: &mut Out, ci: usize, args: &[A]| if nest.record[k] { record(o, &labels, args) } else { o.apps(pats[ci], args) };
++        // to_k : (x : T-auxk) → C_k
++        {
++            let x = o.new_var("x", 0);
++            let xv = o.var(x);
++            let b = o.blank();
++            let motive = o.lam(b, c_ty);
++            let cases: Vec<A> = fams.iter().enumerate().map(|(ci, fs)| {
++                let (all, ws, ihs, shape) = case_vars(o, fs.len(), &|i| fs[i] == Some(k));
++                let args: Vec<A> = (0..fs.len()).map(|i| match (fs[i], ihs[i]) {
++                    (_, Some(h)) => o.var(h),
++                    (Some(j), None) if j > 0 => { let w = o.var(ws[i]); let f = g(o, "to", j); o.app(f, w) }
++                    _ => o.var(ws[i]),
++                }).collect();
++                let body = container(o, ci, &args);
++                o.case(con_gs[k][ci], &shape, &all, body)
++            }).collect();
++            let body = o.elim(xv, &[motive], &cases);
++            let bs = vec![Binder { var: x, name: "x".into(), mode: Mode::Explicit, ty: a_ty }];
++            defs.push(("to", bs, c_ty, body, true));
++        }
++        // of_k : (x : C_k) → T-auxk
++        {
++            let x = o.new_var("x", 0);
++            let xv = o.var(x);
++            let body = if nest.record[k] {
++                let args: Vec<A> = fams[0].iter().enumerate().map(|(i, f)| {
++                    let p = o.proj(xv, &labels[i]);
++                    match f { Some(j) if *j > 0 => { let f = g(o, "of", *j); o.app(f, p) } _ => p }
++                }).collect();
++                o.apps(con_gs[k][0], &args)
++            } else {
++                let b = o.blank();
++                let motive = o.lam(b, a_ty);
++                let cases: Vec<A> = fams.iter().enumerate().map(|(ci, fs)| {
++                    let (all, ws, ihs, shape) = case_vars(o, fs.len(), &|i| fs[i] == Some(k));
++                    let args: Vec<A> = (0..fs.len()).map(|i| match (fs[i], ihs[i]) {
++                        (_, Some(h)) => o.var(h),
++                        (Some(j), None) if j > 0 => { let w = o.var(ws[i]); let f = g(o, "of", j); o.app(f, w) }
++                        _ => o.var(ws[i]),
++                    }).collect();
++                    let body = o.apps(con_gs[k][ci], &args);
++                    o.case(pats[ci], &shape, &all, body)
++                }).collect();
++                o.elim(xv, &[motive], &cases)
++            };
++            let bs = vec![Binder { var: x, name: "x".into(), mode: Mode::Explicit, ty: c_ty }];
++            defs.push(("of", bs, a_ty, body, true));
++        }
++        // to_of_k : (x : C_k) → Path C_k (to_k (of_k x)) x
++        {
++            let (x, xm, iv) = (o.new_var("x", 0), o.new_var("x", 0), o.new_var("i", 0));
++            let (xv, xmv, ia) = (o.var(x), o.var(xm), o.var(iv));
++            let goal = |o: &mut Out, z: A| { let a = o.app(of_g, z); let b = o.app(to_g, a); o.path("0", c_ty, b, z) };
++            let res = goal(o, xv);
++            let body = if nest.record[k] {
++                let args: Vec<A> = fams[0].iter().enumerate().map(|(i, f)| {
++                    let p = o.proj(xv, &labels[i]);
++                    match f { Some(j) if *j > 0 => { let f = g(o, "to_of", *j); o.apps(f, &[p, ia]) } _ => p }
++                }).collect();
++                let e = container(o, 0, &args);
++                o.lam(iv, e)
++            } else {
++                let gm = goal(o, xmv);
++                let motive = o.lam(xm, gm);
++                let cases: Vec<A> = fams.iter().enumerate().map(|(ci, fs)| {
++                    let (all, ws, ihs, shape) = case_vars(o, fs.len(), &|i| fs[i] == Some(k));
++                    let args: Vec<A> = (0..fs.len()).map(|i| match (fs[i], ihs[i]) {
++                        (_, Some(h)) => { let h = o.var(h); o.app(h, ia) }
++                        (Some(j), None) if j > 0 => { let w = o.var(ws[i]); let f = g(o, "to_of", j); o.apps(f, &[w, ia]) }
++                        _ => o.var(ws[i]),
++                    }).collect();
++                    let e = container(o, ci, &args);
++                    let body = o.lam(iv, e);
++                    o.case(pats[ci], &shape, &all, body)
++                }).collect();
++                o.elim(xv, &[motive], &cases)
++            };
++            let bs = vec![Binder { var: x, name: "x".into(), mode: Mode::Explicit, ty: c_ty }];
++            defs.push(("to_of", bs, res, body, true));
++        }
++        // of_to_k : (x : T-auxk) → Path T-auxk (of_k (to_k x)) x
++        {
++            let (x, xm, iv) = (o.new_var("x", 0), o.new_var("x", 0), o.new_var("i", 0));
++            let (xv, xmv, ia) = (o.var(x), o.var(xm), o.var(iv));
++            let goal = |o: &mut Out, z: A| { let a = o.app(to_g, z); let b = o.app(of_g, a); o.path("0", a_ty, b, z) };
++            let res = goal(o, xv);
++            let gm = goal(o, xmv);
++            let motive = o.lam(xm, gm);
++            let cases: Vec<A> = fams.iter().enumerate().map(|(ci, fs)| {
++                let (all, ws, ihs, shape) = case_vars(o, fs.len(), &|i| fs[i] == Some(k));
++                let args: Vec<A> = (0..fs.len()).map(|i| match (fs[i], ihs[i]) {
++                    (_, Some(h)) => { let h = o.var(h); o.app(h, ia) }
++                    (Some(j), None) if j > 0 => { let w = o.var(ws[i]); let f = g(o, "of_to", j); o.apps(f, &[w, ia]) }
++                    _ => o.var(ws[i]),
++                }).collect();
++                let e = o.apps(con_gs[k][ci], &args);
++                let body = o.lam(iv, e);
++                o.case(con_gs[k][ci], &shape, &all, body)
++            }).collect();
++            let body = o.elim(xv, &[motive], &cases);
++            let bs = vec![Binder { var: x, name: "x".into(), mode: Mode::Explicit, ty: a_ty }];
++            defs.push(("of_to", bs, res, body, true));
++        }
++        // of_to_of_k : (x : C_k) → Path (Path T-auxk (of_k (to_k (of_k x))) (of_k x)) (of_to_k (of_k x)) (λ i. of_k (to_of_k x i))
++        {
++            let (x, xm, iv, jv) = (o.new_var("x", 0), o.new_var("x", 0), o.new_var("i", 0), o.new_var("j", 0));
++            let (xv, xmv, ia, ja) = (o.var(x), o.var(xm), o.var(iv), o.var(jv));
++            let goal = |o: &mut Out, z: A| {
++                let ofz = o.app(of_g, z);
++                let t_ofz = o.app(to_g, ofz);
++                let o_t_ofz = o.app(of_g, t_ofz);
++                let inner_ty = o.path("0", a_ty, o_t_ofz, ofz);
++                let lhs = o.app(of_to_g, ofz);
++                let to_z_i = o.apps(to_of_g, &[z, ia]);
++                let of_to_z_i = o.app(of_g, to_z_i);
++                let rhs = o.lam(iv, of_to_z_i);
++                o.path("0", inner_ty, lhs, rhs)
++            };
++            let res = goal(o, xv);
++            let body = if nest.record[k] {
++                let args: Vec<A> = fams[0].iter().enumerate().map(|(i, f)| {
++                    let p = o.proj(xv, &labels[i]);
++                    match f { Some(j) if *j > 0 => { let f = g(o, "of_to_of", *j); o.apps(f, &[p, ja, ia]) } _ => p }
++                }).collect();
++                let e = o.apps(con_gs[k][0], &args);
++                o.lams(&[jv, iv], e)
++            } else {
++                let gm = goal(o, xmv);
++                let motive = o.lam(xm, gm);
++                let cases: Vec<A> = fams.iter().enumerate().map(|(ci, fs)| {
++                    let (all, ws, ihs, shape) = case_vars(o, fs.len(), &|i| fs[i] == Some(k));
++                    let args: Vec<A> = (0..fs.len()).map(|i| match (fs[i], ihs[i]) {
++                        (_, Some(h)) => { let h = o.var(h); o.apps(h, &[ja, ia]) }
++                        (Some(j), None) if j > 0 => { let w = o.var(ws[i]); let f = g(o, "of_to_of", j); o.apps(f, &[w, ja, ia]) }
++                        _ => o.var(ws[i]),
++                    }).collect();
++                    let e = o.apps(con_gs[k][ci], &args);
++                    let body = o.lams(&[jv, iv], e);
++                    o.case(pats[ci], &shape, &all, body)
++                }).collect();
++                o.elim(xv, &[motive], &cases)
++            };
++            let bs = vec![Binder { var: x, name: "x".into(), mode: Mode::Explicit, ty: c_ty }];
++            defs.push(("of_to_of", bs, res, body, false));
++        }
++        for (f, bs, res, body, open) in defs {
++            let s = name(item, fn_part(f, k));
++            r.push(if open { Slot { abbrev: true, ..slot(item, s, "def", bs, res, Body::Term(body)) } } else { slot(item, s, "opaque", bs, res, Body::Term(body)) });
++        }
++    }
++    r
++}
++
++fn nest_con_body(tr: &mut Tr, t: Name, c: Name, ls: Ls, xs: &[E]) -> A {
++    let nest = gen_nest(t).unwrap();
++    let t_item = item_at(tr, t, ls);
++    let ci = nest.cons[0].iter().position(|k| k.c == c).unwrap();
++    let nested = nest.nested_field(ci);
++    let mut vs: Vec<A> = xs.iter().map(|&x| tr.var(x, false)).collect();
++    if let Some((fi, k)) = nested {
++        let of = tr.name(t_item, fn_part("of", k));
++        let of = tr.l.o.global(&of, "");
++        vs[fi] = tr.l.o.app(of, vs[fi]);
++    }
++    let k_item = item_at(tr, c, ls);
++    let con_n = tr.name(k_item, "con");
++    let f = tr.l.o.global(&con_n, "");
++    tr.l.o.apps(f, &vs)
++}
++
++/// The recursor T.rec_j applied to the motives and minor premises xs.
++fn nest_rec_app(tr: &mut Tr, nest: &Nest, j: usize, ls: Ls, prefix: &[A], part: &'static str) -> A {
++    let rn = if j == 0 { format!("{}.rec", show(nest.t)) } else { format!("{}.rec_{j}", show(nest.t)) };
++    let u = tr.use_sig(named(&rn), ls).0;
++    let mut g = tr.global(&u, part);
++    let s = tr.sig(u.item);
++    for (p, &a) in s.params.iter().zip(prefix) {
++        g = if p.mode == Mode::Explicit { tr.l.o.app(g, a) } else { tr.l.o.named(g, p.mode, &p.name, a) };
++    }
++    g
++}
++
++fn nest_rec_body(tr: &mut Tr, c: Name, ls: Ls, xs: &[E], res: Res) -> A {
++    let Kind::Rec(d) = &decl(c).kind else { unreachable!() };
++    let t = d.all[0];
++    let nest = gen_nest(t).unwrap();
++    let n = nest.n;
++    let empty = tr.cx.levels(&[]);
++    let t_item = item_at(tr, t, empty);
++    let proof = matches!(res, Res::Proof(_));
++    let ms: Vec<A> = xs[..=n].iter().map(|&m| tr.var(m, false)).collect();
++    let minors: Vec<A> = xs[n + 1..n + 1 + d.minors].iter().map(|&m| tr.var(m, false)).collect();
++    let prefix: Vec<A> = xs[..d.major()].iter().map(|&x| tr.var(x, false)).collect();
++    let major = tr.var(xs[d.major()], false);
++    let wrap = |o: &mut Out, a: A| if proof { o.call("El", "", &[a]) } else { a };
++    let k = rec_index(c);
++    let doms = nest_doms(tr, nest);
++
++    if k > 0 {
++        // T.rec_k eliminates C_k itself, and calls T.rec and the other T.rec_j on the fields.
++        let mut apps: Vec<Option<A>> = vec![None; n + 1];
++        for kc in &nest.cons[k] {
++            for &f in kc.fams.iter().flatten() {
++                if f != k && apps[f].is_none() { apps[f] = Some(nest_rec_app(tr, nest, f, ls, &prefix, "main")) }
++            }
++        }
++        let fams: Vec<(usize, &[Option<usize>])> = nest.cons[k].iter().map(|kc| (kc.minor, &kc.fams[..])).collect();
++        if nest.record[k] {
++            let (i, _) = aux_levels(tr, doms[k]);
++            let labels = crate::names::fields(i);
++            let (mi, fs) = fams[0];
++            let o = &mut tr.l.o;
++            let vals: Vec<A> = (0..fs.len()).map(|i| o.proj(major, &labels[i])).collect();
++            let ihs: Vec<A> = fs.iter().zip(&vals).filter_map(|(f, &p)| f.map(|j| o.app(apps[j].unwrap(), p))).collect();
++            return o.apps(minors[mi], &[vals, ihs].concat());
++        }
++        let (_, lsk) = aux_levels(tr, doms[k]);
++        let pats: Vec<A> = nest.cons[k].iter().map(|kc| con_name(tr, kc.c, lsk).unwrap()).collect();
++        let o = &mut tr.l.o;
++        let x = o.new_var("x", 0);
++        let xv = o.var(x);
++        let mx = o.app(ms[k], xv);
++        let mx = wrap(o, mx);
++        let motive = o.lam(x, mx);
++        let cases: Vec<A> = fams.iter().enumerate().map(|(ci, &(mi, fs))| {
++            let (all, ws, ihs, shape) = case_vars(o, fs.len(), &|i| fs[i] == Some(k));
++            let vals: Vec<A> = ws.iter().map(|&w| o.var(w)).collect();
++            let hs: Vec<A> = (0..fs.len()).filter_map(|i| match (fs[i], ihs[i]) {
++                (_, Some(h)) => Some(o.var(h)),
++                (Some(j), None) => Some(o.app(apps[j].unwrap(), vals[i])),
++                _ => None,
++            }).collect();
++            let body = o.apps(minors[mi], &[vals, hs].concat());
++            o.case(pats[ci], &shape, &all, body)
++        }).collect();
++        return o.elim(major, &[motive], &cases);
++    }
++
++    // T.rec, and T.rec-go_k: one elim of the whole block. The motive of T-auxk is that of C_k at to_k.
++    let tos: Vec<A> = (0..=n).map(|j| if j == 0 { NONE } else { let s = tr.name(t_item, fn_part("to", j)); tr.l.o.global(&s, "") }).collect();
++    let of_tos: Vec<A> = (0..=n).map(|j| if j == 0 { NONE } else { let s = tr.name(t_item, fn_part("of_to", j)); tr.l.o.global(&s, "") }).collect();
++    let mut con_gs: Vec<Vec<A>> = vec![];
++    for j in 0..=n {
++        let mut v = vec![];
++        for kc in &nest.cons[j] {
++            let s = if j == 0 { let ki = item_at(tr, kc.c, empty); tr.name(ki, "con") } else { tr.name(t_item, aux_con_part(j, kc.c)) };
++            v.push(tr.l.o.global(&s, ""));
++        }
++        con_gs.push(v);
++    }
++    let o = &mut tr.l.o;
++    let motives: Vec<A> = (0..=n).map(|j| {
++        let x = o.new_var("x", 0);
++        let xv = o.var(x);
++        let arg = if j == 0 { xv } else { o.app(tos[j], xv) };
++        let m = o.app(ms[j], arg);
++        let m = wrap(o, m);
++        o.lam(x, m)
++    }).collect();
++    let mut cases = vec![];
++    for j in 0..=n {
++        for (ci, kc) in nest.cons[j].iter().enumerate() {
++            let fs = &kc.fams;
++            let (all, ws, ihs, shape) = case_vars(o, fs.len(), &|i| fs[i].is_some());
++            let vals: Vec<A> = (0..fs.len()).map(|i| { let w = o.var(ws[i]); match fs[i] { Some(f) if f > 0 => o.app(tos[f], w), _ => w } }).collect();
++            let hs: Vec<A> = ihs.iter().flatten().map(|&h| o.var(h)).collect();
++            let raw = o.apps(minors[kc.minor], &[vals, hs].concat());
++            let body = match (j, nest.nested_field(ci)) {
++                (0, Some((fi, f))) => {
++                    let iv = o.new_var("i", 0);
++                    let ia = o.var(iv);
++                    let mut args: Vec<A> = ws.iter().map(|&w| o.var(w)).collect();
++                    args[fi] = o.apps(of_tos[f], &[args[fi], ia]);
++                    let con_i = o.apps(con_gs[0][ci], &args);
++                    let m = o.app(ms[0], con_i);
++                    let fam = wrap(o, m);
++                    let (d0, d1) = (o.mk(AN::Dim(0)), o.mk(AN::Dim(1)));
++                    mk_coe(o, iv, d0, d1, fam, raw)
++                }
++                _ => raw,
++            };
++            cases.push(o.case(con_gs[j][ci], &shape, &all, body));
++        }
++    }
++    o.elim(major, &motives, &cases)
++}
++
++fn nest_rec_slots(tr: &mut Tr, item: ItemId) -> Vec<Slot> {
++    let (c, ls) = tr.own(item);
++    let Kind::Rec(d) = &decl(c).kind else { unreachable!() };
++    let t = d.all[0];
++    let nest = gen_nest(t).unwrap();
++    let n = nest.n;
++    let s = tr.sig(item);
++    let (xs, result, body, unfolding) = ctor_or_rec(tr, item, &s);
++    let (bs, proof) = (tr.binders(&xs, &s, &s.takes, false), matches!(s.res, Res::Proof(_)));
++    let main_name = tr.name(item, "main");
++    let mut out = vec![Slot {
++        abbrev: !proof,
++        unfolding,
++        ..slot(item, main_name.clone(), if proof { "opaque" } else { "def" }, bs.clone(), result, Body::Term(body))
++    }];
++    if proof { return out }
++    let empty = tr.cx.levels(&[]);
++    let t_item = item_at(tr, t, empty);
++    let levels = level::level_params(item).join(", ");
++    let k = rec_index(c);
++    let doms = nest_doms(tr, nest);
++    let prefix_bs = bs[..d.major()].to_vec();
++    let prefix: Vec<A> = prefix_bs.iter().map(|b| tr.l.o.var(b.var)).collect();
++    let ms: Vec<A> = prefix[..=n].to_vec();
++    let minors: Vec<A> = prefix[n + 1..n + 1 + d.minors].to_vec();
++    let tg = |tr: &mut Tr, f: &str, j: usize| { let s = tr.name(t_item, fn_part(f, j)); tr.l.o.global(&s, "") };
++
++    if k == 0 {
++        // T.rec-go_k for each auxiliary: the same elim at an element of T-auxk.
++        for j in 1..=n {
++            let dl_v = tr.v(xs[d.major()], false);
++            let dl_a = tr.l.o.var(dl_v);
++            let aux = { let s = tr.name(t_item, aux_part(j)); tr.l.o.global(&s, "") };
++            let to = tg(tr, "to", j);
++            let mut go_bs = prefix_bs.clone();
++            go_bs.push(Binder { var: dl_v, name: "dl".into(), mode: Mode::Explicit, ty: aux });
++            let tl = tr.l.o.app(to, dl_a);
++            let go_res = tr.l.o.app(ms[j], tl);
++            let go_body = nest_rec_body(tr, c, ls, &xs, s.res);
++            let go_name = tr.name(item, fn_part("go", j));
++            out.push(Slot { abbrev: true, ..slot(item, go_name, "def", go_bs, go_res, Body::Term(go_body)) });
++        }
++        return out;
++    }
++
++    // T.rec_k: go_eq, then the iota lemma of each constructor of T with a field of type C_k.
++    let (to_of_k, of_k, of_to_of_k, to_k) = (tg(tr, "to_of", k), tg(tr, "of", k), tg(tr, "of_to_of", k), tg(tr, "to", k));
++    let c_ty = tr.local_ty(xs[d.major()], false);
++    let rec0_app = nest_rec_app(tr, nest, 0, ls, &prefix, "main");
++    let go_k_app = nest_rec_app(tr, nest, 0, ls, &prefix, fn_part("go", k));
++    let reck_app = { let mut g = tr.l.o.global(&main_name, &levels); for (p, &a) in s.params.iter().zip(&prefix) { g = if p.mode == Mode::Explicit { tr.l.o.app(g, a) } else { tr.l.o.named(g, p.mode, &p.name, a) } } g };
++    let mut tos_of: Vec<A> = vec![NONE; n + 1];
++    let mut go_eqs: Vec<A> = vec![NONE; n + 1];
++    let mut recs: Vec<A> = vec![NONE; n + 1];
++    for &j in &nest.kids[k] {
++        tos_of[j] = tg(tr, "to_of", j);
++        go_eqs[j] = nest_rec_app(tr, nest, j, ls, &prefix, "go_eq");
++        recs[j] = nest_rec_app(tr, nest, j, ls, &prefix, "main");
++    }
++    let go_eq_name = tr.name(item, "go_eq");
++    let go_eq_app = { let mut g = tr.l.o.global(&go_eq_name, &levels); for (p, &a) in s.params.iter().zip(&prefix) { g = if p.mode == Mode::Explicit { tr.l.o.app(g, a) } else { tr.l.o.named(g, p.mode, &p.name, a) } } g };
++    let fams: Vec<(usize, &[Option<usize>])> = nest.cons[k].iter().map(|kc| (kc.minor, &kc.fams[..])).collect();
++    let labels = if nest.record[k] { let (i, _) = aux_levels(tr, doms[k]); crate::names::fields(i) } else { vec![] };
++    let pats: Vec<A> = if nest.record[k] { vec![] } else { let (_, lsk) = aux_levels(tr, doms[k]); nest.cons[k].iter().map(|kc| con_name(tr, kc.c, lsk).unwrap()).collect() };
++    // go_eq : (x : C_k) → PathP (λ i. motive_k (to_of_k x i)) (T.rec-go_k (of_k x)) (T.rec_k x)
++    {
++        let o = &mut tr.l.o;
++        let (x, xm, iv) = (o.new_var("x", 0), o.new_var("x", 0), o.new_var("i", 0));
++        let (xv, xmv, ia) = (o.var(x), o.var(xm), o.var(iv));
++        let goal = |o: &mut Out, z: A| {
++            let tz = o.apps(to_of_k, &[z, ia]);
++            let m = o.app(ms[k], tz);
++            let fam = o.lam(iv, m);
++            let oz = o.app(of_k, z);
++            let lhs = o.app(go_k_app, oz);
++            let rhs = o.app(reck_app, z);
++            o.call("PathP", &levels, &[fam, lhs, rhs])
++        };
++        let res = goal(o, xv);
++        // The minor premise at the fields ws along i, with ih for recursive fields.
++        let step = |o: &mut Out, mi: usize, fs: &[Option<usize>], ws: &[A], ihs: &[Option<V>]| {
++            let vals: Vec<A> = (0..fs.len()).map(|i| match fs[i] {
++                Some(j) if j == k => o.apps(to_of_k, &[ws[i], ia]),
++                Some(j) if j > 0 => o.apps(tos_of[j], &[ws[i], ia]),
++                _ => ws[i],
++            }).collect();
++            let hs: Vec<A> = (0..fs.len()).filter_map(|i| match (fs[i], ihs[i]) {
++                (_, Some(h)) => { let h = o.var(h); Some(o.app(h, ia)) }
++                (Some(0), None) => Some(o.app(rec0_app, ws[i])),
++                (Some(j), None) => Some(o.apps(go_eqs[j], &[ws[i], ia])),
++                _ => None,
++            }).collect();
++            let e = o.apps(minors[mi], &[vals, hs].concat());
++            o.lam(iv, e)
++        };
++        let body = if nest.record[k] {
++            let (mi, fs) = fams[0];
++            let ws: Vec<A> = (0..fs.len()).map(|i| o.proj(xv, &labels[i])).collect();
++            step(o, mi, fs, &ws, &vec![None; fs.len()])
++        } else {
++            let gm = goal(o, xmv);
++            let motive = o.lam(xm, gm);
++            let cases: Vec<A> = fams.iter().enumerate().map(|(ci, &(mi, fs))| {
++                let (all, ws, ihs, shape) = case_vars(o, fs.len(), &|i| fs[i] == Some(k));
++                let wa: Vec<A> = ws.iter().map(|&w| o.var(w)).collect();
++                let body = step(o, mi, fs, &wa, &ihs);
++                o.case(pats[ci], &shape, &all, body)
++            }).collect();
++            o.elim(xv, &[motive], &cases)
++        };
++        let mut eq_bs = prefix_bs.clone();
++        eq_bs.push(Binder { var: x, name: "x".into(), mode: Mode::Explicit, ty: c_ty });
++        out.push(slot(item, go_eq_name, "opaque", eq_bs, res, Body::Term(body)));
++    }
++
++    // The iota lemmas, as for List above: two steps, along of_to_of_k and then along go_eq.
++    let explicit_prefix_bs: Vec<Binder> = prefix_bs.iter().map(|b| Binder { mode: Mode::Explicit, ..b.clone() }).collect();
++    let top = xs.len() as u32 + 2;
++    for (ci, kc) in nest.cons[0].iter().enumerate() {
++        let Some((fi, kk)) = nest.nested_field(ci) else { continue };
++        if kk != k { continue }
++        let fxs = nest_fields(tr, nest, kc, top);
++        let k_item = item_at(tr, kc.c, empty);
++        let con_n = tr.name(k_item, "con");
++        let con_g = tr.l.o.global(&con_n, "");
++        let mk_a = minors[kc.minor];
++        let mut iota_bs = explicit_prefix_bs.clone();
++        let mut field_as = vec![];
++        for (j, &fx) in fxs.iter().enumerate() {
++            let fv = tr.v(fx, false);
++            let ft = tr.local_ty(fx, false);
++            iota_bs.push(Binder { var: fv, name: format!("f{j}"), mode: Mode::Explicit, ty: ft });
++            field_as.push(tr.l.o.var(fv));
++        }
++        // The hypotheses of the other recursive fields of the constructor: T.rec at fields of type T.
++        let others: Vec<(usize, A)> = kc.fams.iter().enumerate().filter_map(|(i, f)| match f { Some(0) => Some((i, NONE)), _ => None }).collect();
++        let o = &mut tr.l.o;
++        let others: Vec<(usize, A)> = others.into_iter().map(|(i, _)| (i, o.app(rec0_app, field_as[i]))).collect();
++        // The minor premise at these fields, with the nested field's value and hypothesis given.
++        let minor_at = |o: &mut Out, nested_val: A, nested_ih: A| {
++            let mut vals = field_as.clone();
++            vals[fi] = nested_val;
++            let mut hs = vec![];
++            for (i, f) in kc.fams.iter().enumerate() {
++                match f { Some(0) => hs.push(others.iter().find(|x| x.0 == i).unwrap().1), Some(_) => hs.push(nested_ih), None => {} }
++            }
++            o.apps(mk_a, &[vals, hs].concat())
++        };
++        let fields_a = field_as[fi];
++        let of_fields = o.app(of_k, fields_a);
++        let mut ctor_raw_args = field_as.clone();
++        ctor_raw_args[fi] = of_fields;
++        let ctor_val = o.apps(con_g, &ctor_raw_args);
++        let target_ty = o.app(ms[0], ctor_val);
++        let lhs = o.app(rec0_app, ctor_val);
++        let r1_fields = o.app(reck_app, fields_a);
++        let rhs = minor_at(o, fields_a, r1_fields);
++        let iota_res = o.path(&levels, target_ty, lhs, rhs);
++
++        let (iv, jv) = (o.new_var("i", 0), o.new_var("j", 0));
++        let (ia, ja) = (o.var(iv), o.var(jv));
++        let (d0, d1) = (o.mk(AN::Dim(0)), o.mk(AN::Dim(1)));
++        // Step 1: λ j. coe 0 1 (i. m1 (con … (of_to_of_k f j i))) (minor … (to_k (of_k f)) (go_k (of_k f)))
++        let tl_of_fields = o.app(to_k, of_fields);
++        let gl_of_fields = o.app(go_k_app, of_fields);
++        let mid_val = minor_at(o, tl_of_fields, gl_of_fields);
++        let mut p1_con_args = field_as.clone();
++        p1_con_args[fi] = o.apps(of_to_of_k, &[fields_a, ja, ia]);
++        let p1_con = o.apps(con_g, &p1_con_args);
++        let p1_fam = o.app(ms[0], p1_con);
++        let p1_coe = mk_coe(o, iv, d0, d1, p1_fam, mid_val);
++        let p1 = o.lam(jv, p1_coe);
++        // mid = coe 0 1 (i. m1 (con … (of_k (to_of_k f i)))) mid_val
++        let to_f_i = o.apps(to_of_k, &[fields_a, ia]);
++        let mut p2_con_args = field_as.clone();
++        p2_con_args[fi] = o.app(of_k, to_f_i);
++        let p2_con = o.apps(con_g, &p2_con_args);
++        let p2_fam = o.app(ms[0], p2_con);
++        let mid = mk_coe(o, iv, d0, d1, p2_fam, mid_val);
++        // Step 2: λ j. coe j 1 (i. m1 (con … (of_k (to_of_k f i)))) (minor … (to_of_k f j) (go_eq f j))
++        let to_f_j = o.apps(to_of_k, &[fields_a, ja]);
++        let ge_f_j = o.apps(go_eq_app, &[fields_a, ja]);
++        let p2_val = minor_at(o, to_f_j, ge_f_j);
++        let p2_coe = mk_coe(o, iv, ja, d1, p2_fam, p2_val);
++        let p2 = o.lam(jv, p2_coe);
++        let body = o.call("P-trans", &levels, &[target_ty, lhs, mid, rhs, p1, p2]);
++        let iota_name = tr.name(item, iota_part(ci));
++        out.push(slot(item, iota_name, "opaque", iota_bs, iota_res, Body::Term(body)));
++    }
++    out
+ }
+
+--- a/src/items.rs
++++ b/src/items.rs
+@@ -30,6 +30,16 @@
+             own = block(c);
+             raws = own.iter().map(|&m| (decl(m).ty, m)).collect();
+             with = own.iter().map(|&m| item(m, z)).collect();
++            if let Some(nest) = crate::ind::gen_nest(c) {
++                // The types that T is nested through, their constructors, and what their instances name.
++                let z0 = cx.lzero();
++                let one = cx.lsucc(z0);
++                let rt = decl(nest.rec);
++                for (k, l) in cx.uses(rt.ty, &rt.levels, &[one]).0 {
++                    if own.contains(&k) || k == nest.rec { continue }
++                    if let Ok(u) = attempt(|| resolve(cx, k, l)) { deps.insert(u.item); }
++                }
++            }
+             if crate::ind::is_list_nested(c) {
+                 for s in ["List", "List.nil", "List.cons"] {
+                     if let Some(k) = find(s) {
+@@ -40,6 +50,17 @@
+                 }
+             }
+         }
++        Kind::Rec(r) if crate::ind::is_gen_nested(r.all[0]) => {
++            let nest = crate::ind::gen_nest(r.all[0]).unwrap();
++            let t = show(nest.t);
++            let k = show(c).rsplit_once(".rec_").and_then(|(_, k)| k.parse::<usize>().ok()).unwrap_or(0);
++            if k == 0 {
++                for j in 1..=nest.n { if let Some(rj) = find(&format!("{t}.rec_{j}")) { with.push(item(rj, z)) } }
++            } else {
++                deps.insert(item(nest.rec, z));
++                for &j in &nest.kids[k] { if let Some(rj) = find(&format!("{t}.rec_{j}")) { deps.insert(item(rj, z)); } }
++            }
++        }
+         Kind::Rec(r) if crate::ind::is_list_nested(r.all[0]) => {
+             if let Some(r1) = find(&format!("{}.rec_1", show(r.all[0]))) {
+                 if r1 != c { with.push(item(r1, z)); }
+
+--- a/src/kernel.rs
++++ b/src/kernel.rs
+@@ -983,7 +983,7 @@
+             if ci(ctor).kind != CK::Ctor { return None }
+             rule = rec.rules.iter().find(|r| r.ctor == ctor)?;
+             if rule.fields > zs.len() { return None }
+-            if crate::ind::is_list_nested(rec.ind) && crate::ind::nested_ctor_info(ctor).is_some() {
++            if (crate::ind::is_list_nested(rec.ind) && crate::ind::nested_ctor_info(ctor).is_some()) || crate::ind::gen_nested_ctor(ctor).is_some_and(|g| g.0 == rec.ind) {
+                 let Const(_, ls) = self.n(f) else { unreachable!() };
+                 if !self.is_zero(self.ls(ls)[0]) {
+                     if mode & SOFT != 0 { return None }
+
+--- a/src/paths.rs
++++ b/src/paths.rs
+@@ -461,7 +461,10 @@
+         let w = self.softly(|cx| cx.whnf(xs[mi]));
+         let (ch, zs) = self.cx.spine(w);
+         let Const(ctor, _) = self.cx.n(ch) else { return None };
+-        let (k_idx, _) = crate::ind::nested_ctor_info(ctor)?;
++        let (k_idx, rec_k) = match crate::ind::gen_nested_ctor(ctor) {
++            Some((t, ci, _, k)) => { if t != rec.ind { return None } (ci, format!("{}.rec_{k}", show(t))) }
++            None => (crate::ind::nested_ctor_info(ctor)?.0, format!("{}.rec_1", show(rec.ind))),
++        };
+         let rule = rec.rules.iter().find(|r| r.ctor == ctor)?;
+         if rule.fields > zs.len() { return None }
+         let Const(_, ls) = self.cx.n(f) else { unreachable!() };
+@@ -475,7 +478,7 @@
+         let (l, mut v) = self.text_args(r);
+         v.pop();
+         for &z in &zs[zs.len() - rule.fields..] { v.push(self.val(z)); }
+-        let rec1 = named(&format!("{}.rec_1", show(rec.ind)));
++        let rec1 = named(&rec_k);
+         let u1 = self.use_sig(rec1, ls).0;
+         let lemma = self.name(u1.item, crate::ind::iota_part(k_idx));
+         self.one_type(r, u);
+@@ -527,7 +530,7 @@
+                     return Some(self.acc_step(h, c, rec, &xs));
+                 }
+                 if let Some(r) = self.major_step(h, &xs, rec.major(), rec.params, rec.indices) { return Some(r) }
+-                if crate::ind::is_list_nested(rec.ind) {
++                if crate::ind::is_list_nested(rec.ind) || crate::ind::is_gen_nested(rec.ind) {
+                     let Const(_, ls) = self.cx.n(h) else { unreachable!() };
+                     if !self.cx.is_zero(self.cx.ls(ls)[0]) {
+                         return self.nested_iota_step(h, c, rec, &xs);
+
+--- a/src/tr.rs
++++ b/src/tr.rs
+@@ -401,7 +401,7 @@
+         let c = self.cx.head_const(a)?;
+         let Kind::Ctor { ind: s, params, fields } = decl(c).kind else { return None };
+         let record = crate::kernel::ci(s).eta;
+-        if self.cx.head_n(a).1 != params + fields || crate::ind::is_list_nested(s) || if record { fields == 0 } else { ind(s).indices > 0 || ind(s).structure_like() || s == self.known.nat || show(s) == "Bool" } { return None }
++        if self.cx.head_n(a).1 != params + fields || crate::ind::is_list_nested(s) || crate::ind::is_gen_nested(s) || if record { fields == 0 } else { ind(s).indices > 0 || ind(s).structure_like() || s == self.known.nat || show(s) == "Bool" } { return None }
+         let key = (a, dom, self.l.in_proof);
+         if let Some(&(r, t)) = self.l.literals.get(&key) { self.cx.push(t); return Some(r) }
+         let m = self.cx.mark();
