@@ -189,3 +189,28 @@ fn read_refusals() {
     let wrapped = Schema::Progressive(Box::new(Schema::Bool), vec![]);
     assert_eq!(wrapped.from_json(&Json::Bool(true)), Err(Error::Schema));
 }
+
+#[test]
+fn compatible_unions() {
+    let union = Schema::CompatibleUnion(vec![(1, Schema::Uint16), (2, Schema::List(Box::new(Schema::Bool), 2))]);
+    let selected = |id: u8, v: Value| Value::CompatibleSelected(id, Box::new(v));
+    let doc = |t: &str, d: Json| Json::Selection(t.as_bytes().to_vec(), Box::new(d));
+    assert_eq!(union.to_json(&selected(1, Value::Uint16(258))), Ok(doc("1", text("258"))));
+    assert_eq!(
+        union.to_json(&selected(2, Value::Sequence(vec![Value::Bool(true)]))),
+        Ok(doc("2", Json::Array(vec![Json::Bool(true)])))
+    );
+    back(&union, selected(1, Value::Uint16(0)));
+    back(&union, selected(2, Value::Sequence(vec![])));
+    // A selector the union does not declare, and a value of the wrong option.
+    assert_eq!(union.to_json(&selected(3, Value::Uint16(1))), Err(Error::Type));
+    assert_eq!(union.to_json(&selected(1, Value::Bool(true))), Err(Error::Type));
+    assert_eq!(union.from_json(&doc("3", text("1"))), Err(Error::Type));
+    // The selector is canonical decimal text, below 256.
+    assert_eq!(union.from_json(&doc("01", text("1"))), Err(Error::Type));
+    assert_eq!(union.from_json(&doc("", text("1"))), Err(Error::Type));
+    assert_eq!(union.from_json(&doc("257", text("1"))), Err(Error::Overflow));
+    assert_eq!(union.from_json(&doc("1", Json::Bool(true))), Err(Error::Type));
+    assert_eq!(union.from_json(&text("1")), Err(Error::Type));
+    assert_eq!(union.from_json(&doc("1", text("7"))), Ok(selected(1, Value::Uint16(7))));
+}

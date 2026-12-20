@@ -14,6 +14,8 @@ pub enum Json {
     Text(Vec<u8>),
     Array(Vec<Json>),
     Object(Vec<Json>),
+    /// EIP-8016's compatible union: the object `{"selector": <decimal text>, "data": <document>}`.
+    Selection(Vec<u8>, Box<Json>),
 }
 
 impl Drop for Json {
@@ -27,6 +29,7 @@ impl core::marker::Model for Json {
     ghost Text = { Json.text };
     ghost Array = { λ ds. Json.array (Json.docs ds) };
     ghost Object = { λ ds. Json.object (Json.docs ds) };
+    ghost Selection = { Json.selection };
 }
 
 #[total]
@@ -124,7 +127,7 @@ pub(crate) fn decimal_wide(bytes: &[u8; 32]) -> Vec<u8>
 
 impl Schema {
     /// The JSON document of `value` under this schema, as the consensus-specs mapping writes it.
-    /// A union has none: EIP-8016's compatible union is not this crate's legacy union.
+    /// A legacy union has none: only EIP-8016's compatible union has a JSON mapping.
     #[total]
     pub fn to_json(&self, value: &Value) -> Result<Json, Error>
         ensures { let r = Json.document self.now value.now in elim result [ Ok d ↦ r.0 × (d ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -167,6 +170,11 @@ impl Schema {
             }
             (Self::Container(fields), Value::Sequence(items)) => {
                 match json_fields(fields, items) { Ok(ds) => Ok(Json::Object(ds)), Err(e) => Err(e) }
+            }
+            // EIP-8016: the selector as decimal text, and the document of the value under the option it selects.
+            (Self::CompatibleUnion(_), Value::CompatibleSelected(id, data)) => {
+                let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
+                match option.to_json(data) { Ok(d) => Ok(Json::Selection(decimal(*id as u128), Box::new(d))), Err(e) => Err(e) }
             }
             // EIP-7916 and EIP-7495: a progressive list, bitlist or container is written as the plain one.
             (Self::Progressive(inner, _), _) => match **inner {
@@ -229,6 +237,11 @@ impl Schema {
             }
             (Self::Container(fields), Json::Object(ds)) => {
                 match read_fields(fields, ds) { Ok(vs) => Ok(Value::Sequence(vs)), Err(e) => Err(e) }
+            }
+            (Self::CompatibleUnion(_), Json::Selection(t, d)) => {
+                let id = match read_uint(t, u8::MAX as u128) { Ok(n) => n as u8, Err(e) => return Err(e) };
+                let option = match self.option(id) { Ok(s) => s, Err(e) => return Err(e) };
+                match option.from_json(d) { Ok(v) => Ok(Value::CompatibleSelected(id, Box::new(v))), Err(e) => Err(e) }
             }
             (Self::Progressive(inner, _), _) => match **inner {
                 Self::List(_, _) | Self::BitList(_) | Self::Container(_) => inner.from_json(doc),
