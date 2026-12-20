@@ -13,8 +13,8 @@ rattle=${RATTLE:-/home/user/rattle/rattle}
 keep=$(cat "$climb/keep.txt")
 exec 9>"$climb/eval.lock"
 flock 9
-# An official benchmark run (tools: ~/climb/priority) goes first: hand the lock back until it is done.
-while [ -e "$climb/priority" ]; do flock -u 9; sleep 15; flock 9; done
+# An official benchmark run (it creates ~/climb/priority.<name>) goes first: hand the lock back until it is done.
+while compgen -G "$climb/priority.*" >/dev/null; do flock -u 9; sleep 15; flock 9; done
 cd "$repo"
 restore() { git -C "$repo" checkout -q -- $keep; }
 trap restore EXIT
