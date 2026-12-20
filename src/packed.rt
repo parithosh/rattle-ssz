@@ -117,6 +117,11 @@ impl Schema {
                     crate::append_bytes(&mut raw, bytes);
                     return Ok((raw, Vec::new()));
                 }
+                if item.fixed_rows(_w, bytes) {
+                    let mut raw = Vec::new();
+                    crate::append_bytes(&mut raw, bytes);
+                    return Ok((raw, Vec::new()));
+                }
             }
         }
         if count > bytes.len() { return Err(Error::Length); }
@@ -141,6 +146,14 @@ impl Schema {
             let (part, more) = rest.split_first().unwrap();
             let (width, next) = slots.split_first().unwrap();
             let field = match self.child(i) { Ok(s) => s, Err(_) => return Err(Error::Length) };
+            if field.inline_fits(*width, *part) {
+                // A fixed field that its own check accepts is copied in place, with no record of its own.
+                crate::append_bytes(&mut bs, *part);
+                i += 1;
+                slots = next;
+                rest = more;
+                continue;
+            }
             let child = match field.unpack(*part) {
                 Ok(c) => c,
                 Err(e) => {
@@ -161,6 +174,96 @@ impl Schema {
             rest = more;
         }
         Ok((bs, fields))
+    }
+
+    /// Rows of this fixed schema, each accepted, that exactly fill the bytes.
+    #[total]
+    fn fixed_rows(&self, width: usize, bytes: &[u8]) -> bool
+        requires { specs.Valid self.now × (specs.fixed self.now ≡ Some width) × (length bytes.now < 2 ^ 32) }
+        ensures { result ≡ true → specs.Rows self.now width (length bytes.now / width) bytes.now × specs.Packable self.now }
+    {
+        if bytes.is_empty() { return false; }
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            match self.fixed_prefix(rest) {
+                Some(k) => { rest = rest.split_at(k).1; }
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// The width of this fixed schema, when a prefix of the bytes that long is accepted.
+    /// `None` only says that this check does not vouch for the bytes.
+    #[total]
+    fn fixed_prefix(&self, bytes: &[u8]) -> Option<usize>
+        requires { specs.Valid self.now × (length bytes.now < 2 ^ 32) }
+        ensures { elim result [ Some k ↦ specs.Prefix self.now k bytes.now | None ↦ ⊤ ] }
+    {
+        match self {
+            Self::Container(fields) => {
+                let mut members = fields.as_slice();
+                let mut used = 0;
+                while !members.is_empty() {
+                    let (field, more) = members.split_first().unwrap();
+                    match field.fixed_prefix(bytes.split_at(used).1) {
+                        Some(k) => { used += k; }
+                        None => return None,
+                    }
+                    members = more;
+                }
+                if used == 0 { return None; }
+                Some(used)
+            }
+            Self::Vector(item, n) => {
+                let w = match item.fixed_prefix(bytes) { Some(w) => w, None => return None };
+                let k = match crate::vector_size(w, *n) { Ok(k) => k, Err(_) => return None };
+                if k > bytes.len() { return None; }
+                if !item.fixed_rows(w, bytes.split_at(k).0) { return None; }
+                Some(k)
+            }
+            _ => self.leaf_prefix(bytes),
+        }
+    }
+
+    /// A field written in place, of this width, that `fixed_prefix` accepts whole.
+    #[total]
+    fn inline_fits(&self, width: Option<usize>, part: &[u8]) -> bool
+        requires { specs.Valid self.now }
+        ensures { result ≡ true → (width ≡ Some (length part.now)) × specs.Prefix self.now (length part.now) part.now }
+    {
+        let Some(w) = width else { return false; };
+        if crate::add(0, part.len()).is_err() { return false; }
+        match self.fixed_prefix(part) {
+            Some(k) => k == w && k == part.len(),
+            None => false,
+        }
+    }
+
+    /// A leaf of a fixed width: its width, when a prefix that long is accepted.
+    #[total]
+    fn leaf_prefix(&self, bytes: &[u8]) -> Option<usize>
+        requires { specs.Valid self.now × (length bytes.now < 2 ^ 32) }
+        ensures { elim result [ Some k ↦ specs.Prefix self.now k bytes.now | None ↦ ⊤ ] }
+    {
+        let (k, free) = match self {
+            Self::Bool => (1, false),
+            Self::Uint8 => (1, true),
+            Self::Uint16 => (2, true),
+            Self::Uint32 => (4, true),
+            Self::Uint64 => (8, true),
+            Self::Uint128 => (16, true),
+            Self::Uint256 => (32, true),
+            Self::ByteVector(n) => (*n, true),
+            Self::BitVector(n) => {
+                if *n == 0 { return None; }
+                (1 + (*n - 1) / 8, false)
+            }
+            _ => return None,
+        };
+        if k == 0 || k > bytes.len() { return None; }
+        if !free && self.check_leaf(bytes.split_at(k).0).is_err() { return None; }
+        Some(k)
     }
 
     /// The first refusal among the fields written in place, read from the header in order.
