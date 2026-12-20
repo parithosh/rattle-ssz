@@ -2,6 +2,10 @@
 -- signed blocks and states, for both presets. `Shared` holds for each, so lists and vectors of containers
 -- (List[Validator], List[Attestation], …) are inside it; only legacy unions are outside.
 from std.Bool use Bool, true, false
+from native.Bool use ltb, eqb
+from Prim.Native.Nat use ℕ
+from std.Option use Option, some, none
+from Rattle.ssz.specs use NativeSchema, Positive, FieldsOnly, fixed
 from std.Path use ◌≡◌, refl
 from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
     container, progressive_of, union_of, no_fields, none_option, field
@@ -75,3 +79,107 @@ pub forks_shared : (minimal : Bool) →
     C.Shared (gloas_BeaconState minimal)
 forks_shared true = (shape_sound false (electra_BeaconBlock true) refl, shape_sound false (electra_SignedBeaconBlock true) refl, shape_sound false (electra_BeaconState true) refl, shape_sound false (fulu_BeaconBlock true) refl, shape_sound false (fulu_SignedBeaconBlock true) refl, shape_sound false (fulu_BeaconState true) refl, shape_sound false (gloas_BeaconBlock true) refl, shape_sound false (gloas_SignedBeaconBlock true) refl, shape_sound false (gloas_BeaconState true) refl)
 forks_shared false = (shape_sound false (electra_BeaconBlock false) refl, shape_sound false (electra_SignedBeaconBlock false) refl, shape_sound false (electra_BeaconState false) refl, shape_sound false (fulu_BeaconBlock false) refl, shape_sound false (fulu_SignedBeaconBlock false) refl, shape_sound false (fulu_BeaconState false) refl, shape_sound false (gloas_BeaconBlock false) refl, shape_sound false (gloas_SignedBeaconBlock false) refl, shape_sound false (gloas_BeaconState false) refl)
+
+-- `NativeSchema` decided: positive widths for every integer and every element, and containers of field chains.
+abbrev pos_ok : Option ℕ → Bool
+pos_ok none = true
+pos_ok (some n) = ltb 0 n
+
+abbrev fields_only : Schema → Bool
+fields_only no_fields = true
+fields_only (field _ _ rest) = fields_only rest
+fields_only _ = false
+
+abbrev pub native_ok : Schema → Bool
+native_ok (unsigned n) = ltb 0 n
+native_ok (vector_of s _) = and (pos_ok (fixed s)) (native_ok s)
+native_ok (list_of s _) = and (pos_ok (fixed s)) (native_ok s)
+native_ok (progressive_of s _) = native_ok s
+native_ok (container ss) = and (fields_only ss) (native_ok ss)
+native_ok (union_of ss) = native_ok ss
+native_ok (field _ s ss) = and (pos_ok (fixed s)) (and (native_ok s) (native_ok ss))
+native_ok _ = true
+
+pos_sound : (o : Option ℕ) → pos_ok o ≡ true → Positive o
+pos_sound none _ = tt
+pos_sound (some n) h = grind
+
+fields_sound : (s : Schema) → fields_only s ≡ true → FieldsOnly s
+fields_sound no_fields _ = tt
+fields_sound (field _ _ rest) h = fields_sound rest h
+fields_sound _ h = absurd grind
+
+pub native_sound : (s : Schema) → native_ok s ≡ true → NativeSchema s
+native_sound (unsigned n) h = grind
+native_sound (vector_of s _) h = (pos_sound (fixed s) (and_left _ _ h), native_sound s (and_right _ _ h))
+native_sound (list_of s _) h = (pos_sound (fixed s) (and_left _ _ h), native_sound s (and_right _ _ h))
+native_sound (progressive_of s _) h = native_sound s h
+native_sound (container ss) h = (fields_sound ss (and_left _ _ h), native_sound ss (and_right _ _ h))
+native_sound (union_of ss) h = native_sound ss h
+native_sound (field _ s ss) h =
+    (pos_sound (fixed s) (and_left _ _ h), native_sound s (and_left _ _ (and_right _ _ h)), native_sound ss (and_right _ _ (and_right _ _ h)))
+native_sound boolean _ = tt
+native_sound (byte_vector _) _ = tt
+native_sound (byte_list _) _ = tt
+native_sound (bit_vector _) _ = tt
+native_sound (bit_list _) _ = tt
+native_sound no_fields _ = tt
+native_sound none_option _ = tt
+
+abbrev or : Bool → Bool → Bool
+or true _ = true
+or false b = b
+
+-- Every integer width is one SSZ defines: 1, 2, 4, 8, 16 or 32 bytes, as EthLib's `wellFormed` requires.
+abbrev pub width_ok : ℕ → Bool
+width_ok w = or (eqb w 1) (or (eqb w 2) (or (eqb w 4) (or (eqb w 8) (or (eqb w 16) (eqb w 32)))))
+
+abbrev pub widths_ok : Schema → Bool
+widths_ok (unsigned w) = width_ok w
+widths_ok (vector_of s _) = widths_ok s
+widths_ok (list_of s _) = widths_ok s
+widths_ok (progressive_of s _) = widths_ok s
+widths_ok (container ss) = widths_ok ss
+widths_ok (union_of ss) = widths_ok ss
+widths_ok (field _ s ss) = and (widths_ok s) (widths_ok ss)
+widths_ok _ = true
+
+pub deneb_native : (minimal : Bool) →
+    NativeSchema (deneb_BeaconBlock minimal) ×
+    NativeSchema (deneb_SignedBeaconBlock minimal) ×
+    NativeSchema (deneb_BeaconState minimal)
+deneb_native true = (native_sound (deneb_BeaconBlock true) refl, native_sound (deneb_SignedBeaconBlock true) refl, native_sound (deneb_BeaconState true) refl)
+deneb_native false = (native_sound (deneb_BeaconBlock false) refl, native_sound (deneb_SignedBeaconBlock false) refl, native_sound (deneb_BeaconState false) refl)
+
+pub deneb_widths : (minimal : Bool) →
+    widths_ok (deneb_BeaconBlock minimal) ≡ true ×
+    widths_ok (deneb_SignedBeaconBlock minimal) ≡ true ×
+    widths_ok (deneb_BeaconState minimal) ≡ true
+deneb_widths true = (refl, refl, refl)
+deneb_widths false = (refl, refl, refl)
+
+pub forks_native : (minimal : Bool) →
+    NativeSchema (electra_BeaconBlock minimal) ×
+    NativeSchema (electra_SignedBeaconBlock minimal) ×
+    NativeSchema (electra_BeaconState minimal) ×
+    NativeSchema (fulu_BeaconBlock minimal) ×
+    NativeSchema (fulu_SignedBeaconBlock minimal) ×
+    NativeSchema (fulu_BeaconState minimal) ×
+    NativeSchema (gloas_BeaconBlock minimal) ×
+    NativeSchema (gloas_SignedBeaconBlock minimal) ×
+    NativeSchema (gloas_BeaconState minimal)
+forks_native true = (native_sound (electra_BeaconBlock true) refl, native_sound (electra_SignedBeaconBlock true) refl, native_sound (electra_BeaconState true) refl, native_sound (fulu_BeaconBlock true) refl, native_sound (fulu_SignedBeaconBlock true) refl, native_sound (fulu_BeaconState true) refl, native_sound (gloas_BeaconBlock true) refl, native_sound (gloas_SignedBeaconBlock true) refl, native_sound (gloas_BeaconState true) refl)
+forks_native false = (native_sound (electra_BeaconBlock false) refl, native_sound (electra_SignedBeaconBlock false) refl, native_sound (electra_BeaconState false) refl, native_sound (fulu_BeaconBlock false) refl, native_sound (fulu_SignedBeaconBlock false) refl, native_sound (fulu_BeaconState false) refl, native_sound (gloas_BeaconBlock false) refl, native_sound (gloas_SignedBeaconBlock false) refl, native_sound (gloas_BeaconState false) refl)
+
+pub forks_widths : (minimal : Bool) →
+    widths_ok (electra_BeaconBlock minimal) ≡ true ×
+    widths_ok (electra_SignedBeaconBlock minimal) ≡ true ×
+    widths_ok (electra_BeaconState minimal) ≡ true ×
+    widths_ok (fulu_BeaconBlock minimal) ≡ true ×
+    widths_ok (fulu_SignedBeaconBlock minimal) ≡ true ×
+    widths_ok (fulu_BeaconState minimal) ≡ true ×
+    widths_ok (gloas_BeaconBlock minimal) ≡ true ×
+    widths_ok (gloas_SignedBeaconBlock minimal) ≡ true ×
+    widths_ok (gloas_BeaconState minimal) ≡ true
+forks_widths true = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+forks_widths false = (refl, refl, refl, refl, refl, refl, refl, refl, refl)

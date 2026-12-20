@@ -2,20 +2,30 @@
 -- Each corollary applies a translated EthLib theorem to the images of our values under the refinement maps
 -- (Merkle's `bytes`/`chunks`/`pack`, Embed's `desc`/`embed`), then carries its conclusion back through the
 -- refinement theorems (`branch_refines`, `multiproof_refines`, `helpers_in`, `writes_all`) and `pair_is_sha`.
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌*◌, ◌-◌, ◌^◌, log2
+from native.Nat use pow-le-pow_right, mul_comm
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Bool use true
 from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌, ∥∥₁_elim
+from std.Bool use Bool
 from native.List use length, length-append, take, drop, take-append-drop, take_left, drop_left, length-take_of_le, length-drop
 use ml.Init.Prelude as P
 from ml.Init.Prelude use ByteArray
 from ml.Base.Data use Prod
-from ml.Base.Codes use ℕ_coded
+from ml.Base.Codes use ℕ_coded, Bool-coded
+from ml.Base.Classes use Membership-mem
+from ml.Base.Explicit use Ω, ⊤ᵖ_intro, ⊥ᵖ_elim, Trueᵖ, Falseᵖ
+from ml.Init.Data.List.Basic use List-Mem-unfold, List-inst_membership
+from ml.Init.Data.List.Lemmas use List-mem-cons
 from ml.Base.Cases use path-prop
 from ml.Base.Explicit use Andᵖ, Eqᵖ, Notᵖ, ≡ᵖ_intro, ≡ᵖ_elim, ∧ᵖ_intro, ∧ᵖ_left, ∧ᵖ_right, ¬ᵖ_intro, ¬ᵖ_elim
 from ml.Base.Nat use Nat-mul
-from ml.Base.NatLaws use Nat-mul_native
+from ml.Base.NatLaws use Nat-mul_native, Nat-add_native, Nat-sub_native, Nat-pow_native
+from ml.Base.Nat use Nat-add, Nat-sub, Nat-pow
+from ml.Init.Data.Nat.Log2 use Nat-log2
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofSize use shared_paths, shared_paths-length-le,
+    get_helper_indices-length-le-depth, get_helper_indices-length-add-eq, get_helper_indices_full_level
 from ml.EthLib.Cryptography.Hash.Sha256 use EthLib-Cryptography-Hash-Sha256-hash
 from ml.EthLib.Serialization.Ssz.Merkle.Chunk use bytes_per_chunk
 from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_height
@@ -25,9 +35,10 @@ from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Authentication use find_branch_co
     verify_merkle_proof_binding
 from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofBinding use find_multiproof_message_collision,
     find_multiproof_message_collision_valid, verify_merkle_multiproof_binding
-from Rattle.ssz.specs use pair, Bytes, ByteRoot, ByteRoots, Collision, list_eq_dec, bytes_concat, Branch, Collect
+from Rattle.ssz.specs use pair, Bytes, ByteRoot, ByteRoots, Collision, list_eq_dec, bytes_concat, Branch, Collect, Tree, root, Feasible, Witness, Located
 from Rattle.ssz.specs.MerkleNodes use store, wanted
 use Rattle.ssz.specs.MerkleNodes as MN
+use Rattle.ssz.specs.Gindex as G
 use Refine.Merkle as M
 use Refine.Sha256 as S
 use Refine.Bind as B
@@ -270,3 +281,119 @@ pub multiproof_binding_ours : (is : List ℕ) (ls hs ls' hs' : List (List ℕ)) 
     (ls ≡ ls') ⊎ Collision
 multiproof_binding_ours is ls hs ls' hs' r bls bhs bls' bhs' left right =
     elim (multiproof_binding is ls hs ls' hs' r bls bhs bls' bhs' left right) [ inl e ↦ inl e | inr c ↦ inr (collision_of_sha c) ]
+
+-- ---- 2. The helpers of a multiproof
+
+-- Every claim sits at depth `d`: the `2 ^ d` nodes of one level are the generalized indices `2 ^ d .. 2 ^ (d + 1) - 1`.
+abbrev pub AtDepth : ℕ → List ℕ → Type 0
+AtDepth d [] = Unit {0}
+AtDepth d (i ∷ is) = (log2 i ≡ d) × AtDepth d is
+
+abbrev Holds : P.List {0} ℕ → ℕ → Type 0
+Holds l g = Membership-mem {0, 0} {α = ℕ} {γ = P.List {0} ℕ} ⦃i = List-inst_membership {0} {α = ℕ}⦄ l g
+
+abbrev empty_or_not : P.List {0} ℕ → Ω
+empty_or_not P.List-nil-con = Falseᵖ
+empty_or_not (P.List-cons-con _ _) = Trueᵖ
+
+holds_nil : (g : ℕ) → Holds P.List-nil-con g → ⊥
+holds_nil g m = ⊥ᵖ_elim (List-Mem-unfold {0} {α = ℕ} g P.List-nil-con m.out empty_or_not (λ _. ⊤ᵖ_intro) (λ _ _ _. ⊤ᵖ_intro))
+
+holds_has : (is : List ℕ) (k : ℕ) → Holds (M.pack is) k → G.has k is ≡ true
+holds_has [] k m = absurd (holds_nil k m)
+holds_has (i ∷ is) k m =
+    ∥∥₁_elim ((List-mem-cons {0} ℕ ℕ_coded i (M.pack is) k).0 m) (path-prop Bool Bool-coded (G.has k (i ∷ is)) true)
+        (λ c. elim c [ inl same ↦ grind only (same) | inr later ↦ let r = holds_has is k later in grind only (r) ])
+
+has_holds : (is : List ℕ) (g : ℕ) → G.has g is ≡ true → Holds (M.pack is) g
+has_holds [] g bad = absurd grind
+has_holds (i ∷ is) g hit =
+    let split : (g ≡ i) ⊎ (G.has g is ≡ true) = grind in
+    (List-mem-cons {0} ℕ ℕ_coded i (M.pack is) g).1
+        (elim split [ inl same ↦ ∣ inl same ∣₁ | inr later ↦ ∣ inr (has_holds is g later) ∣₁ ])
+
+uniform_of : (d : ℕ) (is : List ℕ) → AtDepth d is → (k : ℕ) → Holds (M.pack is) k → Nat-log2 k ≡ d
+uniform_of d [] _ k m = absurd (holds_nil k m)
+uniform_of d (i ∷ is) (here, rest) k m =
+    ∥∥₁_elim ((List-mem-cons {0} ℕ ℕ_coded i (M.pack is) k).0 m) (path-prop ℕ ℕ_coded (Nat-log2 k) d)
+        (λ c. elim c [ inl same ↦ rw (same) (M.log_native i ∙ here) | inr later ↦ uniform_of d is rest k later ])
+
+-- What `MultiProof::verify`'s contract (`Collect`) says of the request: it passes EthLib's checks, with one helper
+-- per index of `wanted is`, which is EthLib's `getHelperIndices` (`helpers_in`).
+pub collect_facts : (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) → Collect [] is ls hs r →
+    (G.valid is ≡ true) × (length hs ≡ length (wanted is))
+collect_facts is ls hs r accepted =
+    let f = (MN.multiproof_rebuilds is ls hs r (gindex_height (M.pack is)) (M.claims_deep is)).0 accepted in
+    (f.0, f.2)
+
+-- 2a. Claims at one depth `d` need at most `d` helpers each (MultiproofSize `getHelperIndices_length_le_depth`).
+pub helpers_bound : (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) (d : ℕ) → Collect [] is ls hs r → AtDepth d is →
+    length hs ≤ length is * d
+helpers_bound is ls hs r d accepted depth =
+    let (ok, count) = collect_facts is ls hs r accepted in
+    let theirs = M.le_out (get_helper_indices-length-le-depth (M.pack is) (M.pack (wanted is)) d (M.helpers_in is ok) (uniform_of d is depth)) in
+    let mul : Nat-mul (P.List-length {0} {α = ℕ} (M.pack is)) d ≡ length is * d =
+        Nat-mul_native (P.List-length {0} {α = ℕ} (M.pack is)) d ∙ mul_comm d (P.List-length {0} {α = ℕ} (M.pack is))
+        ∙ ap (λ n. n * d) (M.pack_length is) in
+    let step : P.List-length {0} {α = ℕ} (M.pack (wanted is)) ≤ length is * d =
+        subst (λ m. P.List-length {0} {α = ℕ} (M.pack (wanted is)) ≤ m) mul theirs in
+    omega only (step, count, M.pack_length (wanted is))
+
+-- 2b. The exact count (MultiproofSize `getHelperIndices_length_add_eq`): helpers and twice the claims are the claims'
+-- distinct ancestors (EthLib's `sharedPaths`) and two.
+pub helpers_exact : (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) (d : ℕ) → Collect [] is ls hs r → AtDepth d is →
+    length hs + 2 * length is ≡ P.List-length {0} {α = ℕ} (shared_paths (M.pack is)) + 2
+helpers_exact is ls hs r d accepted depth =
+    let (ok, count) = collect_facts is ls hs r accepted in
+    let theirs = get_helper_indices-length-add-eq (M.pack is) (M.pack (wanted is)) d (M.helpers_in is ok) (uniform_of d is depth) in
+    let nh = P.List-length {0} {α = ℕ} (M.pack (wanted is)) in
+    let ni = P.List-length {0} {α = ℕ} (M.pack is) in
+    let ns = P.List-length {0} {α = ℕ} (shared_paths (M.pack is)) in
+    omega only (theirs, Nat-add_native nh (Nat-mul 2 ni), Nat-mul_native 2 ni, Nat-add_native ns 2,
+        count, M.pack_length (wanted is), M.pack_length is)
+
+-- 2c. The same count in our terms alone (with MultiproofSize `sharedPaths_length_le`): for any cut level, the claims
+-- share at most the full tree above the cut, and below it pay one helper per claim per level.
+pub helpers_cut : (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) (d cut : ℕ) → Collect [] is ls hs r → AtDepth d is →
+    length hs + 2 * length is ≤ 2 ^ (cut + 1) + (d - cut) * length is
+helpers_cut is ls hs r d cut accepted depth =
+    let (ok, count) = collect_facts is ls hs r accepted in
+    let (_, _, low, _) = (MN.valid_iff is).0 ok in
+    let exact = helpers_exact is ls hs r d accepted depth in
+    let bound = M.le_out (shared_paths-length-le (M.pack is) d (uniform_of d is depth)
+        (λ k m. M.le_in {a = 2} {b = k} (omega only (low k (holds_has is k m)))) cut) in
+    let ni = P.List-length {0} {α = ℕ} (M.pack is) in
+    let ns = P.List-length {0} {α = ℕ} (shared_paths (M.pack is)) in
+    let level : Nat-add cut 1 ≡ cut + 1 = Nat-add_native cut 1 ∙ omega in
+    let top : Nat-sub (Nat-pow 2 (Nat-add cut 1)) 2 ≡ 2 ^ (cut + 1) - 2 =
+        Nat-sub_native (Nat-pow 2 (Nat-add cut 1)) 2 ∙ ap (λ m. m - 2) (Nat-pow_native 2 (Nat-add cut 1) ∙ ap (λ m. 2 ^ m) level) in
+    let below : Nat-mul (Nat-sub d cut) ni ≡ (d - cut) * length is =
+        Nat-mul_native (Nat-sub d cut) ni ∙ mul_comm ni (Nat-sub d cut) ∙ ap₂ (λ a b. a * b) (Nat-sub_native d cut) (M.pack_length is) in
+    let whole = Nat-add_native (Nat-sub (Nat-pow 2 (Nat-add cut 1)) 2) (Nat-mul (Nat-sub d cut) ni) in
+    let two : 2 ^ 1 ≤ 2 ^ (cut + 1) = pow-le-pow_right {n = 2} omega {i = 1} {j = cut + 1} omega in
+    omega only (bound, top, below, whole, exact, two)
+
+-- 2d. Claiming every node of one level leaves nothing to carry (MultiproofSize `getHelperIndices_full_level`).
+pub helpers_full_level : (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) (d : ℕ) → Collect [] is ls hs r → AtDepth d is →
+    ((k : ℕ) → 2 ^ d ≤ k → k < 2 ^ (d + 1) → G.has k is ≡ true) → hs ≡ []
+helpers_full_level is ls hs r d accepted depth complete =
+    let (ok, count) = collect_facts is ls hs r accepted in
+    let theirs = get_helper_indices_full_level (M.pack is) (M.pack (wanted is)) d (M.helpers_in is ok) (uniform_of d is depth)
+        (λ k lo hi.
+            let lo' : 2 ^ d ≤ k = subst (λ m. m ≤ k) (Nat-pow_native 2 d) (M.le_out lo) in
+            let level : Nat-add d 1 ≡ d + 1 = Nat-add_native d 1 ∙ omega in
+            let hi' : k < 2 ^ (d + 1) =
+                subst (λ m. suc k ≤ m) (Nat-pow_native 2 (Nat-add d 1) ∙ ap (λ m. 2 ^ m) level) (M.le_out {a = suc k} (record { out = hi.out })) in
+            has_holds is k (complete k lo' hi')) in
+    let none : length hs ≡ 0 = count ∙ sym (M.pack_length (wanted is)) ∙ ap (P.List-length {0} {α = ℕ}) theirs in
+    empty hs none
+  where
+    empty : (xs : List (List ℕ)) → length xs ≡ 0 → xs ≡ []
+    empty [] _ = refl
+    empty (x ∷ xs) bad = absurd (omega only bad)
+
+-- `Node::prove_many`'s contract carries `MultiProof::verify`'s (`Witness` holds `Collect`), so the counts hold of what it returns.
+pub prove_many_helpers_exact : (t : Tree) (is : List ℕ) (ls hs : List (List ℕ)) (d : ℕ) →
+    Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs → AtDepth d is →
+    length hs + 2 * length is ≡ P.List-length {0} {α = ℕ} (shared_paths (M.pack is)) + 2
+prove_many_helpers_exact t is ls hs d (_, witness, _) depth = helpers_exact is ls hs (root t) d witness.1 depth
