@@ -325,6 +325,14 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   (`serialize_injective_of_encoding`). `embed_inj` shows by induction on the
   schema that `embed` is injective on encodable values, without our own
   round trip.
+- Generalized indices of progressive lists: `progressive_element_index`
+  shows our `get_generalized_index` of a progressive list's composite element
+  is EthLib's `progressiveChunkGindex` of its position, below 2^64, and
+  `progressive_element_depth` carries EthLib's depth law: the elements of
+  spine level `l` sit at depth `3l + 2`. Other type paths are proved against
+  our tree only, not tied to EthLib's `getGeneralizedIndex`.
+  `progressive_field_address` and `union_option_address` show fields at one
+  layout slot share an index and every union option hangs at node 2.
 - Summaries: `list_summary` and `container_summary` (EthLib's
   `hash_tree_root-list_summary` and `-container_roots`) show EthLib's root
   of the summary value is our root of the full value, as do

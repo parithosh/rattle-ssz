@@ -1,7 +1,7 @@
 -- EthLib's "Proven properties" (EthLib/Serialization/Ssz/README.md) that the other modules did not yet carry, read
 -- back as theorems about rattle-ssz's own model (Rattle.ssz.specs). docs/ethlib-coverage.csv maps each property group
 -- to the theorems that cover it.
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌*◌, ◌/◌, ◌%◌
 from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
 from std.Option use Option, some, none
@@ -45,6 +45,17 @@ from ml.Init.Data.List.Basic use List-range'
 from ml.EthLib.Serialization.Ssz.Merkle.Gindex use get_helper_indices
 from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofSize use get_helper_indices-length-ge-run
 from Rattle.ssz.specs.MerkleNodes use wanted
+from Rattle.ssz.specs use path_index, binary_path, spine_path, basic, element_at, route_step
+from native.Nat use div-one, pow-le-pow_right, pow-succ'
+from std.List use append-nil
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.ProgressiveLevels use level_start, level_start-capacity, progressive_chunk_gindex-depth
+from native.Bool use ltb
+from native.Nat use mul_comm, add-mul, mul_assoc, mul-add, one-le-pow, two-pow-succ, div-eq_of_lt, mod-eq_of_lt, zero-mul, one-mul,
+    div-eq-sub-div, mod-eq-sub-mod
+from ml.Base.Nat use Nat-mul
+from ml.Base.NatLaws use Nat-mul_native
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use progressive_chunk_gindex
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.ProgressiveLevels use progressive_chunk_gindex_here, progressive_chunk_gindex_peel
 from native.Bool use eqb
 from std.Bool use cond
 from ml.Init.Prelude use ite, inst_decidable_eq_bool, Option-map
@@ -860,3 +871,128 @@ progressive_field_address ss ts m1 m2 i j s t hs ht same = grind (hs, ht, same)
 pub union_option_address : (ss : Schema) (tag : ℕ) (s : Schema) → select ss tag ≡ some s →
     get_generalized_index (compatible_union ss) (union_payload tag ∷ []) ≡ some 2
 union_option_address ss tag s hit = grind (hit)
+
+-- ---- Progressive levels (Merkle/ProgressiveLevels): our spine paths are EthLib's progressive chunk indices
+
+times_two : (k p c r : ℕ) → (2 * k + c) * p + r ≡ k * (p + p) + (c * p + r)
+times_two k p c r = omega only (add-mul (2 * k) c p, mul_assoc 2 k p, mul-add k p p)
+
+-- Descending `d` levels along the binary digits of `i` from node `k` reaches node `k * 2 ^ d + i`.
+pub binary_index : (k d i : ℕ) → i < 2 ^ d → path_index k (binary_path d i) ≡ k * 2 ^ d + i
+binary_index k zero i lt = grind
+binary_index k (suc d) i lt =
+    let p = 2 ^ d in
+    let pos : 0 < p = omega only (one-le-pow d 2 omega) in
+    let wide : k * 2 ^ suc d ≡ k * (p + p) = ap (λ x. k * x) (two-pow-succ d) in
+    let split : (i < p) ⊎ (p ≤ i) = omega in
+    elim split
+      [ inl low ↦
+          let q : i / p ≡ 0 = div-eq_of_lt low in
+          let r : i % p ≡ i = mod-eq_of_lt low in
+          ap₂ (λ a b. path_index (2 * k + cond (ltb 0 a) 1 0) (binary_path d b)) q r
+          ∙ binary_index (2 * k + 0) d i low
+          ∙ times_two k p 0 i ∙ omega only (zero-mul p, wide)
+      | inr high ↦
+          let less : i - p < p = omega only (lt, two-pow-succ d) in
+          let q : i / p ≡ 1 = div-eq-sub-div pos high ∙ ap (λ x. x + 1) (div-eq_of_lt less) in
+          let r : i % p ≡ i - p = mod-eq-sub-mod high ∙ mod-eq_of_lt less in
+          ap₂ (λ a b. path_index (2 * k + cond (ltb 0 a) 1 0) (binary_path d b)) q r
+          ∙ binary_index (2 * k + 1) d (i - p) less
+          ∙ times_two k p 1 (i - p) ∙ omega only (one-mul p, wide, high) ]
+
+-- The chunks `n` spine levels from depth `d` hold.
+abbrev pub spine_capacity : ℕ → ℕ → ℕ
+spine_capacity zero d = 0
+spine_capacity (suc n) d = 2 ^ d + spine_capacity n (d + 2)
+
+-- Walking our spine from node `k` to chunk `c` reaches EthLib's `progressiveChunkGindex c d k`.
+pub spine_index : (n d k c : ℕ) → c < spine_capacity n d → path_index k (spine_path n d c) ≡ progressive_chunk_gindex c d k
+spine_index zero d k c lt = absurd (omega only (lt))
+spine_index (suc n) d k c lt =
+    let pow : Nat-pow 2 d ≡ 2 ^ d = Nat-pow_native 2 d in
+    let split : (c < 2 ^ d) ⊎ (2 ^ d ≤ c) = omega in
+    elim split
+      [ inl here ↦
+          let b : ltb c (2 ^ d) ≡ true = grind (here) in
+          let theirs = progressive_chunk_gindex_here c d k (lt_in c (Nat-pow 2 d) (subst (λ m. c < m) (sym pow) here)) in
+          let value : Nat-add (Nat-mul (Nat-mul k 2) (Nat-pow 2 d)) c ≡ (2 * k + 0) * 2 ^ d + c =
+              let two0 : 2 * k ≡ 2 * k + 0 = omega in
+              let y = (2 * k + 0) * 2 ^ d in
+              Nat-add_native (Nat-mul (Nat-mul k 2) (Nat-pow 2 d)) c
+              ∙ ap (λ x. c + x) (Nat-mul_native (Nat-mul k 2) (Nat-pow 2 d))
+              ∙ ap₂ (λ a e. c + a * e) pow (Nat-mul_native k 2 ∙ two0)
+              ∙ ap (λ x. c + x) (mul_comm (2 ^ d) (2 * k + 0))
+              ∙ (let swap : c + y ≡ y + c = omega in swap) in
+          ap (λ x. path_index k (cond x (false ∷ binary_path d c) (true ∷ spine_path n (d + 2) (c - 2 ^ d)))) b
+          ∙ binary_index (2 * k + 0) d c here ∙ sym value ∙ sym theirs
+      | inr past ↦
+          let b : ltb c (2 ^ d) ≡ false = grind (past) in
+          let theirs = progressive_chunk_gindex_peel c d k (M.le_in (subst (λ m. m ≤ c) (sym pow) past)) in
+          let args : progressive_chunk_gindex (c - 2 ^ d) (d + 2) (2 * k + 1)
+              ≡ progressive_chunk_gindex (Nat-sub c (Nat-pow 2 d)) (Nat-add d 2) (Nat-add (Nat-mul k 2) 1) =
+              let e1 : c - 2 ^ d ≡ Nat-sub c (Nat-pow 2 d) = sym (Nat-sub_native c (Nat-pow 2 d) ∙ ap (λ m. c - m) pow) in
+              let e2 : d + 2 ≡ Nat-add d 2 = omega only (Nat-add_native d 2) in
+              let e3 : 2 * k + 1 ≡ Nat-add (Nat-mul k 2) 1 =
+                  sym (Nat-add_native (Nat-mul k 2) 1 ∙ ap (λ m. 1 + m) (Nat-mul_native k 2) ∙ omega) in
+              ap₂ (λ x y. progressive_chunk_gindex x y (2 * k + 1)) e1 e2 ∙ ap (progressive_chunk_gindex (Nat-sub c (Nat-pow 2 d)) (Nat-add d 2)) e3 in
+          ap (λ x. path_index k (cond x (false ∷ binary_path d c) (true ∷ spine_path n (d + 2) (c - 2 ^ d)))) b
+          ∙ spine_index n (d + 2) (2 * k + 1) (c - 2 ^ d) (omega only (lt, past))
+          ∙ args ∙ sym theirs ]
+
+capacity_low : (n d : ℕ) → 2 ^ (d + 2 * n) ≤ spine_capacity (suc n) d
+capacity_low zero d = let e : d + 2 * 0 ≡ d = omega in omega only (ap (λ m. 2 ^ m) e)
+capacity_low (suc n) d =
+    let e : d + 2 + 2 * n ≡ d + 2 * suc n = omega in
+    omega only (capacity_low n (d + 2), ap (λ m. 2 ^ m) e)
+
+-- An element of a progressive list of composite elements (EIP-7916) has, in our `get_generalized_index`, the index
+-- EthLib's `progressiveChunkGindex` gives its chunk, for every position below 2 ^ 64 and the list's limit.
+pub progressive_element_index : (s : Schema) (n i : ℕ) → basic s ≡ false → i < n → i < 2 ^ 64 →
+    get_generalized_index (progressive_of (list_of s n) []) (element_at i ∷ []) ≡ some (progressive_chunk_gindex i 0 2)
+progressive_element_index s n i composite lt small =
+    let p = progressive_of (list_of s n) [] in
+    let below : ltb i n ≡ true = grind only (lt) in
+    let step : route_step p (element_at i) ≡ some (false ∷ spine_path 33 0 (i / 1), some s) = grind only (composite, below) in
+    let one : route_step p (element_at i) ≡ some (false ∷ spine_path 33 0 i, some s) =
+        step ∙ ap (λ m. some (false ∷ spine_path 33 0 m, some s)) (div-one i) in
+    let walk : get_generalized_index p (element_at i ∷ []) ≡ some (path_index 2 (spine_path 33 0 i)) =
+        grind only (one, append-nil (false ∷ spine_path 33 0 i)) in
+    let room : i < spine_capacity 33 0 = omega only (small, capacity_low 32 0) in
+    walk ∙ ap some (spine_index 33 0 2 i room)
+
+some_nat : (a b : ℕ) → some a ≡ some b → a ≡ b
+some_nat a b e = ap (λ o. elim o as (λ _. ℕ) [ none ↦ a | some x ↦ x ]) e
+
+-- Our copy of EthLib's `levelStart`: the chunks of the spine levels before `level`.
+abbrev pub levels : ℕ → ℕ
+levels zero = 0
+levels (suc l) = levels l + 4 ^ l
+
+levels_same : (l : ℕ) → level_start l ≡ levels l
+levels_same zero = refl
+levels_same (suc l) =
+    Nat-add_native (level_start l) (Nat-pow 4 l) ∙ ap₂ (λ a b. b + a) (levels_same l) (Nat-pow_native 4 l)
+    ∙ (let e : 4 ^ l + levels l ≡ levels l + 4 ^ l = omega in e)
+
+-- Progressive levels: the `position`-th chunk of spine level `level` sits at depth `3 * level + 2`, three levels
+-- further down per level along, whatever the list holds (EthLib's `progressiveChunkGindex_depth`).
+pub progressive_element_depth : (s : Schema) (n level position g : ℕ) → basic s ≡ false →
+    levels level + position < n → position < 4 ^ level → level < 32 →
+    get_generalized_index (progressive_of (list_of s n) []) (element_at (levels level + position) ∷ []) ≡ some g →
+    log2 g ≡ 3 * level + 2
+progressive_element_depth s n level position g composite lt inside shallow found =
+    let i = levels level + position in
+    let cap : 3 * levels level + 1 ≡ 4 ^ level =
+        let c = level_start-capacity level in
+        omega only (c, Nat-add_native (Nat-mul 3 (level_start level)) 1, Nat-mul_native 3 (level_start level), levels_same level,
+            Nat-pow_native 4 level) in
+    let grow : 4 ^ suc level ≤ 4 ^ 32 = pow-le-pow_right {n = 4} omega {i = suc level} {j = 32} (omega only (shallow)) in
+    let step : 4 ^ suc level ≡ 4 * 4 ^ level = pow-succ' 4 level in
+    let small : i < 2 ^ 64 = omega only (cap, grow, step, inside) in
+    let mine = progressive_element_index s n i composite lt small in
+    let same : g ≡ progressive_chunk_gindex i 0 2 = some_nat g _ (sym found ∙ mine) in
+    let arg : Nat-add (level_start level) position ≡ i = Nat-add_native (level_start level) position ∙ omega only (levels_same level) in
+    let theirs = progressive_chunk_gindex-depth level position (lt_in position (Nat-pow 4 level) (subst (λ m. position < m) (sym (Nat-pow_native 4 level)) inside)) in
+    ap log2 same ∙ sym (M.log_native (progressive_chunk_gindex i 0 2))
+    ∙ ap (λ x. Nat-log2 (progressive_chunk_gindex x 0 2)) (sym arg) ∙ theirs
+    ∙ omega only (Nat-add_native (Nat-mul 3 level) 2, Nat-mul_native 3 level)
