@@ -1,0 +1,521 @@
+-- EthLib's declaration check accepts the description of every schema in the codec domain. Owned by worker G.
+-- `Desc.wellFormed` looks at what `serialize` and `deserialize` never read: the six SSZ integer widths and the
+-- field names of a container, which must be as many as its fields and pairwise distinct. Both are premises
+-- here, `UintWidths` and `DistinctNames`; the rest follows from `Shared` and `Valid`.
+use ml.Init.Prelude as P
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌-◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from native.List use length, get_or
+from native.Bool use eqb, ltb
+from Prim.Native.Nat use ◌^◌, ◌*◌, ◌/◌
+from ml.Base.Logic use ◌≢ᵖ◌
+from ml.Base.Explicit use Eqᵖ, ¬ᵖ_intro, ¬ᵖ_elim, ≡ᵖ_intro, ≡ᵖ_elim
+from ml.Base.Nat use Nat-beq, Nat-add
+from ml.Base.NatLaws use Nat-add_native
+from ml.Base.Data use ℕ_coded
+from ml.Init.Prelude use List-nil-con, List-cons-con, List-length, List-map, String, String-coded, String-of_list,
+    Char, Char-coded, Char-of_nat, Except-ok-con, Unit-unit, Bool-beq, Bool-not, Option-some-con, decide-eq_true
+from ml.Init.Core use bne, inst_b_eq_option-beq
+from ml.Init.Control.Except use Except-bind
+from ml.Init.Data.Option.Basic use Option-is_some
+from ml.Init.Data.List.Basic use List-Nodup, List-Nodupᵖ, List-nodup_decidable, List-count_p, List-count_p-go, List-get_last?,
+    List-is_empty, List-range, List-replicate, List-length-replicate
+from ml.Init.Data.List.Lemmas use List-length-map
+from ml.Init.Data.List.Range use List-length-range
+from ml.Init.Data.List.Nat.Range use List-nodup_range
+from ml.Init.Data.List.Pairwise use List-Pairwise-map
+from ml.Init.Data.String.Basic use String-of_list_injective
+from ml.Init.Data.String.Compare use String-inst_lawful_eq_ord, String-inst_ord, String-inst_trans_ord
+from ml.EthLib.Base.List use first_repeated
+from ml.EthLib.Base.Proofs.List use is_some-first_repeated
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, Desc-uint
+from ml.EthLib.Serialization.Ssz.Type'.Valid use Desc-well_formed, Desc-all_well_formed, max_active_fields
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Admits use Desc-well_formed-eq_1, Desc-well_formed-eq_2, Desc-well_formed-eq_3,
+    Desc-well_formed-eq_4, Desc-well_formed-eq_5, Desc-well_formed-eq_6, Desc-well_formed-eq_7, Desc-well_formed-eq_8,
+    Desc-all_well_formed-eq_1, Desc-all_well_formed-eq_2
+from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
+    container, progressive_of, union_of, no_fields, none_option, field, field_count, Valid, active, Mask, fixed, slot_size, section_size
+from Refine.Embed use Naming, desc, descs, ml_bools
+from Refine.Codec use Shape, Shared, if_false, bne_same, ble_false, true_ne_false
+from Refine.Domain use width_ok, widths_ok, shape_sound, deneb_shared, deneb_widths, forks_shared, forks_widths
+from Rattle.ssz.specs use deneb_BeaconBlock, deneb_SignedBeaconBlock, deneb_BeaconState
+from Rattle.ssz.specs.Forks use electra_BeaconBlock, electra_SignedBeaconBlock, electra_BeaconState,
+    fulu_BeaconBlock, fulu_SignedBeaconBlock, fulu_BeaconState,
+    gloas_BeaconBlock, gloas_SignedBeaconBlock, gloas_BeaconState
+from ml.Init.Prelude use Except-error-con
+from ml.EthLib.Serialization.Ssz.Error use Err-uint_width-con, Err-bad_declaration-con
+
+-- ---- the two premises
+
+-- The integer widths SSZ defines, in bytes.
+abbrev pub UintWidth : ℕ → Type 0
+UintWidth w = (w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 4) ⊎ (w ≡ 8) ⊎ (w ≡ 16) ⊎ (w ≡ 32)
+
+abbrev pub UintWidths : Schema → Type 0
+UintWidths (unsigned w) = UintWidth w
+UintWidths (vector_of s _) = UintWidths s
+UintWidths (list_of s _) = UintWidths s
+UintWidths (progressive_of s _) = UintWidths s
+UintWidths (container ss) = UintWidths ss
+UintWidths (union_of ss) = UintWidths ss
+UintWidths (field _ s ss) = UintWidths s × UintWidths ss
+UintWidths _ = Unit {0}
+
+-- A naming gives a container of n fields n names, no two the same.
+abbrev pub NamesOk : Naming → ℕ → Type 0
+NamesOk ν n = (List-length {0} {α = String} (ν n) ≡ n) × List-Nodup {0} {α = String} (ν n)
+
+-- … at every container and progressive container in the schema.
+abbrev pub DistinctNames : Naming → Schema → Type 0
+DistinctNames ν (vector_of s _) = DistinctNames ν s
+DistinctNames ν (list_of s _) = DistinctNames ν s
+DistinctNames ν (progressive_of s _) = DistinctNames ν s
+DistinctNames ν (container ss) = NamesOk ν (field_count ss) × DistinctNames ν ss
+DistinctNames ν (union_of ss) = DistinctNames ν ss
+DistinctNames ν (field _ s ss) = DistinctNames ν s × DistinctNames ν ss
+DistinctNames ν _ = Unit {0}
+
+abbrev Checked : Type 0
+Checked = P.Except {0, 0} ml.EthLib.Serialization.Ssz.Error.EthLib-Serialization-Ssz-Err (P.PUnit {0})
+
+abbrev passed : Checked
+passed = Except-ok-con Unit-unit
+
+-- ---- leaves
+
+uint_ok : (w : ℕ) → UintWidth w → Desc-well_formed (Desc-uint w) ≡ passed
+uint_ok w (inl e) = subst (λ k. Desc-well_formed (Desc-uint k) ≡ passed) (sym e) (Desc-well_formed-eq_1 1)
+uint_ok w (inr (inl e)) = subst (λ k. Desc-well_formed (Desc-uint k) ≡ passed) (sym e) (Desc-well_formed-eq_1 2)
+uint_ok w (inr (inr (inl e))) = subst (λ k. Desc-well_formed (Desc-uint k) ≡ passed) (sym e) (Desc-well_formed-eq_1 4)
+uint_ok w (inr (inr (inr (inl e)))) = subst (λ k. Desc-well_formed (Desc-uint k) ≡ passed) (sym e) (Desc-well_formed-eq_1 8)
+uint_ok w (inr (inr (inr (inr (inl e))))) = subst (λ k. Desc-well_formed (Desc-uint k) ≡ passed) (sym e) (Desc-well_formed-eq_1 16)
+uint_ok w (inr (inr (inr (inr (inr e))))) = subst (λ k. Desc-well_formed (Desc-uint k) ≡ passed) (sym e) (Desc-well_formed-eq_1 32)
+
+beq_pos : (n : ℕ) → 0 < n → Nat-beq n 0 ≡ false
+beq_pos zero pos = absurd (omega only pos)
+beq_pos (suc n) pos = refl
+
+-- ---- containers
+
+descs_length : (ν : Naming) (ss : Schema) → Shape true ss →
+    List-length {0} {α = EthLib-Serialization-Ssz-Desc} (descs ν ss) ≡ field_count ss
+descs_length ν no_fields sh = refl
+descs_length ν (field _ s rest) sh = ap suc (descs_length ν rest sh.1)
+descs_length ν _ sh = absurd sh
+
+descs_some : (ν : Naming) (ss : Schema) → Shape true ss → ss ≢ no_fields →
+    List-is_empty {0} {α = EthLib-Serialization-Ssz-Desc} (descs ν ss) ≡ false
+descs_some ν no_fields sh some = absurd (some refl)
+descs_some ν (field _ s rest) sh some = refl
+descs_some ν _ sh some = absurd sh
+
+-- EthLib's test for a repeated name fails on a list without one.
+names_fresh : (names : P.List {0} String) → List-Nodup {0} {α = String} names →
+    Option-is_some {0} {α = String} (first_repeated {α = String} ⦃cα = String-coded⦄ ⦃i1 = String-inst_ord⦄ names) ≡ false
+names_fresh names nodup =
+    let decided = List-nodup_decidable {0} {α = String} ⦃cα = String-coded⦄ ⦃i1 = P.inst_decidable_eq_string⦄ names in
+    is_some-first_repeated String String-coded String-inst_ord String-inst_trans_ord String-inst_lawful_eq_ord
+        P.inst_decidable_eq_string names
+    ∙ ap Bool-not (decide-eq_true (List-Nodupᵖ {0} {α = String} names) decided nodup.out)
+
+-- The checks on a container's names, then on its fields.
+named_ok : (names : P.List {0} String) (fields : P.List {0} EthLib-Serialization-Ssz-Desc) →
+    List-length {0} {α = String} names ≡ List-length {0} {α = EthLib-Serialization-Ssz-Desc} fields →
+    List-Nodup {0} {α = String} names → Desc-all_well_formed fields ≡ passed →
+    let count = bne ⦃i1 = P.closed-1b866a419d70⦄ (List-length {0} {α = String} names) (List-length {0} {α = EthLib-Serialization-Ssz-Desc} fields) in
+    let again = Option-is_some {0} {α = String} (first_repeated {α = String} ⦃cα = String-coded⦄ ⦃i1 = String-inst_ord⦄ names) in
+    (t u : Checked) →
+    P.ite {0} {α = Checked} (Eqᵖ {0} Bool count true) ⦃h = P.inst_decidable_eq_bool count true⦄ t
+        (P.ite {0} {α = Checked} (Eqᵖ {0} Bool again true) ⦃h = P.inst_decidable_eq_bool again true⦄ u (Desc-all_well_formed fields))
+    ≡ passed
+named_ok names fields same nodup all t u =
+    let count = bne ⦃i1 = P.closed-1b866a419d70⦄ (List-length {0} {α = String} names) (List-length {0} {α = EthLib-Serialization-Ssz-Desc} fields) in
+    let again = Option-is_some {0} {α = String} (first_repeated {α = String} ⦃cα = String-coded⦄ ⦃i1 = String-inst_ord⦄ names) in
+    if_false (P.inst_decidable_eq_bool count true) (bne_same _ _ same)
+    ∙ if_false (P.inst_decidable_eq_bool again true) (names_fresh names nodup)
+    ∙ all
+
+container_ok : (names : P.List {0} String) (fields : P.List {0} EthLib-Serialization-Ssz-Desc) →
+    List-is_empty {0} {α = EthLib-Serialization-Ssz-Desc} fields ≡ false →
+    List-length {0} {α = String} names ≡ List-length {0} {α = EthLib-Serialization-Ssz-Desc} fields →
+    List-Nodup {0} {α = String} names → Desc-all_well_formed fields ≡ passed →
+    Desc-well_formed (ml.EthLib.Serialization.Ssz.Type'.Desc.Desc-container names fields) ≡ passed
+container_ok names fields some same nodup all =
+    let empty = List-is_empty {0} {α = EthLib-Serialization-Ssz-Desc} fields in
+    Desc-well_formed-eq_7 names fields
+    ∙ if_false (P.inst_decidable_eq_bool empty true) some
+    ∙ named_ok names fields same nodup all _ _
+
+-- ---- progressive containers
+
+bools_length : (bs : List Bool) → List-length {0} {α = Bool} (ml_bools bs) ≡ length bs
+bools_length [] = refl
+bools_length (b ∷ bs) = ap suc (bools_length bs)
+
+bools_some : (bs : List Bool) → 0 < length bs → List-is_empty {0} {α = Bool} (ml_bools bs) ≡ false
+bools_some [] pos = absurd (omega only pos)
+bools_some (b ∷ bs) pos = refl
+
+-- EthLib's last active bit is ours.
+bools_last : (b : Bool) (bs : List Bool) →
+    List-get_last? {0} {α = Bool} ⦃cα = ml.Base.Data.Bool-coded⦄ (ml_bools (b ∷ bs)) ≡ Option-some-con (get_or (b ∷ bs) (length bs) false)
+bools_last b [] = refl
+bools_last b (c ∷ bs) = bools_last c bs
+
+count_go : (mask : List Bool) (acc : ℕ) →
+    List-count_p-go {0} {α = Bool} (λ x. Bool-beq x true) (ml_bools mask) acc ≡ acc + active mask
+count_go [] acc = omega
+count_go (true ∷ m) acc = count_go m (Nat-add acc 1) ∙ ap (λ k. k + active m) (Nat-add_native acc 1) ∙ omega
+count_go (false ∷ m) acc = count_go m acc ∙ omega
+
+bools_count : (mask : List Bool) → List-count_p {0} {α = Bool} (λ x. Bool-beq x true) (ml_bools mask) ≡ active mask
+bools_count mask = count_go mask 0 ∙ (let e : 0 + active mask ≡ active mask = omega in e)
+
+last_set : (o : P.Option {0} Bool) → o ≡ Option-some-con true →
+    inst_b_eq_option-beq {0} {α = Bool} ⦃i1 = P.closed-73e429e0c7af⦄ o (Option-some-con false) ≡ false
+last_set o e = ap (λ k. inst_b_eq_option-beq {0} {α = Bool} ⦃i1 = P.closed-73e429e0c7af⦄ k (Option-some-con false)) e
+
+mask_last : (mask : List Bool) → 0 < length mask → get_or mask (length mask - 1) false ≡ true →
+    List-get_last? {0} {α = Bool} ⦃cα = ml.Base.Data.Bool-coded⦄ (ml_bools mask) ≡ Option-some-con true
+mask_last [] pos last = absurd (omega only pos)
+mask_last (b ∷ bs) pos last =
+    bools_last b bs ∙ ap Option-some-con (ap (λ k. get_or (b ∷ bs) k false) (let e : length bs ≡ length (b ∷ bs) - 1 = omega in e) ∙ last)
+
+progressive_ok : (mask : List Bool) (names : P.List {0} String) (fields : P.List {0} EthLib-Serialization-Ssz-Desc) →
+    0 < length mask → length mask < 257 → get_or mask (length mask - 1) false ≡ true →
+    active mask ≡ List-length {0} {α = EthLib-Serialization-Ssz-Desc} fields →
+    List-is_empty {0} {α = EthLib-Serialization-Ssz-Desc} fields ≡ false →
+    List-length {0} {α = String} names ≡ List-length {0} {α = EthLib-Serialization-Ssz-Desc} fields →
+    List-Nodup {0} {α = String} names → Desc-all_well_formed fields ≡ passed →
+    Desc-well_formed (ml.EthLib.Serialization.Ssz.Type'.Desc.Desc-progressive_container (ml_bools mask) names fields) ≡ passed
+progressive_ok mask names fields pos narrow last count some same nodup all =
+    let bits = ml_bools mask in
+    let none = List-is_empty {0} {α = Bool} bits in
+    let gap = inst_b_eq_option-beq {0} {α = Bool} ⦃i1 = P.closed-73e429e0c7af⦄
+        (List-get_last? {0} {α = Bool} ⦃cα = ml.Base.Data.Bool-coded⦄ bits) (Option-some-con false) in
+    let wide = List-length {0} {α = Bool} bits in
+    let empty = List-is_empty {0} {α = EthLib-Serialization-Ssz-Desc} fields in
+    let set = List-count_p {0} {α = Bool} (λ x. Bool-beq x true) bits in
+    let slots = List-length {0} {α = EthLib-Serialization-Ssz-Desc} fields in
+    let uneven = bne ⦃i1 = P.closed-1b866a419d70⦄ set slots in
+    Desc-well_formed-eq_8 bits names fields
+    ∙ if_false (P.inst_decidable_eq_bool none true) (bools_some mask pos)
+    ∙ if_false (P.inst_decidable_eq_bool gap true) (last_set _ (mask_last mask pos last))
+    ∙ if_false (P.Nat-dec_lt max_active_fields wide) (ble_false (suc max_active_fields) wide (subst (λ k. k < 257) (sym (bools_length mask)) narrow))
+    ∙ if_false (P.inst_decidable_eq_bool empty true) some
+    ∙ if_false (P.inst_decidable_eq_bool uneven true) (bne_same set slots (bools_count mask ∙ count))
+    ∙ named_ok names fields same nodup all _ _
+
+-- ---- every schema in the domain
+
+abbrev Formed : Naming → Bool → Schema → Type 0
+Formed ν false s = Desc-well_formed (desc ν s) ≡ passed
+Formed ν true s = Desc-all_well_formed (descs ν s) ≡ passed
+
+formed : (ν : Naming) (c : Bool) (s : Schema) → Shape c s → Valid s → UintWidths s → DistinctNames ν s → Formed ν c s
+formed ν true no_fields sh valid widths names = Desc-all_well_formed-eq_1
+formed ν true (field _ s rest) sh valid widths names =
+    Desc-all_well_formed-eq_2 (desc ν s) (descs ν rest)
+    ∙ ap (λ m. Except-bind {0, 0, 0} {ε = ml.EthLib.Serialization.Ssz.Error.EthLib-Serialization-Ssz-Err} {α = P.PUnit {0}} {β = P.PUnit {0}} m
+        (λ _. Desc-all_well_formed (descs ν rest))) (formed ν false s sh.0 valid.0 widths.0 names.0)
+    ∙ formed ν true rest sh.1 valid.1 widths.1 names.1
+formed ν false boolean sh valid widths names = refl
+formed ν false (unsigned w) sh valid widths names = uint_ok w widths
+formed ν false (byte_vector n) sh valid widths names =
+    Desc-well_formed-eq_4 n ∙ if_false (P.inst_decidable_eq_bool (Nat-beq n 0) true) (beq_pos n valid.0)
+formed ν false (byte_list n) sh valid widths names = refl
+formed ν false (bit_vector n) sh valid widths names =
+    Desc-well_formed-eq_3 n ∙ if_false (P.inst_decidable_eq_bool (Nat-beq n 0) true) (beq_pos n valid.0)
+formed ν false (bit_list n) sh valid widths names = refl
+formed ν false (vector_of s n) sh valid widths names =
+    Desc-well_formed-eq_2 (desc ν s) n ∙ if_false (P.inst_decidable_eq_bool (Nat-beq n 0) true) (beq_pos n valid.0)
+    ∙ formed ν false s sh valid.1 widths names
+formed ν false (list_of s n) sh valid widths names = Desc-well_formed-eq_5 (desc ν s) n ∙ formed ν false s sh valid widths names
+formed ν false (container ss) sh valid widths names =
+    container_ok (ν (field_count ss)) (descs ν ss) (descs_some ν ss sh valid.0)
+        (names.0.0 ∙ sym (descs_length ν ss sh)) names.0.1 (formed ν true ss sh valid.1 widths names.1)
+formed ν false (progressive_of (list_of s n) mask) sh valid widths names =
+    Desc-well_formed-eq_6 (desc ν s) (Option-some-con n) ∙ formed ν false s sh valid.1 widths names
+formed ν false (progressive_of (bit_list n) mask) sh valid widths names = refl
+formed ν false (progressive_of (container ss) mask) sh valid widths names =
+    progressive_ok mask (ν (field_count ss)) (descs ν ss) valid.0.0 valid.0.1 valid.0.2
+        (valid.0.3 ∙ sym (descs_length ν ss sh)) (descs_some ν ss sh valid.1.0)
+        (names.0.0 ∙ sym (descs_length ν ss sh)) names.0.1 (formed ν true ss sh valid.1.1 widths names.1)
+formed ν false (progressive_of boolean mask) sh valid widths names = absurd valid.0
+formed ν false (progressive_of (unsigned _) mask) sh valid widths names = absurd valid.0
+formed ν false (progressive_of (byte_vector _) mask) sh valid widths names = absurd valid.0
+formed ν false (progressive_of (byte_list _) mask) sh valid widths names = absurd sh
+formed ν false (progressive_of (bit_vector _) mask) sh valid widths names = absurd valid.0
+formed ν false (progressive_of (vector_of _ _) mask) sh valid widths names = absurd valid.0
+formed ν false (progressive_of (progressive_of _ _) mask) sh valid widths names = absurd valid.0
+formed ν false (progressive_of (union_of _) mask) sh valid widths names = absurd valid.0
+formed ν false (progressive_of no_fields mask) sh valid widths names = absurd valid.0
+formed ν false (progressive_of (field _ _ _) mask) sh valid widths names = absurd valid.0
+formed ν false (progressive_of none_option mask) sh valid widths names = absurd valid.0
+formed ν false (union_of _) sh valid widths names = absurd sh
+formed ν false no_fields sh valid widths names = absurd sh
+formed ν false none_option sh valid widths names = absurd sh
+formed ν false (field _ _ _) sh valid widths names = absurd sh
+formed ν true _ sh valid widths names = absurd sh
+
+-- EthLib's `Desc.wellFormed` accepts the description of every schema in the codec domain whose integer widths
+-- are SSZ's and whose containers are named without repeats.
+pub well_formed_ok : (ν : Naming) (s : Schema) → Shared s → Valid s → UintWidths s → DistinctNames ν s →
+    Desc-well_formed (desc ν s) ≡ Except-ok-con Unit-unit
+well_formed_ok ν s sh valid widths names = formed ν false s sh valid widths names
+
+-- ---- the widths premise, from Domain's check
+
+width_sound : (w : ℕ) → width_ok w ≡ true → UintWidth w
+width_sound w h = grind
+
+widths_sound_at : (s : Schema) → widths_ok s ≡ true → UintWidths s
+widths_sound_at (unsigned w) h = width_sound w h
+widths_sound_at (vector_of s _) h = widths_sound_at s h
+widths_sound_at (list_of s _) h = widths_sound_at s h
+widths_sound_at (progressive_of s _) h = widths_sound_at s h
+widths_sound_at (container ss) h = widths_sound_at ss h
+widths_sound_at (union_of ss) h = widths_sound_at ss h
+widths_sound_at (field _ s ss) h = (widths_sound_at s grind, widths_sound_at ss grind)
+widths_sound_at boolean h = tt
+widths_sound_at (byte_vector _) h = tt
+widths_sound_at (byte_list _) h = tt
+widths_sound_at (bit_vector _) h = tt
+widths_sound_at (bit_list _) h = tt
+widths_sound_at no_fields h = tt
+widths_sound_at none_option h = tt
+
+-- Domain's computed check of the integer widths gives the premise.
+pub widths_sound : (s : Schema) → widths_ok s ≡ true → UintWidths s
+widths_sound s h = widths_sound_at s h
+
+-- ---- a naming that meets the names premise
+
+-- Field i is named by i + 1 letters f; any injection into the strings would do.
+abbrev pub field_name : ℕ → String
+field_name i = String-of_list (List-replicate {0} {α = Char} ⦃cα = Char-coded⦄ (suc i) (Char-of_nat 102))
+
+abbrev pub canon : Naming
+canon n = List-map {0, 0} {α = ℕ} {β = String} ⦃cβ = String-coded⦄ field_name (List-range n)
+
+name_injective : (a b : ℕ) → field_name a ≡ field_name b → a ≡ b
+name_injective a b same =
+    let f = Char-of_nat 102 in
+    let la = List-replicate {0} {α = Char} ⦃cα = Char-coded⦄ (suc a) f in
+    let lb = List-replicate {0} {α = Char} ⦃cα = Char-coded⦄ (suc b) f in
+    let lens : suc a ≡ suc b =
+        sym (List-length-replicate Char Char-coded (suc a) f)
+        ∙ ap (λ l. List-length {0} {α = Char} l) (String-of_list_injective la lb same)
+        ∙ List-length-replicate Char Char-coded (suc b) f in
+    omega only lens
+
+pub canon_names : (n : ℕ) → NamesOk canon n
+canon_names n =
+    let apart = List-Pairwise-map {0, 0} String String-coded ℕ ℕ_coded (λ a b. ◌≢ᵖ◌ {0} {A = ℕ} a b) (List-range n)
+        (λ a b. ◌≢ᵖ◌ {0} {A = String} a b) field_name
+        (λ a b ne. ¬ᵖ_intro (Eqᵖ {0} String (field_name a) (field_name b))
+            (λ x. ¬ᵖ_elim (Eqᵖ {0} ℕ a b) ne
+                (≡ᵖ_intro {0} ℕ a b (name_injective a b (≡ᵖ_elim {0} String String-coded (field_name a) (field_name b) x)))))
+        (record { out = (List-nodup_range n).out }) in
+    (List-length-map ℕ String String-coded (List-range n) field_name ∙ List-length-range n, record { out = apart.out })
+
+pub canon_distinct : (s : Schema) → DistinctNames canon s
+canon_distinct (vector_of s _) = canon_distinct s
+canon_distinct (list_of s _) = canon_distinct s
+canon_distinct (progressive_of s _) = canon_distinct s
+canon_distinct (container ss) = (canon_names (field_count ss), canon_distinct ss)
+canon_distinct (union_of ss) = canon_distinct ss
+canon_distinct (field _ s ss) = (canon_distinct s, canon_distinct ss)
+canon_distinct boolean = tt
+canon_distinct (unsigned _) = tt
+canon_distinct (byte_vector _) = tt
+canon_distinct (byte_list _) = tt
+canon_distinct (bit_vector _) = tt
+canon_distinct (bit_list _) = tt
+canon_distinct no_fields = tt
+canon_distinct none_option = tt
+
+-- Under that naming and Domain's width check, the two premises are met: only `Shared` and `Valid` remain.
+pub well_formed_canon : (s : Schema) → Shared s → Valid s → widths_ok s ≡ true →
+    Desc-well_formed (desc canon s) ≡ Except-ok-con Unit-unit
+well_formed_canon s sh valid widths = well_formed_ok canon s sh valid (widths_sound s widths) (canon_distinct s)
+
+-- ---- `Valid` decided, for the schemas we ship
+
+abbrev both : Bool → Bool → Bool
+both true b = b
+both false _ = false
+
+both_left : (a b : Bool) → both a b ≡ true → a ≡ true
+both_left true b _ = refl
+both_left false b h = absurd grind
+
+both_right : (a b : Bool) → both a b ≡ true → b ≡ true
+both_right true b h = h
+both_right false b h = absurd grind
+
+abbrev is_nil : List Bool → Bool
+is_nil [] = true
+is_nil (_ ∷ _) = false
+
+nil_sound : (mask : List Bool) → is_nil mask ≡ true → mask ≡ []
+nil_sound [] _ = refl
+nil_sound (_ ∷ _) h = absurd grind
+
+abbrev fields_some : Schema → Bool
+fields_some no_fields = false
+fields_some _ = true
+
+some_sound : (ss : Schema) → fields_some ss ≡ true → ss ≢ no_fields
+some_sound ss h e = absurd (true_ne_false (sym h ∙ ap fields_some e))
+
+abbrev mask_ok : List Bool → ℕ → Bool
+mask_ok mask n = both (ltb 0 (length mask)) (both (ltb (length mask) 257)
+    (both (get_or mask (length mask - 1) false) (eqb (active mask) n)))
+
+mask_sound : (mask : List Bool) (n : ℕ) → mask_ok mask n ≡ true → Mask mask n
+mask_sound mask n h =
+    let p1 = ltb 0 (length mask) in
+    let p2 = ltb (length mask) 257 in
+    let p3 = get_or mask (length mask - 1) false in
+    let p4 = eqb (active mask) n in
+    let a : p1 ≡ true = both_left p1 (both p2 (both p3 p4)) h in
+    let r1 : both p2 (both p3 p4) ≡ true = both_right p1 (both p2 (both p3 p4)) h in
+    let b : p2 ≡ true = both_left p2 (both p3 p4) r1 in
+    let r2 : both p3 p4 ≡ true = both_right p2 (both p3 p4) r1 in
+    let c : p3 ≡ true = both_left p3 p4 r2 in
+    let d : p4 ≡ true = both_right p3 p4 r2 in
+    (grind, grind, c, grind)
+
+-- `Valid` decided on the codec domain: unions, which `Shared` excludes, are refused.
+abbrev pub valid_ok : Schema → Bool
+valid_ok (byte_vector n) = both (ltb 0 n) (ltb n (2 ^ 32))
+valid_ok (bit_vector n) = both (ltb 0 n) (ltb (1 + (n - 1) / 8) (2 ^ 32))
+valid_ok (vector_of s n) = both (ltb 0 n) (both (valid_ok s) (ltb (slot_size (fixed s) * n) (2 ^ 32)))
+valid_ok (list_of s _) = valid_ok s
+valid_ok (progressive_of (list_of s _) mask) = both (is_nil mask) (valid_ok s)
+valid_ok (progressive_of (bit_list _) mask) = is_nil mask
+valid_ok (progressive_of (byte_list _) mask) = is_nil mask
+valid_ok (progressive_of (container ss) mask) =
+    both (mask_ok mask (field_count ss)) (both (fields_some ss) (both (valid_ok ss) (ltb (section_size ss) (2 ^ 32))))
+valid_ok (progressive_of _ _) = false
+valid_ok (container ss) = both (fields_some ss) (both (valid_ok ss) (ltb (section_size ss) (2 ^ 32)))
+valid_ok (union_of _) = false
+valid_ok (field _ s ss) = both (valid_ok s) (valid_ok ss)
+valid_ok _ = true
+
+below : (n : ℕ) → ltb n (2 ^ 32) ≡ true → n < 2 ^ 32
+below n h = grind
+
+above : (n : ℕ) → ltb 0 n ≡ true → 0 < n
+above n h = grind
+
+pub valid_sound : (s : Schema) → valid_ok s ≡ true → Valid s
+valid_sound (byte_vector n) h = (above n (both_left _ _ h), below n (both_right _ _ h))
+valid_sound (bit_vector n) h = (above n (both_left _ _ h), below _ (both_right _ _ h))
+valid_sound (vector_of s n) h =
+    (above n (both_left _ _ h), valid_sound s (both_left _ _ (both_right _ _ h)), below _ (both_right _ _ (both_right _ _ h)))
+valid_sound (list_of s _) h = valid_sound s h
+valid_sound (progressive_of (list_of s _) mask) h = (nil_sound mask (both_left _ _ h), valid_sound s (both_right _ _ h))
+valid_sound (progressive_of (bit_list _) mask) h = (nil_sound mask h, tt)
+valid_sound (progressive_of (byte_list _) mask) h = (nil_sound mask h, tt)
+valid_sound (progressive_of (container ss) mask) h =
+    let r = both_right _ _ h in
+    (mask_sound mask (field_count ss) (both_left _ _ h),
+     (some_sound ss (both_left _ _ r), valid_sound ss (both_left _ _ (both_right _ _ r)), below _ (both_right _ _ (both_right _ _ r))))
+valid_sound (progressive_of boolean _) h = absurd (true_ne_false (sym h))
+valid_sound (progressive_of (unsigned _) _) h = absurd (true_ne_false (sym h))
+valid_sound (progressive_of (byte_vector _) _) h = absurd (true_ne_false (sym h))
+valid_sound (progressive_of (bit_vector _) _) h = absurd (true_ne_false (sym h))
+valid_sound (progressive_of (vector_of _ _) _) h = absurd (true_ne_false (sym h))
+valid_sound (progressive_of (progressive_of _ _) _) h = absurd (true_ne_false (sym h))
+valid_sound (progressive_of (union_of _) _) h = absurd (true_ne_false (sym h))
+valid_sound (progressive_of no_fields _) h = absurd (true_ne_false (sym h))
+valid_sound (progressive_of (field _ _ _) _) h = absurd (true_ne_false (sym h))
+valid_sound (progressive_of none_option _) h = absurd (true_ne_false (sym h))
+valid_sound (container ss) h =
+    (some_sound ss (both_left _ _ h), valid_sound ss (both_left _ _ (both_right _ _ h)), below _ (both_right _ _ (both_right _ _ h)))
+valid_sound (union_of _) h = absurd (true_ne_false (sym h))
+valid_sound (field _ s ss) h = (valid_sound s (both_left _ _ h), valid_sound ss (both_right _ _ h))
+valid_sound boolean h = tt
+valid_sound (unsigned _) h = tt
+valid_sound (byte_list _) h = tt
+valid_sound (bit_list _) h = tt
+valid_sound no_fields h = tt
+valid_sound none_option h = tt
+
+-- ---- every schema we ship
+
+-- EthLib's declaration check accepts the description of s under the naming ν.
+abbrev pub Accepted : Naming → Schema → Type 0
+Accepted ν s = Desc-well_formed (desc ν s) ≡ Except-ok-con Unit-unit
+
+shipped : (s : Schema) → Shared s → valid_ok s ≡ true → widths_ok s ≡ true → Accepted canon s
+shipped s sh valid widths = well_formed_canon s sh (valid_sound s valid) widths
+
+pub deneb_formed : (minimal : Bool) →
+    Accepted canon (deneb_BeaconBlock minimal) ×
+    Accepted canon (deneb_SignedBeaconBlock minimal) ×
+    Accepted canon (deneb_BeaconState minimal)
+deneb_formed true =
+    (shipped (deneb_BeaconBlock true) (deneb_shared true).0 refl (deneb_widths true).0,
+     shipped (deneb_SignedBeaconBlock true) (deneb_shared true).1 refl (deneb_widths true).1,
+     shipped (deneb_BeaconState true) (deneb_shared true).2 refl (deneb_widths true).2)
+deneb_formed false =
+    (shipped (deneb_BeaconBlock false) (deneb_shared false).0 refl (deneb_widths false).0,
+     shipped (deneb_SignedBeaconBlock false) (deneb_shared false).1 refl (deneb_widths false).1,
+     shipped (deneb_BeaconState false) (deneb_shared false).2 refl (deneb_widths false).2)
+
+pub forks_formed : (minimal : Bool) →
+    Accepted canon (electra_BeaconBlock minimal) ×
+    Accepted canon (electra_SignedBeaconBlock minimal) ×
+    Accepted canon (electra_BeaconState minimal) ×
+    Accepted canon (fulu_BeaconBlock minimal) ×
+    Accepted canon (fulu_SignedBeaconBlock minimal) ×
+    Accepted canon (fulu_BeaconState minimal) ×
+    Accepted canon (gloas_BeaconBlock minimal) ×
+    Accepted canon (gloas_SignedBeaconBlock minimal) ×
+    Accepted canon (gloas_BeaconState minimal)
+forks_formed true =
+    (shipped (electra_BeaconBlock true) (forks_shared true).0 refl (forks_widths true).0,
+     shipped (electra_SignedBeaconBlock true) (forks_shared true).1 refl (forks_widths true).1,
+     shipped (electra_BeaconState true) (forks_shared true).2 refl (forks_widths true).2,
+     shipped (fulu_BeaconBlock true) (forks_shared true).3 refl (forks_widths true).3,
+     shipped (fulu_SignedBeaconBlock true) (forks_shared true).4 refl (forks_widths true).4,
+     shipped (fulu_BeaconState true) (forks_shared true).5 refl (forks_widths true).5,
+     shipped (gloas_BeaconBlock true) (forks_shared true).6 refl (forks_widths true).6,
+     shipped (gloas_SignedBeaconBlock true) (forks_shared true).7 refl (forks_widths true).7,
+     shipped (gloas_BeaconState true) (forks_shared true).8 refl (forks_widths true).8)
+forks_formed false =
+    (shipped (electra_BeaconBlock false) (forks_shared false).0 refl (forks_widths false).0,
+     shipped (electra_SignedBeaconBlock false) (forks_shared false).1 refl (forks_widths false).1,
+     shipped (electra_BeaconState false) (forks_shared false).2 refl (forks_widths false).2,
+     shipped (fulu_BeaconBlock false) (forks_shared false).3 refl (forks_widths false).3,
+     shipped (fulu_SignedBeaconBlock false) (forks_shared false).4 refl (forks_widths false).4,
+     shipped (fulu_BeaconState false) (forks_shared false).5 refl (forks_widths false).5,
+     shipped (gloas_BeaconBlock false) (forks_shared false).6 refl (forks_widths false).6,
+     shipped (gloas_SignedBeaconBlock false) (forks_shared false).7 refl (forks_widths false).7,
+     shipped (gloas_BeaconState false) (forks_shared false).8 refl (forks_widths false).8)
+
+-- ---- the premises are needed, and met
+
+-- A progressive container with a gap in its mask, holding an integer and a list: accepted.
+abbrev smoke_schema : Schema
+smoke_schema = progressive_of (container (field 0 (unsigned 8) (field 0 (list_of boolean 4) no_fields))) (true ∷ false ∷ true ∷ [])
+
+pub formed_smoke : Accepted canon smoke_schema
+formed_smoke = shipped smoke_schema (shape_sound false smoke_schema refl) refl refl
+
+-- Without `UintWidths`: EthLib refuses a three-byte integer.
+pub width_needed : (ν : Naming) → Desc-well_formed (desc ν (unsigned 3)) ≡ Except-error-con (Err-uint_width-con 3)
+width_needed ν = Desc-well_formed-eq_1 3
+
+-- Without `DistinctNames`: EthLib refuses a container whose two fields share a name.
+abbrev twins : Naming
+twins n = List-cons-con (field_name 0) (List-cons-con (field_name 0) List-nil-con)
+
+pub names_needed : Desc-well_formed (desc twins (container (field 0 boolean (field 0 boolean no_fields)))) ≡ Except-error-con Err-bad_declaration-con
+names_needed = Desc-well_formed-eq_7 (twins 2) (descs twins (field 0 boolean (field 0 boolean no_fields)))
