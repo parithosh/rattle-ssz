@@ -56,6 +56,21 @@ from Rattle.ssz.specs use Schema, Value, unsigned, number, write_value, NativeVa
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Size use Representable, representable_of_serialize, Representable-serialize,
     size_of_representable_uint
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Fits use EthLib-Serialization-Ssz-Fits
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
+from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
+from ml.EthLib.Serialization.Ssz.Type'.Valid use Desc-well_formed
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-coded
+from ml.Init.Prelude use Unit-unit
+from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Admits use fits_of_serialize
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.RootDomain use CommitmentSized_of_hash_tree_root
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.BindingTrace use value_tree
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Binding use hash_tree_root_binding
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.CommitmentTree use CommitmentTree, CommitmentTree-messages, find_message_collision,
+    find_message_collision_valid
+from Rattle.ssz.specs use NativeSchema, build_tree, wire_injective, write_value_bytes
+use ml.EthLib.Serialization.Ssz.Type'.Value as V
+use Refine.Decode as Dec
 
 -- ---- Collisions: EthLib's form and ours are the same thing
 
@@ -606,3 +621,76 @@ representable_size ν s v k shared nv bv ok represented fits =
     let wrote = C.writes_all ν s shared v nv bv ok in
     ∥∥₁_elim (Representable-serialize (E.desc ν s) (E.embed v) k represented fits) (path-prop ℕ ℕ_coded k (length w))
         (λ got. sym got.1.1 ∙ ap P.ByteArray-size (ok_same got.0 (E.bytes w) (sym got.1.0 ∙ wrote)) ∙ C.bytes_size w)
+
+-- ---- 5. Root binding through EthLib
+
+-- `embed` loses nothing on what our encoder accepts at one schema: equal images serialize to one wire (`writes_all`),
+-- and our wire determines the value (specs `wire_injective`).
+pub embed_injective : (ν : E.Naming) (s : Schema) → C.Shared s → NativeSchema s → (v1 v2 : Value) →
+    NativeValue v1 → ValueBytes v1 → (write_value s v1).0 → NativeValue v2 → ValueBytes v2 → (write_value s v2).0 →
+    E.embed v1 ≡ E.embed v2 → v1 ≡ v2
+embed_injective ν s shared native v1 v2 n1 b1 w1 n2 b2 w2 same =
+    let s1 = C.writes_all ν s shared v1 n1 b1 w1 in
+    let s2 = C.writes_all ν s shared v2 n2 b2 w2 in
+    let wires : E.bytes (write_value s v1).1 ≡ E.bytes (write_value s v2).1 =
+        ok_same _ _ (sym s1 ∙ ap (serialize (E.desc ν s)) same ∙ s2) in
+    wire_injective s native v1 v2 n1 n2 w1 w2
+        (Dec.bytes_inj _ _ (write_value_bytes s v1 b1 w1) (write_value_bytes s v2 b2 w2) wires)
+
+-- EthLib accepts the type of a schema under the field naming `ν` (`Desc.wellFormed`).
+abbrev pub WellFormedAt : E.Naming → Schema → Type 0
+WellFormedAt ν s = Desc-well_formed (E.desc ν s) ≡ P.Except-ok-con Unit-unit
+
+abbrev Trees : Type 0
+Trees = P.Except {0, 0} EthLib-Serialization-Ssz-Err CommitmentTree
+
+abbrev msgs : CommitmentTree → P.List {0} ByteArray
+msgs t = CommitmentTree-messages t sha
+
+-- EthLib's search for a collision between the hash computations of two values.
+abbrev search : Trees → Trees → Found
+search (P.Except-ok-con l) (P.Except-ok-con r) = find_message_collision (msgs l) (msgs r) sha
+search _ _ = P.Option-none-con
+
+search_valid : (t1 t2 : Trees) (p : Prod {0, 0} ByteArray ByteArray) → search t1 t2 ≡ P.Option-some-con p →
+    MessageCollision p.0 p.1 sha
+search_valid (P.Except-ok-con l) (P.Except-ok-con r) p hit = (find_message_collision_valid sha (msgs l) (msgs r) p.0 p.1 hit).1.1
+search_valid (P.Except-ok-con l) (P.Except-error-con _) p hit = absurd (none_some p hit)
+search_valid (P.Except-error-con _) t2 p hit = absurd (none_some p hit)
+
+-- 5a. Two values our encoder accepts at one schema, with one root of the tree our builder makes, are equal, or
+-- their hash computations contain two different 64-byte messages with one SHA-256 digest.
+-- From EthLib's `hashTreeRoot_binding` (Proofs/Ssz/Codec/Binding), through B's `roots_all` (our root is EthLib's
+-- `hashTreeRoot` of the embedded value), `fits_of_serialize` with `writes_all` (EthLib admits the value),
+-- `commitmentSized_of_hashTreeRoot` (its counts fit the mixing words), and `embed_injective`.
+-- Premises: `WellFormedAt ν s` (EthLib accepts the type), `Shared s`, `NativeSchema s`, `Widths s` (what roots_all needs).
+pub root_binding_ethlib : (ν : E.Naming) (s : Schema) → WellFormedAt ν s → C.Shared s → NativeSchema s → M.Widths s →
+    (v1 v2 : Value) → NativeValue v1 → ValueBytes v1 → (write_value s v1).0 → NativeValue v2 → ValueBytes v2 → (write_value s v2).0 →
+    root (build_tree s v1 false []) ≡ root (build_tree s v2 false []) → (v1 ≡ v2) ⊎ ShaCollision
+root_binding_ethlib ν s wf shared native wd v1 v2 n1 b1 w1 n2 b2 w2 same =
+    let d = E.desc ν s in
+    let r = M.bytes (root (build_tree s v1 false [])) in
+    let first : hash_tree_root d (E.embed v1) ≡ P.Except-ok-con r = M.roots_all B.pair_is_sha ν s shared native wd shared v1 n1 b1 w1 in
+    let second : hash_tree_root d (E.embed v2) ≡ P.Except-ok-con r =
+        M.roots_all B.pair_is_sha ν s shared native wd shared v2 n2 b2 w2 ∙ ap (λ x. P.Except-ok-con (M.bytes x)) (sym same) in
+    let f1 = fits_of_serialize d (E.embed v1) wf ∣ (E.bytes (write_value s v1).1, C.writes_all ν s shared v1 n1 b1 w1) ∣₁ in
+    let f2 = fits_of_serialize d (E.embed v2) wf ∣ (E.bytes (write_value s v2).1, C.writes_all ν s shared v2 n2 b2 w2) ∣₁ in
+    let z1 = CommitmentSized_of_hash_tree_root d (E.embed v1) r f1 first in
+    let z2 = CommitmentSized_of_hash_tree_root d (E.embed v2) r f2 second in
+    let bound = hash_tree_root_binding d (E.embed v1) (E.embed v2) r wf f1 f2 z1 z2 first second in
+    let prop = path-prop V.Value Value-coded (E.embed v1) (E.embed v2) in
+    let images : search (value_tree d (E.embed v1)) (value_tree d (E.embed v2)) ≡ P.Option-none-con → E.embed v1 ≡ E.embed v2 =
+        λ miss. ∥∥₁_elim bound prop (λ c. elim c
+          [ inl e ↦ e
+          | inr t1 ↦ ∥∥₁_elim t1 prop (λ x1. ∥∥₁_elim x1.1 prop (λ x2.
+              ∥∥₁_elim x2.1.1.1 prop (λ x3. ∥∥₁_elim x3.1 prop (λ x4.
+                absurd (none_some _ (sym miss ∙ ap₂ search x2.1.0 x2.1.1.0 ∙ x4.1.0)))))) ]) in
+    decide (search (value_tree d (E.embed v1)) (value_tree d (E.embed v2))) refl images
+  where
+    decide : (o : Found) → search (value_tree (E.desc ν s) (E.embed v1)) (value_tree (E.desc ν s) (E.embed v2)) ≡ o →
+        (search (value_tree (E.desc ν s) (E.embed v1)) (value_tree (E.desc ν s) (E.embed v2)) ≡ P.Option-none-con → E.embed v1 ≡ E.embed v2) →
+        (v1 ≡ v2) ⊎ ShaCollision
+    decide (P.Option-some-con p) hit _ =
+        inr (p.0, p.1, search_valid (value_tree (E.desc ν s) (E.embed v1)) (value_tree (E.desc ν s) (E.embed v2)) p hit)
+    decide P.Option-none-con miss images =
+        inl (embed_injective ν s shared native v1 v2 n1 b1 w1 n2 b2 w2 (images miss))

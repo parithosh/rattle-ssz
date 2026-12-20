@@ -3,19 +3,27 @@
 -- Two values that our encoder accepts at one schema, with one hash_tree_root, are the same value, unless
 -- someone holds two different 64-byte messages with one SHA-256 digest.
 --
+-- It is proved twice: `hash_tree_root_binding` from EthLib's translated `hashTreeRoot_binding` (the binding is
+-- EthLib's; our side contributes the refinement of roots and values), and `hash_tree_root_binding_native` from our
+-- own model's `root_binding` (EthLib contributes only SHA-256).
+--
 -- The statement uses rattle-ssz's own model (Rattle.ssz.specs: Schema, Value, write_value, build_tree, root)
 -- and, for the hash, only EthLib's SHA-256 (`Sha256.hash`, a function on Lean's ByteArray). A reviewer reads
 -- the definitions in this file and those, and no translated EthLib theorem.
 from Prim.Native.Nat use ℕ
 from std.List use List, [], ◌∷◌
-from std.Path use ◌≡◌, ap, sym, ◌∙◌
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
 from std.Bool use Bool, false
 from native.List use length
 from ml.Init.Prelude use ByteArray, UInt8, UInt8-of_nat, List-nil-con, List-cons-con
 from ml.EthLib.Cryptography.Hash.Sha256 use EthLib-Cryptography-Hash-Sha256-hash
+from Rattle.ssz.specs.Forks use electra_BeaconState, fulu_BeaconState, gloas_BeaconState
 from Rattle.ssz.specs use Schema, Value, Bytes, write_value, build_tree, root, NativeSchema, NativeValue, ValueBytes,
-    root_binding, deneb_BeaconState
+    root_binding, deneb_BeaconState, list_of, unsigned
+use Refine.Codec as C
+use Refine.Embed as E
+use Refine.Merkle as M
 use Refine.Sha256 as S
 use Refine.Inherit as I
 use Refine.Domain as D
@@ -61,19 +69,77 @@ as_lists (m1, m2, c) =
 
 -- ---- the headline
 
+-- The premises, each a property of the schema alone:
+-- `Shared s`: no legacy union anywhere, and chains of fields only inside containers (the domain both sides share).
 -- `NativeSchema s`: every integer and every element has a positive width, and containers hold fields.
--- Every beacon schema we ship meets it, and `Shared` too (Refine.Domain).
--- Proof: our model's root binding (specs `root_binding`, by induction on the schema) ends in a collision of
--- `pair`, which is a SHA-256 collision by the SHA-256 refinement (`pair_is_hash`, via `Inherit.sha_of_collision`).
-pub hash_tree_root_binding : (s : Schema) → NativeSchema s → (v1 v2 : Value) → Encodable s v1 → Encodable s v2 →
+-- `Widths s`: every integer is 1, 2, 4, 8, 16 or 32 bytes wide.
+-- `WellFormed s`: EthLib accepts the type under some naming of the fields (`Desc.wellFormed`): this is the
+-- premise of EthLib's theorem; ours carry no field names, so the naming is any that EthLib accepts.
+-- Refine.Domain proves the first three of every beacon schema we ship.
+abbrev pub WellFormed : Schema → Type 0
+WellFormed s = (ν : E.Naming) × I.WellFormedAt ν s
+
+-- Proof: EthLib's `hashTreeRoot_binding`, through `Inherit.root_binding_ethlib`.
+pub hash_tree_root_binding : (s : Schema) → C.Shared s → NativeSchema s → M.Widths s → WellFormed s →
+    (v1 v2 : Value) → Encodable s v1 → Encodable s v2 →
     hash_tree_root s v1 ≡ hash_tree_root s v2 → (v1 ≡ v2) ⊎ Sha256Collision
-hash_tree_root_binding s native v1 v2 (n1, b1, w1) (n2, b2, w2) same =
+hash_tree_root_binding s shared native wd (ν, wf) v1 v2 (n1, b1, w1) (n2, b2, w2) same =
+    elim (I.root_binding_ethlib ν s wf shared native wd v1 v2 n1 b1 w1 n2 b2 w2 same)
+      [ inl e ↦ inl e
+      | inr c ↦ inr (as_lists c) ]
+
+-- The same statement with fewer premises, proved independently: our model's root binding (specs `root_binding`, by
+-- induction on the schema) ends in a collision of `pair`, which is a SHA-256 collision by the SHA-256 refinement
+-- (`pair_is_hash`, via `Inherit.sha_of_collision`).
+pub hash_tree_root_binding_native : (s : Schema) → NativeSchema s → (v1 v2 : Value) → Encodable s v1 → Encodable s v2 →
+    hash_tree_root s v1 ≡ hash_tree_root s v2 → (v1 ≡ v2) ⊎ Sha256Collision
+hash_tree_root_binding_native s native v1 v2 (n1, b1, w1) (n2, b2, w2) same =
     elim (root_binding s native v1 v2 n1 b1 n2 b2 w1 w2 same)
       [ inl e ↦ inl e
       | inr c ↦ inr (as_lists (I.sha_of_collision c)) ]
 
--- An instance: the Deneb beacon state, for both presets.
-pub deneb_state_binding : (minimal : Bool) (v1 v2 : Value) →
-    Encodable (deneb_BeaconState minimal) v1 → Encodable (deneb_BeaconState minimal) v2 →
-    hash_tree_root (deneb_BeaconState minimal) v1 ≡ hash_tree_root (deneb_BeaconState minimal) v2 → (v1 ≡ v2) ⊎ Sha256Collision
-deneb_state_binding minimal = hash_tree_root_binding (deneb_BeaconState minimal) (D.deneb_native minimal).2
+-- ---- instances: the beacon states, for both presets
+
+abbrev StateBinding : Schema → Type 0
+StateBinding s = (v1 v2 : Value) → Encodable s v1 → Encodable s v2 → hash_tree_root s v1 ≡ hash_tree_root s v2 → (v1 ≡ v2) ⊎ Sha256Collision
+
+-- Through EthLib's theorem: Domain discharges Shared, NativeSchema and Widths; `WellFormed` remains a premise until
+-- `Desc.wellFormed` is proved of our schemas under a naming with distinct field names.
+pub deneb_state_binding : (minimal : Bool) → WellFormed (deneb_BeaconState minimal) → StateBinding (deneb_BeaconState minimal)
+deneb_state_binding minimal wf =
+    hash_tree_root_binding (deneb_BeaconState minimal) (D.deneb_shared minimal).2 (D.deneb_native minimal).2 (D.deneb_widths minimal).2 wf
+
+pub electra_state_binding : (minimal : Bool) → WellFormed (electra_BeaconState minimal) → StateBinding (electra_BeaconState minimal)
+electra_state_binding minimal wf =
+    hash_tree_root_binding (electra_BeaconState minimal) (D.forks_shared minimal).2 (D.forks_native minimal).2 (D.forks_widths minimal).2 wf
+
+pub fulu_state_binding : (minimal : Bool) → WellFormed (fulu_BeaconState minimal) → StateBinding (fulu_BeaconState minimal)
+fulu_state_binding minimal wf =
+    hash_tree_root_binding (fulu_BeaconState minimal) (D.forks_shared minimal).5 (D.forks_native minimal).5 (D.forks_widths minimal).5 wf
+
+pub gloas_state_binding : (minimal : Bool) → WellFormed (gloas_BeaconState minimal) → StateBinding (gloas_BeaconState minimal)
+gloas_state_binding minimal wf =
+    hash_tree_root_binding (gloas_BeaconState minimal) (D.forks_shared minimal).8 (D.forks_native minimal).8 (D.forks_widths minimal).8 wf
+
+-- Through our model alone: no further premise.
+pub deneb_state_binding_native : (minimal : Bool) → StateBinding (deneb_BeaconState minimal)
+deneb_state_binding_native minimal = hash_tree_root_binding_native (deneb_BeaconState minimal) (D.deneb_native minimal).2
+
+pub forks_state_binding_native : (minimal : Bool) →
+    StateBinding (electra_BeaconState minimal) × StateBinding (fulu_BeaconState minimal) × StateBinding (gloas_BeaconState minimal)
+forks_state_binding_native minimal =
+    ( hash_tree_root_binding_native (electra_BeaconState minimal) (D.forks_native minimal).2
+    , hash_tree_root_binding_native (fulu_BeaconState minimal) (D.forks_native minimal).5
+    , hash_tree_root_binding_native (gloas_BeaconState minimal) (D.forks_native minimal).8 )
+
+-- The EthLib route with every premise discharged, at a type whose well-formedness needs no field names:
+-- List[uint64, 16].
+abbrev pub uint64_list : Schema
+uint64_list = list_of (unsigned 8) 16
+
+pub uint64_list_well_formed : WellFormed uint64_list
+uint64_list_well_formed = (λ _. List-nil-con, refl)
+
+pub uint64_list_binding : StateBinding uint64_list
+uint64_list_binding = hash_tree_root_binding uint64_list (D.shape_sound false uint64_list refl) (D.native_sound uint64_list refl) refl
+    uint64_list_well_formed
