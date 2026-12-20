@@ -36,6 +36,7 @@ bench)
     strip src/merkle.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/merkle.rs"
     for m in codec deneb forks sha256 gindex stream typed defaults json; do strip src/$m.rt > "$work/$m.rs"; done
     strip src/packed/hash.rt > "$work/hash.rs"
+    cp src/lanes.rs "$work/lanes.rs"
     strip src/packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod hash;@" > "$work/packed.rs"
     { echo '#![feature(portable_simd)]'
       strip src/lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|stream|typed|defaults|json);@#[path = \"$work/\2.rs\"] \1mod \2;@" | sed '/^#\[cfg(test)\]$/d; /^mod [a-z_]*tests;$/d; /^mod vectors;$/d'

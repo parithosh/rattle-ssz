@@ -88,6 +88,7 @@ strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
 for m in gindex stream typed defaults json; do strip_contracts $m.rt > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
+cp lanes.rs "$work/lanes.rs"
 strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod hash;@" > "$work/packed.rs"
 {
     echo '#![feature(portable_simd)]'

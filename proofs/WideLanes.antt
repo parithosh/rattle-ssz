@@ -3,6 +3,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod WideLanes ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.ssz.crate.proofs.WideBits use xor_word
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from std.List use List, [], ◌∷◌
 from RattleAssembly.Proofs.Lanes use joined-bytes, joined-cong, joined-lt, lane-first, lane-joined, lane-lane, lane-lt
 from RattleAssembly.State use joined, lane, size32, size64, size8
 from RattleAssembly.Vector use in_blocks, interleave, look_up, picked
@@ -175,6 +177,34 @@ mod _ {x : ℕ} {f : ℕ → ℕ} (p : Lanes x f) where
       half_lane k _ lt
       ∙ rw (inside (ltb (k / 2) 4) (picked order (k / 2 / 2) * 2 + k / 2 % 2) x y)
           (quad p q _ (picked order (k / 2 / 2) * 2 + k / 2 % 2) (k % 2) omega omega)
+
+-- Four bytes from j on, as a number, the first the most significant.
+abbrev pub read4 : (ℕ → ℕ) → ℕ → ℕ
+read4 bytes j = of_big_endian [ bytes j, bytes (j + 1), bytes (j + 2), bytes (j + 3) ]
+
+word_in : (b : ℕ → ℕ) → b 0 < 256 → b 1 < 256 → b 2 < 256 → b 3 < 256
+    → joined size8 4 (λ t. b (3 - t)) ≡ of_big_endian [ b 0, b 1, b 2, b 3 ]
+unfolding joined
+word_in b l0 l1 l2 l3 = omega
+
+-- A load of 64 bytes from p on, and `vpshufb`: lane i holds bytes p + 4 i to p + 4 i + 3 as one number.
+pub words : (p : ℕ) (bytes : ℕ → ℕ) {mask : ℕ} → Turns mask → ((t : ℕ) → t < 64 → bytes (p + t) < 256)
+    → Lanes (joined size8 64 (in_blocks look_up (joined size8 64 λ t. bytes (p + t)) mask)) λ i. read4 bytes (p + 4 * i)
+words p bytes m fits =
+    let x = joined size8 64 λ t. bytes (p + t) in
+    let own : Lanes x (λ i. lane size32 i x) = λ k lt. refl in
+    restated (turns own m) λ i lt.
+      let byte : (u : ℕ) → u < 4 → lane size8 u (lane size32 i x) ≡ bytes (p + (4 * i + u)) = λ u is.
+        lane-lane size8 size32 4 u i x refl is ∙ lane-joined size8 (4 * i + u) 64 _ omega
+        ∙ mod-eq_of_lt (fits (4 * i + u) omega) in
+      joined-cong size8 4 _ (λ t. bytes (p + (4 * i + (3 - t)))) (λ t is. byte (3 - t) omega)
+      ∙ word_in (λ u. bytes (p + (4 * i + u))) (fits (4 * i + 0) omega) (fits (4 * i + 1) omega) (fits (4 * i + 2) omega)
+          (fits (4 * i + 3) omega)
+      ∙ (let e0 : p + (4 * i + 0) ≡ p + 4 * i = omega in
+        let e1 : p + (4 * i + 1) ≡ p + 4 * i + 1 = omega in
+        let e2 : p + (4 * i + 2) ≡ p + 4 * i + 2 = omega in
+        let e3 : p + (4 * i + 3) ≡ p + 4 * i + 3 = omega in
+        λ t. of_big_endian [ bytes (e0 t), bytes (e1 t), bytes (e2 t), bytes (e3 t) ])
 
 -- A byte of a vector of turned words, as a store of 64 bytes leaves it.
 pub out_byte : {x : ℕ} {w : ℕ → ℕ} → Lanes x (λ d. turned (w d)) → (t : ℕ) → t < 64
