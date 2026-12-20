@@ -1,2 +1,272 @@
--- Item 4. Owned by worker H2.
-from Rattle.ssz.specs use Schema
+-- Item 4. EthLib's theorems, read back as theorems about rattle-ssz's own model (Rattle.ssz.specs).
+-- Each corollary applies a translated EthLib theorem to the images of our values under the refinement maps
+-- (Merkle's `bytes`/`chunks`/`pack`, Embed's `desc`/`embed`), then carries its conclusion back through the
+-- refinement theorems (`branch_refines`, `multiproof_refines`, `helpers_in`, `writes_all`) and `pair_is_sha`.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use true
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌, ∥∥₁_elim
+from native.List use length, length-append, take, drop, take-append-drop, take_left, drop_left, length-take_of_le, length-drop
+use ml.Init.Prelude as P
+from ml.Init.Prelude use ByteArray
+from ml.Base.Data use Prod
+from ml.Base.Codes use ℕ_coded
+from ml.Base.Cases use path-prop
+from ml.Base.Explicit use Andᵖ, Eqᵖ, Notᵖ, ≡ᵖ_intro, ≡ᵖ_elim, ∧ᵖ_intro, ∧ᵖ_left, ∧ᵖ_right, ¬ᵖ_intro, ¬ᵖ_elim
+from ml.Base.Nat use Nat-mul
+from ml.Base.NatLaws use Nat-mul_native
+from ml.EthLib.Cryptography.Hash.Sha256 use EthLib-Cryptography-Hash-Sha256-hash
+from ml.EthLib.Serialization.Ssz.Merkle.Chunk use bytes_per_chunk
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_height
+from ml.EthLib.Serialization.Ssz.Merkle.Verify use verify_merkle_proof, verify_merkle_multiproof
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.CommitmentTree use MessageCollision
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Authentication use find_branch_collision, find_branch_collision_valid,
+    verify_merkle_proof_binding
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofBinding use find_multiproof_message_collision,
+    find_multiproof_message_collision_valid, verify_merkle_multiproof_binding
+from Rattle.ssz.specs use pair, Bytes, ByteRoot, ByteRoots, Collision, list_eq_dec, bytes_concat, Branch, Collect
+from Rattle.ssz.specs.MerkleNodes use store, wanted
+use Rattle.ssz.specs.MerkleNodes as MN
+use Refine.Merkle as M
+use Refine.Sha256 as S
+use Refine.Bind as B
+
+-- ---- Collisions: EthLib's form and ours are the same thing
+
+abbrev sha : ByteArray → ByteArray
+sha = EthLib-Cryptography-Hash-Sha256-hash
+
+-- EthLib's collision of SHA-256: two different 64-byte messages with one digest (`MessageCollision`).
+abbrev pub ShaCollision : Type 0
+ShaCollision = (m1 m2 : ByteArray) × MessageCollision m1 m2 sha
+
+-- `MessageCollision`'s four facts, as plain types.
+abbrev pub Distinct64 : ByteArray → ByteArray → Type 0
+Distinct64 m1 m2 = (P.ByteArray-size m1 ≡ Nat-mul 2 bytes_per_chunk) × ((P.ByteArray-size m2 ≡ Nat-mul 2 bytes_per_chunk) ×
+    ((m1 ≡ m2 → ⊥) × (sha m1 ≡ sha m2)))
+
+abbrev size_is : ByteArray → Type 0
+size_is m = P.ByteArray-size m ≡ Nat-mul 2 bytes_per_chunk
+
+pub message_in : (m1 m2 : ByteArray) → Distinct64 m1 m2 → MessageCollision m1 m2 sha
+message_in m1 m2 (s1, (s2, (apart, same))) =
+    let a1 = Eqᵖ {0} ℕ (P.ByteArray-size m1) (Nat-mul 2 bytes_per_chunk) in
+    let a2 = Eqᵖ {0} ℕ (P.ByteArray-size m2) (Nat-mul 2 bytes_per_chunk) in
+    let a3 = Notᵖ (Eqᵖ {0} ByteArray m1 m2) in
+    let a4 = Eqᵖ {0} ByteArray (sha m1) (sha m2) in
+    record { out = ∧ᵖ_intro a1 (Andᵖ a2 (Andᵖ a3 a4)) (≡ᵖ_intro ℕ (P.ByteArray-size m1) (Nat-mul 2 bytes_per_chunk) s1)
+        (∧ᵖ_intro a2 (Andᵖ a3 a4) (≡ᵖ_intro ℕ (P.ByteArray-size m2) (Nat-mul 2 bytes_per_chunk) s2)
+          (∧ᵖ_intro a3 a4 (¬ᵖ_intro (Eqᵖ {0} ByteArray m1 m2) (λ e. apart (≡ᵖ_elim ByteArray P.ByteArray-coded m1 m2 e)))
+            (≡ᵖ_intro ByteArray (sha m1) (sha m2) same))) }
+
+pub message_out : (m1 m2 : ByteArray) → MessageCollision m1 m2 sha → Distinct64 m1 m2
+message_out m1 m2 c =
+    let a1 = Eqᵖ {0} ℕ (P.ByteArray-size m1) (Nat-mul 2 bytes_per_chunk) in
+    let a2 = Eqᵖ {0} ℕ (P.ByteArray-size m2) (Nat-mul 2 bytes_per_chunk) in
+    let a3 = Notᵖ (Eqᵖ {0} ByteArray m1 m2) in
+    let a4 = Eqᵖ {0} ByteArray (sha m1) (sha m2) in
+    let r1 = ∧ᵖ_right a1 (Andᵖ a2 (Andᵖ a3 a4)) c.out in
+    let r2 = ∧ᵖ_right a2 (Andᵖ a3 a4) r1 in
+    ( ≡ᵖ_elim ℕ ℕ_coded (P.ByteArray-size m1) (Nat-mul 2 bytes_per_chunk) (∧ᵖ_left a1 (Andᵖ a2 (Andᵖ a3 a4)) c.out)
+    , ( ≡ᵖ_elim ℕ ℕ_coded (P.ByteArray-size m2) (Nat-mul 2 bytes_per_chunk) (∧ᵖ_left a2 (Andᵖ a3 a4) r1)
+      , ( (λ e. ¬ᵖ_elim (Eqᵖ {0} ByteArray m1 m2) (∧ᵖ_left a3 a4 r2) (≡ᵖ_intro ByteArray m1 m2 e))
+        , ≡ᵖ_elim ByteArray P.ByteArray-coded (sha m1) (sha m2) (∧ᵖ_right a3 a4 r2) ) ) )
+
+sixty_four : Nat-mul 2 bytes_per_chunk ≡ 64
+sixty_four = Nat-mul_native 2 32
+
+bytes_take : (n : ℕ) (xs : List ℕ) → Bytes xs → Bytes (take n xs)
+bytes_take zero xs _ = tt
+bytes_take (suc n) [] _ = tt
+bytes_take (suc n) (x ∷ xs) (bx, bxs) = (bx, bytes_take n xs bxs)
+
+bytes_drop : (n : ℕ) (xs : List ℕ) → Bytes xs → Bytes (drop n xs)
+bytes_drop zero xs b = b
+bytes_drop (suc n) [] b = b
+bytes_drop (suc n) (x ∷ xs) (_, bxs) = bytes_drop n xs bxs
+
+-- The two 32-byte halves of a message, as our byte lists.
+abbrev pub front : ByteArray → List ℕ
+front m = take 32 (S.bytes_of m)
+
+abbrev pub back : ByteArray → List ℕ
+back m = drop 32 (S.bytes_of m)
+
+halves_root : (m : ByteArray) → P.ByteArray-size m ≡ 64 → ByteRoot (front m) × ByteRoot (back m)
+halves_root m size =
+    let len : length (S.bytes_of m) ≡ 64 = S.bytes_of_length m ∙ size in
+    let ok = S.bytes_of_small m in
+    ( (length-take_of_le 32 (S.bytes_of m) (omega only len), bytes_take 32 (S.bytes_of m) ok)
+    , (length-drop 32 (S.bytes_of m) ∙ omega only len, bytes_drop 32 (S.bytes_of m) ok) )
+
+halves_same : (m1 m2 : ByteArray) → front m1 ≡ front m2 → back m1 ≡ back m2 → m1 ≡ m2
+halves_same m1 m2 f b =
+    sym (S.of_bytes_of m1)
+    ∙ ap S.of_bytes (sym (take-append-drop 32 (S.bytes_of m1)) ∙ ap₂ (λ u v. u ++ v) f b ∙ take-append-drop 32 (S.bytes_of m2))
+    ∙ S.of_bytes_of m2
+
+-- An EthLib collision is one of ours: the halves of the two messages are pairs `pair` sends to one root.
+pub collision_of_sha : ShaCollision → Collision
+collision_of_sha (m1, m2, c) =
+    let (s1, (s2, (apart, same))) = message_out m1 m2 c in
+    let e1 : P.ByteArray-size m1 ≡ 64 = s1 ∙ sixty_four in
+    let e2 : P.ByteArray-size m2 ≡ 64 = s2 ∙ sixty_four in
+    let h1 = halves_root m1 e1 in
+    let h2 = halves_root m2 e2 in
+    let pairs : pair (front m1) (back m1) ≡ pair (front m2) (back m2) =
+        sym (S.hash_is_pair m1 e1) ∙ ap S.bytes_of same ∙ S.hash_is_pair m2 e2 in
+    let differ : (front m1 ≢ front m2) ⊎ (back m1 ≢ back m2) =
+        elim (list_eq_dec (front m1) (front m2))
+          [ inl f ↦ elim (list_eq_dec (back m1) (back m2))
+              [ inl b ↦ absurd (apart (halves_same m1 m2 f b)) | inr nb ↦ inr nb ]
+          | inr nf ↦ inl nf ] in
+    (front m1, back m1, front m2, back m2, h1.0, h1.1, h2.0, h2.1, differ, pairs)
+
+-- And each of ours is one of EthLib's: the two 64-byte messages `a ++ b` and `c ++ d`.
+pub sha_of_collision : Collision → ShaCollision
+sha_of_collision (a, b, c, d, ba, bb, bc, bd, apart, same) =
+    let m1 = S.of_bytes (a ++ b) in
+    let m2 = S.of_bytes (c ++ d) in
+    let back1 : S.bytes_of m1 ≡ a ++ b = S.bytes_of_bytes (a ++ b) (bytes_concat a b ba.1 bb.1) in
+    let back2 : S.bytes_of m2 ≡ c ++ d = S.bytes_of_bytes (c ++ d) (bytes_concat c d bc.1 bd.1) in
+    let size1 : P.ByteArray-size m1 ≡ 64 =
+        sym (S.bytes_of_length m1) ∙ ap length back1 ∙ length-append a b ∙ omega only (ba.0, bb.0) in
+    let size2 : P.ByteArray-size m2 ≡ 64 =
+        sym (S.bytes_of_length m2) ∙ ap length back2 ∙ length-append c d ∙ omega only (bc.0, bd.0) in
+    let digests : sha m1 ≡ sha m2 =
+        sym (S.of_bytes_of (sha m1))
+        ∙ ap S.of_bytes (sym (S.pair_is_hash a b ba bb) ∙ same ∙ S.pair_is_hash c d bc bd)
+        ∙ S.of_bytes_of (sha m2) in
+    let differ : m1 ≡ m2 → ⊥ = λ e.
+        let joined : a ++ b ≡ c ++ d = sym back1 ∙ ap S.bytes_of e ∙ back2 in
+        let width : length a ≡ length c = ba.0 ∙ sym bc.0 in
+        let fa : a ≡ c = sym (take_left a b) ∙ ap (take (length a)) joined ∙ ap (λ n. take n (c ++ d)) width ∙ take_left c d in
+        let fb : b ≡ d = sym (drop_left a b) ∙ ap (drop (length a)) joined ∙ ap (λ n. drop n (c ++ d)) width ∙ drop_left c d in
+        elim apart [ inl n ↦ n fa | inr n ↦ n fb ] in
+    (m1, m2, message_in m1 m2 (size1 ∙ sym sixty_four, (size2 ∙ sym sixty_four, (differ, digests))))
+
+-- ---- 1. Branch and multiproof binding
+
+abbrev Found : Type 0
+Found = P.Option {0} (Prod {0, 0} ByteArray ByteArray)
+
+none_some : (p : Prod {0, 0} ByteArray ByteArray) → P.Option-none-con ≡ P.Option-some-con p → ⊥
+none_some p e = subst (λ o. elim o as (λ _. Type 0) [ P.Option-none-con ↦ Unit {0} | P.Option-some-con _ ↦ ⊥ ]) e tt
+
+-- The root of an accepted branch is a node of 32 bytes.
+pub branch_root : (i : ℕ) (x : List ℕ) (ys : List (List ℕ)) (r : List ℕ) → ByteRoot x → ByteRoots ys →
+    Branch i x ys r → ByteRoot r
+branch_root i x ys r bx bys accepted =
+    subst ByteRoot (M.branch_climbs i x ys r accepted).2 (M.ascend_byte_root i x ys bx bys)
+
+-- 1a. `Proof::verify`. Two proofs it accepts for one index and one root carry the same leaf,
+-- or their two climbs hash two different 64-byte messages to one SHA-256 digest.
+-- From EthLib's `verifyMerkleProof_binding` (Proofs/Ssz/Merkle/Authentication), through `branch_refines`.
+pub proof_binding : (i : ℕ) (x : List ℕ) (ys : List (List ℕ)) (a : List ℕ) (bs : List (List ℕ)) (r : List ℕ) →
+    ByteRoot x → ByteRoots ys → ByteRoot a → ByteRoots bs →
+    (1 < i) × Branch i x ys r → (1 < i) × Branch i a bs r →
+    (x ≡ a) ⊎ ShaCollision
+proof_binding i x ys a bs r bx bys ba bbs left right =
+    let br = branch_root i x ys r bx bys left.1 in
+    let first = (M.branch_refines B.pair_is_sha i x ys r bx bys br.1).0 left in
+    let second = (M.branch_refines B.pair_is_sha i a bs r ba bbs br.1).0 right in
+    decide (find_branch_collision i 0 (M.bytes x) (M.bytes a) (M.chunks ys) (M.chunks bs) sha) refl first second
+  where
+    decide : (o : Found) → find_branch_collision i 0 (M.bytes x) (M.bytes a) (M.chunks ys) (M.chunks bs) sha ≡ o →
+        verify_merkle_proof (M.bytes x) (M.chunks ys) i (M.bytes r) ≡ P.Except-ok-con true →
+        verify_merkle_proof (M.bytes a) (M.chunks bs) i (M.bytes r) ≡ P.Except-ok-con true →
+        (x ≡ a) ⊎ ShaCollision
+    decide (P.Option-some-con p) hit _ _ =
+        let v = find_branch_collision_valid i 0 (M.bytes x) (M.bytes a) (M.chunks ys) (M.chunks bs) p.0 p.1
+            (M.octets_length x ∙ bx.0) (M.octets_length a ∙ ba.0) (M.chunks_sized ys bys) (M.chunks_sized bs bbs) hit in
+        inr (p.0, p.1, message_in p.0 p.1 v)
+    decide P.Option-none-con miss first second =
+        let prop = path-prop ByteArray P.ByteArray-coded (M.bytes x) (M.bytes a) in
+        let same : M.bytes x ≡ M.bytes a =
+            ∥∥₁_elim (verify_merkle_proof_binding (M.bytes x) (M.bytes a) (M.bytes r) (M.chunks ys) (M.chunks bs) i first second) prop
+              (λ s. elim s
+                [ inl e ↦ e
+                | inr t ↦ ∥∥₁_elim t prop (λ w. ∥∥₁_elim w.1 prop (λ v. absurd (none_some _ (sym miss ∙ v.1.0)))) ]) in
+        inl (M.bytes_injective x a bx.1 ba.1 same)
+
+-- The same, with the collision in our own terms.
+pub proof_binding_ours : (i : ℕ) (x : List ℕ) (ys : List (List ℕ)) (a : List ℕ) (bs : List (List ℕ)) (r : List ℕ) →
+    ByteRoot x → ByteRoots ys → ByteRoot a → ByteRoots bs →
+    (1 < i) × Branch i x ys r → (1 < i) × Branch i a bs r →
+    (x ≡ a) ⊎ Collision
+proof_binding_ours i x ys a bs r bx bys ba bbs left right =
+    elim (proof_binding i x ys a bs r bx bys ba bbs left right) [ inl e ↦ inl e | inr c ↦ inr (collision_of_sha c) ]
+
+-- The root of an accepted multiproof is a node of 32 bytes.
+pub collect_root : (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) → ByteRoots ls → ByteRoots hs →
+    Collect [] is ls hs r → ByteRoot r
+collect_root is ls hs r bls bhs accepted =
+    let H = gindex_height (M.pack is) in
+    let look = store (is ++ wanted is) (ls ++ hs) in
+    let rebuilt = ((MN.multiproof_rebuilds is ls hs r H (M.claims_deep is)).0 accepted).3 in
+    M.rebuild_byte_root look
+        (λ g v hit. M.store_byte_root (is ++ wanted is) (ls ++ hs) g v (M.byte_roots_append ls hs bls bhs) hit) H 1 r rebuilt
+
+abbrev Nodes : Type 0
+Nodes = P.List {0} ByteArray
+
+head_or : ByteArray → Nodes → ByteArray
+head_or d P.List-nil-con = d
+head_or d (P.List-cons-con h _) = h
+
+tail_of : Nodes → Nodes
+tail_of P.List-nil-con = P.List-nil-con
+tail_of (P.List-cons-con _ t) = t
+
+nil_cons : (h : ByteArray) (t : Nodes) → P.List-nil-con ≡ P.List-cons-con h t → ⊥
+nil_cons h t e = subst (λ l. elim l as (λ _. Type 0) [ P.List-nil-con ↦ Unit {0} | P.List-cons-con _ _ ↦ ⊥ ]) e tt
+
+-- The map from our lists of 32-byte nodes to EthLib's is injective.
+pub chunks_injective : (xs ys : List (List ℕ)) → ByteRoots xs → ByteRoots ys → M.chunks xs ≡ M.chunks ys → xs ≡ ys
+unfolding head_or tail_of
+chunks_injective [] [] _ _ _ = refl
+chunks_injective [] (y ∷ ys) _ _ e = absurd (nil_cons (M.bytes y) (M.chunks ys) e)
+chunks_injective (x ∷ xs) [] _ _ e = absurd (nil_cons (M.bytes x) (M.chunks xs) (sym e))
+chunks_injective (x ∷ xs) (y ∷ ys) (bx, bxs) (by, bys) e =
+    ap₂ (λ u v. u ∷ v) (M.bytes_injective x y bx.1 by.1 (ap (head_or (M.bytes x)) e)) (chunks_injective xs ys bxs bys (ap tail_of e))
+
+-- 1b. `MultiProof::verify`. Two multiproofs it accepts for one list of indices and one root carry the same leaves,
+-- or the two rebuilds hash two different 64-byte messages to one SHA-256 digest.
+-- From EthLib's `verifyMerkleMultiproof_binding` and `findMultiproofMessageCollision_valid` (Proofs/Ssz/Merkle/MultiproofBinding),
+-- through `multiproof_refines`.
+pub multiproof_binding : (is : List ℕ) (ls hs ls' hs' : List (List ℕ)) (r : List ℕ) →
+    ByteRoots ls → ByteRoots hs → ByteRoots ls' → ByteRoots hs' →
+    Collect [] is ls hs r → Collect [] is ls' hs' r →
+    (ls ≡ ls') ⊎ ShaCollision
+multiproof_binding is ls hs ls' hs' r bls bhs bls' bhs' left right =
+    let br = collect_root is ls hs r bls bhs left in
+    let first = (M.multiproof_refines B.pair_is_sha is ls hs r bls bhs br.1).0 left in
+    let second = (M.multiproof_refines B.pair_is_sha is ls' hs' r bls' bhs' br.1).0 right in
+    decide (find_multiproof_message_collision (M.chunks ls) (M.chunks hs) (M.pack is) (M.chunks ls') (M.chunks hs') (M.pack is))
+        refl first second
+  where
+    decide : (o : Found) →
+        find_multiproof_message_collision (M.chunks ls) (M.chunks hs) (M.pack is) (M.chunks ls') (M.chunks hs') (M.pack is) ≡ o →
+        verify_merkle_multiproof (M.chunks ls) (M.chunks hs) (M.pack is) (M.bytes r) ≡ P.Except-ok-con true →
+        verify_merkle_multiproof (M.chunks ls') (M.chunks hs') (M.pack is) (M.bytes r) ≡ P.Except-ok-con true →
+        (ls ≡ ls') ⊎ ShaCollision
+    decide (P.Option-some-con p) hit first second =
+        let v = find_multiproof_message_collision_valid (M.chunks ls) (M.chunks hs) (M.chunks ls') (M.chunks hs')
+            (M.pack is) (M.pack is) (M.bytes r) (M.bytes r) p.0 p.1 first second hit in
+        inr (p.0, p.1, v.1.1)
+    decide P.Option-none-con miss first second =
+        let prop = path-prop Nodes (P.List-coded {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄) (M.chunks ls) (M.chunks ls') in
+        let same : M.chunks ls ≡ M.chunks ls' =
+            ∥∥₁_elim (verify_merkle_multiproof_binding (M.chunks ls) (M.chunks hs) (M.chunks ls') (M.chunks hs') (M.pack is) (M.bytes r) first second) prop
+              (λ s. elim s
+                [ inl e ↦ e
+                | inr t ↦ ∥∥₁_elim t prop (λ w. ∥∥₁_elim w.1 prop (λ v. absurd (none_some _ (sym miss ∙ v.1.0)))) ]) in
+        inl (chunks_injective ls ls' bls bls' same)
+
+pub multiproof_binding_ours : (is : List ℕ) (ls hs ls' hs' : List (List ℕ)) (r : List ℕ) →
+    ByteRoots ls → ByteRoots hs → ByteRoots ls' → ByteRoots hs' →
+    Collect [] is ls hs r → Collect [] is ls' hs' r →
+    (ls ≡ ls') ⊎ Collision
+multiproof_binding_ours is ls hs ls' hs' r bls bhs bls' bhs' left right =
+    elim (multiproof_binding is ls hs ls' hs' r bls bhs bls' bhs' left right) [ inl e ↦ inl e | inr c ↦ inr (collision_of_sha c) ]

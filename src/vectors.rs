@@ -1439,6 +1439,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [66, 7, 56, 49, 162, 251, 222, 72, 161, 156, 129, 35, 204, 192, 167, 24, 82, 229, 249, 220, 152, 155, 91, 160, 39, 58, 54, 239, 86, 9, 238, 129]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [66, 7, 56, 49, 162, 251, 222, 72, 161, 156, 129, 35, 204, 192, 167, 24, 82, 229, 249, 220, 152, 155, 91, 160, 39, 58, 54, 239, 86, 9, 238, 129]);
 }
 #[test] fn vector_172() {
     let s = Schema::Container(vec![Schema::Uint64,Schema::List(Box::new(Schema::Uint64), 8),Schema::ByteVector(4)]);
@@ -1480,6 +1483,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [130, 163, 175, 117, 146, 47, 255, 36, 140, 110, 36, 116, 95, 195, 127, 137, 70, 206, 62, 90, 247, 184, 191, 71, 120, 242, 151, 236, 72, 234, 83, 60]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [130, 163, 175, 117, 146, 47, 255, 36, 140, 110, 36, 116, 95, 195, 127, 137, 70, 206, 62, 90, 247, 184, 191, 71, 120, 242, 151, 236, 72, 234, 83, 60]);
 }
 #[test] fn vector_176() {
     let s = Schema::Container(vec![Schema::Uint16,Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]),Schema::Uint8]);
@@ -1488,6 +1494,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [200, 137, 180, 190, 14, 11, 202, 31, 224, 255, 221, 2, 53, 177, 246, 180, 223, 127, 53, 111, 26, 161, 154, 39, 67, 51, 138, 39, 24, 67, 5, 126]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [200, 137, 180, 190, 14, 11, 202, 31, 224, 255, 221, 2, 53, 177, 246, 180, 223, 127, 53, 111, 26, 161, 154, 39, 67, 51, 138, 39, 24, 67, 5, 126]);
 }
 #[test] fn vector_177() {
     let s = Schema::Container(vec![Schema::Uint16,Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]),Schema::Uint8]);
@@ -1496,6 +1505,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [116, 103, 47, 37, 169, 250, 250, 80, 239, 250, 33, 171, 9, 117, 59, 121, 89, 124, 60, 132, 193, 212, 96, 74, 238, 157, 49, 179, 69, 47, 115, 67]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [116, 103, 47, 37, 169, 250, 250, 80, 239, 250, 33, 171, 9, 117, 59, 121, 89, 124, 60, 132, 193, 212, 96, 74, 238, 157, 49, 179, 69, 47, 115, 67]);
 }
 #[test] fn vector_178() {
     let s = Schema::Container(vec![Schema::Uint8,Schema::Uint16,Schema::Uint32,Schema::Uint64,Schema::Bool]);
@@ -1997,21 +2009,25 @@ use super::*;
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
     let input: &[u8] = &[];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_230() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
     let input: &[u8] = &[0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_231() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
     let input: &[u8] = &[43, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_232() {
     let s = Schema::Progressive(Box::new(Schema::BitList(4)), vec![]);
     let input: &[u8] = &[47];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_233() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
@@ -2020,6 +2036,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
 }
 #[test] fn vector_234() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
@@ -2028,6 +2047,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [81, 239, 209, 234, 148, 154, 201, 6, 190, 212, 180, 49, 102, 137, 249, 82, 78, 93, 212, 78, 136, 107, 139, 240, 146, 7, 234, 44, 3, 235, 175, 73]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [81, 239, 209, 234, 148, 154, 201, 6, 190, 212, 180, 49, 102, 137, 249, 82, 78, 93, 212, 78, 136, 107, 139, 240, 146, 7, 234, 44, 3, 235, 175, 73]);
 }
 #[test] fn vector_235() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
@@ -2036,6 +2058,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
 }
 #[test] fn vector_236() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
@@ -2044,6 +2069,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [179, 50, 116, 6, 133, 79, 250, 185, 106, 245, 152, 50, 223, 163, 246, 144, 247, 44, 79, 137, 142, 47, 253, 78, 243, 233, 12, 194, 251, 135, 107, 67]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [179, 50, 116, 6, 133, 79, 250, 185, 106, 245, 152, 50, 223, 163, 246, 144, 247, 44, 79, 137, 142, 47, 253, 78, 243, 233, 12, 194, 251, 135, 107, 67]);
 }
 #[test] fn vector_237() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
@@ -2052,6 +2080,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [190, 112, 124, 55, 90, 73, 67, 31, 219, 6, 192, 15, 122, 77, 204, 146, 0, 213, 97, 62, 160, 41, 153, 220, 94, 8, 25, 19, 23, 27, 184, 208]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [190, 112, 124, 55, 90, 73, 67, 31, 219, 6, 192, 15, 122, 77, 204, 146, 0, 213, 97, 62, 160, 41, 153, 220, 94, 8, 25, 19, 23, 27, 184, 208]);
 }
 #[test] fn vector_238() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
@@ -2060,6 +2091,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [69, 25, 35, 128, 232, 58, 75, 158, 233, 57, 172, 56, 54, 166, 220, 204, 81, 211, 69, 29, 184, 136, 109, 83, 102, 130, 100, 234, 46, 44, 184, 119]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [69, 25, 35, 128, 232, 58, 75, 158, 233, 57, 172, 56, 54, 166, 220, 204, 81, 211, 69, 29, 184, 136, 109, 83, 102, 130, 100, 234, 46, 44, 184, 119]);
 }
 #[test] fn vector_239() {
     let s = Schema::Progressive(Box::new(Schema::BitList(4)), vec![]);
@@ -2068,6 +2102,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [192, 37, 125, 252, 170, 233, 125, 145, 169, 63, 245, 65, 177, 88, 190, 13, 85, 50, 180, 31, 154, 228, 6, 249, 79, 207, 81, 182, 168, 54, 26, 84]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [192, 37, 125, 252, 170, 233, 125, 145, 169, 63, 245, 65, 177, 88, 190, 13, 85, 50, 180, 31, 154, 228, 6, 249, 79, 207, 81, 182, 168, 54, 26, 84]);
 }
 #[test] fn vector_240() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
@@ -2076,6 +2113,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [212, 96, 104, 205, 231, 242, 45, 63, 183, 82, 37, 8, 144, 139, 217, 176, 173, 81, 109, 249, 212, 24, 239, 64, 70, 41, 82, 72, 159, 2, 9, 119]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [212, 96, 104, 205, 231, 242, 45, 63, 183, 82, 37, 8, 144, 139, 217, 176, 173, 81, 109, 249, 212, 24, 239, 64, 70, 41, 82, 72, 159, 2, 9, 119]);
 }
 #[test] fn vector_241() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
@@ -2084,6 +2124,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [0, 203, 213, 247, 126, 203, 252, 213, 163, 140, 81, 255, 72, 45, 56, 81, 190, 35, 154, 0, 71, 112, 175, 108, 111, 107, 104, 46, 116, 238, 199, 92]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [0, 203, 213, 247, 126, 203, 252, 213, 163, 140, 81, 255, 72, 45, 56, 81, 190, 35, 154, 0, 71, 112, 175, 108, 111, 107, 104, 46, 116, 238, 199, 92]);
 }
 #[test] fn vector_242() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
@@ -2092,6 +2135,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [251, 191, 116, 17, 192, 112, 98, 205, 155, 127, 146, 13, 36, 188, 41, 169, 39, 101, 153, 19, 81, 140, 121, 174, 122, 131, 5, 79, 251, 148, 166, 102]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [251, 191, 116, 17, 192, 112, 98, 205, 155, 127, 146, 13, 36, 188, 41, 169, 39, 101, 153, 19, 81, 140, 121, 174, 122, 131, 5, 79, 251, 148, 166, 102]);
 }
 #[test] fn vector_243() {
     let s = Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![]);
@@ -2100,71 +2146,87 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [122, 80, 84, 87, 136, 15, 160, 184, 29, 189, 209, 120, 97, 137, 69, 21, 135, 103, 201, 174, 195, 11, 203, 12, 242, 14, 81, 158, 151, 25, 154, 160]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [122, 80, 84, 87, 136, 15, 160, 184, 29, 189, 209, 120, 97, 137, 69, 21, 135, 103, 201, 174, 195, 11, 203, 12, 242, 14, 81, 158, 151, 25, 154, 160]);
 }
 #[test] fn vector_244() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Bool,Schema::Uint64])), vec![true,true,true]);
     let input: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_245() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint64])), vec![true,false,true]);
     let input: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_246() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::List(Box::new(Schema::Uint16), 4),Schema::Uint64])), vec![false,true,true]);
     let input: &[u8] = &[7, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 1, 0, 2, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_247() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Bool,Schema::Uint64])), vec![true,true,true]);
     let input: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 1];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_248() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::List(Box::new(Schema::Uint16), 4),Schema::List(Box::new(Schema::Uint16), 4)])), vec![true,false,true,true]);
     let input: &[u8] = &[7, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 20, 0, 0, 0, 1, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_249() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::List(Box::new(Schema::Uint16), 4),Schema::List(Box::new(Schema::Uint16), 4)])), vec![true,false,true,true]);
     let input: &[u8] = &[7, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 12, 0, 0, 0, 1, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_250() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Bool,Schema::Uint8])), vec![true,true,false,true]);
     let input: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_251() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Bool])), vec![true,true]);
     let input: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_252() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::List(Box::new(Schema::Uint16), 4)])), vec![true,false,true]);
     let input: &[u8] = &[7, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_253() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::List(Box::new(Schema::Uint16), 4)])), vec![true,false,true]);
     let input: &[u8] = &[7, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_254() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]);
     let input: &[u8] = &[52, 18, 86, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_255() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]);
     let input: &[u8] = &[52];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_256() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Bool,Schema::ByteList(1)])), vec![true,true]);
     let input: &[u8] = &[2, 0, 0, 0, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_257() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))])])), vec![true,false,true]);
@@ -2181,6 +2243,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [139, 201, 142, 187, 146, 35, 202, 0, 72, 91, 209, 54, 88, 12, 70, 220, 42, 175, 157, 123, 97, 13, 176, 149, 212, 10, 72, 211, 20, 60, 100, 42]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [139, 201, 142, 187, 146, 35, 202, 0, 72, 91, 209, 54, 88, 12, 70, 220, 42, 175, 157, 123, 97, 13, 176, 149, 212, 10, 72, 211, 20, 60, 100, 42]);
 }
 #[test] fn vector_259() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint8,Schema::List(Box::new(Schema::Uint16), 4)])), vec![false,true,false,true]);
@@ -2189,6 +2254,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [99, 85, 88, 215, 133, 50, 56, 10, 153, 218, 14, 229, 114, 169, 59, 53, 55, 216, 89, 122, 230, 213, 93, 201, 160, 149, 155, 133, 68, 254, 150, 147]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [99, 85, 88, 215, 133, 50, 56, 10, 153, 218, 14, 229, 114, 169, 59, 53, 55, 216, 89, 122, 230, 213, 93, 201, 160, 149, 155, 133, 68, 254, 150, 147]);
 }
 #[test] fn vector_260() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint8,Schema::List(Box::new(Schema::Uint16), 4)])), vec![true,false,true]);
@@ -2197,6 +2265,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [171, 198, 26, 199, 97, 65, 80, 170, 171, 50, 213, 168, 239, 27, 113, 186, 166, 10, 61, 127, 72, 165, 110, 51, 89, 154, 221, 0, 79, 186, 160, 234]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [171, 198, 26, 199, 97, 65, 80, 170, 171, 50, 213, 168, 239, 27, 113, 186, 166, 10, 61, 127, 72, 165, 110, 51, 89, 154, 221, 0, 79, 186, 160, 234]);
 }
 #[test] fn vector_261() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::List(Box::new(Schema::Uint16), 4)])), vec![true,false,true]);
@@ -2205,6 +2276,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [171, 198, 26, 199, 97, 65, 80, 170, 171, 50, 213, 168, 239, 27, 113, 186, 166, 10, 61, 127, 72, 165, 110, 51, 89, 154, 221, 0, 79, 186, 160, 234]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [171, 198, 26, 199, 97, 65, 80, 170, 171, 50, 213, 168, 239, 27, 113, 186, 166, 10, 61, 127, 72, 165, 110, 51, 89, 154, 221, 0, 79, 186, 160, 234]);
 }
 #[test] fn vector_262() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,true]);
@@ -2213,6 +2287,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [76, 237, 80, 235, 112, 247, 84, 112, 0, 34, 123, 2, 110, 135, 92, 135, 223, 228, 212, 218, 163, 190, 63, 48, 143, 87, 2, 104, 197, 165, 93, 199]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [76, 237, 80, 235, 112, 247, 84, 112, 0, 34, 123, 2, 110, 135, 92, 135, 223, 228, 212, 218, 163, 190, 63, 48, 143, 87, 2, 104, 197, 165, 93, 199]);
 }
 #[test] fn vector_263() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::List(Box::new(Schema::Uint16), 4)])), vec![true,false,true]);
@@ -2221,6 +2298,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [161, 230, 183, 62, 73, 27, 37, 12, 65, 50, 139, 191, 243, 248, 188, 49, 211, 180, 79, 61, 208, 108, 190, 211, 90, 195, 112, 162, 227, 134, 246, 157]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [161, 230, 183, 62, 73, 27, 37, 12, 65, 50, 139, 191, 243, 248, 188, 49, 211, 180, 79, 61, 208, 108, 190, 211, 90, 195, 112, 162, 227, 134, 246, 157]);
 }
 #[test] fn vector_264() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]);
@@ -2229,6 +2309,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [94, 189, 3, 130, 21, 214, 198, 134, 139, 239, 190, 23, 47, 251, 148, 66, 178, 245, 173, 226, 118, 189, 150, 235, 48, 76, 29, 163, 141, 239, 248, 35]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [94, 189, 3, 130, 21, 214, 198, 134, 139, 239, 190, 23, 47, 251, 148, 66, 178, 245, 173, 226, 118, 189, 150, 235, 48, 76, 29, 163, 141, 239, 248, 35]);
 }
 #[test] fn vector_265() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]);
@@ -2237,6 +2320,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [68, 221, 1, 89, 63, 255, 79, 11, 234, 49, 123, 98, 169, 231, 13, 32, 240, 99, 231, 65, 63, 51, 21, 152, 214, 129, 217, 230, 69, 250, 142, 174]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [68, 221, 1, 89, 63, 255, 79, 11, 234, 49, 123, 98, 169, 231, 13, 32, 240, 99, 231, 65, 63, 51, 21, 152, 214, 129, 217, 230, 69, 250, 142, 174]);
 }
 #[test] fn vector_266() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint8,Schema::Uint16,Schema::Uint32])), vec![true,false,false,true,false,true]);
@@ -2245,6 +2331,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [76, 88, 25, 52, 33, 103, 81, 210, 236, 41, 234, 91, 186, 242, 56, 167, 138, 232, 194, 64, 197, 148, 175, 168, 102, 43, 68, 158, 181, 28, 212, 85]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [76, 88, 25, 52, 33, 103, 81, 210, 236, 41, 234, 91, 186, 242, 56, 167, 138, 232, 194, 64, 197, 148, 175, 168, 102, 43, 68, 158, 181, 28, 212, 85]);
 }
 #[test] fn vector_267() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint8,Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])])), vec![true,false,true]);
@@ -2253,6 +2342,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [204, 244, 84, 172, 136, 176, 231, 2, 33, 196, 69, 141, 45, 247, 245, 63, 245, 71, 234, 207, 216, 209, 91, 0, 163, 7, 123, 214, 17, 183, 246, 161]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [204, 244, 84, 172, 136, 176, 231, 2, 33, 196, 69, 141, 45, 247, 245, 63, 245, 71, 234, 207, 216, 209, 91, 0, 163, 7, 123, 214, 17, 183, 246, 161]);
 }
 #[test] fn vector_268() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]),Schema::Progressive(Box::new(Schema::BitList(usize::MAX)), vec![])])), vec![true,true,true]);
@@ -2261,6 +2353,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [12, 98, 31, 5, 121, 23, 67, 194, 99, 190, 90, 113, 124, 69, 222, 200, 27, 76, 23, 93, 25, 87, 46, 76, 202, 13, 89, 51, 247, 4, 79, 14]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [12, 98, 31, 5, 121, 23, 67, 194, 99, 190, 90, 113, 124, 69, 222, 200, 27, 76, 23, 93, 25, 87, 46, 76, 202, 13, 89, 51, 247, 4, 79, 14]);
 }
 #[test] fn vector_269() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16])), vec![true]);
@@ -2269,6 +2364,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [168, 143, 8, 62, 120, 106, 156, 85, 191, 70, 110, 73, 84, 196, 226, 91, 49, 18, 202, 213, 165, 162, 248, 82, 72, 211, 168, 141, 66, 185, 252, 88]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [168, 143, 8, 62, 120, 106, 156, 85, 191, 70, 110, 73, 84, 196, 226, 91, 49, 18, 202, 213, 165, 162, 248, 82, 72, 211, 168, 141, 66, 185, 252, 88]);
 }
 #[test] fn vector_270() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint32])), vec![false,false,true]);
@@ -2277,6 +2375,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [238, 65, 124, 139, 94, 122, 48, 81, 148, 94, 69, 78, 224, 159, 195, 227, 179, 42, 38, 53, 35, 50, 162, 214, 105, 168, 145, 43, 207, 67, 131, 210]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [238, 65, 124, 139, 94, 122, 48, 81, 148, 94, 69, 78, 224, 159, 195, 227, 179, 42, 38, 53, 35, 50, 162, 214, 105, 168, 145, 43, 207, 67, 131, 210]);
 }
 #[test] fn vector_271() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint8])), vec![false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,true]);
@@ -2285,6 +2386,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [27, 249, 53, 227, 117, 180, 235, 241, 81, 111, 224, 218, 227, 230, 217, 89, 22, 143, 215, 79, 71, 11, 105, 75, 6, 78, 45, 80, 68, 145, 251, 160]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [27, 249, 53, 227, 117, 180, 235, 241, 81, 111, 224, 218, 227, 230, 217, 89, 22, 143, 215, 79, 71, 11, 105, 75, 6, 78, 45, 80, 68, 145, 251, 160]);
 }
 #[test] fn vector_272() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64,Schema::Uint64])), vec![true,true,true,true,true,true,true,true,false,false,false,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,false,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true]);
@@ -2293,6 +2397,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [142, 171, 35, 112, 194, 253, 136, 248, 7, 197, 156, 138, 200, 166, 99, 93, 24, 106, 213, 46, 159, 45, 235, 63, 56, 118, 81, 28, 129, 151, 31, 241]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [142, 171, 35, 112, 194, 253, 136, 248, 7, 197, 156, 138, 200, 166, 99, 93, 24, 106, 213, 46, 159, 45, 235, 63, 56, 118, 81, 28, 129, 151, 31, 241]);
 }
 #[test] fn vector_273() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,true]);
@@ -2301,6 +2408,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [11, 114, 212, 173, 198, 150, 183, 139, 181, 59, 21, 50, 197, 204, 142, 227, 127, 94, 138, 185, 196, 209, 146, 154, 102, 86, 7, 86, 10, 114, 211, 38]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [11, 114, 212, 173, 198, 150, 183, 139, 181, 59, 21, 50, 197, 204, 142, 227, 127, 94, 138, 185, 196, 209, 146, 154, 102, 86, 7, 86, 10, 114, 211, 38]);
 }
 #[test] fn vector_274() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,true]);
@@ -2309,6 +2419,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [71, 222, 112, 209, 190, 91, 164, 122, 97, 81, 214, 213, 215, 202, 71, 106, 61, 95, 189, 70, 231, 208, 67, 215, 112, 124, 108, 172, 211, 18, 22, 162]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [71, 222, 112, 209, 190, 91, 164, 122, 97, 81, 214, 213, 215, 202, 71, 106, 61, 95, 189, 70, 231, 208, 67, 215, 112, 124, 108, 172, 211, 18, 22, 162]);
 }
 #[test] fn vector_275() {
     let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,true]);
@@ -2317,26 +2430,33 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [172, 13, 43, 169, 148, 94, 120, 86, 132, 61, 126, 131, 21, 105, 7, 181, 238, 248, 194, 54, 79, 11, 114, 163, 96, 65, 142, 133, 34, 237, 157, 113]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [172, 13, 43, 169, 148, 94, 120, 86, 132, 61, 126, 131, 21, 105, 7, 181, 238, 248, 194, 54, 79, 11, 114, 163, 96, 65, 142, 133, 34, 237, 157, 113]);
 }
 #[test] fn vector_276() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), 0)), vec![]);
     let input: &[u8] = &[0, 0, 0, 0, 0, 0, 0, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_277() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), 3)), vec![]);
     let input: &[u8] = &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_278() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::List(Box::new(Schema::Uint16), 4)), 2)), vec![]);
     let input: &[u8] = &[12, 0, 0, 0, 12, 0, 0, 0, 12, 0, 0, 0];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_279() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
     let input: &[u8] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
     assert!(s.decode(input).is_err());
+    assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_280() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))])), usize::MAX)), vec![]);
@@ -2353,6 +2473,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [215, 124, 174, 90, 92, 28, 154, 191, 148, 197, 84, 191, 49, 54, 254, 135, 208, 138, 59, 241, 176, 182, 38, 156, 63, 216, 66, 227, 18, 109, 158, 138]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [215, 124, 174, 90, 92, 28, 154, 191, 148, 197, 84, 191, 49, 54, 254, 135, 208, 138, 59, 241, 176, 182, 38, 156, 63, 216, 66, 227, 18, 109, 158, 138]);
 }
 #[test] fn vector_282() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2361,6 +2484,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
 }
 #[test] fn vector_283() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2369,6 +2495,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [126, 10, 222, 204, 234, 139, 23, 240, 124, 61, 21, 49, 164, 20, 208, 177, 242, 85, 67, 213, 221, 213, 25, 96, 76, 227, 13, 90, 248, 59, 24, 89]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [126, 10, 222, 204, 234, 139, 23, 240, 124, 61, 21, 49, 164, 20, 208, 177, 242, 85, 67, 213, 221, 213, 25, 96, 76, 227, 13, 90, 248, 59, 24, 89]);
 }
 #[test] fn vector_284() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2377,6 +2506,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
 }
 #[test] fn vector_285() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint128), usize::MAX)), vec![]);
@@ -2385,6 +2517,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [70, 20, 124, 243, 220, 61, 20, 234, 54, 2, 240, 206, 64, 188, 122, 56, 237, 243, 54, 23, 13, 60, 55, 207, 68, 218, 8, 126, 227, 29, 1, 129]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [70, 20, 124, 243, 220, 61, 20, 234, 54, 2, 240, 206, 64, 188, 122, 56, 237, 243, 54, 23, 13, 60, 55, 207, 68, 218, 8, 126, 227, 29, 1, 129]);
 }
 #[test] fn vector_286() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint8), usize::MAX)), vec![]);
@@ -2393,6 +2528,14 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
+    let b = Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);
+    let bytes = Value::Bytes(vec![]);
+    assert_eq!(b.decode(input).unwrap(), bytes);
+    assert_eq!(b.encode(&bytes).unwrap().as_slice(), input);
+    assert_eq!(b.hash_tree_root(&bytes).unwrap(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
 }
 #[test] fn vector_287() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint8), usize::MAX)), vec![]);
@@ -2401,6 +2544,14 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [119, 168, 197, 179, 236, 123, 136, 128, 104, 240, 210, 240, 35, 123, 83, 91, 122, 198, 220, 56, 201, 206, 117, 237, 64, 163, 187, 98, 80, 83, 123, 201]);
+    let b = Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);
+    let bytes = Value::Bytes(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]);
+    assert_eq!(b.decode(input).unwrap(), bytes);
+    assert_eq!(b.encode(&bytes).unwrap().as_slice(), input);
+    assert_eq!(b.hash_tree_root(&bytes).unwrap(), [119, 168, 197, 179, 236, 123, 136, 128, 104, 240, 210, 240, 35, 123, 83, 91, 122, 198, 220, 56, 201, 206, 117, 237, 64, 163, 187, 98, 80, 83, 123, 201]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [119, 168, 197, 179, 236, 123, 136, 128, 104, 240, 210, 240, 35, 123, 83, 91, 122, 198, 220, 56, 201, 206, 117, 237, 64, 163, 187, 98, 80, 83, 123, 201]);
 }
 #[test] fn vector_288() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint8), usize::MAX)), vec![]);
@@ -2409,6 +2560,14 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [174, 77, 3, 81, 70, 37, 191, 218, 162, 49, 7, 110, 99, 141, 239, 140, 133, 73, 204, 18, 131, 129, 12, 156, 113, 233, 199, 232, 80, 71, 76, 209]);
+    let b = Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);
+    let bytes = Value::Bytes(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164]);
+    assert_eq!(b.decode(input).unwrap(), bytes);
+    assert_eq!(b.encode(&bytes).unwrap().as_slice(), input);
+    assert_eq!(b.hash_tree_root(&bytes).unwrap(), [174, 77, 3, 81, 70, 37, 191, 218, 162, 49, 7, 110, 99, 141, 239, 140, 133, 73, 204, 18, 131, 129, 12, 156, 113, 233, 199, 232, 80, 71, 76, 209]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [174, 77, 3, 81, 70, 37, 191, 218, 162, 49, 7, 110, 99, 141, 239, 140, 133, 73, 204, 18, 131, 129, 12, 156, 113, 233, 199, 232, 80, 71, 76, 209]);
 }
 #[test] fn vector_289() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint8), usize::MAX)), vec![]);
@@ -2417,6 +2576,14 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [92, 36, 110, 91, 29, 100, 179, 122, 83, 79, 14, 29, 146, 247, 254, 233, 175, 108, 46, 0, 215, 182, 25, 34, 120, 26, 197, 220, 3, 28, 29, 157]);
+    let b = Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);
+    let bytes = Value::Bytes(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180]);
+    assert_eq!(b.decode(input).unwrap(), bytes);
+    assert_eq!(b.encode(&bytes).unwrap().as_slice(), input);
+    assert_eq!(b.hash_tree_root(&bytes).unwrap(), [92, 36, 110, 91, 29, 100, 179, 122, 83, 79, 14, 29, 146, 247, 254, 233, 175, 108, 46, 0, 215, 182, 25, 34, 120, 26, 197, 220, 3, 28, 29, 157]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [92, 36, 110, 91, 29, 100, 179, 122, 83, 79, 14, 29, 146, 247, 254, 233, 175, 108, 46, 0, 215, 182, 25, 34, 120, 26, 197, 220, 3, 28, 29, 157]);
 }
 #[test] fn vector_290() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint8), usize::MAX)), vec![]);
@@ -2425,6 +2592,14 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [216, 132, 83, 72, 99, 110, 115, 2, 211, 110, 129, 184, 240, 15, 209, 81, 157, 224, 10, 86, 131, 101, 153, 135, 206, 185, 150, 238, 37, 118, 54, 5]);
+    let b = Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);
+    let bytes = Value::Bytes(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 182]);
+    assert_eq!(b.decode(input).unwrap(), bytes);
+    assert_eq!(b.encode(&bytes).unwrap().as_slice(), input);
+    assert_eq!(b.hash_tree_root(&bytes).unwrap(), [216, 132, 83, 72, 99, 110, 115, 2, 211, 110, 129, 184, 240, 15, 209, 81, 157, 224, 10, 86, 131, 101, 153, 135, 206, 185, 150, 238, 37, 118, 54, 5]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [216, 132, 83, 72, 99, 110, 115, 2, 211, 110, 129, 184, 240, 15, 209, 81, 157, 224, 10, 86, 131, 101, 153, 135, 206, 185, 150, 238, 37, 118, 54, 5]);
 }
 #[test] fn vector_291() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint8), usize::MAX)), vec![]);
@@ -2433,6 +2608,14 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [223, 0, 116, 157, 62, 130, 217, 74, 115, 135, 8, 155, 215, 48, 82, 86, 26, 14, 241, 100, 88, 137, 45, 146, 129, 39, 122, 160, 22, 231, 161, 33]);
+    let b = Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);
+    let bytes = Value::Bytes(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34]);
+    assert_eq!(b.decode(input).unwrap(), bytes);
+    assert_eq!(b.encode(&bytes).unwrap().as_slice(), input);
+    assert_eq!(b.hash_tree_root(&bytes).unwrap(), [223, 0, 116, 157, 62, 130, 217, 74, 115, 135, 8, 155, 215, 48, 82, 86, 26, 14, 241, 100, 88, 137, 45, 146, 129, 39, 122, 160, 22, 231, 161, 33]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [223, 0, 116, 157, 62, 130, 217, 74, 115, 135, 8, 155, 215, 48, 82, 86, 26, 14, 241, 100, 88, 137, 45, 146, 129, 39, 122, 160, 22, 231, 161, 33]);
 }
 #[test] fn vector_292() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint8), usize::MAX)), vec![]);
@@ -2441,6 +2624,14 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [233, 28, 90, 155, 139, 97, 152, 105, 72, 223, 196, 181, 163, 192, 255, 155, 114, 235, 27, 254, 75, 15, 4, 104, 171, 255, 248, 176, 244, 122, 185, 255]);
+    let b = Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);
+    let bytes = Value::Bytes(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 166]);
+    assert_eq!(b.decode(input).unwrap(), bytes);
+    assert_eq!(b.encode(&bytes).unwrap().as_slice(), input);
+    assert_eq!(b.hash_tree_root(&bytes).unwrap(), [233, 28, 90, 155, 139, 97, 152, 105, 72, 223, 196, 181, 163, 192, 255, 155, 114, 235, 27, 254, 75, 15, 4, 104, 171, 255, 248, 176, 244, 122, 185, 255]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [233, 28, 90, 155, 139, 97, 152, 105, 72, 223, 196, 181, 163, 192, 255, 155, 114, 235, 27, 254, 75, 15, 4, 104, 171, 255, 248, 176, 244, 122, 185, 255]);
 }
 #[test] fn vector_293() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint8), usize::MAX)), vec![]);
@@ -2449,6 +2640,14 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [144, 94, 251, 81, 194, 118, 76, 44, 122, 78, 251, 5, 72, 227, 114, 86, 157, 240, 109, 184, 33, 21, 195, 177, 137, 108, 24, 102, 50, 243, 254, 91]);
+    let b = Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);
+    let bytes = Value::Bytes(vec![1]);
+    assert_eq!(b.decode(input).unwrap(), bytes);
+    assert_eq!(b.encode(&bytes).unwrap().as_slice(), input);
+    assert_eq!(b.hash_tree_root(&bytes).unwrap(), [144, 94, 251, 81, 194, 118, 76, 44, 122, 78, 251, 5, 72, 227, 114, 86, 157, 240, 109, 184, 33, 21, 195, 177, 137, 108, 24, 102, 50, 243, 254, 91]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [144, 94, 251, 81, 194, 118, 76, 44, 122, 78, 251, 5, 72, 227, 114, 86, 157, 240, 109, 184, 33, 21, 195, 177, 137, 108, 24, 102, 50, 243, 254, 91]);
 }
 #[test] fn vector_294() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])), usize::MAX)), vec![]);
@@ -2457,6 +2656,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [168, 146, 213, 212, 240, 239, 155, 31, 78, 12, 63, 159, 217, 97, 127, 6, 212, 5, 86, 29, 86, 246, 118, 220, 217, 222, 34, 139, 47, 188, 190, 89]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [168, 146, 213, 212, 240, 239, 155, 31, 78, 12, 63, 159, 217, 97, 127, 6, 212, 5, 86, 29, 86, 246, 118, 220, 217, 222, 34, 139, 47, 188, 190, 89]);
 }
 #[test] fn vector_295() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), 3)), vec![]);
@@ -2465,6 +2667,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [126, 10, 222, 204, 234, 139, 23, 240, 124, 61, 21, 49, 164, 20, 208, 177, 242, 85, 67, 213, 221, 213, 25, 96, 76, 227, 13, 90, 248, 59, 24, 89]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [126, 10, 222, 204, 234, 139, 23, 240, 124, 61, 21, 49, 164, 20, 208, 177, 242, 85, 67, 213, 221, 213, 25, 96, 76, 227, 13, 90, 248, 59, 24, 89]);
 }
 #[test] fn vector_296() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2473,6 +2678,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [126, 10, 222, 204, 234, 139, 23, 240, 124, 61, 21, 49, 164, 20, 208, 177, 242, 85, 67, 213, 221, 213, 25, 96, 76, 227, 13, 90, 248, 59, 24, 89]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [126, 10, 222, 204, 234, 139, 23, 240, 124, 61, 21, 49, 164, 20, 208, 177, 242, 85, 67, 213, 221, 213, 25, 96, 76, 227, 13, 90, 248, 59, 24, 89]);
 }
 #[test] fn vector_297() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::ByteVector(32)), usize::MAX)), vec![]);
@@ -2481,6 +2689,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [105, 11, 235, 127, 7, 94, 45, 201, 22, 153, 170, 62, 233, 53, 70, 135, 119, 41, 35, 136, 156, 231, 85, 69, 140, 180, 5, 174, 149, 227, 64, 85]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [105, 11, 235, 127, 7, 94, 45, 201, 22, 153, 170, 62, 233, 53, 70, 135, 119, 41, 35, 136, 156, 231, 85, 69, 140, 180, 5, 174, 149, 227, 64, 85]);
 }
 #[test] fn vector_298() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::ByteVector(32)), usize::MAX)), vec![]);
@@ -2489,6 +2700,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75]);
 }
 #[test] fn vector_299() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::ByteVector(32)), usize::MAX)), vec![]);
@@ -2497,6 +2711,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [187, 147, 181, 78, 100, 13, 139, 178, 37, 112, 101, 59, 240, 66, 61, 241, 110, 148, 251, 58, 22, 82, 233, 238, 123, 33, 142, 95, 168, 234, 175, 92]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [187, 147, 181, 78, 100, 13, 139, 178, 37, 112, 101, 59, 240, 66, 61, 241, 110, 148, 251, 58, 22, 82, 233, 238, 123, 33, 142, 95, 168, 234, 175, 92]);
 }
 #[test] fn vector_300() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2505,6 +2722,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [251, 17, 155, 221, 169, 109, 142, 191, 89, 181, 17, 219, 102, 252, 25, 164, 15, 79, 21, 67, 165, 170, 135, 216, 217, 180, 81, 150, 85, 168, 237, 169]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [251, 17, 155, 221, 169, 109, 142, 191, 89, 181, 17, 219, 102, 252, 25, 164, 15, 79, 21, 67, 165, 170, 135, 216, 217, 180, 81, 150, 85, 168, 237, 169]);
 }
 #[test] fn vector_301() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2513,6 +2733,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [25, 87, 209, 27, 43, 206, 62, 240, 199, 40, 114, 252, 166, 250, 76, 255, 172, 194, 126, 96, 28, 145, 184, 138, 184, 230, 178, 142, 235, 198, 82, 92]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [25, 87, 209, 27, 43, 206, 62, 240, 199, 40, 114, 252, 166, 250, 76, 255, 172, 194, 126, 96, 28, 145, 184, 138, 184, 230, 178, 142, 235, 198, 82, 92]);
 }
 #[test] fn vector_302() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2521,6 +2744,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [118, 92, 211, 248, 82, 99, 56, 47, 114, 188, 247, 130, 221, 128, 3, 142, 201, 24, 66, 6, 253, 222, 158, 8, 114, 245, 236, 64, 37, 237, 153, 47]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [118, 92, 211, 248, 82, 99, 56, 47, 114, 188, 247, 130, 221, 128, 3, 142, 201, 24, 66, 6, 253, 222, 158, 8, 114, 245, 236, 64, 37, 237, 153, 47]);
 }
 #[test] fn vector_303() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2529,6 +2755,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [68, 20, 159, 132, 185, 137, 145, 135, 210, 6, 55, 138, 181, 155, 136, 231, 229, 158, 189, 62, 216, 79, 217, 91, 75, 43, 165, 139, 8, 249, 128, 36]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [68, 20, 159, 132, 185, 137, 145, 135, 210, 6, 55, 138, 181, 155, 136, 231, 229, 158, 189, 62, 216, 79, 217, 91, 75, 43, 165, 139, 8, 249, 128, 36]);
 }
 #[test] fn vector_304() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2537,6 +2766,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [181, 45, 169, 134, 216, 196, 74, 197, 141, 67, 213, 77, 90, 111, 39, 54, 51, 99, 173, 9, 225, 36, 157, 33, 28, 56, 194, 28, 82, 33, 229, 244]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [181, 45, 169, 134, 216, 196, 74, 197, 141, 67, 213, 77, 90, 111, 39, 54, 51, 99, 173, 9, 225, 36, 157, 33, 28, 56, 194, 28, 82, 33, 229, 244]);
 }
 #[test] fn vector_305() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2545,6 +2777,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [134, 168, 206, 151, 73, 2, 19, 121, 186, 122, 243, 26, 197, 214, 243, 179, 62, 14, 7, 145, 165, 201, 187, 46, 0, 88, 15, 232, 214, 174, 177, 23]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [134, 168, 206, 151, 73, 2, 19, 121, 186, 122, 243, 26, 197, 214, 243, 179, 62, 14, 7, 145, 165, 201, 187, 46, 0, 88, 15, 232, 214, 174, 177, 23]);
 }
 #[test] fn vector_306() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2553,6 +2788,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [144, 94, 251, 81, 194, 118, 76, 44, 122, 78, 251, 5, 72, 227, 114, 86, 157, 240, 109, 184, 33, 21, 195, 177, 137, 108, 24, 102, 50, 243, 254, 91]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [144, 94, 251, 81, 194, 118, 76, 44, 122, 78, 251, 5, 72, 227, 114, 86, 157, 240, 109, 184, 33, 21, 195, 177, 137, 108, 24, 102, 50, 243, 254, 91]);
 }
 #[test] fn vector_307() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint16), usize::MAX)), vec![])), usize::MAX)), vec![]);
@@ -2561,6 +2799,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [208, 223, 111, 234, 131, 32, 243, 148, 176, 214, 103, 56, 97, 18, 80, 105, 48, 42, 179, 57, 187, 216, 9, 121, 220, 65, 217, 152, 88, 29, 58, 131]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [208, 223, 111, 234, 131, 32, 243, 148, 176, 214, 103, 56, 97, 18, 80, 105, 48, 42, 179, 57, 187, 216, 9, 121, 220, 65, 217, 152, 88, 29, 58, 131]);
 }
 #[test] fn vector_308() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::ByteVector(32)), usize::MAX)), vec![]);
@@ -2569,6 +2810,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [24, 56, 134, 232, 27, 46, 136, 125, 89, 96, 178, 250, 73, 179, 70, 78, 171, 238, 98, 236, 85, 255, 94, 110, 230, 247, 224, 73, 93, 138, 1, 209]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [24, 56, 134, 232, 27, 46, 136, 125, 89, 96, 178, 250, 73, 179, 70, 78, 171, 238, 98, 236, 85, 255, 94, 110, 230, 247, 224, 73, 93, 138, 1, 209]);
 }
 #[test] fn vector_309() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::ByteVector(32)), usize::MAX)), vec![]);
@@ -2577,6 +2821,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [147, 88, 150, 51, 241, 10, 30, 143, 229, 27, 239, 4, 129, 115, 28, 124, 25, 215, 168, 114, 105, 18, 123, 108, 106, 25, 114, 6, 104, 238, 71, 218]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [147, 88, 150, 51, 241, 10, 30, 143, 229, 27, 239, 4, 129, 115, 28, 124, 25, 215, 168, 114, 105, 18, 123, 108, 106, 25, 114, 6, 104, 238, 71, 218]);
 }
 #[test] fn vector_310() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::ByteVector(32)), usize::MAX)), vec![]);
@@ -2585,6 +2832,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [231, 155, 220, 218, 78, 88, 221, 9, 196, 184, 85, 150, 78, 31, 28, 1, 201, 158, 33, 91, 110, 1, 96, 47, 83, 2, 118, 62, 255, 175, 134, 55]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [231, 155, 220, 218, 78, 88, 221, 9, 196, 184, 85, 150, 78, 31, 28, 1, 201, 158, 33, 91, 110, 1, 96, 47, 83, 2, 118, 62, 255, 175, 134, 55]);
 }
 #[test] fn vector_311() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2593,6 +2843,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [227, 148, 164, 241, 27, 74, 134, 183, 190, 28, 101, 73, 159, 111, 185, 115, 14, 236, 200, 237, 254, 191, 177, 233, 18, 176, 8, 243, 78, 203, 128, 61]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [227, 148, 164, 241, 27, 74, 134, 183, 190, 28, 101, 73, 159, 111, 185, 115, 14, 236, 200, 237, 254, 191, 177, 233, 18, 176, 8, 243, 78, 203, 128, 61]);
 }
 #[test] fn vector_312() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2601,6 +2854,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [85, 147, 145, 83, 211, 80, 159, 38, 193, 45, 247, 50, 86, 122, 187, 207, 254, 194, 42, 175, 16, 25, 108, 49, 62, 52, 48, 52, 86, 172, 23, 253]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [85, 147, 145, 83, 211, 80, 159, 38, 193, 45, 247, 50, 86, 122, 187, 207, 254, 194, 42, 175, 16, 25, 108, 49, 62, 52, 48, 52, 86, 172, 23, 253]);
 }
 #[test] fn vector_313() {
     let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), usize::MAX)), vec![]);
@@ -2609,6 +2865,9 @@ use super::*;
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [18, 254, 123, 71, 52, 176, 252, 93, 175, 108, 138, 33, 74, 118, 253, 167, 162, 92, 6, 29, 236, 12, 175, 58, 184, 115, 154, 185, 228, 157, 130, 154]);
+    let record = s.unpack(input).unwrap();
+    assert_eq!(record.encode().as_slice(), input);
+    assert_eq!(record.hash_tree_root(), [18, 254, 123, 71, 52, 176, 252, 93, 175, 108, 138, 33, 74, 118, 253, 167, 162, 92, 6, 29, 236, 12, 175, 58, 184, 115, 154, 185, 228, 157, 130, 154]);
 }
 #[test] fn vector_314() {
     let s = Schema::Uint128;

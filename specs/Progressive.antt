@@ -1,2 +1,311 @@
--- Full progressive types (item 7). Owned by worker F.
-from package.Rattle.ssz.specs use Schema
+-- Full progressive types (item 7): EIP-7916 lists, bitlists and byte lists without a limit.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌-◌, ◌^◌, ◌/◌, ◌*◌, ◌%◌
+from native.Bool use ltb, eqb
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌
+from std.Logic use ◌↔◌, ◌⊎◌, inl, inr
+from native.List use length
+from std.Option use Option, some, none
+from std.Bool use Bool, cond, true, false
+from package.Rattle.ssz.specs use Schema, Value, Writer, Reader, Builder, list_of, child, Children, field_widths,
+    write_parts, read_parts, child_nodes, value_count, empty_values, more_values, Valid, fixed,
+    write_value, smaller_writes, sequence, read_value, smaller_reads, list_count, Slot, inline_bytes, pointer,
+    interleave, widths, parse_fields, head_size, starts, split, widths_count, field_count_exact,
+    progressive_of, build_tree, tree_child, smaller_trees, NativeSchema, sequence_count_bound, write_child, read_child,
+    bit_list, byte_list, bits_value, octets, bitlist_length_inverse, Inserts, Ordered, schema_size,
+    Collection, Bytes, wire_count, wire_children, layout, Tree, basic_width, chunk_roots, Walk, root, wire_tree, pair,
+    progressive, length_chunk, masked_tree, collection_walk, sequence_walk, typed_canonical, basic_flat,
+    strip_marker, bytes_append, at, bit_count, bitlist_strip, unpack_length, Visit,
+    Id, Table, Forest, Holds, zero_root, positions, tree_root, spine, Schedule, Extends, Builds, Sound, Ready, Adds, fetch, table
+from native.List use length-append, get_or-append_right, take_of_length-le
+from Prim.Native.Nat use log2
+from native.List use take, drop
+
+pub child_limit : (s : Schema) (n k i : ℕ) → i < n → i < k → child (list_of s n) i ≡ child (list_of s k) i
+child_limit s n k i ln lk = grind
+
+pub children_limit : (s : Schema) (n k c : ℕ) → c < suc n → c < suc k → Children (list_of s n) c ≡ Children (list_of s k) c
+children_limit s n k zero _ _ = refl
+children_limit s n k (suc c) ln lk =
+    ap₂ (λ a b. a × elim b [ none ↦ ⊥ | some t ↦ Valid t ]) (children_limit s n k c omega omega) (child_limit s n k c omega omega)
+
+pub widths_limit : (s : Schema) (n k c : ℕ) → c < suc n → c < suc k → field_widths (list_of s n) c ≡ field_widths (list_of s k) c
+widths_limit s n k zero _ _ = refl
+widths_limit s n k (suc c) ln lk =
+    ap₂ (λ a b. a ++ [ elim b [ none ↦ none | some t ↦ fixed t ] ]) (widths_limit s n k c omega omega) (child_limit s n k c omega omega)
+
+pub write_parts_limit : (w : Writer) (s : Schema) (n k i : ℕ) (vs : Value) →
+    i + value_count vs < suc n → i + value_count vs < suc k →
+    write_parts w (list_of s n) i vs ≡ write_parts w (list_of s k) i vs
+write_parts_limit w s n k i (more_values v vs) ln lk = grind (write_parts_limit w s n k (suc i) vs omega omega)
+write_parts_limit w s n k i _ _ _ = grind
+
+pub read_parts_limit : (r : Reader) (s : Schema) (n k i : ℕ) (bs : List (List ℕ)) →
+    i + length bs < suc n → i + length bs < suc k →
+    read_parts r (list_of s n) i bs ≡ read_parts r (list_of s k) i bs
+read_parts_limit r s n k i [] _ _ = refl
+read_parts_limit r s n k i (b ∷ bs) ln lk = grind (read_parts_limit r s n k (suc i) bs omega omega)
+
+pub child_nodes_limit : (build : Builder) (s : Schema) (n k i : ℕ) (vs : Value) →
+    i + value_count vs < suc n → i + value_count vs < suc k →
+    child_nodes build (list_of s n) i vs ≡ child_nodes build (list_of s k) i vs
+child_nodes_limit build s n k i (more_values v vs) ln lk = grind (child_nodes_limit build s n k (suc i) vs omega omega)
+child_nodes_limit build s n k i _ _ _ = grind
+
+pub list_write_limit : (s : Schema) (n k : ℕ) (vs : Value) → value_count vs < suc n → value_count vs < suc k →
+    ((write_value (list_of s n) (sequence vs)).0 → (write_value (list_of s k) (sequence vs)).0) ×
+    ((write_value (list_of s n) (sequence vs)).1 ≡ (write_value (list_of s k) (sequence vs)).1)
+list_write_limit s n k vs ln lk =
+    let c = value_count vs in
+    let fw = widths_limit s n k c ln lk in
+    let ch = children_limit s n k c ln lk in
+    let wp = write_parts_limit (smaller_writes (list_of s n)) s n k 0 vs (omega only ln) (omega only lk) in
+    (λ ok. grind, grind)
+
+pub interleave_short : (ss : List Slot) (h : List ℕ) (vs : List (List ℕ)) → length (interleave ss h vs) < suc (length ss)
+interleave_short (inline_bytes n ∷ ss) h vs = grind (interleave_short ss (drop n h) vs)
+interleave_short (pointer ∷ ss) h (v ∷ vs) = grind (interleave_short ss (drop 4 h) vs)
+interleave_short _ _ _ = grind
+
+pub list_read_limit : (s : Schema) (n k : ℕ) (bs : List ℕ) →
+    list_count (fixed s) bs < suc n → list_count (fixed s) bs < suc k →
+    ((read_value (list_of s n) bs).0 → (read_value (list_of s k) bs).0) ×
+    ((read_value (list_of s n) bs).1 ≡ (read_value (list_of s k) bs).1)
+list_read_limit s n k bs ln lk =
+    let c = list_count (fixed s) bs in
+    let fw = widths_limit s n k c ln lk in
+    let ch = children_limit s n k c ln lk in
+    let ss = widths (field_widths (list_of s n) c) in
+    let short : length (parse_fields ss bs) < suc c =
+        grind (interleave_short ss (take (head_size ss) bs) (split (head_size ss) (drop 1 (starts ss (take (head_size ss) bs) ++ [ length bs ])) (drop (head_size ss) bs)),
+               widths_count (field_widths (list_of s n) c), field_count_exact (list_of s n) c) in
+    let rp = read_parts_limit (smaller_reads (list_of s n)) s n k 0 (parse_fields ss bs) (omega only (short, ln)) (omega only (short, lk)) in
+    (λ ok. grind, grind)
+
+pub list_tree_limit : (s : Schema) (n k : ℕ) (vs : Value) → value_count vs < suc n → value_count vs < suc k →
+    build_tree (progressive_of (list_of s n) []) (sequence vs) false [] ≡
+    build_tree (progressive_of (list_of s k) []) (sequence vs) false []
+list_tree_limit s n k vs ln lk =
+    let pn = progressive_of (list_of s n) [] in let pk = progressive_of (list_of s k) [] in
+    let tn = tree_child pn (list_of s n) omega in let tk = tree_child pk (list_of s k) omega in
+    let bytes = (list_write_limit s n k vs ln lk).1 in
+    let nodes = child_nodes_limit (smaller_trees (list_of s n)) s n k 0 vs (omega only ln) (omega only lk) in
+    grind
+
+-- EIP-7916 gives progressive lists, bitlists and byte lists no limit, and Rust spells that limit `usize::MAX`.
+-- Every encoding stays below 2^32 bytes, so no value holds 2^35 items or bits: a limit of at least 2^35
+-- refuses nothing that any limit admits, and changes neither the bytes nor the tree.
+abbrev pub Unbounded : ℕ → Type 0
+Unbounded k = 2 ^ 35 < suc k
+
+pub usize_max_unbounded : Unbounded (2 ^ 64 - 1)
+usize_max_unbounded = omega
+
+pub read_count_bound : (s : Schema) (n : ℕ) (bs : List ℕ) → (read_value (list_of s n) bs).0 →
+    list_count (fixed s) bs < 2 ^ 32
+read_count_bound s n bs ok =
+    let sp : ((w : ℕ) × (fixed s ≡ some w)) ⊎ (fixed s ≡ none) = grind in
+    elim sp [ inl (w, fw) ↦ grind | inr fn ↦ grind ]
+
+pub unbounded_list_write : (s : Schema) (k : ℕ) (v : Value) → NativeSchema (list_of s k) → Unbounded k →
+    (write_value (progressive_of (list_of s k) []) v).0 ↔ ((n : ℕ) × (write_value (progressive_of (list_of s n) []) v).0)
+unbounded_list_write s k (sequence vs) native big =
+    let c = value_count vs in
+    let to : (write_value (progressive_of (list_of s k) []) (sequence vs)).0 → (n : ℕ) × (write_value (progressive_of (list_of s n) []) (sequence vs)).0 =
+        λ ok. (k, ok) in
+    let from : ((n : ℕ) × (write_value (progressive_of (list_of s n) []) (sequence vs)).0) → (write_value (progressive_of (list_of s k) []) (sequence vs)).0 =
+        λ (n, ok).
+        let w = write_child (progressive_of (list_of s n) []) (list_of s n) omega in
+        let wk = write_child (progressive_of (list_of s k) []) (list_of s k) omega in
+        let inner : (write_value (list_of s n) (sequence vs)).0 = grind in
+        let bound : c < 2 ^ 32 = sequence_count_bound (list_of s n) vs grind inner in
+        let lim = list_write_limit s n k vs grind (omega only (bound, big)) in
+        grind in
+    (to, from)
+unbounded_list_write s k v native big = (λ ok. (k, ok), λ (n, ok).
+    let w = write_child (progressive_of (list_of s n) []) (list_of s n) omega in absurd grind)
+
+pub unbounded_list_same : (s : Schema) (n k : ℕ) (v : Value) → NativeSchema (list_of s n) → Unbounded k →
+    (write_value (progressive_of (list_of s n) []) v).0 →
+    ((write_value (progressive_of (list_of s k) []) v).1 ≡ (write_value (progressive_of (list_of s n) []) v).1) ×
+    (build_tree (progressive_of (list_of s k) []) v false [] ≡ build_tree (progressive_of (list_of s n) []) v false [])
+unbounded_list_same s n k (sequence vs) native big ok =
+    let w = write_child (progressive_of (list_of s n) []) (list_of s n) omega in
+    let wk = write_child (progressive_of (list_of s k) []) (list_of s k) omega in
+    let inner : (write_value (list_of s n) (sequence vs)).0 = grind in
+    let bound : value_count vs < 2 ^ 32 = sequence_count_bound (list_of s n) vs native inner in
+    let lim = list_write_limit s n k vs grind (omega only (bound, big)) in
+    (grind, sym (list_tree_limit s n k vs grind (omega only (bound, big))))
+unbounded_list_same s n k v native big ok =
+    let w = write_child (progressive_of (list_of s n) []) (list_of s n) omega in absurd grind
+
+pub unbounded_list_read : (s : Schema) (k : ℕ) (bs : List ℕ) → Unbounded k →
+    ((read_value (progressive_of (list_of s k) []) bs).0 ↔ ((n : ℕ) × (read_value (progressive_of (list_of s n) []) bs).0)) ×
+    ((n : ℕ) → (read_value (progressive_of (list_of s n) []) bs).0 →
+        (read_value (progressive_of (list_of s k) []) bs).1 ≡ (read_value (progressive_of (list_of s n) []) bs).1)
+unbounded_list_read s k bs big =
+    let rk = read_child (progressive_of (list_of s k) []) (list_of s k) omega in
+    let limit : (n : ℕ) → (read_value (progressive_of (list_of s n) []) bs).0 →
+        ((read_value (list_of s n) bs).0 → (read_value (list_of s k) bs).0) × ((read_value (list_of s n) bs).1 ≡ (read_value (list_of s k) bs).1) =
+        λ n ok.
+        let rn = read_child (progressive_of (list_of s n) []) (list_of s n) omega in
+        let inner : (read_value (list_of s n) bs).0 = grind in
+        let bound = read_count_bound s n bs inner in
+        list_read_limit s n k bs grind (omega only (bound, big)) in
+    ((λ ok. (k, ok), λ (n, ok). let rn = read_child (progressive_of (list_of s n) []) (list_of s n) omega in grind (limit n ok)),
+     λ n ok. let rn = read_child (progressive_of (list_of s n) []) (list_of s n) omega in grind (limit n ok))
+
+-- A family of schemas, one for each limit, whose member at `k` admits exactly what some member admits,
+-- writing the same bytes and building the same tree, and reading the same value.
+abbrev pub Limitless : (ℕ → Schema) → ℕ → Type 0
+Limitless kind k =
+    ((v : Value) → ((write_value (kind k) v).0 ↔ ((n : ℕ) × (write_value (kind n) v).0)) ×
+        ((n : ℕ) → (write_value (kind n) v).0 → ((write_value (kind k) v).1 ≡ (write_value (kind n) v).1) ×
+            (build_tree (kind k) v false [] ≡ build_tree (kind n) v false []))) ×
+    ((bs : List ℕ) → ((read_value (kind k) bs).0 ↔ ((n : ℕ) × (read_value (kind n) bs).0)) ×
+        ((n : ℕ) → (read_value (kind n) bs).0 → (read_value (kind k) bs).1 ≡ (read_value (kind n) bs).1))
+
+pub unbounded_list : (s : Schema) (k : ℕ) → NativeSchema (list_of s k) → Unbounded k →
+    Limitless (λ n. progressive_of (list_of s n) []) k
+unbounded_list s k native big =
+    (λ v. (unbounded_list_write s k v native big, λ n ok. unbounded_list_same s n k v grind big ok),
+     λ bs. unbounded_list_read s k bs big)
+
+pub unbounded_bit_list : (k : ℕ) → Unbounded k → Limitless (λ n. progressive_of (bit_list n) []) k
+unbounded_bit_list k big =
+    let write_side : (v : Value) → ((write_value (progressive_of (bit_list k) []) v).0 ↔ ((n : ℕ) × (write_value (progressive_of (bit_list n) []) v).0)) ×
+        ((n : ℕ) → (write_value (progressive_of (bit_list n) []) v).0 →
+            ((write_value (progressive_of (bit_list k) []) v).1 ≡ (write_value (progressive_of (bit_list n) []) v).1) ×
+            (build_tree (progressive_of (bit_list k) []) v false [] ≡ build_tree (progressive_of (bit_list n) []) v false [])) = λ v.
+        let wk = write_child (progressive_of (bit_list k) []) (bit_list k) omega in
+        let tk = tree_child (progressive_of (bit_list k) []) (bit_list k) omega in
+        elim v as (λ v. ((write_value (progressive_of (bit_list k) []) v).0 ↔ ((n : ℕ) × (write_value (progressive_of (bit_list n) []) v).0)) ×
+            ((n : ℕ) → (write_value (progressive_of (bit_list n) []) v).0 →
+                ((write_value (progressive_of (bit_list k) []) v).1 ≡ (write_value (progressive_of (bit_list n) []) v).1) ×
+                (build_tree (progressive_of (bit_list k) []) v false [] ≡ build_tree (progressive_of (bit_list n) []) v false [])))
+          [ bits_value bs ↦
+              let len = bitlist_length_inverse bs in
+              ((λ ok. (k, ok), λ (n, ok). let wn = write_child (progressive_of (bit_list n) []) (bit_list n) omega in grind),
+               λ n ok. let wn = write_child (progressive_of (bit_list n) []) (bit_list n) omega in
+                   let tn = tree_child (progressive_of (bit_list n) []) (bit_list n) omega in (grind, grind))
+          | _ ↦ ((λ ok. (k, ok), λ (n, ok). let wn = write_child (progressive_of (bit_list n) []) (bit_list n) omega in absurd grind),
+               λ n ok. let wn = write_child (progressive_of (bit_list n) []) (bit_list n) omega in absurd grind) ] in
+    let read_side : (bs : List ℕ) → ((read_value (progressive_of (bit_list k) []) bs).0 ↔ ((n : ℕ) × (read_value (progressive_of (bit_list n) []) bs).0)) ×
+        ((n : ℕ) → (read_value (progressive_of (bit_list n) []) bs).0 → (read_value (progressive_of (bit_list k) []) bs).1 ≡ (read_value (progressive_of (bit_list n) []) bs).1) = λ bs.
+        let rk = read_child (progressive_of (bit_list k) []) (bit_list k) omega in
+        ((λ ok. (k, ok), λ (n, ok). let rn = read_child (progressive_of (bit_list n) []) (bit_list n) omega in grind),
+         λ n ok. let rn = read_child (progressive_of (bit_list n) []) (bit_list n) omega in grind) in
+    (write_side, read_side)
+
+pub unbounded_byte_list : (k : ℕ) → Unbounded k → Limitless (λ n. progressive_of (byte_list n) []) k
+unbounded_byte_list k big =
+    let write_side : (v : Value) → ((write_value (progressive_of (byte_list k) []) v).0 ↔ ((n : ℕ) × (write_value (progressive_of (byte_list n) []) v).0)) ×
+        ((n : ℕ) → (write_value (progressive_of (byte_list n) []) v).0 →
+            ((write_value (progressive_of (byte_list k) []) v).1 ≡ (write_value (progressive_of (byte_list n) []) v).1) ×
+            (build_tree (progressive_of (byte_list k) []) v false [] ≡ build_tree (progressive_of (byte_list n) []) v false [])) = λ v.
+        let wk = write_child (progressive_of (byte_list k) []) (byte_list k) omega in
+        let tk = tree_child (progressive_of (byte_list k) []) (byte_list k) omega in
+        elim v as (λ v. ((write_value (progressive_of (byte_list k) []) v).0 ↔ ((n : ℕ) × (write_value (progressive_of (byte_list n) []) v).0)) ×
+            ((n : ℕ) → (write_value (progressive_of (byte_list n) []) v).0 →
+                ((write_value (progressive_of (byte_list k) []) v).1 ≡ (write_value (progressive_of (byte_list n) []) v).1) ×
+                (build_tree (progressive_of (byte_list k) []) v false [] ≡ build_tree (progressive_of (byte_list n) []) v false [])))
+          [ octets bs ↦
+              ((λ ok. (k, ok), λ (n, ok). let wn = write_child (progressive_of (byte_list n) []) (byte_list n) omega in grind),
+               λ n ok. let wn = write_child (progressive_of (byte_list n) []) (byte_list n) omega in
+                   let tn = tree_child (progressive_of (byte_list n) []) (byte_list n) omega in (grind, grind))
+          | _ ↦ ((λ ok. (k, ok), λ (n, ok). let wn = write_child (progressive_of (byte_list n) []) (byte_list n) omega in absurd grind),
+               λ n ok. let wn = write_child (progressive_of (byte_list n) []) (byte_list n) omega in absurd grind) ] in
+    let read_side : (bs : List ℕ) → ((read_value (progressive_of (byte_list k) []) bs).0 ↔ ((n : ℕ) × (read_value (progressive_of (byte_list n) []) bs).0)) ×
+        ((n : ℕ) → (read_value (progressive_of (byte_list n) []) bs).0 → (read_value (progressive_of (byte_list k) []) bs).1 ≡ (read_value (progressive_of (byte_list n) []) bs).1) = λ bs.
+        let rk = read_child (progressive_of (byte_list k) []) (byte_list k) omega in
+        ((λ ok. (k, ok), λ (n, ok). let rn = read_child (progressive_of (byte_list n) []) (byte_list n) omega in grind),
+         λ n ok. let rn = read_child (progressive_of (byte_list n) []) (byte_list n) omega in grind) in
+    (write_side, read_side)
+
+-- The packed path stores a progressive record with its inner schema's layout.
+pub ordered_lift : (s p : Schema) (n pos : ℕ) (fs : Inserts) → schema_size s < suc (schema_size p) →
+    Ordered s n pos fs → Ordered p n pos fs
+ordered_lift s p n pos [] le ok = ok
+ordered_lift s p n pos (x ∷ xs) le ok = (ok.0, omega only (ok.1, le), ok.2, ordered_lift s p n x.0 xs le ok.3)
+
+-- Plan::progressive hashes a progressive list or container from its inner schema's packed layout.
+pub progressive_walk : (s : Schema) (m : List Bool) (b : List ℕ) → Collection s → Bytes b → (read_value (progressive_of s m) b).0 →
+    let n = wire_count s b in let ts = wire_children s b in let c = layout s b in
+    let nodes : List Tree = elim (basic_width s) [ none ↦ ts | some _ ↦ chunk_roots c.0 ] in
+    Walk s 0 c.0 c.1 ts × (length ts ≡ n) × (root (wire_tree (progressive_of s m) b) ≡
+        cond (eqb (length m) 0) (pair (root (progressive 0 nodes)) (length_chunk n)) (root (masked_tree m nodes)))
+progressive_walk s m b coll valid ok =
+    let p = progressive_of s m in
+    let r = read_child p s omega in let t = tree_child p s omega in
+    let inner : (read_value s b).0 = grind in
+    let walk = collection_walk s b coll valid inner in
+    let n = wire_count s b in
+    let seq = sequence_walk s b n valid grind in
+    let back = typed_canonical s b valid inner in
+    let flat : (w : ℕ) → basic_width s ≡ some w → layout s b ≡ (b, []) = λ w hit. basic_flat s b w hit valid inner in
+    grind
+
+pub progressive_byte_list : (n : ℕ) (m : List Bool) (b : List ℕ) → Bytes b → (read_value (progressive_of (byte_list n) m) b).0 →
+    root (wire_tree (progressive_of (byte_list n) m) b) ≡ pair (root (progressive 0 (chunk_roots b))) (length_chunk (length b))
+progressive_byte_list n m b valid ok =
+    let p = progressive_of (byte_list n) m in
+    let r = read_child p (byte_list n) omega in let t = tree_child p (byte_list n) omega in
+    grind (typed_canonical (byte_list n) b valid grind)
+
+pub progressive_bit_list : (n : ℕ) (m : List Bool) (b pre : List ℕ) (x top : ℕ) → Bytes b →
+    (read_value (progressive_of (bit_list n) m) b).0 → b ≡ pre ++ [ x ] → top ≡ log2 x →
+    root (wire_tree (progressive_of (bit_list n) m) b) ≡
+        pair (root (progressive 0 (chunk_roots (strip_marker pre x top)))) (length_chunk (length pre * 8 + top))
+progressive_bit_list n m b pre x top valid ok split eq =
+    let p = progressive_of (bit_list n) m in
+    let r = read_child p (bit_list n) omega in let t = tree_child p (bit_list n) omega in
+    let (left, right) = bytes_append pre [ x ] (rw (← split) valid) in
+    let size = length-append pre [ x ] in
+    let last : at b (length b - 1) ≡ x = grind (get_or-append_right pre [ x ] 0 (length pre) omega) in
+    let count : bit_count b ≡ length pre * 8 + top = grind in
+    grind (bitlist_strip pre x top left grind right.0 eq, unpack_length b (bit_count b))
+
+pub visit_inner : (s : Schema) (m : List Bool) (bs : List ℕ) (fs : Inserts) → Visit (progressive_of s m) bs fs → Visit s bs fs
+visit_inner s m bs fs (valid, ok, shape, (plain, kids)) =
+    let r = read_child (progressive_of s m) s omega in
+    (valid, grind, shape, (plain, kids))
+
+-- Plan::spread puts the active fields' references at their mask positions and the zero leaf elsewhere.
+abbrev pub spread : List Bool → List Id → Id → List Id
+spread [] _ _ = []
+spread (false ∷ m) ids z = z ∷ spread m ids z
+spread (true ∷ m) (i ∷ is) z = i ∷ spread m is z
+spread (true ∷ _) [] _ = []
+
+pub spread_forest : (vs : Table) (m : List Bool) (ids : List Id) (ts : List Tree) (z : Id) →
+    Forest vs ids ts → Holds vs z (zero_root 0) → Forest vs (spread m ids z) (positions m ts)
+spread_forest vs [] ids ts z ok zh = refl
+spread_forest vs (false ∷ m) ids ts z ok zh = (zh, spread_forest vs m ids ts z ok zh)
+spread_forest vs (true ∷ m) [] ts z ok zh = grind
+spread_forest vs (true ∷ m) (i ∷ is) [] z ok zh = absurd ok
+spread_forest vs (true ∷ m) (i ∷ is) (t ∷ ts) z ok zh = (ok.0, spread_forest vs m is ts z ok.1 zh)
+
+-- One step of Plan::spine, which follows progressive d along the right spine.
+pub spine_step : (d : ℕ) (ts : List Tree) → d < 64 → d % 2 ≡ 0 → 0 < length ts →
+    root (progressive d ts) ≡ pair (root (tree_root d (take (2 ^ d) ts))) (root (progressive (d + 2) (drop (2 ^ d) ts)))
+unfolding spine
+spine_step d ts lt even pos =
+    let fuel : (64 - d) / 2 + 1 ≡ suc ((64 - (d + 2)) / 2 + 1) = omega in
+    grind
+
+pub spine_last : (ts : List Tree) → 0 < length ts → length ts < 2 ^ 64 →
+    root (progressive 64 ts) ≡ pair (root (tree_root 64 ts)) (zero_root 0)
+unfolding spine
+spine_last ts pos small = grind (take_of_length-le ts {i = 2 ^ 64} omega)
+
+pub spine_empty : (d : ℕ) → root (progressive d []) ≡ zero_root 0
+unfolding spine
+spine_empty d = grind
+
+-- Plan::progressive ends a list with a spine root and its length chunk.
+pub chain_mix : (p q r s : Schedule) (sp m : Id) (x : List ℕ) (n : ℕ) → Extends (table p) (table q) → Builds q r sp x →
+    (Sound r → Ready (table r) sp → Adds r s m (pair (fetch (table r) sp) (length_chunk n))) →
+    Builds p s m (pair x (length_chunk n))
+chain_mix p q r s sp m x n ext built mix =
+    let add = mix built.0 built.2.0 in
+    (add.0, (λ i h hit. add.1 i h (built.1 i h (ext i h hit))), grind (add.3, built.2))

@@ -69,7 +69,7 @@ print('use super::*;')
 for i, path in enumerate(paths):
     case = json.loads(path.read_text())
     descriptor = case['typeDescriptor']
-    packed = 'Progressive' not in schema(descriptor) and 'Union' not in schema(descriptor)
+    packed = 'Union' not in schema(descriptor)
     print(f'#[test] fn vector_{i}() {{')
     print(f'    let s = {schema(descriptor)};')
     print(f"    let input: &[u8] = &{octets(case['serialized'])};")
@@ -78,6 +78,13 @@ for i, path in enumerate(paths):
         print('    assert_eq!(s.decode(input).unwrap(), expected);')
         print('    assert_eq!(s.encode(&expected).unwrap().as_slice(), input);')
         print(f"    assert_eq!(s.hash_tree_root(&expected).unwrap(), {octets(case['root'])});")
+        if descriptor['kind'] == 'ProgressiveList' and descriptor['elementType']['kind'] == 'Byte':
+            # EIP-7916 aliases ProgressiveByteList to ProgressiveList[byte].
+            print('    let b = Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);')
+            print(f"    let bytes = Value::Bytes(vec!{octets(case['value'])});")
+            print('    assert_eq!(b.decode(input).unwrap(), bytes);')
+            print('    assert_eq!(b.encode(&bytes).unwrap().as_slice(), input);')
+            print(f"    assert_eq!(b.hash_tree_root(&bytes).unwrap(), {octets(case['root'])});")
         if packed:
             print('    let record = s.unpack(input).unwrap();')
             print('    assert_eq!(record.encode().as_slice(), input);')

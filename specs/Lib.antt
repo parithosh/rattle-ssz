@@ -1108,6 +1108,7 @@ Mask mask n = (0 < length mask) × (length mask < 257) ×
 abbrev pub Progressive : Schema → List Bool → Type 0
 Progressive (list_of _ _) mask = mask ≡ []
 Progressive (bit_list _) mask = mask ≡ []
+Progressive (byte_list _) mask = mask ≡ []
 Progressive (container fields) mask = Mask mask (field_count fields)
 Progressive _ _ = ⊥
 
@@ -1184,6 +1185,7 @@ abbrev pub child : Schema → ℕ → Option Schema
 child (container ss) i = member_at ss i
 child (vector_of s n) i = cond (ltb i n) (some s) none
 child (list_of s n) i = cond (ltb i n) (some s) none
+child (progressive_of s _) i = child s i
 child _ _ = none
 
 pub member_smaller : (ss : Schema) (i : ℕ) (s : Schema) → member_at ss i ≡ some s → schema_size s < schema_size ss
@@ -1193,6 +1195,7 @@ member_smaller _ _ _ impossible = grind
 
 pub child_smaller : (parent : Schema) (i : ℕ) (s : Schema) → child parent i ≡ some s → schema_size s < schema_size parent
 child_smaller (container ss) i s ok = omega only (member_smaller ss i s ok)
+child_smaller (progressive_of p _) i s ok = omega only (child_smaller p i s ok)
 child_smaller _ _ _ ok = grind
 
 pub selected_smaller : (ss : Schema) (id : ℕ) (s : Schema) → select ss id ≡ some s → schema_size s < schema_size ss
@@ -1606,6 +1609,7 @@ native_member _ _ _ _ bad = grind
 pub native_child : (p : Schema) (i : ℕ) (s : Schema) → NativeSchema p → child p i ≡ some s →
     Positive (fixed s) × NativeSchema s
 native_child (container ss) i s native hit = native_member ss i s native.1 hit
+native_child (progressive_of q _) i s native hit = native_child q i s native hit
 native_child p i s native hit = grind
 
 pub native_option : (ss : Schema) (tag : ℕ) (s : Schema) → NativeSchema ss → select ss tag ≡ some s → NativeSchema s
@@ -1845,7 +1849,8 @@ tree_step build (bit_list n) (bits_value bs) prog _ =
 tree_step build s (sequence vs) prog mask = sequence_tree build s vs (write_value s (sequence vs)).1 prog mask
 tree_step _ (bit_vector n) v _ _ = reduce_nodes (chunk_roots (write_value (bit_vector n) v).1) ((n + 255) / 256)
 tree_step _ (byte_vector n) v _ _ = reduce_nodes (chunk_roots (write_value (byte_vector n) v).1) (chunk_count n)
-tree_step _ (byte_list n) v _ _ = let b = (write_value (byte_list n) v).1 in mix_node (reduce_nodes (chunk_roots b) (chunk_count n)) (length b)
+tree_step _ (byte_list n) v prog _ = let b = (write_value (byte_list n) v).1 in
+    mix_node (cond prog (progressive 0 (chunk_roots b)) (reduce_nodes (chunk_roots b) (chunk_count n))) (length b)
 tree_step _ s v _ _ = reduce_nodes (chunk_roots (write_value s v).1) 1
 
 abbrev pub smaller_trees : Schema → Builder
@@ -2499,11 +2504,13 @@ route_step (byte_list n) (element_at i) = item_path false true n i 32 none
 route_step (bit_vector n) (element_at i) = item_path false false n i 256 none
 route_step (bit_list n) (element_at i) = item_path false true n i 256 none
 route_step (progressive_of (bit_list n) _) (element_at i) = item_path true true n i 256 none
+route_step (progressive_of (byte_list n) _) (element_at i) = item_path true true n i 32 none
 route_step (list_of _ _) list_length = some ([ true ], none)
 route_step (byte_list _) list_length = some ([ true ], none)
 route_step (bit_list _) list_length = some ([ true ], none)
 route_step (progressive_of (list_of _ _) _) list_length = some ([ true ], none)
 route_step (progressive_of (bit_list _) _) list_length = some ([ true ], none)
+route_step (progressive_of (byte_list _) _) list_length = some ([ true ], none)
 route_step (union_of _) union_selector = some ([ true ], none)
 route_step (union_of ss) (union_payload tag) = elim (select ss tag) [ none ↦ none | some s ↦ some ([ false ], some s) ]
 route_step _ _ = none
@@ -2766,6 +2773,10 @@ build_tree_32_step (union_of ss) ih (selected tag v) _ _ bv ok =
 build_tree_32_step (bit_list n) _ (bits_value bs) prog _ _ _ =
     let ns = chunks_32 (pack_bits bs false) (chunk_count (length (pack_bits bs false))) (bytes_pack_bits bs false) in
     grind (spine_32 33 0 _ ns, tree_root_32 (depth (capacity ((n + 255) / 256) _)) _ ns, length_chunk_byte_root (length bs))
+build_tree_32_step (byte_list n) _ v prog _ bv ok =
+    let b = (write_value (byte_list n) v).1 in
+    let ns = chunks_32 b (chunk_count (length b)) (write_value_bytes (byte_list n) v bv ok) in
+    grind (spine_32 33 0 _ ns, tree_root_32 (depth (capacity (chunk_count n) _)) _ ns, length_chunk_byte_root (length b))
 build_tree_32_step p ih (sequence vs) prog mask bv ok =
     let b = (write_value p (sequence vs)).1 in
     let bb = write_value_bytes p (sequence vs) bv ok in
@@ -3367,12 +3378,14 @@ root_binding_step (bit_list n) _ _ (bits_value bs1) (bits_value bs2) _ _ _ _ ok1
             | inl same ↦ inl (ap bits_value (sym (bits_round_trip bs1 false) ∙ grind ∙ bits_round_trip bs2 false)) ] ]
 root_binding_step (bit_list _) _ _ (bits_value _) _ _ _ _ _ _ ok2 _ _ _ _ = absurd (grind only (ok2))
 root_binding_step (bit_list _) _ _ _ _ _ _ _ _ ok1 _ _ _ _ _ = absurd (grind only (ok1))
-root_binding_step (byte_list n) _ native (octets b1) (octets b2) nv1 bv1 nv2 bv2 ok1 ok2 _ _ _ eq =
+root_binding_step (byte_list n) _ native (octets b1) (octets b2) nv1 bv1 nv2 bv2 ok1 ok2 prog _ _ eq =
     let p = byte_list n in
     let ns1 = chunk_roots b1 in let ns2 = chunk_roots b2 in
-    let t1 = reduce_nodes ns1 (chunk_count n) in let t2 = reduce_nodes ns2 (chunk_count n) in
-    let rt1 = tree_root_32 _ ns1 (chunks_32 b1 (chunk_count (length b1)) bv1) in
-    let rt2 = tree_root_32 _ ns2 (chunks_32 b2 (chunk_count (length b2)) bv2) in
+    let a1 = chunks_32 b1 (chunk_count (length b1)) bv1 in let a2 = chunks_32 b2 (chunk_count (length b2)) bv2 in
+    let t1 = cond prog (progressive 0 ns1) (reduce_nodes ns1 (chunk_count n)) in
+    let t2 = cond prog (progressive 0 ns2) (reduce_nodes ns2 (chunk_count n)) in
+    let rt1 : Root32Tree t1 = grind (spine_32 33 0 ns1 a1, tree_root_32 _ ns1 a1) in
+    let rt2 : Root32Tree t2 = grind (spine_32 33 0 ns2 a2, tree_root_32 _ ns2 a2) in
     elim (split_pair (root t1) (length_chunk (length b1)) (root t2) (length_chunk (length b2))
                      (root_byte_root _ rt1) (length_chunk_byte_root (length b1))
                      (root_byte_root _ rt2) (length_chunk_byte_root (length b2)) eq)
@@ -3380,7 +3393,11 @@ root_binding_step (byte_list n) _ native (octets b1) (octets b2) nv1 bv1 nv2 bv2
       | inl (leq, req) ↦
           let blen : length b1 ≡ length b2 = length_chunk_injective (length b1) (length b2)
               (omega only ok1.1.1) (omega only ok2.1.1) req in
-          elim (chunks_root_binding b1 b2 (chunk_count n) bv1 bv2 blen leq)
+          let sp : (prog ≡ true) ⊎ (prog ≡ false) = grind in
+          let beq : (b1 ≡ b2) ⊎ Collision = elim sp
+            [ inl is_p ↦ chunks_spine_binding b1 b2 bv1 bv2 blen (omega only ok1.1.1) grind
+            | inr not_p ↦ chunks_root_binding b1 b2 (chunk_count n) bv1 bv2 blen grind ] in
+          elim beq
             [ inr col ↦ inr col
             | inl same ↦ inl (ap octets same) ] ]
 root_binding_step (byte_list _) _ _ (octets _) _ _ _ _ _ _ ok2 _ _ _ _ = absurd (grind only (ok2))
@@ -3635,7 +3652,7 @@ compact_sequence p b n valid (_, _, accepted, ok) =
     grind (serialized_size ss xs fit)
 
 abbrev pub Packable : Schema → Type 0
-Packable (progressive_of _ _) = ⊥
+Packable (progressive_of s _) = Packable s
 Packable (union_of _) = ⊥
 Packable (list_of s _) = Packable s
 Packable (vector_of s _) = Packable s
@@ -3650,6 +3667,7 @@ packable_member _ _ _ bad _ = grind
 
 pub packable_child : (p : Schema) (i : ℕ) (s : Schema) → child p i ≡ some s → Packable p → Packable s
 packable_child (container ss) i s hit ok = packable_member ss i s hit ok
+packable_child (progressive_of q _) i s hit ok = packable_child q i s hit ok
 packable_child _ _ _ hit ok = grind
 
 -- A fixed sequence has no offset words. Validate its rows directly, without
@@ -3737,6 +3755,7 @@ abbrev pub layout : Schema → List ℕ → List ℕ × Inserts
 layout (list_of s m) b = sequence_layout (list_of s m) b (list_count (fixed s) b)
 layout (vector_of s n) b = sequence_layout (vector_of s n) b n
 layout (container ss) b = sequence_layout (container ss) b (field_count ss)
+layout (progressive_of s _) b = layout s b
 layout _ b = (b, [])
 
 abbrev pub variable : Record → ℕ → Option Record
@@ -4172,12 +4191,16 @@ fixed_layout (container ss) b w native hit valid ok =
 fixed_layout (vector_of s n) b w native hit valid ok =
     let found : (k : ℕ) × (fixed s ≡ some k) = grind in
     flat_layout (vector_of s n) s found.0 n b refl refl found.1 valid ok.3
+fixed_layout (progressive_of s m) b w native hit valid ok =
+    let r = read_child (progressive_of s m) s omega in
+    fixed_layout s b w native hit valid grind
 fixed_layout _ _ _ _ hit _ _ = grind
 
 abbrev pub wire_count : Schema → List ℕ → ℕ
 wire_count (container ss) b = field_count ss
 wire_count (vector_of _ n) b = n
 wire_count (list_of s _) b = list_count (fixed s) b
+wire_count (progressive_of s _) b = wire_count s b
 wire_count _ _ = 0
 
 abbrev pub wire_children : Schema → List ℕ → List Tree
@@ -4367,7 +4390,7 @@ InlineChildren p n = (i : ℕ) → i < n → (s : Schema) → child p i ≡ some
     (w : ℕ) → fixed s ≡ some w → Packable s
 
 abbrev pub Plain : Schema → Type 0
-Plain (progressive_of _ _) = ⊥
+Plain (progressive_of s _) = Plain s
 Plain (union_of _) = ⊥
 Plain _ = Unit {0}
 
@@ -4389,10 +4412,18 @@ pub fixed_packable : (s : Schema) (b : List ℕ) (w : ℕ) → NativeSchema s �
 fixed_packable (container ss) b w native valid ok hit = fixed_members_packable ss w native.0 hit ok.1
 fixed_packable (vector_of s n) b w native valid ok hit =
     let head : (k : ℕ) × (fixed s ≡ some k) = grind in ok.1 0 valid.1.0 s grind head.0 head.1
+fixed_packable (progressive_of s m) b w native valid ok hit =
+    let r = read_child (progressive_of s m) s omega in
+    fixed_packable s b w native grind ok hit
 fixed_packable _ _ _ _ valid ok hit = grind
 
+plain_packable : (s : Schema) → Packable s → Plain s
+plain_packable (progressive_of s _) ok = plain_packable s ok
+plain_packable (union_of _) bad = absurd bad
+plain_packable s ok = grind
+
 pub packable_walk : (s : Schema) (b : List ℕ) → Packable s → Traversable s b
-packable_walk s b ok = (grind, λ i lt t hit w fixed-hit. packable_child s i t hit ok)
+packable_walk s b ok = (plain_packable s ok, λ i lt t hit w fixed-hit. packable_child s i t hit ok)
 
 abbrev pub Visit : Schema → List ℕ → Inserts → Type 0
 Visit p bs fs = let b = packed_wire bs fs in Bytes b × (read_value p b).0 ×
@@ -4824,6 +4855,7 @@ mask_ok_iff mask fields = grind
 abbrev pub prog_ok : Schema → List Bool → Bool
 prog_ok (list_of _ _) mask = eqb (length mask) 0
 prog_ok (bit_list _) mask = eqb (length mask) 0
+prog_ok (byte_list _) mask = eqb (length mask) 0
 prog_ok (container ss) mask = mask_ok mask (field_count ss)
 prog_ok _ _ = false
 
@@ -4834,7 +4866,7 @@ prog_ok_iff (container ss) mask = mask_ok_iff mask (field_count ss)
 prog_ok_iff boolean _ = grind
 prog_ok_iff (unsigned _) _ = grind
 prog_ok_iff (byte_vector _) _ = grind
-prog_ok_iff (byte_list _) _ = grind
+prog_ok_iff (byte_list _) mask = grind (length-eq-zero_iff mask)
 prog_ok_iff (bit_vector _) _ = grind
 prog_ok_iff (vector_of _ _) _ = grind
 prog_ok_iff (progressive_of _ _) _ = grind

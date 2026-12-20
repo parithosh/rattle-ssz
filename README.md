@@ -20,9 +20,9 @@ The codec handles booleans, unsigned integers through 256 bits, byte and bit
 sequences, vectors, lists, containers, progressive layouts and tagged unions.
 `hash_tree_root` uses SHA-256. `prove` and `prove_many` take generalized indices.
 Union schemas assume the caller has checked option compatibility. This prototype
-does not implement Go code generation, tag expressions or streaming.
+does not implement Go code generation or tag expressions.
 
-For ordinary schemas without progressive types or unions, `schema.unpack(&bytes)`
+For schemas without unions, `schema.unpack(&bytes)`
 returns an owned `Packed` record. It validates offsets, sizes, booleans and bit
 padding, stores fixed fields contiguously, and splits out variable children.
 `record.encode()` rebuilds the offsets in a fresh buffer. `record.expand()`
@@ -44,7 +44,7 @@ the loops to the mathematical recurrences.
   contracts distinguish rejection from success; matching EthLib's error
   kinds is in progress.
 - The [packed codec](src/packed.rt) accepts exactly the same bytes as `decode`
-  for `Packable` schemas (no unions or progressive wrappers). Every successful
+  for `Packable` schemas (no unions; progressive types included). Every successful
   `unpack` preserves the schema and input bytes. `encode` rebuilds those bytes,
   `expand` produces the recursive decoder's value, and `variable` selects the
   requested variable child in declaration order or returns `None` out of range.
@@ -142,6 +142,12 @@ the loops to the mathematical recurrences.
   on the whole buffer, for every chunking. This is chunked I/O, not
   constant memory: the decoder buffers the whole input and decodes it in
   `finish`.
+- Progressive types (EIP-7916, EIP-7495): progressive lists, bit lists and
+  byte lists, and progressive containers. An unbounded progressive type is a
+  limit of `usize::MAX`; `unbounded_list`, `unbounded_bit_list` and
+  `unbounded_byte_list` prove such a limit admits, writes, roots and reads
+  exactly as an unbounded one would. The packed path accepts progressive
+  types, and `Packed::hash_tree_root` equals `build_tree`'s root for them too.
 - Legacy unions accept `Union[None, T, …]`: selector 0 only as the first
   option, holding `None`, with at least one other option. `None` encodes as
   the selector byte alone and roots as `mix_in_selector(zero_chunk, 0)`
@@ -193,7 +199,9 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   helpers are exactly EthLib's `getHelperIndices` nodes, in EthLib's order,
   and `prove_many_verifies` shows every multiproof it builds verifies under
   EthLib.
-- `writes_all`: on every schema in the domain `Shared` (no legacy unions),
+- `writes_all`: on every schema in the domain `Shared` (no legacy unions, and
+  not yet progressive byte lists, which EthLib types as a progressive list of
+  `uint8` while `embed` maps our bytes to its byte arrays),
   our encoder's output equals EthLib's `serialize` of the embedded value, for
   any field naming. `deneb_shared` and `forks_shared` show every Deneb,
   Electra, Fulu and Gloas block, signed block and state schema is in that

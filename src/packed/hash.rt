@@ -2,6 +2,9 @@
 
 ghost { from std.List use map };
 ghost { from std.Bool use cond };
+ghost { use Rattle.ssz.specs.Progressive };
+ghost { from Prim.Native.Nat use log2 };
+ghost { from native.List use take };
 
 use super::Packed;
 use crate::{
@@ -84,6 +87,44 @@ fn row_spans(mut parts: &[Schema], _width: usize) -> Vec<(usize, usize)>
         parts = rest;
     }
     spans
+}
+
+// Drop a bitlist's delimiter bit, as hashing leaves it out.
+#[total]
+fn strip_marker(data: &[u8], _limit: usize) -> (Vec<u8>, usize)
+    requires { specs.BitPayload true _limit «data».now }
+    ensures { let b = «data».now in let pre = take (length b - 1) b in let x = specs.at b (length b - 1) in let top = log2 x in (result.0 ≡ specs.strip_marker pre x top) × (result.1 ≡ length pre * 8 + top) }
+{
+    let mut bytes = Vec::with_capacity(data.len());
+    crate::append_bytes(&mut bytes, data);
+    let last = bytes.pop().unwrap();
+    let top = 7 - last.leading_zeros() as usize;
+    let len = bytes.len() * 8 + top;
+    if top != 0 {
+        bytes.push(last ^ (1 << top));
+    }
+    (bytes, len)
+}
+
+// Active fields take the next reference, and inactive ones the zero leaf.
+#[total]
+fn spread(mut mask: &[bool], mut nodes: &[Ref], zero: Ref) -> Vec<Ref>
+    ensures { result ≡ Progressive.spread mask.now nodes.now zero }
+{
+    let mut out = Vec::with_capacity(mask.len());
+    while !mask.is_empty() {
+        let (&active, rest) = mask.split_first().unwrap();
+        if active {
+            if nodes.is_empty() { break; }
+            let (&node, more) = nodes.split_first().unwrap();
+            out.push(node);
+            nodes = more;
+        } else {
+            out.push(zero);
+        }
+        mask = rest;
+    }
+    out
 }
 
 fn row_field<'a>(row: &'a [u8], previous: &[u8], start: usize, end: usize) -> (&'a [u8], bool)
@@ -234,6 +275,16 @@ impl Plan {
                 return self.uniform(chunk(block), count as u64, depth).1;
             }
         }
+        let nodes = self.leaves(data);
+        self.reduce(&nodes, limit)
+    }
+
+    fn leaves(&mut self, data: &[u8]) -> Vec<Ref>
+        total_if { ⊤ }
+        panics_only_if { specs.Sound self.old → ⊥ }
+        ensures { specs.Sound self.old → specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result (specs.chunk_roots «data».now) }
+    {
+        let count = ceil(data.len(), 32);
         let mut nodes = Vec::with_capacity(count);
         let mut i = 0;
         while i < count {
@@ -242,13 +293,42 @@ impl Plan {
             nodes.push(self.leaf(chunk(block)));
             i += 1;
         }
+        nodes
+    }
+
+    // EIP-7916: binary subtrees of 1, 4, 16, ... leaves along the right spine.
+    fn spine(&mut self, nodes: &[Ref], depth: u32) -> Ref
+        total_if { ⊤ }
+        panics_only_if { (ts : List specs.Tree) → specs.Sound self.old → specs.Forest (specs.table self.old) nodes.now ts → depth ≤ 64 → depth % 2 ≡ 0 → ⊥ }
+        ensures { (ts : List specs.Tree) → specs.Sound self.old → specs.Forest (specs.table self.old) nodes.now ts → depth ≤ 64 → depth % 2 ≡ 0 → specs.Builds self.old self.new result (specs.root (specs.progressive depth ts)) }
+    {
+        if nodes.is_empty() { return self.zero_at(0); }
+        if depth == 64 {
+            let a = self.balanced(nodes, depth);
+            let b = self.zero_at(0);
+            return self.join(a, b);
+        }
+        let width = 1u64 << depth;
+        let cut = if nodes.len() as u64 > width { width as usize } else { nodes.len() };
+        let (left, right) = nodes.split_at(cut);
+        let a = self.balanced(left, depth);
+        let b = self.spine(right, depth + 2);
+        self.join(a, b)
+    }
+
+    #[total]
+    fn children<'a, 's>(&mut self, schema: &'a Schema, bytes: &'a [u8], fields: &'a [(usize, Packed<'s>)], count: usize, limit: usize) -> Ref
+        requires { let fs : specs.Inserts = map (λ x. (x.0, x.1)) fields.now in let b = specs.packed_wire bytes.now fs in specs.Sound self.old × specs.Visit schema.now bytes.now fs × specs.Collection schema.now × (count ≡ specs.wire_count schema.now b) }
+        ensures { let b = specs.packed_wire bytes.now (map (λ x. (x.0, x.1)) fields.now) in specs.Builds self.old self.new result (specs.root (specs.reduce_nodes (specs.wire_children schema.now b) limit)) }
+    {
+        let nodes = self.nodes(schema, bytes, fields, count);
         self.reduce(&nodes, limit)
     }
 
     #[total]
-    fn children<'a, 's>(&mut self, schema: &'a Schema, mut bytes: &'a [u8], mut fields: &'a [(usize, Packed<'s>)], count: usize, limit: usize) -> Ref
+    fn nodes<'a, 's>(&mut self, schema: &'a Schema, mut bytes: &'a [u8], mut fields: &'a [(usize, Packed<'s>)], count: usize) -> Vec<Ref>
         requires { let fs : specs.Inserts = map (λ x. (x.0, x.1)) fields.now in let b = specs.packed_wire bytes.now fs in specs.Sound self.old × specs.Visit schema.now bytes.now fs × specs.Collection schema.now × (count ≡ specs.wire_count schema.now b) }
-        ensures { let b = specs.packed_wire bytes.now (map (λ x. (x.0, x.1)) fields.now) in specs.Builds self.old self.new result (specs.root (specs.reduce_nodes (specs.wire_children schema.now b) limit)) }
+        ensures { let b = specs.packed_wire bytes.now (map (λ x. (x.0, x.1)) fields.now) in specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result (specs.wire_children schema.now b) }
     {
         let mut nodes = Vec::with_capacity(count);
         while nodes.len() < count {
@@ -257,7 +337,52 @@ impl Plan {
             bytes = rest;
             fields = more;
         }
-        self.reduce(&nodes, limit)
+        nodes
+    }
+
+    // A progressive record keeps its inner schema's layout; only the tree shape differs.
+    #[total]
+    fn progressive(&mut self, inner: &Schema, mask: &[bool], data: &[u8], fields: &[(usize, Packed<'_>)]) -> Ref
+        requires { specs.Sound self.old × specs.Visit (specs.progressive_of inner.now mask.now) «data».now (map (λ x. (x.0, x.1)) fields.now) }
+        ensures { specs.Builds self.old self.new result (specs.root (specs.wire_tree (specs.progressive_of inner.now mask.now) (specs.packed_wire «data».now (map (λ x. (x.0, x.1)) fields.now)))) }
+    {
+        match inner {
+            Schema::Container(parts) => {
+                let nodes = self.nodes(inner, data, fields, parts.len());
+                let zero = self.zero_at(0);
+                let spine = self.spine(&spread(mask, &nodes, zero), 0);
+                let mut bits = Vec::new();
+                crate::pack_bits(mask, false, &mut bits);
+                let word = self.leaf(chunk(&bits));
+                return self.join(spine, word);
+            }
+            Schema::List(item, _) => {
+                if let Some(size) = inner.basic_width() {
+                    let nodes = self.leaves(data);
+                    let node = self.spine(&nodes, 0);
+                    return self.mix(node, data.len() / size);
+                }
+                let count = match item.fixed().unwrap() {
+                    Some(width) => data.len() / width,
+                    None => fields.len(),
+                };
+                let nodes = self.nodes(inner, data, fields, count);
+                let node = self.spine(&nodes, 0);
+                return self.mix(node, count);
+            }
+            Schema::ByteList(_) => {
+                let nodes = self.leaves(data);
+                let node = self.spine(&nodes, 0);
+                return self.mix(node, data.len());
+            }
+            Schema::BitList(n) => {
+                let (bytes, len) = strip_marker(data, *n);
+                let nodes = self.leaves(&bytes);
+                let node = self.spine(&nodes, 0);
+                return self.mix(node, len);
+            }
+            _ => return self.zero_at(0),
+        }
     }
 
     fn refresh(&mut self, nodes: &mut [Ref], flags: &mut [bool], n: usize) -> Ref
@@ -357,17 +482,11 @@ impl Plan {
                 return self.mix(node, data.len());
             }
             Schema::BitList(n) => {
-                let mut bytes = Vec::with_capacity(data.len());
-                crate::append_bytes(&mut bytes, data);
-                let last = bytes.pop().unwrap();
-                let top = 7 - last.leading_zeros() as usize;
-                let len = bytes.len() * 8 + top;
-                if top != 0 {
-                    bytes.push(last ^ (1 << top));
-                }
+                let (bytes, len) = strip_marker(data, *n);
                 let node = self.bytes(&bytes, ceil(*n, 256));
                 return self.mix(node, len);
             }
+            Schema::Progressive(inner, mask) => return self.progressive(inner, mask, data, fields),
             _ => self.bytes(data, ceil(data.len(), 32)),
         }
     }
