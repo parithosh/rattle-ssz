@@ -203,13 +203,18 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   helpers are exactly EthLib's `getHelperIndices` nodes, in EthLib's order,
   and `prove_many_verifies` shows every multiproof it builds verifies under
   EthLib.
-- `writes_all`: on every schema in the domain `Shared` (no legacy unions, and
-  not yet progressive byte lists, which EthLib types as a progressive list of
-  `uint8` while `embed` maps our bytes to its byte arrays),
-  our encoder's output equals EthLib's `serialize` of the embedded value, for
+- `writes_all`: on every schema in the core domain `Shared` (no legacy
+  unions, no progressive byte lists), our encoder's output equals EthLib's `serialize` of the embedded value, for
   any field naming. `deneb_shared` and `forks_shared` show every Deneb,
   Electra, Fulu and Gloas block, signed block and state schema is in that
   domain, including lists of containers.
+- Progressive byte lists: EthLib types them as a progressive list of `uint8`,
+  so `refine/Progressive.antt` maps each one to that form (`norm_schema`,
+  `norm_value`) and proves our bytes and tree unchanged by the mapping. The
+  shipped domain is `Covered s = Shared (norm_schema s)`, which contains every
+  `Shared` schema and every progressive byte list; `writes_covered`,
+  `default_covered` and `roots_covered` carry the encoder, default and root
+  results to it.
 - `proof_binding` and `multiproof_binding`: two proofs that `Proof::verify`
   or `MultiProof::verify` accepts for one index set and root carry the same
   leaves, or yield a SHA-256 collision (EthLib's `MessageCollision`, equivalent
@@ -222,6 +227,10 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   `beacon_state_root` and the block, signed-block and state corollaries for
   Deneb, Electra, Fulu and Gloas take their domain premises from the
   computational checks, both presets.
+- Per-node roots: `node_root_agrees` shows EthLib's `nodeRoot` at every
+  generalized index where our tree has a node, zero-padding subtrees
+  included, is our node's root. At indices where our tree has no node, what
+  EthLib reports is not proved.
 - Decoding: `reads_all` shows that what our decoder accepts, EthLib's
   `deserialize` accepts with the same value; `accepts_all` shows the
   converse; `refusals_all` shows that EthLib's refusals map to our model's
@@ -230,20 +239,36 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 - Merkleization cost: `hashes_cost` equates the number of `pair` calls in our
   tree with EthLib's `subtree_cost`, giving `merkleize_cost` and `packed_cost`
   (fewer than 2·chunks + depth hashes) and `hashes_full`. Zero subtrees count
-  as free, as in EthLib's table; `specs/ZeroRoots.antt` proves a precomputed
-  table equal to `zero_root` up to depth 64, but `padding` in `src/merkle.rt`
-  still recomputes them.
+  as free, as in EthLib's table. `padding` in `src/merkle.rt` reads a
+  precomputed table, proved equal to `zero_root` up to depth 64
+  (`specs/ZeroRoots.antt`), so it hashes nothing there. The packed path's
+  own zero nodes in `src/packed/hash.rt` are still hashed.
 - Encoded size: `encoded_representable`, `uint_size` and `representable_size`
   tie our output length to EthLib's `Representable`. `representable_size`
-  still takes EthLib's `Fits` premise, pending a proof that our descriptors
-  are EthLib-well-formed.
+  still takes EthLib's `Fits` premise.
+- Well-formedness: `well_formed_ok` shows our descriptors pass EthLib's
+  `Desc.wellFormed` given integer widths in {1,2,4,8,16,32} and distinct
+  field names; `width_needed` and `names_needed` show both premises are
+  necessary. Under the canonical naming, `deneb_formed` and `forks_formed`
+  discharge it for every shipped schema.
+- Headline: `hash_tree_root_binding` (refine/Statement.antt), stated with
+  only our model and EthLib's SHA-256: two encodable values with one root are
+  equal or yield two different 64-byte messages with one digest. The proof
+  goes through EthLib's `hash_tree_root_binding`; an independent proof from
+  our own `root_binding` is kept as `hash_tree_root_binding_native`.
+- Round trip and canonicality through EthLib: `read_canonical` (EthLib's
+  `deserialize_injective`), `read_is_written` (`serialize_of_deserialize`),
+  `round_trip_ethlib` (`round_trip_of_encoding`, up to `embed`).
+- JSON: `Schema::to_json` in [src/json.rt](src/json.rt) produces the model's
+  document; `maps` ties that document to EthLib's `jsonOf`, and
+  `round_trip` reads it back with EthLib's `valueOf`. There is no JSON
+  decoder yet.
 
 Excluded from the translation, by name: EthLib's random-oracle proofs (the
 collision-extraction theorems above cover the same ground) and its typed
-layer. Its JSON codec is translated. In progress: Rust contracts tying `Schema::encode` and `Schema::decode`
-to these model results (three decode paths still report `Offset` where
-EthLib reports a length error), per-node roots, progressive byte lists,
-compatible unions and the JSON codec.
+layer. Its JSON codec is translated. In progress: `Schema::decode`'s error kinds (three paths still report
+`Offset` where EthLib reports a length error), Merkle proofs built from
+per-node roots, compatible unions, and a JSON decoder.
 
 These proofs establish functional correctness against the local model.
 They do not verify its transcription from Ethereum's specifications, the
