@@ -6,6 +6,7 @@ use package.Refine.Merkle as M
 use package.Refine.Embed as E
 use package.Refine.Codec as C
 use package.Refine.Gindex as RG
+use package.Refine.Bind as B
 use Rattle.ssz.specs as S
 from ml.Init.Prelude use ByteArray
 from ml.Base.Nat use Nat-add, Nat-mul, Nat-pow, Nat-sub
@@ -47,7 +48,7 @@ from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-bool, Desc-uint, Desc-byte_
     Desc-vector, Desc-list, Desc-container
 from ml.EthLib.Serialization.Ssz.Type'.Value use Value-bytes, Value-bits, Value-seq
 from ml.EthLib.Serialization.Ssz.Merkle.Tree use pack_bytes, length_word
-from ml.EthLib.Serialization.Ssz.Codec.Layout use MerkleLayout-packing, MerkleLayout-nesting, chunks_for_bytes, chunks_for_bits, packed_bits
+from ml.EthLib.Serialization.Ssz.Codec.Layout use MerkleLayout-packing, MerkleLayout-nesting, chunks_for_bytes, packed_bits
 from Rattle.ssz.specs use Bytes
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
 from ml.EthLib.Serialization.Ssz.Codec.Layout use fixed_leaf, sequence_layout, Desc-is_basic
@@ -72,9 +73,19 @@ from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Merkleize use depth_for-pow
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.PathDescent use node_root_left_contents
 from Rattle.ssz.specs use spine, all_root32_drop
 from ml.EthLib.Serialization.Ssz.Codec.Serialize use bound_check
+from ml.EthLib.Serialization.Ssz.Codec.Proof use node_root_at, node_root_at-eq_def
+from ml.EthLib.Serialization.Proofs.Ssz.Type'.Equality use Desc-nesting_pos
+from ml.EthLib.Serialization.Ssz.Error use Err-not_a_gindex-con
+from ml.EthLib.Serialization.Ssz.Codec.Proof use node_roots, build_proof, build_multiproof
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Proof use node_roots-eq-map_m
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_sibling
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.ClaimChecks use path_of, path_of-cons, path_of_small
+from ml.Base.Codes use ℕ_coded
+from Rattle.ssz.specs use HasRoot, Branch, Located, Witness, Feasible
+from Rattle.ssz.specs.MerkleNodes use Beside, wanted
 from ml.EthLib.Serialization.Ssz.Codec.Layout use place_slots, layout_slots
 from ml.EthLib.Serialization.Ssz.Merkle.Tree use active_fields_word
-from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-progressive_bit_list, Desc-progressive_list, Desc-progressive_container
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-progressive_bit_list, Desc-progressive_list
 from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
 from native.Nat use pow-suc as pow_suc
 from ml.EthLib.Serialization.Ssz.Type'.Paths use Desc-item_length
@@ -91,14 +102,13 @@ from Rattle.ssz.specs use root_byte_root, tree_root_32
 from ml.EthLib.Serialization.Ssz.Codec.Layout use Leaves, Leaves-nested-con, Leaves-packed-con
 from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_concat
 from ml.Init.GetElem use List-get?internal
-use ml.Base.Data as M2
 use Rattle.ssz.specs.Gindex as G
 from Prim.Native.Nat use ℕ, zero, suc, log2, ◌<◌, ◌≤◌, ◌^◌, ◌/◌, ◌%◌, ◌+◌, ◌*◌, ◌-◌
 from native.Nat use pow-suc, div-add-mod', mod-lt, one-le-mul, one-le-pow, pow-le-pow_right, mod-eq_of_lt, add-mod_left, pow-add, mul-le-mul_right, add-mul
 from native.Bits use log2_self-le, lt-log2_self
 from native.Bool use eqb
 from native.List use length, get_or, take, drop, drop-drop, take-take, drop-take, get_or-take, get_or-drop, length-drop,
-    length-take, length-eq-zero_iff
+    length-take
 from native.Nat use min-eq_left
 from std.Bool use Bool, cond, true, false
 from std.List use List, [], ◌∷◌
@@ -2070,3 +2080,235 @@ node_root_agrees sha ν s sh native wd v nv vb good g live = at_node (lookup (M.
     at_node (some n) present =
         nodes_all sha ν s sh native wd sh v nv vb good g n present
         ∙ ap (λ p. rooted (elim p [ none ↦ [] | some u ↦ root u ])) (sym present)
+
+-- ---- item 1, end to end: the proofs EthLib builds are the ones we build
+
+abbrev Listing : Type 0
+Listing = P.Except {0, 0} Err (P.List {0} ByteArray)
+
+abbrev read_loop : Desc → Value → P.List {0} ℕ → P.List {0} ByteArray → Listing
+read_loop d x gs acc = LC.List-map_m-loop {0, 0, 0} {m = λ α. P.Except {0, 0} Err α.carrier}
+    ⦃cm = λ α. P.Except-coded {0, 0} {ε = Err} ⦃cε = Err-coded⦄ {α = α.carrier} ⦃cα = α.coded⦄⦄
+    ⦃i1 = X.Except-inst_monad {0, 0} {ε = Err}⦄ {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (node_root d x) gs acc
+
+abbrev read_step : Desc → Value → Rooted → P.List {0} ℕ → P.List {0} ByteArray → Listing
+read_step d x r gs acc = (X.Except-inst_monad {0, 0} {ε = Err}).to_bind.bind
+    (record { carrier = ByteArray; coded = P.ByteArray-coded })
+    (record { carrier = P.List {0} ByteArray; coded = P.List-coded {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ })
+    r (λ y. read_loop d x gs (P.List-cons-con y acc))
+
+-- The nodes of our tree at a list of indices, one root per index.
+abbrev pub Reads : Tree → P.List {0} ℕ → List (List ℕ) → Type 0
+Reads t P.List-nil-con [] = Unit {0}
+Reads t (P.List-cons-con g gs) (h ∷ hs) = HasRoot (lookup t g) h × Reads t gs hs
+Reads t _ _ = ⊥
+
+has_root_some : (p : Option Tree) (y : List ℕ) → HasRoot p y → (n : Tree) × (p ≡ some n) × (root n ≡ y)
+has_root_some none y bad = absurd bad
+has_root_some (some n) y same = (n, refl, same)
+
+reads_loop : (d : Desc) (x : Value) (t : Tree) → Good d x t → (gs : P.List {0} ℕ) (hs : List (List ℕ)) → Reads t gs hs →
+    (acc : P.List {0} ByteArray) →
+    read_loop d x gs acc ≡ P.Except-ok-con (LB.List-reverse_aux {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ acc (M.chunks hs))
+reads_loop d x t good P.List-nil-con [] _ acc = refl
+reads_loop d x t good (P.List-cons-con g gs) (h ∷ hs) (here, rest) acc =
+    let (n, present, same) = has_root_some (lookup t g) h here in
+    let head : node_root d x g ≡ rooted h = good g n present ∙ ap rooted same in
+    ap (λ r. read_step d x r gs acc) head ∙ reads_loop d x t good gs hs rest (P.List-cons-con (M.bytes h) acc)
+reads_loop d x t good P.List-nil-con (_ ∷ _) bad acc = absurd bad
+reads_loop d x t good (P.List-cons-con _ _) [] bad acc = absurd bad
+
+-- EthLib's `nodeRoots` at indices where our tree has nodes: those nodes, in order.
+pub node_roots_read : (d : Desc) (x : Value) (t : Tree) → Good d x t → (gs : P.List {0} ℕ) (hs : List (List ℕ)) → Reads t gs hs →
+    node_roots d x gs ≡ P.Except-ok-con (M.chunks hs)
+node_roots_read d x t good gs hs reads = node_roots-eq-map_m d x gs ∙ reads_loop d x t good gs hs reads P.List-nil-con
+
+abbrev siblings_of : ℕ → P.List {0} ℕ
+siblings_of i = P.List-map {0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄ gindex_sibling (path_of i)
+
+-- The siblings `Node::prove` returns stand at EthLib's branch indices.
+beside_reads : (t : Tree) (i : ℕ) (ys : List (List ℕ)) → Beside t i ys → Reads t (siblings_of i) ys
+beside_reads t i [] one = rw (path_of_small i (M.le_in (omega only one))) tt
+beside_reads t i (y ∷ ys) (gt, here, rest) =
+    let head : HasRoot (lookup t (gindex_sibling i)) y = subst (λ j. HasRoot (lookup t j) y) (sym (M.sibling_native i)) here in
+    rw (path_of-cons i (M.le_in (omega only gt))) (head, beside_reads t (i / 2) ys rest)
+
+-- The helpers `Node::prove_many` returns stand at the indices given.
+located_reads : (t : Tree) (ks : List ℕ) (hs : List (List ℕ)) → Located t ks hs → Reads t (M.pack ks) hs
+located_reads t [] [] _ = tt
+located_reads t [] (_ ∷ _) bad = absurd bad
+located_reads t (_ ∷ _) [] bad = absurd bad
+located_reads t (k ∷ ks) (h ∷ hs) (here, rest) = (here, located_reads t ks hs rest)
+
+-- The premises of the per-node form at a schema and one of its values.
+abbrev pub Domain : S.Schema → S.Value → Type 0
+Domain s v = C.Shared s × S.NativeSchema s × M.Widths s × S.NativeValue v × S.ValueBytes v × (S.write_value s v).0
+
+domain_nodes : M.PairIsSha → (ν : E.Naming) (s : S.Schema) (v : S.Value) → Domain s v → NodesAgree ν s v
+domain_nodes sha ν s v (sh, native, wd, nv, vb, good) = nodes_all sha ν s sh native wd sh v nv vb good
+
+-- Item 1, single proofs. The premise on the proof is the `Some` case of `Node::prove`'s contract, as in
+-- `M.prove_agrees`. EthLib's `buildProof` at the embedded schema and value answers, and its branch is the
+-- siblings `Node::prove` returns, in the same order.
+pub build_proof_agrees : M.PairIsSha → (ν : E.Naming) (s : S.Schema) (v : S.Value) → Domain s v →
+    (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) →
+    let t = M.tree_of s v in
+    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) × Beside t i siblings →
+    build_proof (E.desc ν s) (E.embed v) i ≡ P.Except-ok-con (M.chunks siblings)
+build_proof_agrees sha ν s v dom i leaf siblings (gt, found, accepted, beside) =
+    let d = E.desc ν s in
+    let x = E.embed v in
+    let t = M.tree_of s v in
+    ap (λ got. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ℕ} {β = P.List {0} ByteArray} got (node_roots d x)) (M.branch_indices i gt)
+    ∙ node_roots_read d x t (domain_nodes sha ν s v dom) (siblings_of i) siblings (beside_reads t i siblings beside)
+
+-- Item 1, multiproofs. The premise is the `Some` case of `Node::prove_many`'s contract, as in
+-- `M.prove_many_agrees`. EthLib's `buildMultiproof` answers, and its nodes are the helpers
+-- `Node::prove_many` returns, in the same order (EthLib's `getHelperIndices`: decreasing generalized index).
+pub build_multiproof_agrees : M.PairIsSha → (ν : E.Naming) (s : S.Schema) (v : S.Value) → Domain s v →
+    (is : List ℕ) (ls hs : List (List ℕ)) →
+    let t = M.tree_of s v in
+    Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs →
+    build_multiproof (E.desc ν s) (E.embed v) (M.pack is) ≡ P.Except-ok-con (M.chunks hs)
+build_multiproof_agrees sha ν s v dom is ls hs (feasible, witness, located) =
+    let d = E.desc ν s in
+    let x = E.embed v in
+    let t = M.tree_of s v in
+    let indices = (M.prove_many_agrees t is ls hs (feasible, witness, located)).0 in
+    ap (λ got. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ℕ} {β = P.List {0} ByteArray} got (node_roots d x)) indices
+    ∙ node_roots_read d x t (domain_nodes sha ν s v dom) (M.pack (wanted is)) hs (located_reads t (wanted is) hs located)
+
+-- The claimed leaves too: EthLib reads them at the claimed indices.
+pub claimed_leaves_agree : M.PairIsSha → (ν : E.Naming) (s : S.Schema) (v : S.Value) → Domain s v →
+    (is : List ℕ) (ls hs : List (List ℕ)) →
+    let t = M.tree_of s v in
+    Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs →
+    node_roots (E.desc ν s) (E.embed v) (M.pack is) ≡ P.Except-ok-con (M.chunks ls)
+claimed_leaves_agree sha ν s v dom is ls hs (feasible, witness, located) =
+    let t = M.tree_of s v in
+    node_roots_read (E.desc ν s) (E.embed v) t (domain_nodes sha ν s v dom) (M.pack is) ls (located_reads t is ls witness.0)
+
+-- And the leaf of a single proof: EthLib's node at the proved index.
+pub proved_leaf_agrees : M.PairIsSha → (ν : E.Naming) (s : S.Schema) (v : S.Value) → Domain s v →
+    (i : ℕ) (leaf : List ℕ) → HasRoot (lookup (M.tree_of s v) i) leaf →
+    node_root (E.desc ν s) (E.embed v) i ≡ P.Except-ok-con (M.bytes leaf)
+proved_leaf_agrees sha ν s v dom i leaf found =
+    let (n, present, same) = has_root_some (lookup (M.tree_of s v) i) leaf found in
+    domain_nodes sha ν s v dom i n present ∙ ap rooted same
+
+-- ---- the premises can be met, below the root
+
+-- A container of a uint16 and a list of at most four bytes. Its tree: node 2 is the uint16, node 3 the list,
+-- node 6 the list's one chunk and node 7 its count.
+abbrev smoke_schema : S.Schema
+smoke_schema = S.container (S.field 0 (S.unsigned 2) (S.field 1 (S.byte_list 4) S.no_fields))
+
+abbrev smoke_value : S.Value
+smoke_value = S.sequence (S.more_values (S.number 2 258) (S.more_values (S.octets (7 ∷ 9 ∷ [])) S.empty_values))
+
+smoke_schema_native : S.NativeSchema smoke_schema
+smoke_schema_native = grind
+
+smoke_native : S.NativeValue smoke_value
+smoke_native = grind
+
+smoke_bytes : S.ValueBytes smoke_value
+smoke_bytes = grind
+
+smoke_good : (S.write_value smoke_schema smoke_value).0
+smoke_good = grind
+
+smoke_domain : Domain smoke_schema smoke_value
+smoke_domain = ((tt, (tt, tt)), smoke_schema_native, refl, smoke_native, smoke_bytes, smoke_good)
+
+smoke_count_node : lookup (M.tree_of smoke_schema smoke_value) 7 ≡ some (tip (S.length_chunk 2) 0)
+unfolding walk tree_root S.chunks
+smoke_count_node = refl
+
+-- EthLib reads the count of the nested list at index 7.
+pub nodes_smoke : M.PairIsSha → (ν : E.Naming) →
+    node_root (E.desc ν smoke_schema) (E.embed smoke_value) 7 ≡ P.Except-ok-con (M.bytes (S.length_chunk 2))
+nodes_smoke sha ν = domain_nodes sha ν smoke_schema smoke_value smoke_domain 7 (tip (S.length_chunk 2) 0) smoke_count_node
+
+-- And the branch for that index: the list's chunk (node 6), then the uint16 (node 2).
+abbrev smoke_branch : List (List ℕ)
+smoke_branch = S.chunk_at (7 ∷ 9 ∷ []) 0 ∷ S.chunk_at (little_endian 2 258) 0 ∷ []
+
+smoke_proof : let t = M.tree_of smoke_schema smoke_value in
+    (1 < 7) × HasRoot (lookup t 7) (S.length_chunk 2) × Branch 7 (S.length_chunk 2) smoke_branch (root t) × Beside t 7 smoke_branch
+unfolding walk tree_root S.chunks
+smoke_proof = (omega, refl, (omega, (omega, (refl, refl))), (omega, refl, (omega, refl, refl)))
+
+pub build_proof_smoke : M.PairIsSha → (ν : E.Naming) →
+    build_proof (E.desc ν smoke_schema) (E.embed smoke_value) 7 ≡ P.Except-ok-con (M.chunks smoke_branch)
+build_proof_smoke sha ν = build_proof_agrees sha ν smoke_schema smoke_value smoke_domain 7 (S.length_chunk 2) smoke_branch smoke_proof
+
+-- A progressive container with a gap in its mask, holding a list of at most four uint64. Its tree: node 3 is
+-- the mask, node 2 the spine; node 4 is the gap, node 11 the zero node that closes the spine, node 40 the
+-- list (leaf 0 of the level of four leaves), and node 81 the list's count.
+abbrev smoke_progressive : S.Schema
+smoke_progressive = S.progressive_of (S.container (S.field 0 (S.list_of (S.unsigned 8) 4) S.no_fields)) (false ∷ true ∷ [])
+
+abbrev smoke_items : S.Value
+smoke_items = S.sequence (S.more_values (S.sequence (S.more_values (S.number 8 5) (S.more_values (S.number 8 258) S.empty_values))) S.empty_values)
+
+smoke_progressive_native : S.NativeSchema smoke_progressive
+smoke_progressive_native = grind
+
+smoke_items_native : S.NativeValue smoke_items
+smoke_items_native = grind
+
+smoke_items_bytes : S.ValueBytes smoke_items
+smoke_items_bytes = grind
+
+smoke_items_good : (S.write_value smoke_progressive smoke_items).0
+smoke_items_good = grind
+
+smoke_progressive_domain : Domain smoke_progressive smoke_items
+smoke_progressive_domain = ((tt, tt), smoke_progressive_native, refl, smoke_items_native, smoke_items_bytes, smoke_items_good)
+
+smoke_items_count : lookup (M.tree_of smoke_progressive smoke_items) 81 ≡ some (tip (S.length_chunk 2) 0)
+unfolding walk tree_root S.chunks spine
+smoke_items_count = refl
+
+smoke_spine_end : lookup (M.tree_of smoke_progressive smoke_items) 11 ≡ some (padded 0)
+unfolding walk tree_root S.chunks spine
+smoke_spine_end = refl
+
+-- EthLib reads the count of the list inside the progressive container, and the zero node closing the spine.
+pub nodes_smoke_progressive : M.PairIsSha → (ν : E.Naming) →
+    (node_root (E.desc ν smoke_progressive) (E.embed smoke_items) 81 ≡ P.Except-ok-con (M.bytes (S.length_chunk 2))) ×
+    (node_root (E.desc ν smoke_progressive) (E.embed smoke_items) 11 ≡ P.Except-ok-con (M.bytes (zero_root 0)))
+nodes_smoke_progressive sha ν =
+    let good = domain_nodes sha ν smoke_progressive smoke_items smoke_progressive_domain in
+    (good 81 (tip (S.length_chunk 2) 0) smoke_items_count, good 11 (padded 0) smoke_spine_end)
+
+-- ---- outside the tree
+
+-- No tree has a node 0, ours (`lookup_zero`) or EthLib's: whatever the schema and value, `nodeRoot` refuses it.
+pub node_root_zero : (d : Desc) (x : Value) → node_root d x 0 ≡ P.Except-error-con (Err-not_a_gindex-con 0)
+node_root_zero d x =
+    let pos : 0 < Desc-nesting d = omega only (M.le_out {a = 1} {b = Desc-nesting d} (record { out = (Desc-nesting_pos d).out })) in
+    let budget : Nat-add (Desc-nesting d) 0 ≡ suc (Desc-nesting d - 1) = nadd (Desc-nesting d) 0 ∙ omega only pos in
+    ap (λ b. node_root_at b d x 0) budget ∙ node_root_at-eq_def (suc (Desc-nesting d - 1)) d x 0
+
+-- ---- with the hash hypothesis discharged (`Refine.Bind.pair_is_sha`): no premise about SHA-256 is left
+
+pub node_root_refines : (ν : E.Naming) (s : S.Schema) (v : S.Value) → Domain s v →
+    (g : ℕ) → (lookup (M.tree_of s v) g ≡ none → ⊥) →
+    node_root (E.desc ν s) (E.embed v) g ≡ P.Except-ok-con (M.tree_node (M.tree_of s v) g)
+node_root_refines ν s v (sh, native, wd, nv, vb, good) = node_root_agrees B.pair_is_sha ν s sh native wd v nv vb good
+
+pub build_proof_refines : (ν : E.Naming) (s : S.Schema) (v : S.Value) → Domain s v →
+    (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) →
+    let t = M.tree_of s v in
+    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) × Beside t i siblings →
+    build_proof (E.desc ν s) (E.embed v) i ≡ P.Except-ok-con (M.chunks siblings)
+build_proof_refines = build_proof_agrees B.pair_is_sha
+
+pub build_multiproof_refines : (ν : E.Naming) (s : S.Schema) (v : S.Value) → Domain s v →
+    (is : List ℕ) (ls hs : List (List ℕ)) →
+    let t = M.tree_of s v in
+    Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs →
+    build_multiproof (E.desc ν s) (E.embed v) (M.pack is) ≡ P.Except-ok-con (M.chunks hs)
+build_multiproof_refines = build_multiproof_agrees B.pair_is_sha

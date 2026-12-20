@@ -229,8 +229,11 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   computational checks, both presets.
 - Per-node roots: `node_root_agrees` shows EthLib's `nodeRoot` at every
   generalized index where our tree has a node, zero-padding subtrees
-  included, is our node's root. At indices where our tree has no node, what
-  EthLib reports is not proved.
+  included, is our node's root. `build_proof_refines` and
+  `build_multiproof_refines` show EthLib's `buildProof` and `buildMultiproof`
+  return exactly our proof's siblings and our multiproof's helpers. At index
+  0 EthLib refuses (`node_root_zero`); at other indices where our tree has no
+  node, what EthLib reports is not proved.
 - Decoding: `reads_all` shows that what our decoder accepts, EthLib's
   `deserialize` accepts with the same value; `accepts_all` shows the
   converse; `refusals_all` shows that EthLib's refusals map to our model's
@@ -267,8 +270,7 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 Excluded from the translation, by name: EthLib's random-oracle proofs (the
 collision-extraction theorems above cover the same ground) and its typed
 layer. Its JSON codec is translated. In progress: `Schema::decode`'s error kinds (three paths still report
-`Offset` where EthLib reports a length error), Merkle proofs built from
-per-node roots, compatible unions, and a JSON decoder.
+`Offset` where EthLib reports a length error), compatible unions, and a JSON decoder.
 
 These proofs establish functional correctness against the local model.
 They do not verify its transcription from Ethereum's specifications, the
