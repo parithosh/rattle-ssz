@@ -3,8 +3,8 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌-◌, ◌^◌, ◌
 from native.Bool use ltb, eqb
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
-from std.Logic use ◌↔◌, ◌⊎◌, inl, inr
-from native.List use length
+from std.Logic use ◌↔◌, ◌⊎◌, inl, inr, ◌≢◌
+from native.List use length, set
 from std.Option use Option, some, none
 from std.Bool use Bool, cond, true, false
 from package.Rattle.ssz.specs use Schema, Value, Writer, Reader, Builder, list_of, child, Children, field_widths,
@@ -19,7 +19,8 @@ from package.Rattle.ssz.specs use Schema, Value, Writer, Reader, Builder, list_o
     Id, Table, Forest, Holds, zero_root, positions, tree_root, spine, Schedule, Extends, Builds, Sound, Ready, Adds, fetch, table,
     number, unsigned, Fits, fixed_slots, header, variables, homogeneous, uniform_children,
     vector_of, container, field, union_of, none_option, member_at, field_count, section_size, Progressive,
-    NativeValue, ValueBytes, child_smaller, Arity, write_sequence, basic_width, no_fields, values, FieldsOnly, truth,
+    compatible_union, compat_selected, select, selected_smaller, byte_vector, TagOk, Tags, PositiveTags, fields_compatible, options_against, options_agree,
+    options_pairwise, layout_right, layout_left, compatible, compat_step, smaller_compat, compat_child, NativeValue, ValueBytes, child_smaller, Arity, write_sequence, basic_width, no_fields, values, FieldsOnly, truth,
     encode_err, encode_parts_err, smaller_encode_err, encode_err_child, serialize_rest_err, fixed_width, write_parts
 from package.Rattle.ssz.specs.Defaults use default_of
 from native.List use replicate
@@ -379,6 +380,7 @@ norm_schema (vector_of s n) = vector_of (norm_schema s) n
 norm_schema (list_of s n) = list_of (norm_schema s) n
 norm_schema (container ss) = container (norm_schema ss)
 norm_schema (field t s rest) = field t (norm_schema s) (norm_schema rest)
+norm_schema (compatible_union ss) = compatible_union (norm_schema ss)
 norm_schema s = s
 
 abbrev pub is_pbl : Schema → Bool
@@ -388,12 +390,18 @@ is_pbl _ = false
 abbrev pub child_or : Schema → ℕ → Schema
 child_or p i = elim (child p i) [ none ↦ none_option | some t ↦ t ]
 
+-- The option a compatible union selects, or `none_option` where it selects none.
+abbrev pub option_or : Schema → ℕ → Schema
+option_or ss tag = elim (select ss tag) [ none ↦ none_option | some t ↦ t ]
+
 -- A sequence where a byte list stands is refused as the wrong type on both sides, so it is sent to a boolean.
 -- `normed false s _ v` is the value at schema s; `normed true p i vs` are the elements of a sequence at p from the i-th.
 abbrev pub normed : Bool → Schema → ℕ → Value → Value
 normed false (progressive_of (byte_list _) _) _ (octets bs) = sequence (byte_numbers bs)
 normed false (progressive_of (byte_list _) _) _ (sequence _) = truth false
 normed false (union_of _) _ v = v
+normed false (compatible_union ss) _ (compat_selected tag v) = compat_selected tag (normed false (option_or ss tag) 0 v)
+normed false (compatible_union _) _ v = v
 normed false s _ (sequence vs) = sequence (normed true s 0 vs)
 normed false _ _ v = v
 normed true p i (more_values v vs) = more_values (normed false (child_or p i) 0 v) (normed true p (suc i) vs)
@@ -409,6 +417,23 @@ norm_fixed (vector_of s n) = grind (norm_fixed s)
 norm_fixed (container ss) = norm_fixed ss
 norm_fixed (field t s rest) = grind (norm_fixed s, norm_fixed rest)
 norm_fixed s = grind
+
+-- ---- compatible-union options under normalizing
+
+pub norm_select : (ss : Schema) (tag : ℕ) → select (norm_schema ss) tag ≡ elim (select ss tag) [ none ↦ none | some t ↦ some (norm_schema t) ]
+norm_select (field t s rest) tag = grind (norm_select rest tag)
+norm_select ss tag = grind
+
+pub select_valid : (ss : Schema) (tag : ℕ) (s : Schema) → Valid ss → select ss tag ≡ some s → Valid s
+select_valid (field t x rest) tag s ok hit = let ih = select_valid rest tag s ok.1 in grind
+select_valid ss tag s ok hit = absurd grind
+
+pub compat_at : (ss : Schema) (tag : ℕ) (s : Schema) → select ss tag ≡ some s →
+    (schema_size s < schema_size (compatible_union ss)) × (select (norm_schema ss) tag ≡ some (norm_schema s)) ×
+    (schema_size (norm_schema s) < schema_size (compatible_union (norm_schema ss))) × (option_or ss tag ≡ s)
+compat_at ss tag s hit =
+    let nhit : select (norm_schema ss) tag ≡ some (norm_schema s) = grind (norm_select ss tag) in
+    (omega only (selected_smaller ss tag s hit), nhit, omega only (selected_smaller (norm_schema ss) tag (norm_schema s) nhit), grind)
 
 pub norm_member : (ss : Schema) (i : ℕ) → member_at (norm_schema ss) i ≡ elim (member_at ss i) [ none ↦ none | some t ↦ some (norm_schema t) ]
 norm_member (field t s rest) zero = refl
@@ -441,6 +466,147 @@ norm_progressive (byte_list n) m ok = ok
 norm_progressive (container ss) m ok = grind (norm_count ss)
 norm_progressive s m bad = absurd grind
 
+-- ---- compatibility (EIP-8016) is the same before and after normalizing
+
+-- `norm_schema s` is `none_option` exactly when s is, so union tags stay legal.
+pub norm_none : (s : Schema) → norm_schema s ≡ none_option → s ≡ none_option
+norm_none (progressive_of (byte_list n) m) bad = absurd grind
+norm_none (progressive_of s m) bad = absurd grind
+norm_none (vector_of s n) bad = absurd grind
+norm_none (list_of s n) bad = absurd grind
+norm_none (container ss) bad = absurd grind
+norm_none (field t s rest) bad = absurd grind
+norm_none (compatible_union ss) bad = absurd grind
+norm_none s e = grind
+
+pub norm_tag_ok : (s : Schema) (tag : ℕ) → (TagOk (norm_schema s) tag → TagOk s tag) × (TagOk s tag → TagOk (norm_schema s) tag)
+norm_tag_ok none_option tag = ((λ x. x), (λ x. x))
+norm_tag_ok s tag =
+    let cases : (norm_schema s ≡ none_option) ⊎ (norm_schema s ≢ none_option) = grind in
+    elim cases [ inl e ↦ let same = norm_none s e in grind | inr ne ↦ let sne : s ≢ none_option = λ e. ne (grind) in grind ]
+
+pub norm_tags : (ss : Schema) (seen : List Bool) → (Tags (norm_schema ss) seen → Tags ss seen) × (Tags ss seen → Tags (norm_schema ss) seen)
+norm_tags no_fields seen = ((λ x. x), (λ x. x))
+norm_tags (field tag s rest) seen =
+    let t = norm_tag_ok s tag in let r = norm_tags rest (set (set seen 0 true) tag true) in
+    let nr : (rest ≢ no_fields) → (norm_schema rest ≢ no_fields) = λ ne e. ne (grind) in
+    let nr2 : (norm_schema rest ≢ no_fields) → (rest ≢ no_fields) = λ ne e. ne (grind) in
+    ((λ ok. (ok.0, t.0 ok.1, ok.2, (λ z. nr2 (ok.3 z)), r.0 ok.4)), (λ ok. (ok.0, t.1 ok.1, ok.2, (λ z. nr (ok.3 z)), r.1 ok.4)))
+norm_tags ss seen = grind
+
+pub norm_positive_tags : (ss : Schema) → (PositiveTags (norm_schema ss) → PositiveTags ss) × (PositiveTags ss → PositiveTags (norm_schema ss))
+norm_positive_tags no_fields = ((λ x. x), (λ x. x))
+norm_positive_tags (field tag s rest) = let r = norm_positive_tags rest in ((λ ok. (ok.0, r.0 ok.1)), (λ ok. (ok.0, r.1 ok.1)))
+norm_positive_tags ss = grind
+
+-- `R` and `R'` agree on normal forms of the schemas below a size.
+abbrev pub Agrees : (Schema → Schema → Bool) → (Schema → Schema → Bool) → Schema → Type 0
+Agrees R R' p = (s t : Schema) → schema_size s < schema_size p → schema_size (norm_schema s) < schema_size (norm_schema p) →
+    R' (norm_schema s) (norm_schema t) ≡ R s t
+
+pub norm_fields_compatible : (R R' : Schema → Schema → Bool) (ss ts : Schema) → Agrees R R' ss →
+    fields_compatible R' (norm_schema ss) (norm_schema ts) ≡ fields_compatible R ss ts
+norm_fields_compatible R R' (field a s ss) (field b t ts) ag =
+    let head = ag s t omega (grind) in
+    let tail = norm_fields_compatible R R' ss ts (λ x y lt nlt. ag x y omega (grind)) in grind
+norm_fields_compatible R R' no_fields no_fields ag = refl
+norm_fields_compatible R R' (field a s ss) ts ag = grind
+norm_fields_compatible R R' no_fields ts ag = grind
+norm_fields_compatible R R' ss ts ag = grind
+
+pub norm_options_against : (R R' : Schema → Schema → Bool) (ts s : Schema) → ((t : Schema) → R' (norm_schema s) (norm_schema t) ≡ R s t) →
+    options_against R' (norm_schema ts) (norm_schema s) ≡ options_against R ts s
+norm_options_against R R' (field a t ts) s ag = grind (ag t, norm_options_against R R' ts s ag)
+norm_options_against R R' no_fields s ag = refl
+norm_options_against R R' ts s ag = grind
+
+pub norm_options_agree : (R R' : Schema → Schema → Bool) (ss ts : Schema) → Agrees R R' ss →
+    options_agree R' (norm_schema ss) (norm_schema ts) ≡ options_agree R ss ts
+norm_options_agree R R' (field a s ss) ts ag =
+    grind (norm_options_against R R' ts s (λ t. ag s t omega (grind)), norm_options_agree R R' ss ts (λ x y lt nlt. ag x y omega (grind)))
+norm_options_agree R R' no_fields ts ag = refl
+norm_options_agree R R' ss ts ag = grind
+
+pub norm_options_pairwise : (R R' : Schema → Schema → Bool) (ss : Schema) → Agrees R R' ss →
+    options_pairwise R' (norm_schema ss) ≡ options_pairwise R ss
+norm_options_pairwise R R' (field a s rest) ag =
+    grind (norm_options_against R R' rest s (λ t. ag s t omega (grind)), norm_options_pairwise R R' rest (λ x y lt nlt. ag x y omega (grind)))
+norm_options_pairwise R R' no_fields ag = refl
+norm_options_pairwise R R' ss ag = grind
+
+pub norm_layout_right : (R R' : Schema → Schema → Bool) (ts : Schema) (m1 : List Bool) (i : ℕ) (s : Schema) (m2 : List Bool) (j : ℕ) →
+    ((t : Schema) → R' (norm_schema s) (norm_schema t) ≡ R s t) →
+    layout_right R' (norm_schema ts) m1 i (norm_schema s) m2 j ≡ layout_right R ts m1 i s m2 j
+norm_layout_right R R' (field a t ts) m1 i s m2 j ag = grind (ag t, norm_layout_right R R' ts m1 (suc i) s m2 j ag)
+norm_layout_right R R' no_fields m1 i s m2 j ag = refl
+norm_layout_right R R' ts m1 i s m2 j ag = grind
+
+pub norm_layout_left : (R R' : Schema → Schema → Bool) (ss : Schema) (m1 : List Bool) (i : ℕ) (ts : Schema) (m2 : List Bool) →
+    Agrees R R' ss →
+    layout_left R' (norm_schema ss) m1 i (norm_schema ts) m2 ≡ layout_left R ss m1 i ts m2
+norm_layout_left R R' (field a s ss) m1 i ts m2 ag =
+    grind (norm_layout_right R R' ts m2 0 s m1 i (λ t. ag s t omega (grind)), norm_layout_left R R' ss m1 (suc i) ts m2 (λ x y lt nlt. ag x y omega (grind)))
+norm_layout_left R R' no_fields m1 i ts m2 ag = refl
+norm_layout_left R R' ss m1 i ts m2 ag = grind
+
+abbrev pub CompatNorm : Schema → Type 0
+CompatNorm s = (t : Schema) → compatible (norm_schema s) (norm_schema t) ≡ compatible s t
+
+
+-- `norm_schema` makes nothing a uint8 that was not one.
+pub norm_unsigned : (x : Schema) (w : ℕ) → norm_schema x ≡ unsigned w → x ≡ unsigned w
+norm_unsigned (progressive_of (byte_list n) m) w bad = absurd grind
+norm_unsigned (progressive_of s m) w bad = absurd grind
+norm_unsigned (vector_of s n) w bad = absurd grind
+norm_unsigned (list_of s n) w bad = absurd grind
+norm_unsigned (container ss) w bad = absurd grind
+norm_unsigned (field t s rest) w bad = absurd grind
+norm_unsigned (compatible_union ss) w bad = absurd grind
+norm_unsigned x w e = grind
+
+agrees_at : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → CompatNorm s) → Agrees (smaller_compat p) (smaller_compat (norm_schema p)) p
+agrees_at p ih s t lt nlt =
+    compat_child (norm_schema p) (norm_schema s) (norm_schema t) nlt ∙ ih s lt t ∙ sym (compat_child p s t lt)
+
+-- One step: `R` is `smaller_compat p` and `R'` is `smaller_compat (norm_schema p)`.
+compat_norm_cases : (p t : Schema) → Agrees (smaller_compat p) (smaller_compat (norm_schema p)) p →
+    compat_step (smaller_compat (norm_schema p)) (norm_schema p) (norm_schema t) ≡ compat_step (smaller_compat p) p t
+compat_norm_cases (vector_of x a) (vector_of y b) ag = grind (ag x y omega (grind))
+compat_norm_cases (list_of x a) (list_of y b) ag = grind (ag x y omega (grind))
+compat_norm_cases (container ss) (container ts) ag =
+    norm_fields_compatible (smaller_compat (container ss)) (smaller_compat (norm_schema (container ss))) ss ts
+        (λ x y lt nlt. ag x y (grind) (grind))
+compat_norm_cases (compatible_union ss) (compatible_union ts) ag =
+    norm_options_agree (smaller_compat (compatible_union ss)) (smaller_compat (norm_schema (compatible_union ss))) ss ts
+        (λ x y lt nlt. ag x y (grind) (grind))
+compat_norm_cases (progressive_of (container ss) m1) (progressive_of (container ts) m2) ag =
+    norm_layout_left (smaller_compat (progressive_of (container ss) m1)) (smaller_compat (norm_schema (progressive_of (container ss) m1)))
+        ss m1 0 ts m2 (λ x y lt nlt. ag x y (grind) (grind))
+compat_norm_cases (progressive_of (byte_list n) []) (progressive_of (byte_list k) []) ag =
+    let p = progressive_of (byte_list n) [] in
+    grind (compat_child (norm_schema p) (unsigned 1) (unsigned 1) omega)
+compat_norm_cases (progressive_of (byte_list n) []) (progressive_of (list_of y k) []) ag =
+    let p = progressive_of (byte_list n) [] in
+    grind (compat_child (norm_schema p) (unsigned 1) (norm_schema y) omega, norm_unsigned y)
+compat_norm_cases (progressive_of (list_of x n) []) (progressive_of (byte_list k) []) ag =
+    let p = progressive_of (list_of x n) [] in
+    grind (ag x (unsigned 1) omega (grind), compat_child p x (unsigned 1) omega)
+compat_norm_cases (progressive_of (list_of x n) []) (progressive_of (list_of y k) []) ag =
+    grind (ag x y omega (grind))
+compat_norm_cases (byte_vector a) (vector_of y b) ag = grind (norm_unsigned y)
+compat_norm_cases (byte_list a) (list_of y b) ag = grind (norm_unsigned y)
+compat_norm_cases p t ag = grind
+
+pub compat_norm_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → CompatNorm s) → CompatNorm p
+compat_norm_step p ih t = compat_norm_cases p t (agrees_at p ih)
+
+compat_norm_below : (n : ℕ) (s : Schema) → schema_size s < n → CompatNorm s
+compat_norm_below zero s bad = absurd omega
+compat_norm_below (suc n) s lt = compat_norm_step s (λ t smaller. compat_norm_below n t omega)
+
+pub compat_norm : (s : Schema) → CompatNorm s
+compat_norm s = compat_norm_below (suc (schema_size s)) s omega
+
 pub norm_valid : (s : Schema) → Valid s → Valid (norm_schema s)
 norm_valid (progressive_of (byte_list n) m) ok = (ok.0, tt)
 norm_valid (progressive_of s m) ok = grind (norm_progressive s m ok.0, norm_valid s ok.1)
@@ -448,6 +614,10 @@ norm_valid (vector_of s n) ok = grind (norm_valid s ok.1, norm_fixed s)
 norm_valid (list_of s n) ok = norm_valid s ok
 norm_valid (container ss) ok = grind (norm_valid ss ok.1, norm_section ss)
 norm_valid (field t s rest) ok = (norm_valid s ok.0, norm_valid rest ok.1)
+norm_valid (compatible_union ss) ok =
+    let ne : norm_schema ss ≢ no_fields = λ e. ok.0 (grind) in
+    let pw = norm_options_pairwise compatible compatible ss (λ x y _ _. compat_norm x y) in
+    (ne, norm_valid ss ok.1, (norm_tags ss (replicate 128 false)).1 ok.2, (norm_positive_tags ss).1 ok.3, pw ∙ ok.4)
 norm_valid s ok = grind
 
 pub norm_size : (s : Schema) → schema_size s < suc (schema_size (norm_schema s))
@@ -457,6 +627,7 @@ norm_size (vector_of s n) = grind (norm_size s)
 norm_size (list_of s n) = grind (norm_size s)
 norm_size (container ss) = grind (norm_size ss)
 norm_size (field t s rest) = grind (norm_size s, norm_size rest)
+norm_size (compatible_union ss) = grind (norm_size ss)
 norm_size s = grind
 
 byte_numbers_native : (bs : List ℕ) → Bytes bs → NativeValue (byte_numbers bs) × ValueBytes (byte_numbers bs)
@@ -467,6 +638,7 @@ pub norm_native : (c : Bool) (s : Schema) (i : ℕ) (v : Value) → NativeValue 
     NativeValue (normed c s i v) × ValueBytes (normed c s i v)
 norm_native false (progressive_of (byte_list n) m) i (octets bs) nv vb = byte_numbers_native bs vb
 norm_native false (union_of ss) i v nv vb = (nv, vb)
+norm_native false (compatible_union ss) i (compat_selected tag v) nv vb = norm_native false (option_or ss tag) 0 v nv vb
 norm_native false s i (sequence vs) nv vb = grind (norm_native true s 0 vs nv vb)
 norm_native false s i (octets bs) nv vb = grind
 norm_native true p i (more_values v vs) nv vb =
@@ -581,6 +753,14 @@ norm_write_step (vector_of e k) ih (sequence vs) vb ok =
 norm_write_step (container ss) ih (sequence vs) vb ok =
     norm_sequence (container ss) refl ih vs vb refl refl ok (grind (normed_count (container ss) 0 vs, norm_count ss))
 norm_write_step (union_of ss) ih v vb ok = (ok, refl)
+norm_write_step (compatible_union ss) ih (compat_selected tag v) vb ok =
+    let p = compatible_union ss in
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in
+    let c = compat_at ss tag found.0 found.1 in
+    let w = write_child p found.0 c.0 in let nw = write_child (norm_schema p) (norm_schema found.0) c.2 in
+    let r = ih found.0 c.0 v vb (grind) in
+    grind (norm_valid p ok.0)
+norm_write_step (compatible_union ss) ih v vb ok = absurd grind
 norm_write_step p ih v vb ok = grind
 
 norm_write_below : (n : ℕ) (s : Schema) → schema_size s < n → NormWrites s
@@ -668,6 +848,14 @@ norm_tree_step (container ss) ih (sequence vs) vb ok prog mask =
     let wr = norm_write p (sequence vs) vb ok in
     grind (normed_count p 0 vs, norm_basic_width p)
 norm_tree_step (union_of ss) ih v vb ok prog mask = refl
+norm_tree_step (compatible_union ss) ih (compat_selected tag v) vb ok prog mask =
+    let p = compatible_union ss in
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in
+    let c = compat_at ss tag found.0 found.1 in
+    let w = write_child p found.0 c.0 in
+    let tr = tree_child p found.0 c.0 in let ntr = tree_child (norm_schema p) (norm_schema found.0) c.2 in
+    grind (ih found.0 c.0 v vb (grind) false [])
+norm_tree_step (compatible_union ss) ih v vb ok prog mask = absurd grind
 norm_tree_step p ih v vb ok prog mask = grind
 
 norm_tree_below : (n : ℕ) (s : Schema) → schema_size s < n → NormTree s
@@ -760,6 +948,7 @@ has_pbl (vector_of s _) = has_pbl s
 has_pbl (list_of s _) = has_pbl s
 has_pbl (container ss) = has_pbl ss
 has_pbl (field _ s rest) = cond (has_pbl s) true (has_pbl rest)
+has_pbl (compatible_union ss) = has_pbl ss
 has_pbl _ = false
 
 pub clean_member : (ss : Schema) (i : ℕ) (t : Schema) → has_pbl ss ≡ false → member_at ss i ≡ some t → has_pbl t ≡ false
@@ -779,9 +968,16 @@ clean_child_or p i clean =
     let cases : (child p i ≡ none) ⊎ ((t : Schema) × (child p i ≡ some t)) = grind in
     elim cases [ inl miss ↦ grind | inr (t, hit) ↦ grind (clean_child p i t clean hit) ]
 
+clean_option : (ss : Schema) (tag : ℕ) → has_pbl ss ≡ false → has_pbl (option_or ss tag) ≡ false
+clean_option (field t s rest) tag clean =
+    let ih = clean_option rest tag (grind) in grind
+clean_option ss tag clean = grind
+
 pub normed_clean : (c : Bool) (s : Schema) (i : ℕ) (v : Value) → has_pbl s ≡ false → normed c s i v ≡ v
 normed_clean false (progressive_of (byte_list _) _) i v bad = absurd grind
 normed_clean false (union_of ss) i v _ = refl
+normed_clean false (compatible_union ss) i (compat_selected tag v) clean =
+    ap (compat_selected tag) (normed_clean false (option_or ss tag) 0 v (clean_option ss tag clean))
 normed_clean false s i (sequence vs) clean = grind (normed_clean true s 0 vs clean)
 normed_clean true p i (more_values v vs) clean =
     grind (normed_clean false (child_or p i) 0 v (clean_child_or p i clean), normed_clean true p (suc i) vs clean)
@@ -794,6 +990,7 @@ norm_clean (vector_of s n) clean = grind (norm_clean s clean)
 norm_clean (list_of s n) clean = grind (norm_clean s clean)
 norm_clean (container ss) clean = grind (norm_clean ss clean)
 norm_clean (field t s rest) clean = grind (norm_clean s (grind), norm_clean rest (grind))
+norm_clean (compatible_union ss) clean = grind (norm_clean ss clean)
 norm_clean s clean = grind
 
 norm_fields_only : (ss : Schema) → FieldsOnly ss → FieldsOnly (norm_schema ss)
@@ -808,6 +1005,7 @@ norm_native_schema (vector_of s n) ok = grind (norm_fixed s, norm_native_schema 
 norm_native_schema (list_of s n) ok = grind (norm_fixed s, norm_native_schema s ok.1)
 norm_native_schema (container ss) ok = grind (norm_native_schema ss ok.1, norm_fields_only ss ok.0)
 norm_native_schema (field t s rest) ok = grind (norm_fixed s, norm_native_schema s ok.1, norm_native_schema rest ok.2)
+norm_native_schema (compatible_union ss) ok = norm_native_schema ss ok
 norm_native_schema s ok = grind
 
 -- ---- reading at the normalized schema (worker G)
@@ -833,6 +1031,10 @@ norm_valid_back (vector_of s n) ok = grind (norm_valid_back s ok.1, norm_fixed s
 norm_valid_back (list_of s n) ok = norm_valid_back s ok
 norm_valid_back (container ss) ok = grind (norm_valid_back ss ok.1, norm_section ss)
 norm_valid_back (field t s rest) ok = (norm_valid_back s ok.0, norm_valid_back rest ok.1)
+norm_valid_back (compatible_union ss) ok =
+    let ne : ss ≢ no_fields = λ e. ok.0 (grind) in
+    let pw = norm_options_pairwise compatible compatible ss (λ x y _ _. compat_norm x y) in
+    (ne, norm_valid_back ss ok.1, (norm_tags ss (replicate 128 false)).0 ok.2, (norm_positive_tags ss).0 ok.3, sym pw ∙ ok.4)
 norm_valid_back s ok = grind
 
 pub valid_child : (p : Schema) (i : ℕ) (t : Schema) → Valid p → child p i ≡ some t → Valid t
@@ -979,6 +1181,18 @@ norm_read_step (container ss) ih b =
      λ ok. let valid = norm_valid_back p ok.1 in
         let seq = norm_read_sequence p refl valid ih b (field_count ss) in grind (norm_fixed ss, norm_count ss))
 norm_read_step (union_of ss) ih b = (λ ok. (ok, refl), λ ok. ok)
+norm_read_step (compatible_union ss) ih [] = (λ ok. absurd grind, λ ok. absurd grind)
+norm_read_step (compatible_union ss) ih (tag ∷ bs) =
+    let p = compatible_union ss in
+    let sel = norm_select ss tag in
+    let cases : (select ss tag ≡ none) ⊎ ((s : Schema) × (select ss tag ≡ some s)) = grind in
+    elim cases [
+      inl miss ↦ (λ ok. absurd grind, λ ok. absurd grind)
+    | inr (s, hit) ↦
+        let c = compat_at ss tag s hit in
+        let r = read_child p s c.0 in let nr = read_child (norm_schema p) (norm_schema s) c.2 in
+        let h = ih s c.0 bs in
+        (λ ok. grind (norm_valid p ok.1), λ ok. grind (norm_valid_back p ok.1)) ]
 norm_read_step p ih b = (λ ok. grind, λ ok. grind)
 
 norm_read_below : (n : ℕ) (s : Schema) → schema_size s < n → NormReads s
@@ -1034,6 +1248,15 @@ norm_injective_step (vector_of x k) ih (sequence vs1) (sequence vs2) ok1 ok2 e =
 norm_injective_step (container ss) ih (sequence vs1) (sequence vs2) ok1 ok2 e =
     ap sequence (norm_parts_injective (container ss) ih 0 vs1 vs2 ok1.1.0.2 ok2.1.0.2 (grind))
 norm_injective_step (union_of ss) ih v1 v2 ok1 ok2 e = e
+norm_injective_step (compatible_union ss) ih (compat_selected t1 u1) (compat_selected t2 u2) ok1 ok2 e =
+    let p = compatible_union ss in
+    let teq : t1 ≡ t2 = grind in
+    let found : (s : Schema) × (select ss t1 ≡ some s) = grind in
+    let c = compat_at ss t1 found.0 found.1 in
+    let w = write_child p found.0 c.0 in
+    let u = ih found.0 c.0 u1 u2 (grind) (grind) (grind) in
+    grind
+norm_injective_step (compatible_union ss) ih v1 v2 ok1 ok2 e = absurd grind
 norm_injective_step p ih v1 v2 ok1 ok2 e = grind
 
 norm_injective_below : (n : ℕ) (s : Schema) → schema_size s < n → NormInjective s
@@ -1197,6 +1420,19 @@ norm_err_step (container ss) ih valid (sequence vs) vb =
     let wid = norm_widths p n refl valid in let cnt = normed_count p 0 vs in let fc = norm_count ss in
     (grind, (λ h. grind), (λ ok. let kids = children_of_valid p n valid (grind) in grind (norm_valid p valid)))
 norm_err_step (union_of ss) ih valid v vb = (refl, (λ _. refl), (λ ok. (ok, refl)))
+norm_err_step (compatible_union ss) ih valid (compat_selected tag v) vb =
+    let p = compatible_union ss in let q = norm_schema p in
+    let sel = norm_select ss tag in
+    let cases : (select ss tag ≡ none) ⊎ ((s : Schema) × (select ss tag ≡ some s)) = grind in
+    elim cases [
+      inl miss ↦ (grind, (λ h. absurd grind), (λ ok. absurd grind))
+    | inr (s, hit) ↦
+        let c = compat_at ss tag s hit in
+        let w = write_child p s c.0 in let nw = write_child q (norm_schema s) c.2 in
+        let x = encode_err_child p s c.0 in let nx = encode_err_child q (norm_schema s) c.2 in
+        let r = ih s c.0 (select_valid ss tag s valid.1 hit) v vb in
+        (grind, (λ h. grind), (λ ok. grind (norm_valid p valid))) ]
+norm_err_step (compatible_union ss) ih valid v vb = grind
 norm_err_step p ih valid v vb = grind
 
 norm_err_below : (n : ℕ) (s : Schema) → schema_size s < n → NormErr s
@@ -1319,6 +1555,17 @@ norm_kind_step (container ss) ih valid b =
     let seq = norm_sequence_kind (container ss) refl valid ih b (field_count ss) in
     grind (norm_fixed ss, norm_count ss)
 norm_kind_step (union_of ss) ih valid b = refl
+norm_kind_step (compatible_union ss) ih valid [] = refl
+norm_kind_step (compatible_union ss) ih valid (tag ∷ bs) =
+    let p = compatible_union ss in
+    let sel = norm_select ss tag in
+    let cases : (select ss tag ≡ none) ⊎ ((s : Schema) × (select ss tag ≡ some s)) = grind in
+    elim cases [
+      inl miss ↦ grind
+    | inr (s, hit) ↦
+        let c = compat_at ss tag s hit in
+        let k = kind_child p s c.0 in let nk = kind_child (norm_schema p) (norm_schema s) c.2 in
+        grind (ih s c.0 (select_valid ss tag s valid.1 hit) bs) ]
 norm_kind_step p ih valid b = grind
 
 norm_kind_below : (n : ℕ) (s : Schema) → schema_size s < n → NormKind s
@@ -1329,3 +1576,15 @@ norm_kind_below (suc n) s lt = norm_kind_step s (λ t smaller. norm_kind_below n
 -- normalized schema as for the schema itself, on every input.
 pub norm_kind : (s : Schema) → Valid s → (b : List ℕ) → decode_kind (norm_schema s) b ≡ decode_kind s b
 norm_kind s = norm_kind_below (suc (schema_size s)) s omega
+
+-- A progressive byte list inside a compatible-union option is normalized with its union, and the union stays
+-- valid: its two options, a byte list and a list of uint8, are compatible before and after.
+abbrev pbl_union : Schema
+pbl_union = compatible_union (field 1 (progressive_of (byte_list 4) []) (field 2 (progressive_of (list_of (unsigned 1) 8) []) no_fields))
+
+pub pbl_union_normed : norm_value pbl_union (compat_selected 1 (octets (7 ∷ []))) ≡
+    compat_selected 1 (sequence (more_values (number 1 7) empty_values))
+pbl_union_normed = refl
+
+pub pbl_union_valid : Valid pbl_union → Valid (norm_schema pbl_union)
+pbl_union_valid ok = norm_valid pbl_union ok
