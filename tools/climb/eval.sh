@@ -36,7 +36,7 @@ axioms=$(rg -o 'axiom: \S+' "$log/spec.txt" | sort -u | tr '\n' ' ')
 [ "$axioms" = "axiom: Prim.Axiom.ac axiom: Prim.Axiom.lem axiom: ml.Base.Choice.eps " ] || fail "axioms changed: $axioms"
 
 source "$HOME/.cargo/env"
-taskset -c "${CLIMB_BUILD_CPUS:-2-15}" bazel test --override_module=rattle="$rattle" //:ssz_test //bench:deneb \
+taskset -c "${CLIMB_BUILD_CPUS:-2-15}" "$HOME/.cargo/bin/bazel" test --override_module=rattle="$rattle" //:ssz_test //bench:deneb \
     > "$log/bazel.txt" 2>&1 || { rg -n '^(error|ERROR)' -A12 "$log/bazel.txt" | head -60 > "$log/bazel-err.txt"; fail "bazel (contracts, proofs or tests)" "$log/bazel-err.txt" 60; }
 passed=$(rg -o '[0-9]+ passed, 0 failed' bazel-testlogs/ssz_test/test.log | rg -o '^[0-9]+' | tail -1)
 [ "${passed:-0}" -ge "$(cat "$climb/min-tests.txt")" ] || fail "only ${passed:-0} tests passed"
