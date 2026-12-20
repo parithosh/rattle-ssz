@@ -1,2 +1,2072 @@
 -- Per-node tree refinement (item 1, per-node form). Owned by worker J.
-from Rattle.ssz.specs use Schema
+-- EthLib's `nodeRoot` at the embedded schema and value reads the node of our `build_tree` at every generalized
+-- index our tree has a node at. Every theorem that mentions the hash takes `PairIsSha` as a parameter.
+use ml.Init.Prelude as P
+use package.Refine.Merkle as M
+use package.Refine.Embed as E
+use package.Refine.Codec as C
+use package.Refine.Gindex as RG
+use Rattle.ssz.specs as S
+from ml.Init.Prelude use ByteArray
+from ml.Base.Nat use Nat-add, Nat-mul, Nat-pow, Nat-sub
+from ml.Base.NatLaws use Nat-add_native, Nat-mul_native, Nat-pow_native, Nat-sub_native
+from ml.Init.Data.Nat.Log2 use Nat-log2
+from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err as Err
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc as Desc, Desc-nesting
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value, closed-bb64fbfe5c60 as Slot-coded, closed-c7d279fe473e as Slot
+from ml.EthLib.Serialization.Ssz.Codec.Layout use MerkleLayout, merkle_layout
+from ml.EthLib.Serialization.Ssz.Codec.Root' use layout_chunks_at
+from ml.EthLib.Serialization.Ssz.Codec.Proof use node_root
+from ml.EthLib.Serialization.Ssz.Merkle.Tree use subtree_at
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_below
+from ml.EthLib.Serialization.Ssz.Merkle.Merkleize use depth_for
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.LayoutProofTree use node_root-bounded_layout
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.PathDescent use node_root-bounded_splice, node_root_mixed_bounded_splice
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.LayoutProofTree use node_root_mixed_layout, node_root-mixin
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.ProofTree use bounded_tree_node
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Gindex use gindex_bit_parity
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_bit
+from ml.EthLib.Serialization.Ssz.Merkle.Tree use combine
+from ml.Base.NatLaws use Nat-beq_native, Nat-shift_right_native
+from ml.Base.Nat use Nat-beq, Nat-shift_right
+from ml.Base.Explicit use Eqᵖ
+from ml.Base.Classes use Membership-mem
+from ml.Init.Data.List.Basic use List-inst_membership
+from ml.Init.Data.List.Lemmas use List-mem-cons
+from ml.Init.Data.List.TakeDrop use List-take-length
+from ml.Init.Data.Array.Lemmas use Array-extract-size
+from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err-coded as Err-coded
+from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root_at
+from ml.EthLib.Serialization.Ssz.Merkle.Tree use zero_chunk
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.RootHasher use layout_chunks_at-eq, layout_chunks_at-eq-match_1
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.RootLaws use hash_tree_root_at-eq-hash_tree_root
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.LayoutLaws use merkle_layout_child_nesting
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Proof use node_root-root
+from ml.Init.Core use bne
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-bool, Desc-uint, Desc-byte_vector, Desc-byte_list, Desc-bit_vector, Desc-bit_list,
+    Desc-vector, Desc-list, Desc-container
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-bytes, Value-bits, Value-seq
+from ml.EthLib.Serialization.Ssz.Merkle.Tree use pack_bytes, length_word
+from ml.EthLib.Serialization.Ssz.Codec.Layout use MerkleLayout-packing, MerkleLayout-nesting, chunks_for_bytes, chunks_for_bits, packed_bits
+from Rattle.ssz.specs use Bytes
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from ml.EthLib.Serialization.Ssz.Codec.Layout use fixed_leaf, sequence_layout, Desc-is_basic
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Aliases use merkle_layout-eq_1, merkle_layout-eq_2, merkle_layout-eq_8, merkle_layout-eq_9,
+    merkle_layout-eq_10, merkle_layout-eq_11, merkle_layout-eq_12
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-bool, Value-uint, closed-683765bab8f0 as slot_some, closed-6eaa2f8d15f0 as Entry
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc-coded as Desc-coded
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-coded
+from ml.Init.Data.List.Basic use List-zip
+from ml.Init.Data.List.Lemmas use List-mem_of_get_elem?
+from ml.EthLib.Serialization.Ssz.Codec.Proof use progressive_node, bounded_node
+from ml.EthLib.Serialization.Ssz.Codec.Layout use Leaves-count
+from ml.EthLib.Serialization.Ssz.Merkle.Tree use merkleize_progressive_unchecked, merkleize_progressive_from
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_rebase
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.ProgressiveProofTree use progressive_node-zero, progressive_node_step,
+    merkleize_progressive_from_power, extract_suffix_list
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.ProofTree use bounded_node_window
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.NestedProof use bounded_node-nested_at
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.RootLaws use layout_chunks_at_window, layout_chunks_at_suffix, layout_chunks_at-size
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Merkleize use depth_for-pow
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.PathDescent use node_root_left_contents
+from Rattle.ssz.specs use spine, all_root32_drop
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use bound_check
+from ml.EthLib.Serialization.Ssz.Codec.Layout use place_slots, layout_slots
+from ml.EthLib.Serialization.Ssz.Merkle.Tree use active_fields_word
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-progressive_bit_list, Desc-progressive_list, Desc-progressive_container
+from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
+from native.Nat use pow-suc as pow_suc
+from ml.EthLib.Serialization.Ssz.Type'.Paths use Desc-item_length
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize_each
+from ml.EthLib.Serialization.Ssz.Codec.Layout use pack_elements
+from std.List use ◌++◌
+use ml.Init.Control.Except as X
+use ml.Init.Data.List.Control as LC
+use ml.Init.Data.List.Basic as LB
+from Rattle.ssz.specs use zero_root
+from Prim.Native.Nat use shift_right-div
+from native.Nat use mul-add-mod_self_right, mul-add-div_right, div-eq_of_lt, mul_assoc
+from Rattle.ssz.specs use root_byte_root, tree_root_32
+from ml.EthLib.Serialization.Ssz.Codec.Layout use Leaves, Leaves-nested-con, Leaves-packed-con
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_concat
+from ml.Init.GetElem use List-get?internal
+use ml.Base.Data as M2
+use Rattle.ssz.specs.Gindex as G
+from Prim.Native.Nat use ℕ, zero, suc, log2, ◌<◌, ◌≤◌, ◌^◌, ◌/◌, ◌%◌, ◌+◌, ◌*◌, ◌-◌
+from native.Nat use pow-suc, div-add-mod', mod-lt, one-le-mul, one-le-pow, pow-le-pow_right, mod-eq_of_lt, add-mod_left, pow-add, mul-le-mul_right, add-mul
+from native.Bits use log2_self-le, lt-log2_self
+from native.Bool use eqb
+from native.List use length, get_or, take, drop, drop-drop, take-take, drop-take, get_or-take, get_or-drop, length-drop,
+    length-take, length-eq-zero_iff
+from native.Nat use min-eq_left
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use ap, refl, sym, subst, ◌≡◌, ◌∙◌
+from Rattle.ssz.specs use Tree, tip, fork, root, lookup, lookup_step, lookup_one, descend, padded, tree_root, empty_tree
+from Rattle.ssz.specs use AllRoot32, depth, ByteRoot, walk
+
+-- ---- our tree, read by generalized index
+
+-- The node `h` of the subtree found, if one was found.
+abbrev pub below : Option Tree → ℕ → Option Tree
+below none _ = none
+below (some n) h = lookup n h
+
+below_one : (p : Option Tree) → below p 1 ≡ p
+below_one none = refl
+below_one (some n) = lookup_one n
+
+below_step : (p : Option Tree) (h : ℕ) → 1 < h → below p h ≡ descend (below p (h / 2)) h
+below_step none h gt = refl
+below_step (some n) h gt = lookup_step n h gt
+
+-- A step down reads only the parity of the index.
+descend_parity : (p : Option Tree) (i j : ℕ) → i % 2 ≡ j % 2 → descend p i ≡ descend p j
+descend_parity none i j same = refl
+descend_parity (some (tip r d)) i j same = refl
+descend_parity (some (fork l r)) i j same = ap (λ b. some (cond (eqb b 0) l r)) same
+
+-- The index `outer` followed by the `m` turns `r`: the node those turns name below the node at `outer`.
+pub lookup_splice : (m : ℕ) (t : Tree) (outer r : ℕ) → 0 < outer → r < 2 ^ m →
+    lookup t (outer * 2 ^ m + r) ≡ below (lookup t outer) (2 ^ m + r)
+lookup_splice zero t outer r pos small =
+    let e : outer * 2 ^ 0 + r ≡ outer = omega only small in
+    let one : 2 ^ 0 + r ≡ 1 = omega only small in
+    ap (lookup t) e ∙ sym (below_one (lookup t outer)) ∙ ap (below (lookup t outer)) (sym one)
+lookup_splice (suc m) t outer r pos small =
+    let P = 2 ^ m in
+    let g = outer * 2 ^ suc m + r in
+    let h = 2 ^ suc m + r in
+    let wide : 2 ^ suc m ≡ P * 2 = pow-suc 2 m in
+    let prod : outer * 2 ^ suc m ≡ 2 * (outer * P) = grind only wide in
+    let half : g / 2 ≡ outer * P + r / 2 = omega only (wide, prod) in
+    let inner : h / 2 ≡ P + r / 2 = omega only wide in
+    let parity : g % 2 ≡ h % 2 = omega only (wide, prod) in
+    let up = lookup_splice m t outer (r / 2) pos (omega only (small, wide)) in
+    let live = one-le-mul {a = outer} {b = P} (omega only pos) (one-le-pow m 2 omega) in
+    lookup_step t g (omega only (prod, live))
+    ∙ ap (λ p. descend p g) (ap (lookup t) half ∙ up ∙ ap (below (lookup t outer)) (sym inner))
+    ∙ descend_parity (below (lookup t outer) (h / 2)) g h parity
+    ∙ sym (below_step (lookup t outer) h (omega only wide))
+
+-- A balanced tree of depth `d` is built from its first `2 ^ d` leaves alone.
+tree_window : (d n : ℕ) (ys : List Tree) → 2 ^ d < suc n → tree_root d (take n ys) ≡ tree_root d ys
+unfolding tree_root
+tree_window zero n ys wide = get_or-take n ys 0 (padded 0) (omega only wide)
+tree_window (suc d) n ys wide =
+    let w = 2 ^ d in
+    let big : w + w < suc n = omega only (wide, pow-suc 2 d) in
+    let left : take w (take n ys) ≡ take w ys = take-take w n ys ∙ ap (λ k. take k ys) (min-eq_left {n = w} {m = n} (omega only big)) in
+    let right : tree_root d (drop w (take n ys)) ≡ tree_root d (drop w ys) =
+        ap (tree_root d) (drop-take w n ys) ∙ tree_window d (n - w) (drop w ys) (omega only big) in
+    let empty : eqb (length (take n ys)) 0 ≡ eqb (length ys) 0 = grind (length-take n ys, big) in
+    λ k. cond (empty k) (padded (suc d)) (fork (tree_root d (left k)) (right k))
+
+halves_mul : (j P : ℕ) → (j / 2) * (P * 2) + (j % 2) * P ≡ j * P
+halves_mul j P =
+    let q = j / 2 in
+    let cases : (j ≡ q * 2) × (j % 2 ≡ 0) ⊎ (j ≡ q * 2 + 1) × (j % 2 ≡ 1) = omega in
+    elim cases [ inl even ↦ grind only even | inr odd ↦ grind only odd ]
+
+-- One step down a balanced tree: the half of its leaves that the parity of the index names.
+descend_balanced : (d : ℕ) (xs : List Tree) (g : ℕ) →
+    descend (some (tree_root (suc d) xs)) g ≡ some (tree_root d (drop ((g % 2) * 2 ^ d) xs))
+unfolding tree_root
+descend_balanced d [] g = grind (empty_tree d)
+descend_balanced d (x ∷ xs) g =
+    let ys = x ∷ xs in
+    let cases : (g % 2 ≡ 0) ⊎ (g % 2 ≡ 1) = omega in
+    elim cases
+      [ inl even ↦ grind only (even, tree_window d (2 ^ d) ys omega)
+      | inr odd ↦ grind only odd ]
+
+-- A node of a balanced tree, at most as deep as the tree: the balanced tree over the leaves below it.
+pub lookup_balanced : (k d : ℕ) (ts : List Tree) (j : ℕ) → j < 2 ^ k →
+    lookup (tree_root (k + d) ts) (2 ^ k + j) ≡ some (tree_root d (drop (j * 2 ^ d) ts))
+lookup_balanced zero d ts j small =
+    let depth : 0 + d ≡ d = omega in
+    let index : 2 ^ 0 + j ≡ 1 = omega only small in
+    let start : j * 2 ^ d ≡ 0 = grind only small in
+    (λ i. lookup (tree_root (depth i) ts) (index i)) ∙ lookup_one (tree_root d ts) ∙ ap (λ s. some (tree_root d (drop s ts))) (sym start)
+lookup_balanced (suc k) d ts j small =
+    let T = tree_root (suc k + d) ts in
+    let g = 2 ^ suc k + j in
+    let wide : 2 ^ suc k ≡ 2 ^ k * 2 = pow-suc 2 k in
+    let depth : suc k + d ≡ k + suc d = omega in
+    let half : g / 2 ≡ 2 ^ k + j / 2 = omega only wide in
+    let xs = drop ((j / 2) * 2 ^ suc d) ts in
+    let up : lookup T (g / 2) ≡ some (tree_root (suc d) xs) =
+        (λ i. lookup (tree_root (depth i) ts) (half i)) ∙ lookup_balanced k (suc d) ts (j / 2) (omega only (small, wide)) in
+    let parity : g % 2 ≡ j % 2 = omega only wide in
+    let start : (j / 2) * 2 ^ suc d + (g % 2) * 2 ^ d ≡ j * 2 ^ d =
+        rw (parity, pow-suc 2 d) (halves_mul j (2 ^ d)) in
+    lookup_step T g (omega only (wide, one-le-pow k 2 omega))
+    ∙ ap (λ p. descend p g) up
+    ∙ descend_balanced d xs g
+    ∙ ap (λ l. some (tree_root d l)) (drop-drop ((g % 2) * 2 ^ d) ((j / 2) * 2 ^ suc d) ts)
+    ∙ ap (λ s. some (tree_root d (drop s ts))) start
+
+-- ---- arithmetic: Lean's operations on ℕ as the native ones, and the depth of an index
+
+nadd : (a b : ℕ) → Nat-add a b ≡ a + b
+nadd a b = Nat-add_native a b ∙ omega
+
+nmul : (a b : ℕ) → Nat-mul a b ≡ a * b
+nmul a b = Nat-mul_native a b ∙ grind
+
+-- The depth of an index: the `k` with `2 ^ k ≤ g < 2 ^ (k + 1)`.
+pub log2_unique : (k j : ℕ) → j < 2 ^ k → log2 (2 ^ k + j) ≡ k
+log2_unique k j small =
+    let g = 2 ^ k + j in
+    let l = log2 g in
+    let pos : 0 < 2 ^ k = omega only (one-le-pow k 2 omega) in
+    let lower = log2_self-le g (omega only pos) in
+    let upper = lt-log2_self g in
+    let high : k < l → ⊥ = λ gt.
+        absurd (omega only (small, lower, pow-suc 2 k, pow-le-pow_right {n = 2} omega {i = suc k} {j = l} (omega only gt))) in
+    let low : l < k → ⊥ = λ lt.
+        absurd (omega only (upper, pow-le-pow_right {n = 2} omega {i = suc l} {j = k} (omega only lt))) in
+    omega only (high, low)
+
+-- The turns of an index below its leading bit.
+below_native : (k j : ℕ) → j < 2 ^ k → gindex_below (2 ^ k + j) k ≡ j
+below_native k j small =
+    M.mod_native (2 ^ k + j) (Nat-pow 2 k)
+    ∙ ap (λ w. (2 ^ k + j) % w) (Nat-pow_native 2 k)
+    ∙ add-mod_left (2 ^ k) j
+    ∙ mod-eq_of_lt small
+
+abbrev Rooted : Type 0
+Rooted = P.Except {0, 0} Err ByteArray
+
+abbrev rooted : List ℕ → Rooted
+rooted r = P.Except-ok-con (M.bytes r)
+
+abbrev Laid : Type 0
+Laid = P.Except {0, 0} Err MerkleLayout
+
+abbrev Chunked : Type 0
+Chunked = P.Except {0, 0} Err (P.Array {0} ByteArray)
+
+leaves_size : (ts : List Tree) → P.Array-size {0} {α = ByteArray} (M.leaves ts) ≡ length ts
+leaves_size ts = M.chunks_length (M.roots ts) ∙ M.roots_length ts
+
+-- ---- EthLib's walk of one bounded layout against our balanced tree over the same leaves
+
+-- A node at most as deep as the tree, in a layout that mixes nothing in.
+bounded_inside : M.PairIsSha → (d : Desc) (x : Value) (L : MerkleLayout) (ts : List Tree) (cap : ℕ) →
+    merkle_layout d x ≡ P.Except-ok-con L →
+    layout_chunks_at (Nat-sub (Desc-nesting d) 1) L 0 P.Option-none-con ≡ P.Except-ok-con (M.leaves ts) →
+    L.limit ≡ P.Option-some-con cap → L.mixin ≡ P.Option-none-con → AllRoot32 ts → length ts < suc cap →
+    (k dd j : ℕ) → j < 2 ^ k → k + dd ≡ depth cap →
+    node_root d x (2 ^ k + j) ≡ rooted (root (tree_root dd (drop (j * 2 ^ dd) ts)))
+bounded_inside sha d x L ts cap laid materialized bounded unmixed r32 fits k dd j small deep =
+    let g = 2 ^ k + j in
+    let H = depth_for cap in
+    let K = Nat-log2 g in
+    let lg : K ≡ k = M.log_native g ∙ log2_unique k j small in
+    let height : Nat-sub H K ≡ dd = Nat-sub_native H K ∙ (λ i. M.depth_native cap i - lg i) ∙ omega only deep in
+    let start : Nat-add 0 (Nat-mul (gindex_below g K) (Nat-pow 2 (Nat-sub H K))) ≡ j * 2 ^ dd =
+        nadd 0 (Nat-mul (gindex_below g K) (Nat-pow 2 (Nat-sub H K)))
+        ∙ omega
+        ∙ nmul (gindex_below g K) (Nat-pow 2 (Nat-sub H K))
+        ∙ (λ i. gindex_below g (lg i) * Nat-pow 2 (height i))
+        ∙ (λ i. below_native k j small i * Nat-pow_native 2 dd i) in
+    let pos : 0 < 2 ^ k = omega only (one-le-pow k 2 omega) in
+    node_root-bounded_layout d x L (M.leaves ts) cap laid materialized bounded unmixed
+        (M.le_in (rw (leaves_size ts) (let e : length ts ≤ cap = omega only fits in e))) g
+        (M.le_in (let e : 1 ≤ g = omega only pos in e))
+        (M.le_in (rw (lg, M.depth_native cap) (let e : k ≤ depth cap = omega only deep in e)))
+    ∙ (λ i. P.Except-ok-con (subtree_at (M.leaves ts) (height i) (start i)))
+    ∙ ap (λ b. P.Except-ok-con b) (M.subtree_tree sha dd ts (j * 2 ^ dd) r32)
+
+-- ---- the nodes of a balanced tree: inside it, or under one of its leaves
+
+lookup_zero : (t : Tree) → lookup t 0 ≡ none
+unfolding walk
+lookup_zero t = refl
+
+some_inj : (a b : Tree) → some a ≡ some b → a ≡ b
+some_inj a b same = grind only same
+
+leaf_tree : (ts : List Tree) (i : ℕ) → tree_root 0 (drop (i * 2 ^ 0) ts) ≡ get_or ts i (padded 0)
+unfolding tree_root
+leaf_tree ts i =
+    let start : i * 2 ^ 0 ≡ i = omega in
+    let at : i + 0 ≡ i = omega in
+    ap (λ s. get_or (drop s ts) 0 (padded 0)) start ∙ get_or-drop i ts 0 (padded 0) ∙ ap (λ s. get_or ts s (padded 0)) at
+
+-- A node at most as deep as the tree: the balanced tree over the leaves below it.
+abbrev pub Inside : ℕ → List Tree → ℕ → ℕ → Tree → Type 0
+Inside D ts k j n = (dd : ℕ) × (k + dd ≡ D) × (n ≡ tree_root dd (drop (j * 2 ^ dd) ts))
+
+-- A deeper node: the node that the last `m` turns name in the tree of leaf `jo`.
+abbrev pub Under : ℕ → List Tree → ℕ → ℕ → Tree → Type 0
+Under D ts k j n = (m : ℕ) × (jo : ℕ) × (r : ℕ) × (0 < m) × (k ≡ D + m) × (jo < 2 ^ D) × (r < 2 ^ m) ×
+    (j ≡ jo * 2 ^ m + r) × (lookup (get_or ts jo (padded 0)) (2 ^ m + r) ≡ some n)
+
+-- The node `2 ^ k + j` of a balanced tree of depth `D`.
+pub balanced_cases : (D : ℕ) (ts : List Tree) (k j : ℕ) → j < 2 ^ k → (n : Tree) →
+    lookup (tree_root D ts) (2 ^ k + j) ≡ some n → Inside D ts k j n ⊎ Under D ts k j n
+balanced_cases D ts k j small n found =
+    let T = tree_root D ts in
+    let g = 2 ^ k + j in
+    let deep : (k < suc D) ⊎ (D < k) = omega in
+    elim deep
+      [ inl within ↦
+          let dd = D - k in
+          let level : k + dd ≡ D = omega only within in
+          let here : lookup (tree_root (k + dd) ts) g ≡ some n = ap (λ e. lookup (tree_root e ts) g) level ∙ found in
+          inl (dd, level, some_inj n _ (sym here ∙ lookup_balanced k dd ts j small))
+      | inr past ↦
+          let m = k - D in
+          let P = 2 ^ m in
+          let Q = 2 ^ D in
+          let jo = j / P in
+          let r = j % P in
+          let ppos : 0 < P = omega only (one-le-pow m 2 omega) in
+          let wide : 2 ^ k ≡ Q * P = ap (λ e. 2 ^ e) (let e : k ≡ D + m = omega only past in e) ∙ pow-add 2 D m in
+          let parts = div-add-mod' j P in
+          let rsmall : r < P = mod-lt j {m = P} ppos in
+          let josmall : jo < Q = let split : (jo < Q) ⊎ (Q ≤ jo) = omega in
+              elim split [ inl fits ↦ fits
+                         | inr over ↦ absurd (omega only (mul-le-mul_right {m = Q} {n = jo} P over, parts, small, wide)) ] in
+          let outer = Q + jo in
+          let spliced : g ≡ outer * P + r = omega only (wide, parts, add-mul Q jo P) in
+          let at_leaf : lookup T outer ≡ some (get_or ts jo (padded 0)) =
+              ap (λ e. lookup (tree_root e ts) outer) (let e : D ≡ D + 0 = omega in e)
+              ∙ lookup_balanced D 0 ts jo josmall ∙ ap some (leaf_tree ts jo) in
+          let down : lookup T g ≡ lookup (get_or ts jo (padded 0)) (P + r) =
+              ap (lookup T) spliced ∙ lookup_splice m T outer r (omega only ppos) rsmall
+              ∙ ap (λ p. below p (P + r)) at_leaf in
+          inr (m, jo, r, omega only past, omega only past, josmall, rsmall, sym parts, sym down ∙ found) ]
+
+-- An index that names a node: its depth and the turns below its leading bit.
+gindex_split : (g : ℕ) → 0 < g → (k : ℕ) × (j : ℕ) × (j < 2 ^ k) × (g ≡ 2 ^ k + j)
+gindex_split g pos =
+    let k = log2 g in
+    let lower = log2_self-le g pos in
+    (k, g - 2 ^ k, omega only (lower, lt-log2_self g, pow-suc 2 k), omega only lower)
+
+-- ---- generalized indices, joined
+
+number_ok : (e : P.Except {0, 0} Err ℕ) (g : ℕ) → RG.number e ≡ some g → e ≡ P.Except-ok-con g
+number_ok (P.Except-ok-con y) g same = ap (λ v. P.Except-ok-con v) (grind only same)
+number_ok (P.Except-error-con _) g bad = absurd (grind only bad)
+
+-- EthLib's `gindexConcat` of an index and `m` further turns.
+concat_ok : (outer m r : ℕ) → 0 < outer → r < 2 ^ m →
+    gindex_concat outer (2 ^ m + r) ≡ P.Except-ok-con (outer * 2 ^ m + r)
+concat_ok outer m r pos small =
+    let h = 2 ^ m + r in
+    let ppos : 0 < 2 ^ m = omega only (one-le-pow m 2 omega) in
+    let ours : G.concat outer h ≡ some (outer * 2 ^ m + r) =
+        rw (log2_unique m r small) (grind only (pos, ppos)) in
+    number_ok (gindex_concat outer h) (outer * 2 ^ m + r) (RG.concat outer h ∙ ours)
+
+-- ---- what lies under the leaves of a layout
+
+abbrev slot_at : P.List {0} Slot → ℕ → P.Option {0} Slot
+slot_at slots i = List-get?internal {0} {α = Slot} ⦃cα = Slot-coded⦄ slots i
+
+-- Every node below a leaf of our tree is a node of the value EthLib nests at that leaf.
+-- Packed leaves have no nodes below them, so there this holds of nothing.
+abbrev pub Deep : MerkleLayout → List Tree → Type 0
+Deep L ts = (i h : ℕ) (n : Tree) → 1 < h → lookup (get_or ts i (padded 0)) h ≡ some n →
+    (slots : P.List {0} Slot) × (c : Desc) × (y : Value) × (L.leaves ≡ Leaves-nested-con slots) ×
+    (slot_at slots i ≡ P.Option-some-con (P.Option-some-con (c, y))) × (node_root c y h ≡ rooted (root n))
+
+-- A layout that mixes nothing in: every node of our balanced tree over its leaves.
+pub bounded_nodes : M.PairIsSha → (d : Desc) (x : Value) (L : MerkleLayout) (ts : List Tree) (cap : ℕ) →
+    merkle_layout d x ≡ P.Except-ok-con L →
+    layout_chunks_at (Nat-sub (Desc-nesting d) 1) L 0 P.Option-none-con ≡ P.Except-ok-con (M.leaves ts) →
+    L.limit ≡ P.Option-some-con cap → L.mixin ≡ P.Option-none-con → AllRoot32 ts → length ts < suc cap → Deep L ts →
+    (g : ℕ) (n : Tree) → lookup (tree_root (depth cap) ts) g ≡ some n → node_root d x g ≡ rooted (root n)
+bounded_nodes sha d x L ts cap laid materialized bounded unmixed r32 fits deep g n found =
+    let D = depth cap in
+    let T = tree_root D ts in
+    let live : (g ≡ 0) ⊎ (0 < g) = omega in
+    elim live
+      [ inl none_at ↦ absurd (grind only (found, none_at, lookup_zero T))
+      | inr pos ↦
+          let (k, j, small, index) = gindex_split g pos in
+          elim (balanced_cases D ts k j small n (ap (lookup T) (sym index) ∙ found))
+            [ inl (dd, level, same) ↦
+                ap (node_root d x) index
+                ∙ bounded_inside sha d x L ts cap laid materialized bounded unmixed r32 fits k dd j small level
+                ∙ ap (λ t. rooted (root t)) (sym same)
+            | inr (m, jo, r, mpos, level, josmall, rsmall, parts, under) ↦
+                let outer = 2 ^ D + jo in
+                let h = 2 ^ m + r in
+                let big : 1 < h = omega only (pow-le-pow_right {n = 2} omega {i = 1} {j = m} (omega only mpos)) in
+                let (slots, c, y, nested, selected, node) = deep jo h n big under in
+                let qpos : 0 < 2 ^ D = omega only (one-le-pow D 2 omega) in
+                let ppos : 0 < 2 ^ m = omega only (one-le-pow m 2 omega) in
+                let wide : 2 ^ k ≡ 2 ^ D * 2 ^ m = ap (λ e. 2 ^ e) level ∙ pow-add 2 D m in
+                let spliced : g ≡ outer * 2 ^ m + r = omega only (index, wide, parts, add-mul (2 ^ D) jo (2 ^ m)) in
+                let leaf_depth : Nat-log2 outer ≡ depth_for cap =
+                    M.log_native outer ∙ log2_unique D jo josmall ∙ sym (M.depth_native cap) in
+                let at : gindex_below outer (depth_for cap) ≡ jo =
+                    ap (gindex_below outer) (M.depth_native cap) ∙ below_native D jo josmall in
+                ap (node_root d x) spliced
+                ∙ node_root-bounded_splice d x L laid (M.leaves ts) materialized cap bounded unmixed
+                    (M.le_in (rw (leaves_size ts) (let e : length ts ≤ cap = omega only fits in e)))
+                    slots nested c y outer h (outer * 2 ^ m + r)
+                    (M.le_in (let e : 1 ≤ outer = omega only qpos in e))
+                    (M.le_in (let e : 1 ≤ h = omega only ppos in e))
+                    (concat_ok outer m r (omega only qpos) rsmall) leaf_depth
+                    (ap (slot_at slots) at ∙ selected)
+                ∙ node ] ]
+
+-- ---- a layout that mixes a word in: the contents under index 2, the word at index 3
+
+-- A node of one chunk has nothing below it.
+tip_fuel : (f : ℕ) (r : List ℕ) (h : ℕ) → h < f → 1 < h → lookup (tip r 0) h ≡ none
+tip_fuel zero r h lt gt = absurd (omega only lt)
+tip_fuel (suc f) r h lt gt =
+    let t = tip r 0 in
+    let split : (h / 2 ≡ 1) ⊎ (1 < h / 2) = omega in
+    lookup_step t h gt
+    ∙ elim split
+        [ inl one ↦ ap (λ p. descend p h) (ap (lookup t) one ∙ lookup_one t)
+        | inr more ↦ ap (λ p. descend p h) (tip_fuel f r (h / 2) (omega only (lt, gt)) more) ]
+
+pub lookup_tip : (r : List ℕ) (h : ℕ) → 1 < h → lookup (tip r 0) h ≡ none
+lookup_tip r h gt = tip_fuel (suc h) r h omega gt
+
+beq_false : (a b : ℕ) → (a ≡ b → ⊥) → Nat-beq a b ≡ false
+beq_false a b ne = let off : eqb a b ≡ false = grind only ne in Nat-beq_native a b ∙ off
+
+-- The index `2 · 2 ^ k + j` turns left first: its depth, its turns below that one, and that turn.
+left_log : (k j : ℕ) → j < 2 ^ k → Nat-sub (Nat-log2 (2 * 2 ^ k + j)) 1 ≡ k
+left_log k j small =
+    let g = 2 * 2 ^ k + j in
+    let e : g ≡ 2 ^ suc k + j = omega only (pow-suc 2 k) in
+    let lg : Nat-log2 g ≡ suc k = M.log_native g ∙ ap log2 e ∙ log2_unique (suc k) j (omega only (small, pow-suc 2 k)) in
+    Nat-sub_native (Nat-log2 g) 1 ∙ ap (λ v. v - 1) lg ∙ omega
+
+left_below : (k j : ℕ) → j < 2 ^ k → gindex_below (2 * 2 ^ k + j) k ≡ j
+left_below k j small =
+    let g = 2 * 2 ^ k + j in
+    M.mod_native g (Nat-pow 2 k)
+    ∙ ap (λ w. g % w) (Nat-pow_native 2 k)
+    ∙ mul-add-mod_self_right 2 (2 ^ k) j
+    ∙ mod-eq_of_lt small
+
+left_bit : (k j : ℕ) → j < 2 ^ k → gindex_bit (2 * 2 ^ k + j) k ≡ false
+left_bit k j small =
+    let g = 2 * 2 ^ k + j in
+    let ppos : 0 < 2 ^ k = omega only (one-le-pow k 2 omega) in
+    let quotient : g / 2 ^ k ≡ 2 = mul-add-div_right {m = 2 ^ k} ppos 2 j ∙ omega only (div-eq_of_lt small) in
+    gindex_bit_parity g k
+    ∙ ap (λ v. Nat-beq (P.Nat-mod v 2) 1) (Nat-shift_right_native g k ∙ shift_right-div g k ∙ quotient)
+
+-- EthLib's node of a bounded tree after `K` turns, as the root of our balanced tree over the same leaves.
+window_native : M.PairIsSha → (ts : List Tree) → AllRoot32 ts → (cap g K k dd j : ℕ) → K ≡ k → gindex_below g k ≡ j →
+    k + dd ≡ depth cap →
+    bounded_tree_node (M.leaves ts) (depth_for cap) g K 0 ≡ M.bytes (root (tree_root dd (drop (j * 2 ^ dd) ts)))
+window_native sha ts r32 cap g K k dd j turns at deep =
+    let H = depth_for cap in
+    let height : Nat-sub H K ≡ dd = Nat-sub_native H K ∙ (λ i. M.depth_native cap i - turns i) ∙ omega only deep in
+    let start : Nat-add 0 (Nat-mul (gindex_below g K) (Nat-pow 2 (Nat-sub H K))) ≡ j * 2 ^ dd =
+        nadd 0 (Nat-mul (gindex_below g K) (Nat-pow 2 (Nat-sub H K)))
+        ∙ omega
+        ∙ nmul (gindex_below g K) (Nat-pow 2 (Nat-sub H K))
+        ∙ (λ i. gindex_below g (turns i) * Nat-pow 2 (height i))
+        ∙ (λ i. at i * Nat-pow_native 2 dd i) in
+    (λ i. subtree_at (M.leaves ts) (height i) (start i))
+    ∙ M.subtree_tree sha dd ts (j * 2 ^ dd) r32
+
+-- A layout that mixes a word in: every node of our tree, the balanced tree of the leaves beside the word.
+pub mixed_nodes : M.PairIsSha → (d : Desc) (x : Value) (L : MerkleLayout) (ts : List Tree) (cap : ℕ) (wr : List ℕ) →
+    merkle_layout d x ≡ P.Except-ok-con L →
+    layout_chunks_at (Nat-sub (Desc-nesting d) 1) L 0 P.Option-none-con ≡ P.Except-ok-con (M.leaves ts) →
+    L.limit ≡ P.Option-some-con cap → L.mixin ≡ P.Option-some-con (M.bytes wr) → ByteRoot wr →
+    AllRoot32 ts → length ts < suc cap → Deep L ts →
+    (g : ℕ) (n : Tree) → lookup (fork (tree_root (depth cap) ts) (tip wr 0)) g ≡ some n →
+    node_root d x g ≡ rooted (root n)
+mixed_nodes sha d x L ts cap wr laid materialized bounded mixed bw r32 fits deep g n found =
+    let D = depth cap in
+    let H = depth_for cap in
+    let T = tree_root D ts in
+    let W = tip wr 0 in
+    let t = fork T W in
+    let word = M.bytes wr in
+    let room = M.le_in (rw (leaves_size ts) (let e : length ts ≤ cap = omega only fits in e)) in
+    let kind : (g ≡ 0) ⊎ ((g ≡ 1) ⊎ (1 < g)) = omega in
+    elim kind
+      [ inl none_at ↦ absurd (grind only (found, none_at, lookup_zero t))
+      | inr (inl top) ↦
+          let same : n ≡ t = some_inj n t (sym found ∙ ap (lookup t) top ∙ lookup_one t) in
+          let contents : subtree_at (M.leaves ts) H 0 ≡ M.bytes (root T) =
+              ap (λ e. subtree_at (M.leaves ts) e 0) (M.depth_native cap) ∙ M.subtree_tree sha D ts 0 r32 in
+          ap (node_root d x) top
+          ∙ node_root_mixed_layout d x L (M.leaves ts) cap word laid materialized bounded mixed room 1 ∣ inl refl ∣₁
+          ∙ ap (λ a. P.Except-ok-con (combine a word)) contents
+          ∙ ap (λ b. P.Except-ok-con b) (M.combine_pair sha (root T) wr (root_byte_root T (tree_root_32 D ts r32)) bw)
+          ∙ ap (λ u. rooted (root u)) (sym same)
+      | inr (inr below_top) ↦
+          let (k, j, small, index) = gindex_split g (omega only below_top) in
+          let k1 = k - 1 in
+          let Pk = 2 ^ k1 in
+          let ppos : 0 < Pk = omega only (one-le-pow k1 2 omega) in
+          let deeper : 0 < k = let split : (k ≡ 0) ⊎ (0 < k) = omega in
+              elim split [ inl flat ↦ absurd (omega only (below_top, subst (λ e. g ≡ 2 ^ e + j) flat index, subst (λ e. j < 2 ^ e) flat small)) | inr yes' ↦ yes' ] in
+          let wide : 2 ^ k ≡ Pk * 2 = ap (λ e. 2 ^ e) (let e : k ≡ suc k1 = omega only deeper in e) ∙ pow-suc 2 k1 in
+          let side : (j < Pk) ⊎ (Pk ≤ j) = omega in
+          elim side
+            [ inr right ↦
+                let r = j - Pk in
+                let rsmall : r < Pk = omega only (right, small, wide) in
+                let at3 : lookup t 3 ≡ some W = lookup_step t 3 omega ∙ ap (λ p. descend p 3) (lookup_one t) in
+                let down : lookup t g ≡ lookup W (Pk + r) =
+                    ap (lookup t) (let e : g ≡ 3 * Pk + r = omega only (index, wide, right) in e)
+                    ∙ lookup_splice k1 t 3 r omega rsmall ∙ ap (λ p. below p (Pk + r)) at3 in
+                let leaf : (Pk + r ≡ 1) ⊎ (1 < Pk + r) = omega only ppos in
+                elim leaf
+                  [ inr far ↦ absurd (grind only (sym down ∙ found, lookup_tip wr (Pk + r) far))
+                  | inl here ↦
+                      let same : n ≡ W = some_inj n W (sym found ∙ down ∙ ap (lookup W) here ∙ lookup_one W) in
+                      ap (node_root d x) (let e : g ≡ 3 = omega only (index, wide, right, here) in e)
+                      ∙ node_root-mixin d x L word laid mixed
+                      ∙ ap (λ u. rooted (root u)) (sym same) ]
+            | inl left ↦
+                let g2 = 2 * Pk + j in
+                let at2 : lookup t 2 ≡ some T = lookup_step t 2 omega ∙ ap (λ p. descend p 2) (lookup_one t) in
+                let down : lookup t g ≡ lookup T (Pk + j) =
+                    ap (lookup t) (let e : g ≡ 2 * Pk + j = omega only (index, wide) in e)
+                    ∙ lookup_splice k1 t 2 j omega left ∙ ap (λ p. below p (Pk + j)) at2 in
+                elim (balanced_cases D ts k1 j left n (sym down ∙ found))
+                  [ inl (dd, level, same) ↦
+                      let turns = left_log k1 j left in
+                      let K1 = Nat-sub (Nat-log2 g2) 1 in
+                      let ne1 : g2 ≡ 1 → ⊥ = λ bad. absurd (omega only (bad, ppos)) in
+                      let ne3 : g2 ≡ 3 → ⊥ = λ bad. absurd (omega only (bad, ppos, left)) in
+                      let reading : P.ite {0} {α = ByteArray} (Eqᵖ {0} ℕ g2 1) ⦃h = P.Nat-dec_eq g2 1⦄
+                              (combine (subtree_at (M.leaves ts) H 0) word)
+                              (P.ite {0} {α = ByteArray} (Eqᵖ {0} ℕ g2 3) ⦃h = P.Nat-dec_eq g2 3⦄ word
+                                  (bounded_tree_node (M.leaves ts) H g2 K1 0))
+                          ≡ bounded_tree_node (M.leaves ts) H g2 K1 0 =
+                          C.if_false (P.Nat-dec_eq g2 1) (beq_false g2 1 ne1) ∙ C.if_false (P.Nat-dec_eq g2 3) (beq_false g2 3 ne3) in
+                      ap (node_root d x) (let e : g ≡ g2 = omega only (index, wide) in e)
+                      ∙ node_root_mixed_layout d x L (M.leaves ts) cap word laid materialized bounded mixed room g2
+                          ∣ inr ∣ inr (M.le_in (let e : 2 ≤ g2 = omega only ppos in e),
+                                      (ap (gindex_bit g2) turns ∙ left_bit k1 j left,
+                                       M.le_in (rw (turns, M.depth_native cap) (let e : k1 ≤ D = omega only level in e)))) ∣₁ ∣₁
+                      ∙ ap (λ b. P.Except-ok-con b) (reading ∙ window_native sha ts r32 cap g2 K1 k1 dd j turns (left_below k1 j left) level)
+                      ∙ ap (λ u. rooted (root u)) (sym same)
+                  | inr (m, jo, r, mpos, level, josmall, rsmall, parts, under) ↦
+                      let Q = 2 ^ D in
+                      let Pm = 2 ^ m in
+                      let outer = 2 * Q + jo in
+                      let h = Pm + r in
+                      let big : 1 < h = omega only (pow-le-pow_right {n = 2} omega {i = 1} {j = m} (omega only mpos)) in
+                      let (slots, c, y, nested, selected, node) = deep jo h n big under in
+                      let qpos : 0 < Q = omega only (one-le-pow D 2 omega) in
+                      let mposp : 0 < Pm = omega only (one-le-pow m 2 omega) in
+                      let split_pow : Pk ≡ Q * Pm = ap (λ e. 2 ^ e) level ∙ pow-add 2 D m in
+                      let spliced : g ≡ outer * Pm + r =
+                          omega only (index, wide, split_pow, parts, add-mul (2 * Q) jo Pm, mul_assoc 2 Q Pm) in
+                      let turns = left_log D jo josmall in
+                      ap (node_root d x) spliced
+                      ∙ node_root_mixed_bounded_splice d x L laid cap bounded word mixed slots nested c y outer h (outer * Pm + r)
+                          (M.le_in (let e : 2 ≤ outer = omega only qpos in e))
+                          (M.le_in (let e : 1 ≤ h = omega only mposp in e))
+                          (concat_ok outer m r (omega only qpos) rsmall)
+                          (ap (gindex_bit outer) turns ∙ left_bit D jo josmall)
+                          (turns ∙ sym (M.depth_native cap))
+                          (ap (slot_at slots) (ap (gindex_below outer) (M.depth_native cap) ∙ left_below D jo josmall) ∙ selected)
+                      ∙ node ] ] ]
+
+-- ---- the leaves of a layout, as nodes
+
+-- Packed leaves are nodes already.
+packed_chunks : (b : ℕ) (ts : List Tree) (limit : P.Option {0} ℕ) (mixin : P.Option {0} ByteArray) →
+    layout_chunks_at b (record { leaves = Leaves-packed-con (M.leaves ts); limit = limit; mixin = mixin }) 0 P.Option-none-con
+    ≡ P.Except-ok-con (M.leaves ts)
+packed_chunks b ts limit mixin =
+    layout_chunks_at-eq b (record { leaves = Leaves-packed-con (M.leaves ts); limit = limit; mixin = mixin }) 0 P.Option-none-con
+    ∙ ap (λ a. P.Except-ok-con a) (Array-extract-size ByteArray P.ByteArray-coded (M.leaves ts))
+
+-- Our leaves hold one chunk each, with nothing below: no node lies under a packed leaf.
+abbrev pub Chunks : List Tree → Type 0
+Chunks [] = Unit {0}
+Chunks (tip _ d ∷ ts) = (d ≡ 0) × Chunks ts
+Chunks (fork _ _ ∷ ts) = ⊥
+
+chunks_none : (ts : List Tree) → Chunks ts → (i h : ℕ) → 1 < h → lookup (get_or ts i (padded 0)) h ≡ none
+chunks_none [] _ i h big = lookup_tip (zero_root 0) h big
+chunks_none (tip r d ∷ ts) (flat, rest) zero h big = ap (λ e. lookup (tip r e) h) flat ∙ lookup_tip r h big
+chunks_none (tip r d ∷ ts) (flat, rest) (suc i) h big = chunks_none ts rest i h big
+chunks_none (fork _ _ ∷ ts) bad i h big = absurd bad
+
+packed_deep : (L : MerkleLayout) (ts : List Tree) → Chunks ts → Deep L ts
+packed_deep L ts flat i h n big found = absurd (grind only (found, chunks_none ts flat i h big))
+
+-- What EthLib nests at a leaf reads, at every index, the node of our tree for that leaf.
+abbrev pub Good : Desc → Value → Tree → Type 0
+Good c y t = (h : ℕ) (n : Tree) → lookup t h ≡ some n → node_root c y h ≡ rooted (root n)
+
+-- EthLib's nested leaves against ours, one by one: a gap against a zero chunk, a value against its tree.
+abbrev pub Slotted : P.List {0} Slot → List Tree → Type 0
+Slotted P.List-nil-con [] = Unit {0}
+Slotted (P.List-cons-con P.Option-none-con xs) (t ∷ ts) = (t ≡ padded 0) × Slotted xs ts
+Slotted (P.List-cons-con (P.Option-some-con cy) xs) (t ∷ ts) = Good cy.0 cy.1 t × Slotted xs ts
+Slotted _ _ = ⊥
+
+slotted_deep : (slots : P.List {0} Slot) (ts : List Tree) → Slotted slots ts → (i h : ℕ) (n : Tree) → 1 < h →
+    lookup (get_or ts i (padded 0)) h ≡ some n →
+    (c : Desc) × (y : Value) × (slot_at slots i ≡ P.Option-some-con (P.Option-some-con (c, y))) ×
+    (node_root c y h ≡ rooted (root n))
+slotted_deep P.List-nil-con [] _ i h n big found = absurd (grind only (found, lookup_tip (zero_root 0) h big))
+slotted_deep (P.List-cons-con P.Option-none-con xs) (t ∷ ts) (gap, rest) zero h n big found =
+    absurd (grind only (subst (λ u. lookup u h ≡ some n) gap found, lookup_tip (zero_root 0) h big))
+slotted_deep (P.List-cons-con P.Option-none-con xs) (t ∷ ts) (gap, rest) (suc i) h n big found =
+    slotted_deep xs ts rest i h n big found
+slotted_deep (P.List-cons-con (P.Option-some-con cy) xs) (t ∷ ts) (good, rest) zero h n big found =
+    (cy.0, cy.1, refl, good h n found)
+slotted_deep (P.List-cons-con (P.Option-some-con cy) xs) (t ∷ ts) (good, rest) (suc i) h n big found =
+    slotted_deep xs ts rest i h n big found
+slotted_deep P.List-nil-con (_ ∷ _) bad i h n big found = absurd bad
+slotted_deep (P.List-cons-con P.Option-none-con _) [] bad i h n big found = absurd bad
+slotted_deep (P.List-cons-con (P.Option-some-con _) _) [] bad i h n big found = absurd bad
+
+nested_deep : (slots : P.List {0} Slot) (ts : List Tree) → Slotted slots ts →
+    (limit : P.Option {0} ℕ) (mixin : P.Option {0} ByteArray) →
+    Deep (record { leaves = Leaves-nested-con slots; limit = limit; mixin = mixin }) ts
+nested_deep slots ts sl limit mixin i h n big found =
+    let (c, y, selected, node) = slotted_deep slots ts sl i h n big found in
+    (slots, c, y, refl, selected, node)
+
+abbrev slot_root : ℕ → Slot → Rooted
+slot_root b slot = layout_chunks_at-eq-match_1 {0} (λ _. Rooted) slot
+    (λ _. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} zero_chunk) (hash_tree_root_at b)
+
+abbrev Listed : Type 0
+Listed = P.Except {0, 0} Err (P.List {0} ByteArray)
+
+abbrev slot_loop : ℕ → P.List {0} Slot → P.List {0} ByteArray → Listed
+slot_loop b xs acc = LC.List-map_m-loop {0, 0, 0} {m = λ α. P.Except {0, 0} Err α.carrier}
+    ⦃cm = λ α. P.Except-coded {0, 0} {ε = Err} ⦃cε = Err-coded⦄ {α = α.carrier} ⦃cα = α.coded⦄⦄
+    ⦃i1 = X.Except-inst_monad {0, 0} {ε = Err}⦄ {α = Slot} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (slot_root b) xs acc
+
+abbrev slot_step : ℕ → Rooted → P.List {0} Slot → P.List {0} ByteArray → Listed
+slot_step b r xs acc = (X.Except-inst_monad {0, 0} {ε = Err}).to_bind.bind
+    (record { carrier = ByteArray; coded = P.ByteArray-coded })
+    (record { carrier = P.List {0} ByteArray; coded = P.List-coded {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ })
+    r (λ y. slot_loop b xs (P.List-cons-con y acc))
+
+abbrev collected : P.List {0} ByteArray → List Tree → Listed
+collected acc ts = P.Except-ok-con (LB.List-reverse_aux {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ acc (M.chunks (M.roots ts)))
+
+abbrev Member : P.List {0} Slot → Slot → Type 0
+Member l s = Membership-mem {0, 0} {α = Slot} {γ = P.List {0} Slot} ⦃i = List-inst_membership {0} {α = Slot}⦄ l s
+
+gap_root : (t : Tree) → t ≡ padded 0 → P.Except-ok-con zero_chunk ≡ rooted (root t)
+unfolding zero_root
+gap_root t gap = ap (λ b. P.Except-ok-con b) M.zero_chunk_bytes ∙ ap (λ u. rooted (root u)) (sym gap)
+
+-- EthLib roots the nested leaves one by one, under a budget that covers each: the roots of our leaves.
+slotted_chunks : (b : ℕ) (slots : P.List {0} Slot) (ts : List Tree) → Slotted slots ts →
+    ((c : Desc) (y : Value) → Member slots (P.Option-some-con (c, y)) → M.Le (Desc-nesting c) b) →
+    (acc : P.List {0} ByteArray) → slot_loop b slots acc ≡ collected acc ts
+slotted_chunks b P.List-nil-con [] _ enough acc = refl
+slotted_chunks b (P.List-cons-con P.Option-none-con xs) (t ∷ ts) (gap, rest) enough acc =
+    ap (λ r. slot_step b r xs acc) (gap_root t gap)
+    ∙ slotted_chunks b xs ts rest
+        (λ c y m. enough c y ((List-mem-cons {0} Slot Slot-coded P.Option-none-con xs (P.Option-some-con (c, y))).1 ∣ inr m ∣₁))
+        (P.List-cons-con (M.bytes (root t)) acc)
+slotted_chunks b (P.List-cons-con (P.Option-some-con cy) xs) (t ∷ ts) (good, rest) enough acc =
+    let first = (List-mem-cons {0} Slot Slot-coded (P.Option-some-con cy) xs (P.Option-some-con (cy.0, cy.1))).1 ∣ inl refl ∣₁ in
+    let head : hash_tree_root_at b cy.0 cy.1 ≡ rooted (root t) =
+        hash_tree_root_at-eq-hash_tree_root cy.0 cy.1 b (enough cy.0 cy.1 first)
+        ∙ sym (node_root-root cy.0 cy.1) ∙ good 1 t (lookup_one t) in
+    ap (λ r. slot_step b r xs acc) head
+    ∙ slotted_chunks b xs ts rest
+        (λ c y m. enough c y ((List-mem-cons {0} Slot Slot-coded (P.Option-some-con cy) xs (P.Option-some-con (c, y))).1 ∣ inr m ∣₁))
+        (P.List-cons-con (M.bytes (root t)) acc)
+slotted_chunks b P.List-nil-con (_ ∷ _) bad enough acc = absurd bad
+slotted_chunks b (P.List-cons-con P.Option-none-con _) [] bad enough acc = absurd bad
+slotted_chunks b (P.List-cons-con (P.Option-some-con _) _) [] bad enough acc = absurd bad
+
+abbrev as_array : Listed → Chunked
+as_array got = X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = P.Array {0} ByteArray} got
+    (λ found. X.Except-pure {0, 0} {ε = Err} {α = P.Array {0} ByteArray} (P.List-to_array {0} {α = ByteArray} found))
+
+abbrev map_slots : ℕ → P.List {0} Slot → Listed
+map_slots b l = LC.List-map_m {0, 0, 0} {m = λ α. P.Except {0, 0} Err α.carrier}
+    ⦃cm = λ α. P.Except-coded {0, 0} {ε = Err} ⦃cε = Err-coded⦄ {α = α.carrier} ⦃cα = α.coded⦄⦄
+    ⦃i1 = X.Except-inst_monad {0, 0} {ε = Err}⦄ {α = Slot} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (slot_root b) l
+
+-- The nested leaves of a value's layout, rooted under the budget its nesting leaves: the nodes of our leaves.
+nested_chunks : (d : Desc) (x : Value) (slots : P.List {0} Slot) (ts : List Tree)
+    (limit : P.Option {0} ℕ) (mixin : P.Option {0} ByteArray) →
+    merkle_layout d x ≡ P.Except-ok-con (record { leaves = Leaves-nested-con slots; limit = limit; mixin = mixin }) →
+    Slotted slots ts →
+    layout_chunks_at (Nat-sub (Desc-nesting d) 1) (record { leaves = Leaves-nested-con slots; limit = limit; mixin = mixin }) 0 P.Option-none-con
+    ≡ P.Except-ok-con (M.leaves ts)
+nested_chunks d x slots ts limit mixin laid sl =
+    let L : MerkleLayout = record { leaves = Leaves-nested-con slots; limit = limit; mixin = mixin } in
+    let b = Nat-sub (Desc-nesting d) 1 in
+    let enough : (c : Desc) (y : Value) → Member slots (P.Option-some-con (c, y)) → M.Le (Desc-nesting c) b = λ c y m.
+        let lt = merkle_layout_child_nesting d x L laid slots refl c y m in
+        let below' : suc (Desc-nesting c) ≤ Desc-nesting d = M.le_out {a = suc (Desc-nesting c)} {b = Desc-nesting d} (record { out = lt.out }) in
+        M.le_in (omega only (below', Nat-sub_native (Desc-nesting d) 1)) in
+    layout_chunks_at-eq b L 0 P.Option-none-con
+    ∙ ap (λ l. as_array (map_slots b l)) (List-take-length Slot Slot-coded slots)
+    ∙ ap as_array (slotted_chunks b slots ts sl enough P.List-nil-con)
+
+-- ---- the statement
+
+-- EthLib's node at every index our tree has a node at.
+abbrev pub NodesAgree : E.Naming → S.Schema → S.Value → Type 0
+NodesAgree ν s v = Good (E.desc ν s) (E.embed v) (M.tree_of s v)
+
+-- ---- packed kinds
+
+chunks_append : (xs ys : List Tree) → Chunks xs → Chunks ys → Chunks (xs ++ ys)
+chunks_append [] ys _ fy = fy
+chunks_append (tip _ _ ∷ xs) ys (flat, fx) fy = (flat, chunks_append xs ys fx fy)
+chunks_append (fork _ _ ∷ xs) ys bad fy = absurd bad
+
+chunks_flat : (bs : List ℕ) (k : ℕ) → Chunks (S.chunks bs k)
+unfolding S.chunks
+chunks_flat bs zero = tt
+chunks_flat bs (suc k) = chunks_append (S.chunks bs k) (tip (S.chunk_at bs k) 0 ∷ []) (chunks_flat bs k) (refl, tt)
+
+ite_false {ℓ} : {A : Type ℓ} (b : Bool) → b ≡ false → (t e : A) →
+    P.ite {ℓ} {α = A} (Eqᵖ {0} Bool b true) ⦃h = P.inst_decidable_eq_bool b true⦄ t e ≡ e
+ite_false true bad t e = absurd (C.true_ne_false bad)
+ite_false false _ t e = refl
+
+-- A packed layout whose capacity our leaves fit: every node of our tree for it.
+packed_nodes : M.PairIsSha → (d : Desc) (x : Value) (bs : List ℕ) (k cap : ℕ) → Bytes bs → k < suc cap →
+    merkle_layout d x ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunks bs k));
+        limit = P.Option-some-con cap; mixin = P.Option-none-con }) →
+    Good d x (S.reduce_nodes (S.chunks bs k) cap)
+packed_nodes sha d x bs k cap ok fits laid g n found =
+    let ts = S.chunks bs k in
+    let L : MerkleLayout = record { leaves = Leaves-packed-con (M.leaves ts); limit = P.Option-some-con cap; mixin = P.Option-none-con } in
+    let room : length ts < suc cap = omega only (fits, S.chunks_len bs k) in
+    let same_cap : S.capacity cap ts ≡ cap = grind only room in
+    bounded_nodes sha d x L ts cap laid (packed_chunks (Nat-sub (Desc-nesting d) 1) ts (P.Option-some-con cap) P.Option-none-con)
+        refl refl (S.chunks_32 bs k ok) room (packed_deep L ts (chunks_flat bs k)) g n
+        (ap (λ c. lookup (tree_root (depth c) ts) g) (sym same_cap) ∙ found)
+
+layout_byte_vector : (n : ℕ) (bs : List ℕ) → length bs ≡ n →
+    merkle_layout (Desc-byte_vector n) (Value-bytes (M.bytes bs))
+    ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunk_roots bs));
+        limit = P.Option-some-con (S.chunk_count n); mixin = P.Option-none-con })
+layout_byte_vector n bs len =
+    let payload = M.bytes bs in
+    let size : P.Array-size {0} {α = ByteArray} (pack_bytes payload) ≡ S.chunk_count n =
+        ap (λ a. P.Array-size {0} {α = ByteArray} a) (M.pack_bytes_chunks bs) ∙ leaves_size (S.chunk_roots bs)
+        ∙ S.chunks_len bs (S.chunk_count (length bs)) ∙ ap S.chunk_count len in
+    ite_false (bne ⦃i1 = P.closed-1b866a419d70⦄ (P.ByteArray-size payload) n) (C.bne_same (P.ByteArray-size payload) n (M.octets_length bs ∙ len)) _ _
+    ∙ (λ i. P.Except-ok-con (record { leaves = Leaves-packed-con (M.pack_bytes_chunks bs i);
+        limit = P.Option-some-con (size i); mixin = P.Option-none-con }))
+
+pub nodes_byte_vector : M.PairIsSha → (ν : E.Naming) (n : ℕ) (bs : List ℕ) → Bytes bs →
+    (S.write_value (S.byte_vector n) (S.octets bs)).0 → NodesAgree ν (S.byte_vector n) (S.octets bs)
+nodes_byte_vector sha ν n bs ok accepted g node found =
+    let len : length bs ≡ n = accepted.1.0 in
+    ap (λ payload. node_root (Desc-byte_vector n) (Value-bytes payload) g) (sym (M.bytes_embed bs))
+    ∙ packed_nodes sha (Desc-byte_vector n) (Value-bytes (M.bytes bs)) bs (S.chunk_count (length bs)) (S.chunk_count n) ok
+        (omega only (ap S.chunk_count len)) (layout_byte_vector n bs len) g node found
+
+-- The nodes of packed bits: the chunks of our packed bytes, without the closing bit.
+bits_leaves : (bs : List Bool) → packed_bits (E.bit_array bs) ≡ M.leaves (S.chunk_roots (S.pack_bits bs false))
+bits_leaves bs = M.packed_bits_chunks bs ∙ M.pack_bytes_chunks (S.pack_bits bs false)
+
+layout_bit_vector : (n : ℕ) (bs : List Bool) → length bs ≡ n →
+    merkle_layout (Desc-bit_vector n) (Value-bits (E.bit_array bs))
+    ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunk_roots (S.pack_bits bs false)));
+        limit = P.Option-some-con ((n + 255) / 256); mixin = P.Option-none-con })
+layout_bit_vector n bs len =
+    let size = P.Array-size {0} {α = Bool} (E.bit_array bs) in
+    ite_false (bne ⦃i1 = P.closed-1b866a419d70⦄ size n) (C.bne_same size n (M.bools_length bs ∙ len)) _ _
+    ∙ (λ i. P.Except-ok-con (record { leaves = Leaves-packed-con (bits_leaves bs i);
+        limit = P.Option-some-con (M.bits_cap n i); mixin = P.Option-none-con }))
+
+pub nodes_bit_vector : M.PairIsSha → (ν : E.Naming) (n : ℕ) (bs : List Bool) →
+    (S.write_value (S.bit_vector n) (S.bits_value bs)).0 → NodesAgree ν (S.bit_vector n) (S.bits_value bs)
+nodes_bit_vector sha ν n bs accepted =
+    let len : length bs ≡ n = accepted.1.0 in
+    let wire = S.pack_bits bs false in
+    packed_nodes sha (Desc-bit_vector n) (Value-bits (E.bit_array bs)) wire (S.chunk_count (length wire)) ((n + 255) / 256)
+        (S.bytes_pack_bits bs false) (omega only (len, S.vector_wire_length bs)) (layout_bit_vector n bs len)
+
+-- A packed layout with a count mixed in.
+packed_mixed_nodes : M.PairIsSha → (d : Desc) (x : Value) (bs : List ℕ) (k cap count : ℕ) → Bytes bs → k < suc cap →
+    merkle_layout d x ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunks bs k));
+        limit = P.Option-some-con cap; mixin = P.Option-some-con (M.bytes (S.length_chunk count)) }) →
+    Good d x (S.mix_node (S.reduce_nodes (S.chunks bs k) cap) count)
+packed_mixed_nodes sha d x bs k cap count ok fits laid g n found =
+    let ts = S.chunks bs k in
+    let word = P.Option-some-con (M.bytes (S.length_chunk count)) in
+    let L : MerkleLayout = record { leaves = Leaves-packed-con (M.leaves ts); limit = P.Option-some-con cap; mixin = word } in
+    let room : length ts < suc cap = omega only (fits, S.chunks_len bs k) in
+    let same_cap : S.capacity cap ts ≡ cap = grind only room in
+    mixed_nodes sha d x L ts cap (S.length_chunk count) laid
+        (packed_chunks (Nat-sub (Desc-nesting d) 1) ts (P.Option-some-con cap) word)
+        refl refl (S.length_chunk_byte_root count) (S.chunks_32 bs k ok) room (packed_deep L ts (chunks_flat bs k)) g n
+        (ap (λ c. lookup (fork (tree_root (depth c) ts) (tip (S.length_chunk count) 0)) g) (sym same_cap) ∙ found)
+
+abbrev Worded : Type 0
+Worded = P.Except {0, 0} Err ByteArray
+
+-- A packed layout whose word is the result of `lengthWord`.
+abbrev with_word : Worded → P.Array {0} ByteArray → ℕ → Laid
+with_word word nodes cap = X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} word
+    (λ w. X.Except-pure {0, 0} {ε = Err} {α = MerkleLayout} (MerkleLayout-packing nodes (P.Option-some-con cap) (P.Option-some-con w)))
+
+layout_byte_list : (n : ℕ) (bs : List ℕ) → length bs < suc n → length bs < 2 ^ 64 →
+    merkle_layout (Desc-byte_list n) (Value-bytes (M.bytes bs))
+    ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunk_roots bs));
+        limit = P.Option-some-con (S.chunk_count n); mixin = P.Option-some-con (M.bytes (S.length_chunk (length bs))) })
+layout_byte_list n bs within small =
+    let payload = M.bytes bs in
+    let size = P.ByteArray-size payload in
+    let word : length_word size ≡ rooted (S.length_chunk (length bs)) =
+        ap length_word (M.octets_length bs) ∙ M.length_word_chunk (length bs) small in
+    C.if_false (P.Nat-dec_lt n size) (C.ble_false (suc n) size (subst (λ k. k < suc n) (sym (M.octets_length bs)) within))
+    ∙ (λ i. with_word (word i) (M.pack_bytes_chunks bs i) (M.bytes_cap n i))
+
+pub nodes_byte_list : M.PairIsSha → (ν : E.Naming) (n : ℕ) (bs : List ℕ) → Bytes bs →
+    (S.write_value (S.byte_list n) (S.octets bs)).0 → NodesAgree ν (S.byte_list n) (S.octets bs)
+nodes_byte_list sha ν n bs ok accepted g node found =
+    let within : length bs < suc n = accepted.1.0 in
+    let small : length bs < 2 ^ 32 = accepted.1.1 in
+    ap (λ payload. node_root (Desc-byte_list n) (Value-bytes payload) g) (sym (M.bytes_embed bs))
+    ∙ packed_mixed_nodes sha (Desc-byte_list n) (Value-bytes (M.bytes bs)) bs (S.chunk_count (length bs)) (S.chunk_count n) (length bs) ok
+        (omega only within) (layout_byte_list n bs within (omega only small)) g node found
+
+layout_bit_list : (n : ℕ) (bs : List Bool) → length bs < suc n → length bs < 2 ^ 64 →
+    merkle_layout (Desc-bit_list n) (Value-bits (E.bit_array bs))
+    ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunk_roots (S.pack_bits bs false)));
+        limit = P.Option-some-con ((n + 255) / 256); mixin = P.Option-some-con (M.bytes (S.length_chunk (length bs))) })
+layout_bit_list n bs within small =
+    let size = P.Array-size {0} {α = Bool} (E.bit_array bs) in
+    let word : length_word size ≡ rooted (S.length_chunk (length bs)) =
+        ap length_word (M.bools_length bs) ∙ M.length_word_chunk (length bs) small in
+    C.if_false (P.Nat-dec_lt n size) (C.ble_false (suc n) size (subst (λ k. k < suc n) (sym (M.bools_length bs)) within))
+    ∙ (λ i. with_word (word i) (bits_leaves bs i) (M.bits_cap n i))
+
+pub nodes_bit_list : M.PairIsSha → (ν : E.Naming) (n : ℕ) (bs : List Bool) →
+    (S.write_value (S.bit_list n) (S.bits_value bs)).0 → NodesAgree ν (S.bit_list n) (S.bits_value bs)
+nodes_bit_list sha ν n bs accepted =
+    let within : length bs < suc n = accepted.1.0 in
+    let small : length (S.pack_bits bs true) < 2 ^ 32 = accepted.1.1 in
+    let wire = S.pack_bits bs false in
+    let count : length bs < 2 ^ 64 = omega only (small, (S.bitlist_length_inverse bs).0, (S.bitlist_length_inverse bs).1) in
+    packed_mixed_nodes sha (Desc-bit_list n) (Value-bits (E.bit_array bs)) wire (S.chunk_count (length wire)) ((n + 255) / 256) (length bs)
+        (S.bytes_pack_bits bs false) (omega only (within, S.vector_wire_length bs)) (layout_bit_list n bs within count)
+
+-- ---- basic kinds: one value, packed into the nodes its bytes fill
+
+fixed_nodes : M.PairIsSha → (d : Desc) (x : Value) (wire : List ℕ) →
+    merkle_layout d x ≡ fixed_leaf d x → serialize d x ≡ P.Except-ok-con (E.bytes wire) → Bytes wire →
+    Good d x (S.reduce_nodes (S.chunk_roots wire) 1)
+fixed_nodes sha d x wire layout written ok g n found =
+    let k = S.chunk_count (length wire) in
+    let ts = S.chunk_roots wire in
+    let nodes : pack_bytes (E.bytes wire) ≡ M.leaves ts = ap pack_bytes (sym (M.bytes_embed wire)) ∙ M.pack_bytes_chunks wire in
+    let size : P.Array-size {0} {α = ByteArray} (pack_bytes (E.bytes wire)) ≡ k =
+        ap (λ a. P.Array-size {0} {α = ByteArray} a) nodes ∙ leaves_size ts ∙ S.chunks_len wire k in
+    let laid : merkle_layout d x ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves ts);
+            limit = P.Option-some-con k; mixin = P.Option-none-con }) =
+        layout
+        ∙ ap (λ W. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} W
+            (λ b. X.Except-pure {0, 0} {ε = Err} {α = MerkleLayout} (MerkleLayout-packing (pack_bytes b)
+                (P.Option-some-con (P.Array-size {0} {α = ByteArray} (pack_bytes b))) P.Option-none-con))) written
+        ∙ (λ i. P.Except-ok-con (record { leaves = Leaves-packed-con (nodes i); limit = P.Option-some-con (size i); mixin = P.Option-none-con })) in
+    let tree : S.reduce_nodes ts 1 ≡ S.reduce_nodes ts k = sym (M.reduce_exact ts) ∙ ap (S.reduce_nodes ts) (S.chunks_len wire k) in
+    packed_nodes sha d x wire k k ok omega laid g n (ap (λ t. lookup t g) (sym tree) ∙ found)
+
+bit_byte : (b : Bool) → Bytes (cond b 1 0 ∷ [])
+bit_byte true = (omega, tt)
+bit_byte false = (omega, tt)
+
+pub nodes_boolean : M.PairIsSha → (ν : E.Naming) (b : Bool) → NodesAgree ν S.boolean (S.truth b)
+nodes_boolean sha ν b =
+    fixed_nodes sha Desc-bool (Value-bool b) (cond b 1 0 ∷ []) (merkle_layout-eq_1 (Value-bool b)) (C.write_bool b) (bit_byte b)
+
+pub nodes_number : M.PairIsSha → (ν : E.Naming) (w k x : ℕ) → S.NativeValue (S.number k x) →
+    (S.write_value (S.unsigned w) (S.number k x)).0 → NodesAgree ν (S.unsigned w) (S.number k x)
+nodes_number sha ν w k x native accepted =
+    let same : w ≡ k = accepted.1.0 in
+    let small : x < 256 ^ w = rw (same) native.1 in
+    fixed_nodes sha (Desc-uint w) (Value-uint x) (little_endian w x) (merkle_layout-eq_2 (Value-uint x) w)
+        (C.write_uint w x small) (S.bytes_little_endian w x)
+
+pub nodes_wide : M.PairIsSha → (ν : E.Naming) (w : ℕ) (bs : List ℕ) → S.NativeValue (S.wide bs) → Bytes bs →
+    (S.write_value (S.unsigned w) (S.wide bs)).0 → NodesAgree ν (S.unsigned w) (S.wide bs)
+nodes_wide sha ν w bs native ok accepted =
+    let same : w ≡ 32 = accepted.1.0 in
+    subst (λ u. NodesAgree ν (S.unsigned u) (S.wide bs)) (sym same)
+        (fixed_nodes sha (Desc-uint 32) (Value-uint (of_little_endian bs)) bs (merkle_layout-eq_2 (Value-uint (of_little_endian bs)) 32)
+            (C.write_wide bs ok native) ok)
+
+-- ---- nested kinds: one leaf per element or field, each the root of its own tree
+
+nested_nodes : M.PairIsSha → (d : Desc) (x : Value) (slots : P.List {0} Slot) (ts : List Tree) (cap : ℕ) →
+    merkle_layout d x ≡ P.Except-ok-con (record { leaves = Leaves-nested-con slots; limit = P.Option-some-con cap; mixin = P.Option-none-con }) →
+    Slotted slots ts → AllRoot32 ts → length ts < suc cap → Good d x (S.reduce_nodes ts cap)
+nested_nodes sha d x slots ts cap laid sl r32 fits g n found =
+    let limit = P.Option-some-con cap in
+    let L : MerkleLayout = record { leaves = Leaves-nested-con slots; limit = limit; mixin = P.Option-none-con } in
+    let same_cap : S.capacity cap ts ≡ cap = grind only fits in
+    bounded_nodes sha d x L ts cap laid (nested_chunks d x slots ts limit P.Option-none-con laid sl)
+        refl refl r32 fits (nested_deep slots ts sl limit P.Option-none-con) g n
+        (ap (λ c. lookup (tree_root (depth c) ts) g) (sym same_cap) ∙ found)
+
+nested_mixed_nodes : M.PairIsSha → (d : Desc) (x : Value) (slots : P.List {0} Slot) (ts : List Tree) (cap count : ℕ) →
+    merkle_layout d x ≡ P.Except-ok-con (record { leaves = Leaves-nested-con slots; limit = P.Option-some-con cap;
+        mixin = P.Option-some-con (M.bytes (S.length_chunk count)) }) →
+    Slotted slots ts → AllRoot32 ts → length ts < suc cap → Good d x (S.mix_node (S.reduce_nodes ts cap) count)
+nested_mixed_nodes sha d x slots ts cap count laid sl r32 fits g n found =
+    let limit = P.Option-some-con cap in
+    let word = P.Option-some-con (M.bytes (S.length_chunk count)) in
+    let L : MerkleLayout = record { leaves = Leaves-nested-con slots; limit = limit; mixin = word } in
+    let same_cap : S.capacity cap ts ≡ cap = grind only fits in
+    mixed_nodes sha d x L ts cap (S.length_chunk count) laid (nested_chunks d x slots ts limit word laid sl)
+        refl refl (S.length_chunk_byte_root count) r32 fits (nested_deep slots ts sl limit word) g n
+        (ap (λ c. lookup (fork (tree_root (depth c) ts) (tip (S.length_chunk count) 0)) g) (sym same_cap) ∙ found)
+
+-- What is to be proved of each schema, after the root form's `Roots`.
+abbrev pub Nodes : E.Naming → S.Schema → Type 0
+Nodes ν s = C.Shared s → (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value s v).0 → NodesAgree ν s v
+
+nodes_head : (b : S.Builder) (p e : S.Schema) (i : ℕ) (v rest : S.Value) → S.child p i ≡ some e →
+    S.child_nodes b p i (S.more_values v rest) ≡ b e v false [] ∷ S.child_nodes b p (suc i) rest
+nodes_head b p e i v rest hc =
+    ap (λ c. elim c as (λ _. List Tree) [ none ↦ [] | some s ↦ b s v false [] ∷ S.child_nodes b p (suc i) rest ]) hc
+
+-- The slots of a sequence of composite elements, as EthLib lays them out.
+abbrev each_slot : Desc → P.List {0} Value → P.List {0} Slot
+each_slot c vs = P.List-map {0, 0} {α = Value} {β = Slot} ⦃cβ = Slot-coded⦄ (λ value. P.Option-some-con (c, value)) vs
+
+-- The elements of a vector or list of composite elements: each is its own tree, at every index.
+each_slots : (ν : E.Naming) (p e : S.Schema) → S.schema_size e < S.schema_size p → Nodes ν e → C.Shared e →
+    (i : ℕ) (vs : S.Value) → ((j : ℕ) → j < i + S.value_count vs → S.child p j ≡ some e) →
+    S.NativeValue vs → S.ValueBytes vs → (S.write_parts (S.smaller_writes p) p i vs).0 →
+    Slotted (each_slot (E.desc ν e) (E.embeds vs)) (S.child_nodes (S.smaller_trees p) p i vs)
+each_slots ν p e lt ne se i S.empty_values all nv vb good = tt
+each_slots ν p e lt ne se i (S.more_values v rest) all nv vb good =
+    let w = S.smaller_writes p in
+    let b = S.smaller_trees p in
+    let hc : S.child p i ≡ some e = all i omega in
+    let split = C.parts_head w p e i v rest hc good in
+    let same : w e ≡ S.write_value e = S.write_child p e lt in
+    let first : (S.write_value e v).0 = subst (λ f. (f v).0) same split.0 in
+    let built : b e ≡ S.build_tree e = S.tree_child p e lt in
+    let head : Good (E.desc ν e) (E.embed v) (b e v false []) =
+        subst (λ f. Good (E.desc ν e) (E.embed v) (f v false [])) (sym built) (ne se v nv.0 vb.0 first) in
+    let tail = each_slots ν p e lt ne se (suc i) rest (λ j below. all j (omega only below)) nv.1 vb.1 split.1 in
+    subst (λ ts. Slotted (each_slot (E.desc ν e) (E.embeds (S.more_values v rest))) ts) (sym (nodes_head b p e i v rest hc)) (head, tail)
+each_slots ν p e lt ne se i (S.truth _) all nv vb good = absurd good
+each_slots ν p e lt ne se i (S.number _ _) all nv vb good = absurd good
+each_slots ν p e lt ne se i (S.wide _) all nv vb good = absurd good
+each_slots ν p e lt ne se i (S.octets _) all nv vb good = absurd good
+each_slots ν p e lt ne se i (S.bits_value _) all nv vb good = absurd good
+each_slots ν p e lt ne se i (S.sequence _) all nv vb good = absurd good
+each_slots ν p e lt ne se i (S.selected _ _) all nv vb good = absurd good
+each_slots ν p e lt ne se i S.none_value all nv vb good = elim good [ ]
+
+layout_vector_composite : (c : Desc) (n : ℕ) (vs : P.List {0} Value) → Desc-is_basic c ≡ false →
+    P.List-length {0} {α = Value} vs ≡ n →
+    merkle_layout (Desc-vector c n) (Value-seq vs)
+    ≡ P.Except-ok-con (record { leaves = Leaves-nested-con (each_slot c vs); limit = P.Option-some-con n; mixin = P.Option-none-con })
+layout_vector_composite c n vs composite sized =
+    let size = P.List-length {0} {α = Value} vs in
+    merkle_layout-eq_8 c n vs
+    ∙ ite_false (bne ⦃i1 = P.closed-1b866a419d70⦄ size n) (C.bne_same size n sized) _ _
+    ∙ ite_false (Desc-is_basic c) composite _ _
+
+-- Vector of composite elements.
+pub nodes_vector_composite : M.PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → Nodes ν e → C.Shared e → S.basic e ≡ false →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs →
+    (S.write_value (S.vector_of e n) (S.sequence vs)).0 → NodesAgree ν (S.vector_of e n) (S.sequence vs)
+nodes_vector_composite sha ν e n ne se composite vs nv vb (valid, ((arity, children, good, fit), small)) =
+    let p = S.vector_of e n in
+    let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+    let all : (j : ℕ) → j < 0 + S.value_count vs → S.child p j ≡ some e = λ j below. grind only (below, arity) in
+    let sl = each_slots ν p e omega ne se 0 vs all nv vb good in
+    let r32 = S.child_nodes_32 p (λ s _. S.build_tree_32 s) 0 vs vb good in
+    subst (λ t. Good (E.desc ν p) (E.embed (S.sequence vs)) t) (sym (M.vector_tree e n vs composite))
+        (nested_nodes sha (E.desc ν p) (E.embed (S.sequence vs)) (each_slot (E.desc ν e) (E.embeds vs)) nodes n
+            (layout_vector_composite (E.desc ν e) n (E.embeds vs) (M.composite_desc ν e se valid.1 composite) (C.embeds_length vs ∙ arity))
+            sl r32 (omega only (S.child_nodes_len p 0 vs good, arity)))
+
+layout_list_composite : (c : Desc) (n count : ℕ) (vs : P.List {0} Value) → Desc-is_basic c ≡ false →
+    P.List-length {0} {α = Value} vs ≡ count → count < suc n → count < 2 ^ 64 →
+    merkle_layout (Desc-list c n) (Value-seq vs)
+    ≡ P.Except-ok-con (record { leaves = Leaves-nested-con (each_slot c vs); limit = P.Option-some-con n;
+        mixin = P.Option-some-con (M.bytes (S.length_chunk count)) })
+layout_list_composite c n count vs composite sized within small =
+    let size = P.List-length {0} {α = Value} vs in
+    let word : length_word size ≡ rooted (S.length_chunk count) = ap length_word sized ∙ M.length_word_chunk count small in
+    merkle_layout-eq_9 c n vs
+    ∙ C.if_false (P.Nat-dec_lt n size) (C.ble_false (suc n) size (subst (λ k. k < suc n) (sym sized) within))
+    ∙ ap (λ W. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} W
+        (λ w. sequence_layout c vs (P.Option-some-con n) (P.Option-some-con w))) word
+    ∙ ite_false (Desc-is_basic c) composite _ _
+
+-- List of composite elements.
+pub nodes_list_composite : M.PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → Nodes ν e → C.Shared e → S.basic e ≡ false →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs → S.value_count vs < 2 ^ 64 →
+    (S.write_value (S.list_of e n) (S.sequence vs)).0 → NodesAgree ν (S.list_of e n) (S.sequence vs)
+nodes_list_composite sha ν e n ne se composite vs nv vb counted (valid, ((arity, children, good, fit), small)) =
+    let p = S.list_of e n in
+    let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+    let all : (j : ℕ) → j < 0 + S.value_count vs → S.child p j ≡ some e = λ j below. grind only (below, arity) in
+    let sl = each_slots ν p e omega ne se 0 vs all nv vb good in
+    let r32 = S.child_nodes_32 p (λ s _. S.build_tree_32 s) 0 vs vb good in
+    subst (λ t. Good (E.desc ν p) (E.embed (S.sequence vs)) t) (sym (M.list_tree e n vs composite))
+        (nested_mixed_nodes sha (E.desc ν p) (E.embed (S.sequence vs)) (each_slot (E.desc ν e) (E.embeds vs)) nodes n (S.value_count vs)
+            (layout_list_composite (E.desc ν e) n (S.value_count vs) (E.embeds vs) (M.composite_desc ν e se valid composite)
+                (C.embeds_length vs) arity counted)
+            sl r32 (omega only (S.child_nodes_len p 0 vs good, arity)))
+
+-- ---- containers: one leaf per field
+
+abbrev field_slot : P.List {0} Desc → P.List {0} Value → P.List {0} Slot
+field_slot ds vs = P.List-map {0, 0} {α = Entry} {β = Slot} ⦃cβ = Slot-coded⦄ slot_some
+    (List-zip {0, 0} {α = Desc} ⦃cα = Desc-coded⦄ {β = Value} ⦃cβ = Value-coded⦄ ds vs)
+
+-- What is to be proved of each field of a chain.
+abbrev pub FieldNodes : E.Naming → S.Schema → Type 0
+FieldNodes ν (S.field _ s rest) = Nodes ν s × FieldNodes ν rest
+FieldNodes ν _ = Unit {0}
+
+-- The fields of a container: each is its own tree, at every index.
+field_slots : (ν : E.Naming) (p : S.Schema) (ss : S.Schema) → C.Shape true ss → FieldNodes ν ss → (i : ℕ) (vs : S.Value) →
+    ((j : ℕ) → S.child p (i + j) ≡ S.member_at ss j) →
+    S.NativeValue vs → S.ValueBytes vs → S.value_count vs ≡ S.field_count ss →
+    (S.write_parts (S.smaller_writes p) p i vs).0 →
+    Slotted (field_slot (E.descs ν ss) (E.embeds vs)) (S.child_nodes (S.smaller_trees p) p i vs)
+field_slots ν p S.no_fields sh fn i S.empty_values link nv vb count good = tt
+field_slots ν p (S.field t s rest) sh fn i (S.more_values v vs) link nv vb count good =
+    let w = S.smaller_writes p in
+    let b = S.smaller_trees p in
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : S.child p i ≡ some s = ap (S.child p) zero_more ∙ link 0 in
+    let lt : S.schema_size s < S.schema_size p = S.child_smaller p i s hc in
+    let split = C.parts_head w p s i v vs hc good in
+    let same : w s ≡ S.write_value s = S.write_child p s lt in
+    let first : (S.write_value s v).0 = subst (λ f. (f v).0) same split.0 in
+    let built : b s ≡ S.build_tree s = S.tree_child p s lt in
+    let head : Good (E.desc ν s) (E.embed v) (b s v false []) =
+        subst (λ f. Good (E.desc ν s) (E.embed v) (f v false [])) (sym built) (fn.0 sh.0 v nv.0 vb.0 first) in
+    let next : (j : ℕ) → S.child p (suc i + j) ≡ S.member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (S.child p) e ∙ link (suc j) in
+    let tail = field_slots ν p rest sh.1 fn.1 (suc i) vs next nv.1 vb.1 (omega only count) split.1 in
+    subst (λ ts. Slotted (field_slot (E.descs ν (S.field t s rest)) (E.embeds (S.more_values v vs))) ts)
+        (sym (nodes_head b p s i v vs hc)) (head, tail)
+field_slots ν p S.no_fields sh fn i (S.more_values _ _) link nv vb count good = absurd (omega only count)
+field_slots ν p (S.field _ _ _) sh fn i S.empty_values link nv vb count good = absurd (omega only count)
+field_slots ν p S.no_fields sh fn i (S.truth _) link nv vb count good = absurd good
+field_slots ν p (S.field _ _ _) sh fn i (S.truth _) link nv vb count good = absurd good
+field_slots ν p S.no_fields sh fn i (S.number _ _) link nv vb count good = absurd good
+field_slots ν p (S.field _ _ _) sh fn i (S.number _ _) link nv vb count good = absurd good
+field_slots ν p S.no_fields sh fn i (S.wide _) link nv vb count good = absurd good
+field_slots ν p (S.field _ _ _) sh fn i (S.wide _) link nv vb count good = absurd good
+field_slots ν p S.no_fields sh fn i (S.octets _) link nv vb count good = absurd good
+field_slots ν p (S.field _ _ _) sh fn i (S.octets _) link nv vb count good = absurd good
+field_slots ν p S.no_fields sh fn i (S.bits_value _) link nv vb count good = absurd good
+field_slots ν p (S.field _ _ _) sh fn i (S.bits_value _) link nv vb count good = absurd good
+field_slots ν p S.no_fields sh fn i (S.sequence _) link nv vb count good = absurd good
+field_slots ν p (S.field _ _ _) sh fn i (S.sequence _) link nv vb count good = absurd good
+field_slots ν p S.no_fields sh fn i (S.selected _ _) link nv vb count good = absurd good
+field_slots ν p (S.field _ _ _) sh fn i (S.selected _ _) link nv vb count good = absurd good
+field_slots ν p S.boolean sh fn i vs link nv vb count good = absurd sh
+field_slots ν p (S.unsigned _) sh fn i vs link nv vb count good = absurd sh
+field_slots ν p (S.byte_vector _) sh fn i vs link nv vb count good = absurd sh
+field_slots ν p (S.byte_list _) sh fn i vs link nv vb count good = absurd sh
+field_slots ν p (S.bit_vector _) sh fn i vs link nv vb count good = absurd sh
+field_slots ν p (S.bit_list _) sh fn i vs link nv vb count good = absurd sh
+field_slots ν p (S.vector_of _ _) sh fn i vs link nv vb count good = absurd sh
+field_slots ν p (S.list_of _ _) sh fn i vs link nv vb count good = absurd sh
+field_slots ν p (S.container _) sh fn i vs link nv vb count good = absurd sh
+field_slots ν p (S.progressive_of _ _) sh fn i vs link nv vb count good = absurd sh
+field_slots ν p (S.union_of _) sh fn i vs link nv vb count good = absurd sh
+field_slots ν p S.no_fields sh fn i S.none_value link nv vb count good = elim good [ ]
+field_slots ν p (S.field t s rest) sh fn i S.none_value link nv vb count good = elim good [ ]
+field_slots ν p S.none_option sh fn i vs link nv vb count good = elim sh [ ]
+
+descs_length : (ν : E.Naming) (ss : S.Schema) → C.Shape true ss →
+    P.List-length {0} {α = Desc} (E.descs ν ss) ≡ S.field_count ss
+descs_length ν S.no_fields _ = refl
+descs_length ν (S.field _ s rest) sh = ap suc (descs_length ν rest sh.1)
+descs_length ν S.boolean sh = absurd sh
+descs_length ν (S.unsigned _) sh = absurd sh
+descs_length ν (S.byte_vector _) sh = absurd sh
+descs_length ν (S.byte_list _) sh = absurd sh
+descs_length ν (S.bit_vector _) sh = absurd sh
+descs_length ν (S.bit_list _) sh = absurd sh
+descs_length ν (S.vector_of _ _) sh = absurd sh
+descs_length ν (S.list_of _ _) sh = absurd sh
+descs_length ν (S.container _) sh = absurd sh
+descs_length ν (S.progressive_of _ _) sh = absurd sh
+descs_length ν (S.union_of _) sh = absurd sh
+descs_length ν S.none_option sh = elim sh [ ]
+
+layout_container : (names : P.List {0} P.String) (ds : P.List {0} Desc) (vs : P.List {0} Value) (n : ℕ) →
+    P.List-length {0} {α = Desc} ds ≡ n → P.List-length {0} {α = Value} vs ≡ n →
+    merkle_layout (Desc-container names ds) (Value-seq vs)
+    ≡ P.Except-ok-con (record { leaves = Leaves-nested-con (field_slot ds vs); limit = P.Option-some-con n; mixin = P.Option-none-con })
+layout_container names ds vs n fields values =
+    let have = P.List-length {0} {α = Desc} ds in
+    let given = P.List-length {0} {α = Value} vs in
+    merkle_layout-eq_11 names ds vs
+    ∙ ite_false (bne ⦃i1 = P.closed-1b866a419d70⦄ have given) (C.bne_same have given (fields ∙ sym values)) _ _
+    ∙ (λ i. P.Except-ok-con (record { leaves = Leaves-nested-con (field_slot ds vs); limit = P.Option-some-con (fields i); mixin = P.Option-none-con }))
+
+-- Container.
+pub nodes_container : M.PairIsSha → (ν : E.Naming) (ss : S.Schema) → FieldNodes ν ss → C.Shape true ss →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs →
+    (S.write_sequence (S.smaller_writes (S.container ss)) (S.container ss) vs).0 →
+    NodesAgree ν (S.container ss) (S.sequence vs)
+nodes_container sha ν ss fn sh vs nv vb ((arity, children, good, fit), small) =
+    let p = S.container ss in
+    let n = S.value_count vs in
+    let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+    let link : (j : ℕ) → S.child p (0 + j) ≡ S.member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (S.child p) e in
+    let sl = field_slots ν p ss sh fn 0 vs link nv vb arity good in
+    let r32 = S.child_nodes_32 p (λ s _. S.build_tree_32 s) 0 vs vb good in
+    nested_nodes sha (E.desc ν p) (E.embed (S.sequence vs)) (field_slot (E.descs ν ss) (E.embeds vs)) nodes n
+        (layout_container (ν (S.field_count ss)) (E.descs ν ss) (E.embeds vs) n (descs_length ν ss sh ∙ sym arity) (C.embeds_length vs))
+        sl r32 (omega only (S.child_nodes_len p 0 vs good))
+
+-- ---- vectors and lists of basic elements: the elements' bytes, packed
+
+ite_true {ℓ} : {A : Type ℓ} (b : Bool) → b ≡ true → (t e : A) →
+    P.ite {ℓ} {α = A} (Eqᵖ {0} Bool b true) ⦃h = P.inst_decidable_eq_bool b true⦄ t e ≡ t
+ite_true true _ t e = refl
+ite_true false bad t e = absurd (C.true_ne_false (sym bad))
+
+-- EthLib's packed elements are the nodes of our wire, whatever capacity and word the layout carries.
+basic_leaves : (ν : E.Naming) (p e : S.Schema) (w : ℕ) (limit : P.Option {0} ℕ) (mixin : P.Option {0} ByteArray) →
+    S.schema_size e < S.schema_size p → C.Shared e → S.fixed e ≡ some w → (vs : S.Value) →
+    ((j : ℕ) → j < S.value_count vs → S.child p j ≡ some e) → S.NativeValue vs → S.ValueBytes vs →
+    (S.write_sequence (S.smaller_writes p) p vs).0 →
+    let b = (S.write_sequence (S.smaller_writes p) p vs).1 in
+    (X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = MerkleLayout} (serialize_each (E.desc ν e) (E.embeds vs))
+        (λ parts. X.Except-pure {0, 0} {ε = Err} {α = MerkleLayout} (MerkleLayout-packing (pack_elements parts) limit mixin))
+     ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunk_roots b)); limit = limit; mixin = mixin }))
+    × (length b ≡ S.value_count vs * w)
+basic_leaves ν p e w limit mixin lt se fx vs all nv vb seq =
+    let xs = (S.write_parts (S.smaller_writes p) p 0 vs).1 in
+    let b = (S.write_sequence (S.smaller_writes p) p vs).1 in
+    let each = C.each_ok ν p e lt (C.writes_all ν e) se 0 vs (λ j below'. all j (omega only below')) nv vb seq.0.2 in
+    let fw = M.fixed_wire p e w vs fx all seq in
+    let nodes : pack_elements (C.ml_parts xs) ≡ M.leaves (S.chunk_roots b) =
+        M.pack_elements_chunks xs ∙ ap (λ t. pack_bytes (M.bytes t)) (sym fw.0) ∙ M.pack_bytes_chunks b in
+    ( (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = MerkleLayout} (each k)
+          (λ parts. X.Except-pure {0, 0} {ε = Err} {α = MerkleLayout} (MerkleLayout-packing (pack_elements parts) limit mixin)))
+      ∙ (λ k. P.Except-ok-con (record { leaves = Leaves-packed-con (nodes k); limit = limit; mixin = mixin }))
+    , ap length fw.0 ∙ fw.1 )
+
+-- Vector of basic elements.
+pub nodes_vector_basic : M.PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → C.Shared e → S.basic e ≡ true → M.Widths e →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs →
+    (S.write_value (S.vector_of e n) (S.sequence vs)).0 → NodesAgree ν (S.vector_of e n) (S.sequence vs)
+nodes_vector_basic sha ν e n se basic wd vs nv vb (valid, ((arity, children, good, fit), small)) =
+    let p = S.vector_of e n in
+    let d = E.desc ν p in
+    let x = E.embed (S.sequence vs) in
+    let (w, at, width) = M.basic_at ν e basic wd in
+    let c = E.desc ν e in
+    let b = (S.write_value p (S.sequence vs)).1 in
+    let cap = (n + (32 / w - 1)) / (32 / w) in
+    let size = P.List-length {0} {α = Value} (E.embeds vs) in
+    let accepted : (S.write_value p (S.sequence vs)).0 = (valid, ((arity, children, good, fit), small)) in
+    let all : (j : ℕ) → j < S.value_count vs → S.child p j ≡ some e = λ j below'. grind only (below', arity) in
+    let items = chunks_for_bytes (Nat-mul n (Desc-item_length c)) in
+    let (packed, len) = basic_leaves ν p e w (P.Option-some-con items) P.Option-none-con omega se at.2 vs all nv vb ((arity, children, good, fit), small) in
+    let capeq : items ≡ cap = ap (λ i. chunks_for_bytes (Nat-mul n i)) at.1 ∙ M.items_cap w n width in
+    let laid : merkle_layout d x ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunk_roots b));
+            limit = P.Option-some-con cap; mixin = P.Option-none-con }) =
+        merkle_layout-eq_8 c n (E.embeds vs)
+        ∙ ite_false (bne ⦃i1 = P.closed-1b866a419d70⦄ size n) (C.bne_same size n (C.embeds_length vs ∙ arity)) _ _
+        ∙ ite_true (Desc-is_basic c) at.0 _ _
+        ∙ packed
+        ∙ (λ i. P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunk_roots b)); limit = P.Option-some-con (capeq i); mixin = P.Option-none-con })) in
+    let fill : S.chunk_count (length b) < suc cap = rw (len) (M.basic_fill w (S.value_count vs) n width (omega only arity)) in
+    subst (λ t. Good d x t) (sym (M.basic_vector_tree e n w vs basic at.2))
+        (packed_nodes sha d x b (S.chunk_count (length b)) cap (S.write_value_bytes p (S.sequence vs) vb accepted) fill laid)
+
+-- List of basic elements.
+pub nodes_list_basic : M.PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → C.Shared e → S.basic e ≡ true → M.Widths e →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs → S.value_count vs < 2 ^ 64 →
+    (S.write_value (S.list_of e n) (S.sequence vs)).0 → NodesAgree ν (S.list_of e n) (S.sequence vs)
+nodes_list_basic sha ν e n se basic wd vs nv vb counted (valid, ((arity, children, good, fit), small)) =
+    let p = S.list_of e n in
+    let d = E.desc ν p in
+    let x = E.embed (S.sequence vs) in
+    let (w, at, width) = M.basic_at ν e basic wd in
+    let c = E.desc ν e in
+    let b = (S.write_value p (S.sequence vs)).1 in
+    let cap = (n + (32 / w - 1)) / (32 / w) in
+    let count = S.value_count vs in
+    let size = P.List-length {0} {α = Value} (E.embeds vs) in
+    let accepted : (S.write_value p (S.sequence vs)).0 = (valid, ((arity, children, good, fit), small)) in
+    let all : (j : ℕ) → j < S.value_count vs → S.child p j ≡ some e = λ j below'. grind only (below', arity) in
+    let items = chunks_for_bytes (Nat-mul n (Desc-item_length c)) in
+    let word = P.Option-some-con (M.bytes (S.length_chunk count)) in
+    let (packed, len) = basic_leaves ν p e w (P.Option-some-con items) word omega se at.2 vs all nv vb ((arity, children, good, fit), small) in
+    let capeq : items ≡ cap = ap (λ i. chunks_for_bytes (Nat-mul n i)) at.1 ∙ M.items_cap w n width in
+    let worded : length_word size ≡ rooted (S.length_chunk count) = ap length_word (C.embeds_length vs) ∙ M.length_word_chunk count counted in
+    let laid : merkle_layout d x ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunk_roots b));
+            limit = P.Option-some-con cap; mixin = word }) =
+        merkle_layout-eq_9 c n (E.embeds vs)
+        ∙ C.if_false (P.Nat-dec_lt n size) (C.ble_false (suc n) size (subst (λ k. k < suc n) (sym (C.embeds_length vs)) arity))
+        ∙ ap (λ W. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} W
+            (λ u. sequence_layout c (E.embeds vs) (P.Option-some-con n) (P.Option-some-con u))) worded
+        ∙ ite_true (Desc-is_basic c) at.0 _ _
+        ∙ packed
+        ∙ (λ i. P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunk_roots b)); limit = P.Option-some-con (capeq i); mixin = word })) in
+    let fill : S.chunk_count (length b) < suc cap = rw (len) (M.basic_fill w count n width arity) in
+    subst (λ t. Good d x t) (sym (M.basic_list_tree e n w vs basic at.2))
+        (packed_mixed_nodes sha d x b (S.chunk_count (length b)) cap count (S.write_value_bytes p (S.sequence vs) vb accepted) fill laid)
+
+-- ---- progressive layouts: a spine of balanced subtrees of 1, 4, 16, … leaves
+
+-- The turn an index takes at depth `k`, by the parity of what stands above it.
+turn_bit : (k p r : ℕ) → r < 2 ^ k → gindex_bit (p * 2 ^ k + r) k ≡ Nat-beq (P.Nat-mod p 2) 1
+turn_bit k p r small =
+    let g = p * 2 ^ k + r in
+    let ppos : 0 < 2 ^ k = omega only (one-le-pow k 2 omega) in
+    let quotient : g / 2 ^ k ≡ p = mul-add-div_right {m = 2 ^ k} ppos p r ∙ omega only (div-eq_of_lt small) in
+    gindex_bit_parity g k
+    ∙ ap (λ v. Nat-beq (P.Nat-mod v 2) 1) (Nat-shift_right_native g k ∙ shift_right-div g k ∙ quotient)
+
+turn_left : (k p r : ℕ) → r < 2 ^ k → p % 2 ≡ 0 → gindex_bit (p * 2 ^ k + r) k ≡ false
+turn_left k p r small even = turn_bit k p r small ∙ M.odd_bit p ∙ ap (λ v. cond (eqb v 0) false true) even
+
+turn_right : (k p r : ℕ) → r < 2 ^ k → p % 2 ≡ 1 → gindex_bit (p * 2 ^ k + r) k ≡ true
+turn_right k p r small odd = turn_bit k p r small ∙ M.odd_bit p ∙ ap (λ v. cond (eqb v 0) false true) odd
+
+-- The turns of an index below depth `k`.
+turns_below : (k p r : ℕ) → r < 2 ^ k → gindex_below (p * 2 ^ k + r) k ≡ r
+turns_below k p r small =
+    let g = p * 2 ^ k + r in
+    M.mod_native g (Nat-pow 2 k)
+    ∙ ap (λ w. g % w) (Nat-pow_native 2 k)
+    ∙ mul-add-mod_self_right p (2 ^ k) r
+    ∙ mod-eq_of_lt small
+
+-- EthLib's node of a bounded level after `K` turns, from leaf `start` on: the root of our balanced tree there.
+window_at : M.PairIsSha → (ts : List Tree) → AllRoot32 ts → (H g K start k dd j : ℕ) → H ≡ k + dd → K ≡ k →
+    gindex_below g k ≡ j →
+    bounded_tree_node (M.leaves ts) H g K start ≡ M.bytes (root (tree_root dd (drop (start + j * 2 ^ dd) ts)))
+window_at sha ts r32 H g K start k dd j height' turns at =
+    let height : Nat-sub H K ≡ dd = Nat-sub_native H K ∙ (λ i. height' i - turns i) ∙ omega in
+    let from : Nat-add start (Nat-mul (gindex_below g K) (Nat-pow 2 (Nat-sub H K))) ≡ start + j * 2 ^ dd =
+        nadd start (Nat-mul (gindex_below g K) (Nat-pow 2 (Nat-sub H K)))
+        ∙ ap (λ v. start + v)
+            (nmul (gindex_below g K) (Nat-pow 2 (Nat-sub H K))
+            ∙ (λ i. gindex_below g (turns i) * Nat-pow 2 (height i))
+            ∙ (λ i. at i * Nat-pow_native 2 dd i)) in
+    (λ i. subtree_at (M.leaves ts) (height i) (from i))
+    ∙ M.subtree_tree sha dd ts (start + j * 2 ^ dd) r32
+
+-- One level of our spine, read at an index with at least one turn: into the level's subtree, or on down the spine.
+abbrev SpineLeft : ℕ → List Tree → ℕ → ℕ → Tree → Type 0
+SpineLeft d xs k j n = (j < 2 ^ k) × (lookup (tree_root d xs) (2 ^ k + j) ≡ some n)
+
+abbrev SpineRight : ℕ → ℕ → List Tree → ℕ → ℕ → Tree → Type 0
+SpineRight f d xs k j n = (2 ^ k < suc j) × (f' : ℕ) × (f ≡ suc f') ×
+    (lookup (spine f' (d + 2) (drop (2 ^ d) xs)) (2 ^ k + (j - 2 ^ k)) ≡ some n)
+
+spine_cases : (f d : ℕ) (xs : List Tree) (k j : ℕ) (n : Tree) → j < 2 ^ suc k → (0 < length xs → 0 < f) →
+    lookup (spine f d xs) (2 ^ suc k + j) ≡ some n →
+    (0 < length xs) × (SpineLeft d xs k j n ⊎ SpineRight f d xs k j n)
+unfolding spine
+spine_cases zero d [] k j n small fueled found =
+    absurd (grind only (found, lookup_tip (zero_root 0) (2 ^ suc k + j) (omega only (pow_suc 2 k, one-le-pow k 2 omega))))
+spine_cases (suc f) d [] k j n small fueled found =
+    absurd (grind only (found, lookup_tip (zero_root 0) (2 ^ suc k + j) (omega only (pow_suc 2 k, one-le-pow k 2 omega))))
+spine_cases zero d (x ∷ rest) k j n small fueled found = absurd (omega only (fueled omega))
+spine_cases (suc f) d (x ∷ rest) k j n small fueled found =
+    let xs = x ∷ rest in
+    let A = tree_root d (take (2 ^ d) xs) in
+    let B = spine f (d + 2) (drop (2 ^ d) xs) in
+    let T = fork A B in
+    let Pk = 2 ^ k in
+    let wide : 2 ^ suc k ≡ Pk * 2 = pow_suc 2 k in
+    let here : lookup T (2 ^ suc k + j) ≡ some n = ap (λ t. lookup t (2 ^ suc k + j)) (sym (M.spine_cons f d x rest)) ∙ found in
+    let side : (j < Pk) ⊎ (Pk ≤ j) = omega in
+    ( omega
+    , elim side
+        [ inl left ↦
+            let at2 : lookup T 2 ≡ some A = lookup_step T 2 omega ∙ ap (λ p. descend p 2) (lookup_one T) in
+            let down : lookup T (2 ^ suc k + j) ≡ lookup A (Pk + j) =
+                ap (lookup T) (let e : 2 ^ suc k + j ≡ 2 * Pk + j = omega only wide in e)
+                ∙ lookup_splice k T 2 j omega left ∙ ap (λ p. below p (Pk + j)) at2 in
+            inl (left, ap (λ t. lookup t (Pk + j)) (sym (tree_window d (2 ^ d) xs omega)) ∙ sym down ∙ here)
+        | inr right ↦
+            let r = j - Pk in
+            let at3 : lookup T 3 ≡ some B = lookup_step T 3 omega ∙ ap (λ p. descend p 3) (lookup_one T) in
+            let down : lookup T (2 ^ suc k + j) ≡ lookup B (Pk + r) =
+                ap (lookup T) (let e : 2 ^ suc k + j ≡ 3 * Pk + r = omega only (wide, right) in e)
+                ∙ lookup_splice k T 3 r omega (omega only (right, small, wide)) ∙ ap (λ p. below p (Pk + r)) at3 in
+            inr (omega only right, f, refl, sym down ∙ here) ] )
+
+-- The budget covers every value nested at a leaf.
+abbrev pub Enough : ℕ → MerkleLayout → Type 0
+Enough b L = (slots : P.List {0} Slot) (c : Desc) (y : Value) (i : ℕ) → L.leaves ≡ Leaves-nested-con slots →
+    slot_at slots i ≡ P.Option-some-con (P.Option-some-con (c, y)) → M.Le (Desc-nesting c) b
+
+enough_laid : (d : Desc) (x : Value) (L : MerkleLayout) → merkle_layout d x ≡ P.Except-ok-con L →
+    Enough (Nat-sub (Desc-nesting d) 1) L
+enough_laid d x L laid slots c y i nested selected =
+    let m = List-mem_of_get_elem? {0} Slot Slot-coded slots i (P.Option-some-con (c, y)) selected in
+    let lt = merkle_layout_child_nesting d x L laid slots nested c y m in
+    let below' : suc (Desc-nesting c) ≤ Desc-nesting d = M.le_out {a = suc (Desc-nesting c)} {b = Desc-nesting d} (record { out = lt.out }) in
+    M.le_in (omega only (below', Nat-sub_native (Desc-nesting d) 1))
+
+abbrev spine_fits : List Tree → ℕ → ℕ → Type 0
+spine_fits xs level f = 3 * length xs + 4 ^ level < suc (4 ^ (level + f))
+
+-- EthLib's walk down the spine of a progressive layout, from level `level` and leaf `start` on, against our
+-- spine over the same leaves: every node our spine has, by induction on the turns left.
+spine_nodes : M.PairIsSha → (b : ℕ) (L : MerkleLayout) (ts : List Tree) →
+    layout_chunks_at b L 0 P.Option-none-con ≡ P.Except-ok-con (M.leaves ts) → AllRoot32 ts → Deep L ts → Enough b L →
+    (k f level start cap g q j : ℕ) (n : Tree) → cap ≡ 4 ^ level → j < 2 ^ k → g ≡ q * 2 ^ k + j →
+    spine_fits (drop start ts) level f →
+    lookup (spine f (2 * level) (drop start ts)) (2 ^ k + j) ≡ some n →
+    progressive_node b L g k start cap ≡ rooted (root n)
+spine_nodes sha b L ts materialized r32 deep enough zero f level start cap g q j n capeq small index fits found =
+    let xs = drop start ts in
+    let whole = M.leaves ts in
+    let size = P.Array-size {0} {α = ByteArray} whole in
+    let rest = P.Array-extract {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ whole start size in
+    let same : n ≡ spine f (2 * level) xs =
+        some_inj n _ (sym found ∙ ap (lookup (spine f (2 * level) xs)) (let e : 2 ^ 0 + j ≡ 1 = omega only small in e)
+            ∙ lookup_one (spine f (2 * level) xs)) in
+    let listed : rest.to_list ≡ M.chunks (M.roots xs) =
+        extract_suffix_list whole start ∙ M.drop_chunks start (M.roots ts) ∙ ap M.chunks (M.drop_roots start ts) in
+    progressive_node-zero b L g start cap
+    ∙ ap (λ W. X.Except-bind {0, 0, 0} {ε = Err} {α = P.Array {0} ByteArray} {β = ByteArray} W
+        (λ got. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (merkleize_progressive_from got cap)))
+        (layout_chunks_at_suffix b L whole materialized start)
+    ∙ ap (λ c. P.Except-ok-con (merkleize_progressive_from rest c)) (capeq ∙ sym (Nat-pow_native 4 level))
+    ∙ ap (λ v. P.Except-ok-con v) (merkleize_progressive_from_power rest level)
+    ∙ ap (λ l. P.Except-ok-con (merkleize_progressive_unchecked l level)) listed
+    ∙ ap (λ v. P.Except-ok-con v) (M.progressive_tree sha f level xs (all_root32_drop start ts r32) fits)
+    ∙ ap (λ u. rooted (root u)) (sym same)
+spine_nodes sha b L ts materialized r32 deep enough (suc k) f level start cap g q j n capeq small index fits found =
+    let xs = drop start ts in
+    let d = 2 * level in
+    let whole = M.leaves ts in
+    let Pk = 2 ^ k in
+    let wide : 2 ^ suc k ≡ Pk * 2 = pow_suc 2 k in
+    let e0 : level + 0 ≡ level = omega in
+    let fueled : 0 < length xs → 0 < f = λ some'.
+        let split : (f ≡ 0) ⊎ (0 < f) = omega in
+        elim split [ inl out ↦ absurd (omega only (some', subst (λ v. spine_fits xs level v) out fits, ap (λ v. 4 ^ v) e0)) | inr yes' ↦ yes' ] in
+    let (nonempty, side) = spine_cases f d xs k j n small fueled found in
+    let count : Leaves-count L.leaves ≡ length ts = sym (layout_chunks_at-size b L whole materialized) ∙ leaves_size ts in
+    let inside : start < length ts = omega only (nonempty, length-drop start ts) in
+    let H = depth_for cap in
+    let height : H ≡ d = ap depth_for (capeq ∙ M.four_pow level ∙ sym (Nat-pow_native 2 d)) ∙ depth_for-pow d in
+    let step = progressive_node_step b L g k start cap
+        ∙ C.if_false (P.Nat-dec_le (Leaves-count L.leaves) start) (C.ble_false (Leaves-count L.leaves) start (subst (λ v. start < v) (sym count) inside)) in
+    elim side
+      [ inl (left, under_level) ↦
+          let p = 2 * q in
+          let at : g ≡ p * Pk + j = index ∙ omega only (wide, mul_assoc q Pk 2, mul_assoc 2 q Pk, native.Nat.mul_comm q (Pk * 2), native.Nat.mul_comm (2 * q) Pk, native.Nat.mul_comm q Pk, mul_assoc Pk q 2, native.Nat.mul_comm (Pk * q) 2) in
+          let bit : gindex_bit g k ≡ false = ap (λ v. gindex_bit v k) at ∙ turn_left k p j left omega in
+          let bounded : progressive_node b L g (suc k) start cap ≡ bounded_node b L g k start cap =
+              step ∙ ite_true (P.Bool-not (gindex_bit g k)) (ap P.Bool-not bit) _ _ in
+          elim (balanced_cases d xs k j left n under_level)
+            [ inl (dd, level', same) ↦
+                bounded
+                ∙ bounded_node_window b L whole (λ from to. layout_chunks_at_window b L whole materialized from to) g k start cap
+                    (M.le_in (rw (height) (let e : k ≤ d = omega only level' in e)))
+                ∙ ap (λ v. P.Except-ok-con v)
+                    (window_at sha ts r32 H g k start k dd j (height ∙ sym level') refl (ap (λ v. gindex_below v k) at ∙ turns_below k p j left))
+                ∙ ap (λ l. rooted (root (tree_root dd l))) (sym (drop-drop (j * 2 ^ dd) start ts))
+                ∙ ap (λ u. rooted (root u)) (sym same)
+            | inr (m, jo, r, mpos, level', josmall, rsmall, parts, under) ↦
+                let Q = 2 ^ d in
+                let Pm = 2 ^ m in
+                let h = Pm + r in
+                let big : 1 < h = omega only (pow-le-pow_right {n = 2} omega {i = 1} {j = m} (omega only mpos)) in
+                let leaf : get_or xs jo (padded 0) ≡ get_or ts (start + jo) (padded 0) = get_or-drop start ts jo (padded 0) in
+                let (slots, c, y, nested, selected, node) = deep (start + jo) h n big (ap (λ t. lookup t h) (sym leaf) ∙ under) in
+                let mposp : 0 < Pm = omega only (one-le-pow m 2 omega) in
+                let split_pow : Pk ≡ Q * Pm = ap (λ e. 2 ^ e) level' ∙ pow-add 2 d m in
+                let outer = p * Q + jo in
+                let spliced : g ≡ outer * Pm + r = at ∙ omega only (ap (λ v. p * v) split_pow, parts, add-mul (p * Q) jo Pm, mul_assoc p Q Pm) in
+                let past : Nat-sub k H ≡ m = Nat-sub_native k H ∙ ap (λ v. k - v) height ∙ omega only level' in
+                let shifted : Nat-shift_right g m ≡ outer =
+                    Nat-shift_right_native g m ∙ shift_right-div g m ∙ ap (λ v. v / Pm) spliced
+                    ∙ mul-add-div_right {m = Pm} mposp outer r ∙ omega only (div-eq_of_lt rsmall) in
+                let position : Nat-add start (gindex_below (Nat-shift_right g (Nat-sub k H)) H) ≡ start + jo =
+                    nadd start (gindex_below (Nat-shift_right g (Nat-sub k H)) H)
+                    ∙ ap (λ v. start + v) ((λ i. gindex_below (Nat-shift_right g (past i)) (height i))
+                        ∙ ap (λ v. gindex_below v d) shifted ∙ turns_below d p jo josmall) in
+                let rebased : gindex_rebase g (Nat-sub k H) ≡ h =
+                    ap (gindex_rebase g) past
+                    ∙ nadd (Nat-pow 2 m) (gindex_below g m)
+                    ∙ (λ i. Nat-pow_native 2 m i + gindex_below (spliced i) m)
+                    ∙ ap (λ v. Pm + v) (turns_below m outer r rsmall) in
+                bounded
+                ∙ bounded_node-nested_at L b slots nested c y (enough slots c y (start + jo) nested selected) g k start cap
+                    (M.le_in (rw (height) (let e : d ≤ k = omega only level' in e)))
+                    (ap (slot_at slots) position ∙ selected)
+                ∙ ap (node_root c y) rebased
+                ∙ node ]
+      | inr (right, f', fuel, on_spine) ↦
+          let p = 2 * q + 1 in
+          let r = j - Pk in
+          let rsmall : r < Pk = omega only (right, small, wide) in
+          let at : g ≡ p * Pk + r = index ∙ omega only (wide, right, add-mul (2 * q) 1 Pk, mul_assoc q Pk 2, mul_assoc 2 q Pk, native.Nat.mul_comm q (Pk * 2), native.Nat.mul_comm (2 * q) Pk, native.Nat.mul_comm q Pk, mul_assoc Pk q 2, native.Nat.mul_comm (Pk * q) 2) in
+          let bit : gindex_bit g k ≡ true = ap (λ v. gindex_bit v k) at ∙ turn_right k p r rsmall omega in
+          let onward : progressive_node b L g (suc k) start cap ≡ progressive_node b L g k (Nat-add start cap) (Nat-mul cap 4) =
+              step ∙ ite_false (P.Bool-not (gindex_bit g k)) (ap P.Bool-not bit) _ _ in
+          let next = start + 4 ^ level in
+          let start' : Nat-add start cap ≡ next = nadd start cap ∙ ap (λ v. start + v) capeq in
+          let cap' : Nat-mul cap 4 ≡ 4 ^ (level + 1) =
+              nmul cap 4 ∙ ap (λ v. v * 4) capeq ∙ sym (pow_suc 4 level) ∙ ap (λ e. 4 ^ e) (let e : suc level ≡ level + 1 = omega in e) in
+          let after : drop next ts ≡ drop (2 ^ d) xs = ap (λ v. drop (start + v) ts) (M.four_pow level) ∙ sym (drop-drop (2 ^ d) start ts) in
+          let e1 : (level + 1) + f' ≡ level + f = omega only fuel in
+          let e3 : level + 1 ≡ suc level = omega in
+          let grow : 4 ^ (level + 1) < suc (4 ^ ((level + 1) + f')) =
+              omega only (pow-le-pow_right {n = 4} omega {i = level + 1} {j = (level + 1) + f'} omega) in
+          let fits' : spine_fits (drop next ts) (level + 1) f' =
+              omega only (fits, length-drop next ts, length-drop start ts, ap (λ v. 4 ^ v) e1, ap (λ v. 4 ^ v) e3, pow_suc 4 level, grow) in
+          let found' : lookup (spine f' (2 * (level + 1)) (drop next ts)) (Pk + r) ≡ some n =
+              (λ i. lookup (spine f' ((let e : 2 * (level + 1) ≡ d + 2 = omega in e) i) (after i)) (Pk + r)) ∙ on_spine in
+          onward
+          ∙ (λ i. progressive_node b L g k (start' i) (Nat-mul cap 4))
+          ∙ spine_nodes sha b L ts materialized r32 deep enough k f' (level + 1) next (Nat-mul cap 4) g p r n cap' rsmall at fits' found' ]
+
+-- A progressive layout with a word mixed in: every node of our tree, the spine of the leaves beside the word.
+-- The root itself is the root form's theorem; every other node is read here.
+progressive_nodes : M.PairIsSha → (d : Desc) (x : Value) (lv : Leaves) (ts : List Tree) (wr : List ℕ) →
+    let L : MerkleLayout = record { leaves = lv; limit = P.Option-none-con; mixin = P.Option-some-con (M.bytes wr) } in
+    merkle_layout d x ≡ P.Except-ok-con L →
+    layout_chunks_at (Nat-sub (Desc-nesting d) 1) L 0 P.Option-none-con ≡ P.Except-ok-con (M.leaves ts) →
+    AllRoot32 ts → length ts < 2 ^ 64 → Deep L ts →
+    hash_tree_root d x ≡ rooted (root (fork (S.progressive 0 ts) (tip wr 0))) →
+    Good d x (fork (S.progressive 0 ts) (tip wr 0))
+progressive_nodes sha d x lv ts wr laid materialized r32 few deep rooted_at g n found =
+    let L : MerkleLayout = record { leaves = lv; limit = P.Option-none-con; mixin = P.Option-some-con (M.bytes wr) } in
+    let b = Nat-sub (Desc-nesting d) 1 in
+    let SP = S.progressive 0 ts in
+    let W = tip wr 0 in
+    let t = fork SP W in
+    let word = M.bytes wr in
+    let kind : (g ≡ 0) ⊎ ((g ≡ 1) ⊎ (1 < g)) = omega in
+    elim kind
+      [ inl none_at ↦ absurd (grind only (found, none_at, lookup_zero t))
+      | inr (inl top) ↦
+          let same : n ≡ t = some_inj n t (sym found ∙ ap (lookup t) top ∙ lookup_one t) in
+          ap (node_root d x) top ∙ node_root-root d x ∙ rooted_at ∙ ap (λ u. rooted (root u)) (sym same)
+      | inr (inr below_top) ↦
+          let (k, j, small, index) = gindex_split g (omega only below_top) in
+          let k1 = k - 1 in
+          let Pk = 2 ^ k1 in
+          let ppos : 0 < Pk = omega only (one-le-pow k1 2 omega) in
+          let deeper : 0 < k = let split : (k ≡ 0) ⊎ (0 < k) = omega in
+              elim split [ inl flat ↦ absurd (omega only (below_top, subst (λ e. g ≡ 2 ^ e + j) flat index, subst (λ e. j < 2 ^ e) flat small)) | inr yes' ↦ yes' ] in
+          let wide : 2 ^ k ≡ Pk * 2 = ap (λ e. 2 ^ e) (let e : k ≡ suc k1 = omega only deeper in e) ∙ pow-suc 2 k1 in
+          let side : (j < Pk) ⊎ (Pk ≤ j) = omega in
+          elim side
+            [ inr right ↦
+                let r = j - Pk in
+                let rsmall : r < Pk = omega only (right, small, wide) in
+                let at3 : lookup t 3 ≡ some W = lookup_step t 3 omega ∙ ap (λ p. descend p 3) (lookup_one t) in
+                let down : lookup t g ≡ lookup W (Pk + r) =
+                    ap (lookup t) (let e : g ≡ 3 * Pk + r = omega only (index, wide, right) in e)
+                    ∙ lookup_splice k1 t 3 r omega rsmall ∙ ap (λ p. below p (Pk + r)) at3 in
+                let leaf : (Pk + r ≡ 1) ⊎ (1 < Pk + r) = omega only ppos in
+                elim leaf
+                  [ inr far ↦ absurd (grind only (sym down ∙ found, lookup_tip wr (Pk + r) far))
+                  | inl here ↦
+                      let same : n ≡ W = some_inj n W (sym found ∙ down ∙ ap (lookup W) here ∙ lookup_one W) in
+                      ap (node_root d x) (let e : g ≡ 3 = omega only (index, wide, right, here) in e)
+                      ∙ node_root-mixin d x L word laid refl
+                      ∙ ap (λ u. rooted (root u)) (sym same) ]
+            | inl left ↦
+                let g2 = 2 * Pk + j in
+                let at2 : lookup t 2 ≡ some SP = lookup_step t 2 omega ∙ ap (λ p. descend p 2) (lookup_one t) in
+                let down : lookup t g ≡ lookup SP (Pk + j) =
+                    ap (lookup t) (let e : g ≡ 2 * Pk + j = omega only (index, wide) in e)
+                    ∙ lookup_splice k1 t 2 j omega left ∙ ap (λ p. below p (Pk + j)) at2 in
+                let turns = left_log k1 j left in
+                let bit : gindex_bit g2 (Nat-sub (Nat-log2 g2) 1) ≡ false = ap (gindex_bit g2) turns ∙ left_bit k1 j left in
+                ap (node_root d x) (let e : g ≡ g2 = omega only (index, wide) in e)
+                ∙ node_root_left_contents d x L laid g2 (M.le_in (let e : 2 ≤ g2 = omega only ppos in e)) (λ _ _. bit)
+                ∙ ap (λ K. progressive_node b L g2 K 0 1) turns
+                ∙ spine_nodes sha b L ts materialized r32 deep (enough_laid d x L laid) k1 33 0 0 1 g2 2 j n refl left refl
+                    (omega only few) (sym down ∙ found) ] ]
+
+-- ---- progressive kinds
+
+bound_ok : (n size : ℕ) → size < suc n → bound_check (P.Option-some-con n) size ≡ P.Except-ok-con P.Unit-unit
+bound_ok n size within = C.if_true (P.Nat-dec_le size n) (C.ble_true size n (omega only within))
+
+-- The root form at a schema, from the per-node form at index 1.
+pub roots_of : (ν : E.Naming) (s : S.Schema) → Nodes ν s → M.Roots ν s
+roots_of ν s ns sh v nv vb good =
+    sym (node_root-root (E.desc ν s) (E.embed v)) ∙ ns sh v nv vb good 1 (M.tree_of s v) (lookup_one (M.tree_of s v))
+
+abbrev bounded_then : P.Except {0, 0} Err (P.PUnit {0}) → Laid → Laid
+bounded_then check rest = X.Except-bind {0, 0, 0} {ε = Err} {α = P.PUnit {0}} {β = MerkleLayout} check (λ _. rest)
+
+layout_progressive_bit_list : (n : ℕ) (bs : List Bool) → length bs < suc n → length bs < 2 ^ 64 →
+    merkle_layout (Desc-progressive_bit_list (P.Option-some-con n)) (Value-bits (E.bit_array bs))
+    ≡ P.Except-ok-con (record { leaves = Leaves-packed-con (M.leaves (S.chunk_roots (S.pack_bits bs false)));
+        limit = P.Option-none-con; mixin = P.Option-some-con (M.bytes (S.length_chunk (length bs))) })
+layout_progressive_bit_list n bs within small =
+    let arr = E.bit_array bs in
+    let size = P.Array-size {0} {α = Bool} arr in
+    let word : length_word size ≡ rooted (S.length_chunk (length bs)) =
+        ap length_word (M.bools_length bs) ∙ M.length_word_chunk (length bs) small in
+    let rest : Laid = X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} (length_word size)
+        (λ w. X.Except-pure {0, 0} {ε = Err} {α = MerkleLayout} (MerkleLayout-packing (packed_bits arr) P.Option-none-con (P.Option-some-con w))) in
+    ap (λ c. bounded_then c rest) (bound_ok n size (subst (λ k. k < suc n) (sym (M.bools_length bs)) within))
+    ∙ (λ i. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} (word i)
+        (λ w. X.Except-pure {0, 0} {ε = Err} {α = MerkleLayout} (MerkleLayout-packing (bits_leaves bs i) P.Option-none-con (P.Option-some-con w))))
+
+-- Progressive bit list.
+pub nodes_progressive_bit_list : M.PairIsSha → (ν : E.Naming) (n : ℕ) (mask : List Bool) (bs : List Bool) →
+    (S.write_value (S.bit_list n) (S.bits_value bs)).0 →
+    NodesAgree ν (S.progressive_of (S.bit_list n) mask) (S.bits_value bs)
+nodes_progressive_bit_list sha ν n mask bs accepted =
+    let s = S.progressive_of (S.bit_list n) mask in
+    let v = S.bits_value bs in
+    let d = E.desc ν s in
+    let x = E.embed v in
+    let within : length bs < suc n = accepted.1.0 in
+    let small : length (S.pack_bits bs true) < 2 ^ 32 = accepted.1.1 in
+    let wire = S.pack_bits bs false in
+    let k = S.chunk_count (length wire) in
+    let nodes = S.chunk_roots wire in
+    let wr = S.length_chunk (length bs) in
+    let count : length bs < 2 ^ 64 = omega only (small, (S.bitlist_length_inverse bs).0, (S.bitlist_length_inverse bs).1) in
+    let few : length nodes < 2 ^ 64 = omega only (count, S.vector_wire_length bs, S.chunks_len wire k) in
+    let inner = M.progressive_inner (S.bit_list n) mask v in
+    let lv = Leaves-packed-con (M.leaves nodes) in
+    let L : MerkleLayout = record { leaves = lv; limit = P.Option-none-con; mixin = P.Option-some-con (M.bytes wr) } in
+    subst (λ t. Good d x t) (sym inner)
+        (progressive_nodes sha d x lv nodes wr (layout_progressive_bit_list n bs within count)
+            (packed_chunks (Nat-sub (Desc-nesting d) 1) nodes P.Option-none-con (P.Option-some-con (M.bytes wr)))
+            (S.chunks_32 wire k (S.bytes_pack_bits bs false)) few (packed_deep L nodes (chunks_flat wire k))
+            (M.root_progressive_bit_list sha ν n mask bs accepted ∙ ap (λ t. rooted (root t)) inner))
+
+layout_progressive_list : (c : Desc) (n count : ℕ) (vs : P.List {0} Value) →
+    P.List-length {0} {α = Value} vs ≡ count → count < suc n → count < 2 ^ 64 →
+    merkle_layout (Desc-progressive_list c (P.Option-some-con n)) (Value-seq vs)
+    ≡ sequence_layout c vs P.Option-none-con (P.Option-some-con (M.bytes (S.length_chunk count)))
+layout_progressive_list c n count vs sized within small =
+    let size = P.List-length {0} {α = Value} vs in
+    let word : length_word size ≡ rooted (S.length_chunk count) = ap length_word sized ∙ M.length_word_chunk count small in
+    let rest : Laid = X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} (length_word size)
+        (λ w. sequence_layout c vs P.Option-none-con (P.Option-some-con w)) in
+    merkle_layout-eq_10 c (P.Option-some-con n) vs
+    ∙ ap (λ k. bounded_then k rest) (bound_ok n size (subst (λ k. k < suc n) (sym sized) within))
+    ∙ ap (λ W. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} W
+        (λ w. sequence_layout c vs P.Option-none-con (P.Option-some-con w))) word
+
+-- Progressive list of composite elements.
+pub nodes_progressive_list_composite : M.PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → Nodes ν e → C.Shared e → S.basic e ≡ false →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs → S.value_count vs < 2 ^ 64 →
+    (S.write_value (S.list_of e n) (S.sequence vs)).0 → NodesAgree ν (S.progressive_of (S.list_of e n) []) (S.sequence vs)
+nodes_progressive_list_composite sha ν e n ne se composite vs nv vb counted (valid, ((arity, children, good, fit), small)) =
+    let p = S.list_of e n in
+    let s = S.progressive_of p [] in
+    let v = S.sequence vs in
+    let d = E.desc ν s in
+    let x = E.embed v in
+    let c = E.desc ν e in
+    let count = S.value_count vs in
+    let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+    let wr = S.length_chunk count in
+    let all : (j : ℕ) → j < 0 + S.value_count vs → S.child p j ≡ some e = λ j below'. grind only (below', arity) in
+    let sl = each_slots ν p e omega ne se 0 vs all nv vb good in
+    let r32 = S.child_nodes_32 p (λ t _. S.build_tree_32 t) 0 vs vb good in
+    let slots = each_slot c (E.embeds vs) in
+    let word = P.Option-some-con (M.bytes wr) in
+    let laid : merkle_layout d x ≡ P.Except-ok-con (record { leaves = Leaves-nested-con slots; limit = P.Option-none-con; mixin = word }) =
+        layout_progressive_list c n count (E.embeds vs) (C.embeds_length vs) arity counted
+        ∙ ite_false (Desc-is_basic c) (M.composite_desc ν e se valid composite) _ _ in
+    let tree = M.progressive_inner p [] v ∙ M.progressive_list_tree e n vs composite in
+    subst (λ t. Good d x t) (sym tree)
+        (progressive_nodes sha d x (Leaves-nested-con slots) nodes wr laid
+            (nested_chunks d x slots nodes P.Option-none-con word laid sl) r32
+            (omega only (S.child_nodes_len p 0 vs good, counted)) (nested_deep slots nodes sl P.Option-none-con word)
+            (M.root_progressive_list_composite sha ν e n (roots_of ν e ne) se composite vs nv vb counted
+                (valid, ((arity, children, good, fit), small)) ∙ ap (λ t. rooted (root t)) tree))
+
+-- Progressive list of basic elements.
+pub nodes_progressive_list_basic : M.PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → C.Shared e → S.basic e ≡ true →
+    (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs → S.value_count vs < 2 ^ 64 →
+    (S.write_value (S.list_of e n) (S.sequence vs)).0 → NodesAgree ν (S.progressive_of (S.list_of e n) []) (S.sequence vs)
+nodes_progressive_list_basic sha ν e n se basic vs nv vb counted (valid, ((arity, children, good, fit), small)) =
+    let p = S.list_of e n in
+    let s = S.progressive_of p [] in
+    let v = S.sequence vs in
+    let d = E.desc ν s in
+    let x = E.embed v in
+    let c = E.desc ν e in
+    let (w, at) = M.basic_only ν e basic in
+    let count = S.value_count vs in
+    let b = (S.write_value p v).1 in
+    let k = S.chunk_count (length b) in
+    let nodes = S.chunk_roots b in
+    let wr = S.length_chunk count in
+    let accepted : (S.write_value p v).0 = (valid, ((arity, children, good, fit), small)) in
+    let all : (j : ℕ) → j < S.value_count vs → S.child p j ≡ some e = λ j below'. grind only (below', arity) in
+    let word = P.Option-some-con (M.bytes wr) in
+    let (packed, len) = basic_leaves ν p e w P.Option-none-con word omega se at.2 vs all nv vb ((arity, children, good, fit), small) in
+    let lv = Leaves-packed-con (M.leaves nodes) in
+    let L : MerkleLayout = record { leaves = lv; limit = P.Option-none-con; mixin = word } in
+    let laid : merkle_layout d x ≡ P.Except-ok-con L =
+        layout_progressive_list c n count (E.embeds vs) (C.embeds_length vs) arity counted
+        ∙ ite_true (Desc-is_basic c) at.0 _ _
+        ∙ packed in
+    let tree = M.progressive_inner p [] v ∙ M.progressive_basic_tree e n w vs basic at.2 in
+    subst (λ t. Good d x t) (sym tree)
+        (progressive_nodes sha d x lv nodes wr laid
+            (packed_chunks (Nat-sub (Desc-nesting d) 1) nodes P.Option-none-con word)
+            (S.chunks_32 b k (S.write_value_bytes p v vb accepted))
+            (omega only (S.chunks_len b k, small)) (packed_deep L nodes (chunks_flat b k))
+            (M.root_progressive_list_basic sha ν e n se basic vs nv vb counted accepted ∙ ap (λ t. rooted (root t)) tree))
+
+-- ---- progressive containers: one leaf per position of the mask, the mask mixed in
+-- `placed`, `place_ok`, `count_active`, `zip_length` and `layout_ok` restate what the root form has privately
+-- (`laid`, `place_ok`, `count_active`, `zip_length`, `layout_ok` in Refine.Merkle).
+
+abbrev zip_fields : P.List {0} Desc → P.List {0} Value → P.List {0} Entry
+zip_fields ds vs = List-zip {0, 0} {α = Desc} ⦃cα = Desc-coded⦄ {β = Value} ⦃cβ = Value-coded⦄ ds vs
+
+-- Where EthLib places the fields: a gap at each unset bit, the next field at each set one.
+abbrev placed : List Bool → P.List {0} Entry → P.List {0} Slot
+placed [] _ = P.List-nil-con
+placed (false ∷ m) fs = P.List-cons-con P.Option-none-con (placed m fs)
+placed (true ∷ m) (P.List-cons-con f fs) = P.List-cons-con (P.Option-some-con f) (placed m fs)
+placed (true ∷ m) P.List-nil-con = P.List-nil-con
+
+place_ok : (mask : List Bool) (fs : P.List {0} Entry) → S.active mask ≡ P.List-length {0} {α = Entry} fs →
+    place_slots (E.ml_bools mask) fs ≡ P.Except-ok-con (placed mask fs)
+place_ok [] P.List-nil-con count = refl
+place_ok [] (P.List-cons-con _ _) count = absurd (omega only count)
+place_ok (false ∷ m) fs count =
+    let rest = place_ok m fs (let e : S.active m ≡ P.List-length {0} {α = Entry} fs = omega only count in e) in
+    λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} Slot} {β = P.List {0} Slot} (rest k)
+        (λ got. X.Except-pure {0, 0} {ε = Err} {α = P.List {0} Slot} (P.List-cons-con P.Option-none-con got))
+place_ok (true ∷ m) (P.List-cons-con f fs) count =
+    let rest = place_ok m fs (let e : S.active m ≡ P.List-length {0} {α = Entry} fs = omega only count in e) in
+    λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} Slot} {β = P.List {0} Slot} (rest k)
+        (λ got. X.Except-pure {0, 0} {ε = Err} {α = P.List {0} Slot} (P.List-cons-con (P.Option-some-con f) got))
+place_ok (true ∷ m) P.List-nil-con count = absurd (omega only count)
+
+count_active : (mask : List Bool) (acc : ℕ) →
+    LB.List-count_p-go {0} {α = Bool} (P.id {0} {α = Bool}) (E.ml_bools mask) acc ≡ acc + S.active mask
+count_active [] acc = omega
+count_active (true ∷ m) acc = count_active m (Nat-add acc 1) ∙ ap (λ k. k + S.active m) (Nat-add_native acc 1) ∙ omega
+count_active (false ∷ m) acc = count_active m acc ∙ omega
+
+zip_length : (ds : P.List {0} Desc) (vs : P.List {0} Value) →
+    P.List-length {0} {α = Desc} ds ≡ P.List-length {0} {α = Value} vs →
+    P.List-length {0} {α = Entry} (zip_fields ds vs) ≡ P.List-length {0} {α = Desc} ds
+zip_length P.List-nil-con P.List-nil-con same = refl
+zip_length (P.List-cons-con d ds) (P.List-cons-con v vs) same = ap suc (zip_length ds vs (omega only same))
+zip_length P.List-nil-con (P.List-cons-con _ _) same = absurd (omega only same)
+zip_length (P.List-cons-con _ _) P.List-nil-con same = absurd (omega only same)
+
+-- EthLib lays the fields of a progressive container out when the mask has one set bit per field.
+layout_ok : (mask : List Bool) (ds : P.List {0} Desc) (vs : P.List {0} Value) →
+    P.List-length {0} {α = Desc} ds ≡ P.List-length {0} {α = Value} vs →
+    S.active mask ≡ P.List-length {0} {α = Desc} ds →
+    layout_slots (E.ml_bools mask) ds vs ≡ P.Except-ok-con (placed mask (zip_fields ds vs))
+layout_ok mask ds vs same count =
+    let nd = P.List-length {0} {α = Desc} ds in
+    let nv = P.List-length {0} {α = Value} vs in
+    let set = LB.List-count_p {0} {α = Bool} (P.id {0} {α = Bool}) (E.ml_bools mask) in
+    let counted : set ≡ nd = count_active mask 0 ∙ (let e : 0 + S.active mask ≡ S.active mask = omega in e) ∙ count in
+    C.if_false (P.inst_decidable_eq_bool (bne ⦃i1 = P.closed-1b866a419d70⦄ nd nv) true) (C.bne_same nd nv same)
+    ∙ C.if_false (P.inst_decidable_eq_bool (bne ⦃i1 = P.closed-1b866a419d70⦄ set nd) true) (C.bne_same set nd counted)
+    ∙ place_ok mask (zip_fields ds vs) (count ∙ sym (zip_length ds vs same))
+
+-- The positions of a progressive container: a gap against a zero chunk, each field against its own tree.
+placed_slots : (ν : E.Naming) (p : S.Schema) (mask : List Bool) (ss : S.Schema) → FieldNodes ν ss → C.Shape true ss →
+    (i : ℕ) (vs : S.Value) → ((j : ℕ) → S.child p (i + j) ≡ S.member_at ss j) →
+    S.NativeValue vs → S.ValueBytes vs → S.value_count vs ≡ S.field_count ss → S.active mask ≡ S.field_count ss →
+    (S.write_parts (S.smaller_writes p) p i vs).0 →
+    Slotted (placed mask (zip_fields (E.descs ν ss) (E.embeds vs))) (S.positions mask (S.child_nodes (S.smaller_trees p) p i vs))
+placed_slots ν p [] ss fn sh i vs link nv vb count act good = tt
+placed_slots ν p (false ∷ m) ss fn sh i vs link nv vb count act good =
+    (refl, placed_slots ν p m ss fn sh i vs link nv vb count (omega only act) good)
+placed_slots ν p (true ∷ m) (S.field t s rest) fn sh i (S.more_values v vs) link nv vb count act good =
+    let w = S.smaller_writes p in
+    let b = S.smaller_trees p in
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : S.child p i ≡ some s = ap (S.child p) zero_more ∙ link 0 in
+    let lt : S.schema_size s < S.schema_size p = S.child_smaller p i s hc in
+    let split = C.parts_head w p s i v vs hc good in
+    let same : w s ≡ S.write_value s = S.write_child p s lt in
+    let first : (S.write_value s v).0 = subst (λ f. (f v).0) same split.0 in
+    let built : b s ≡ S.build_tree s = S.tree_child p s lt in
+    let head : Good (E.desc ν s) (E.embed v) (b s v false []) =
+        subst (λ f. Good (E.desc ν s) (E.embed v) (f v false [])) (sym built) (fn.0 sh.0 v nv.0 vb.0 first) in
+    let next : (j : ℕ) → S.child p (suc i + j) ≡ S.member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (S.child p) e ∙ link (suc j) in
+    let tail = placed_slots ν p m rest fn.1 sh.1 (suc i) vs next nv.1 vb.1 (omega only count) (omega only act) split.1 in
+    subst (λ ns. Slotted (placed (true ∷ m) (zip_fields (E.descs ν (S.field t s rest)) (E.embeds (S.more_values v vs)))) (S.positions (true ∷ m) ns))
+        (sym (nodes_head b p s i v vs hc)) (head, tail)
+placed_slots ν p (true ∷ m) S.no_fields fn sh i S.empty_values link nv vb count act good = absurd (omega only act)
+placed_slots ν p (true ∷ m) S.no_fields fn sh i (S.more_values _ _) link nv vb count act good = absurd (omega only count)
+placed_slots ν p (true ∷ m) (S.field _ _ _) fn sh i S.empty_values link nv vb count act good = absurd (omega only count)
+placed_slots ν p (true ∷ m) S.no_fields fn sh i (S.truth _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) (S.field _ _ _) fn sh i (S.truth _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) S.no_fields fn sh i (S.number _ _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) (S.field _ _ _) fn sh i (S.number _ _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) S.no_fields fn sh i (S.wide _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) (S.field _ _ _) fn sh i (S.wide _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) S.no_fields fn sh i (S.octets _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) (S.field _ _ _) fn sh i (S.octets _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) S.no_fields fn sh i (S.bits_value _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) (S.field _ _ _) fn sh i (S.bits_value _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) S.no_fields fn sh i (S.sequence _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) (S.field _ _ _) fn sh i (S.sequence _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) S.no_fields fn sh i (S.selected _ _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) (S.field _ _ _) fn sh i (S.selected _ _) link nv vb count act good = absurd good
+placed_slots ν p (true ∷ m) S.boolean fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) (S.unsigned _) fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) (S.byte_vector _) fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) (S.byte_list _) fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) (S.bit_vector _) fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) (S.bit_list _) fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) (S.vector_of _ _) fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) (S.list_of _ _) fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) (S.container _) fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) (S.progressive_of _ _) fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) (S.union_of _) fn sh i vs link nv vb count act good = absurd sh
+placed_slots ν p (true ∷ m) S.no_fields fn sh i S.none_value link nv vb count act good = elim good [ ]
+placed_slots ν p (true ∷ m) (S.field t s rest) fn sh i S.none_value link nv vb count act good = elim good [ ]
+placed_slots ν p (true ∷ m) S.none_option fn sh i vs link nv vb count act good = elim sh [ ]
+
+-- The root form of each field of a chain, from the per-node form.
+field_roots : (ν : E.Naming) (ss : S.Schema) → FieldNodes ν ss → M.FieldRoots ν ss
+field_roots ν (S.field _ s rest) fn = (roots_of ν s fn.0, field_roots ν rest fn.1)
+field_roots ν S.no_fields fn = tt
+field_roots ν S.boolean fn = tt
+field_roots ν (S.unsigned _) fn = tt
+field_roots ν (S.byte_vector _) fn = tt
+field_roots ν (S.byte_list _) fn = tt
+field_roots ν (S.bit_vector _) fn = tt
+field_roots ν (S.bit_list _) fn = tt
+field_roots ν (S.vector_of _ _) fn = tt
+field_roots ν (S.list_of _ _) fn = tt
+field_roots ν (S.container _) fn = tt
+field_roots ν (S.progressive_of _ _) fn = tt
+field_roots ν (S.union_of _) fn = tt
+field_roots ν S.none_option fn = tt
+
+-- Progressive container.
+pub nodes_progressive_container : M.PairIsSha → (ν : E.Naming) (ss : S.Schema) (mask : List Bool) → FieldNodes ν ss →
+    C.Shape true ss → S.Mask mask (S.field_count ss) → (vs : S.Value) → S.NativeValue vs → S.ValueBytes vs →
+    (S.write_sequence (S.smaller_writes (S.container ss)) (S.container ss) vs).0 →
+    NodesAgree ν (S.progressive_of (S.container ss) mask) (S.sequence vs)
+nodes_progressive_container sha ν ss mask fn sh legal vs nv vb ((arity, children, good, fit), small) =
+    let p = S.container ss in
+    let s = S.progressive_of p mask in
+    let v = S.sequence vs in
+    let d = E.desc ν s in
+    let x = E.embed v in
+    let ds = E.descs ν ss in
+    let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+    let ps = S.positions mask nodes in
+    let wr = S.chunk_at (S.pack_bits mask false) 0 in
+    let word = P.Option-some-con (M.bytes wr) in
+    let link : (j : ℕ) → S.child p (0 + j) ≡ S.member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (S.child p) e in
+    let paired : P.List-length {0} {α = Desc} ds ≡ P.List-length {0} {α = Value} (E.embeds vs) =
+        descs_length ν ss sh ∙ sym arity ∙ sym (C.embeds_length vs) in
+    let slots = placed mask (zip_fields ds (E.embeds vs)) in
+    let placing = layout_ok mask ds (E.embeds vs) paired (legal.3 ∙ sym (descs_length ν ss sh)) in
+    let sl = placed_slots ν p mask ss fn sh 0 vs link nv vb arity legal.3 good in
+    let r32 = S.positions_32 mask nodes (S.child_nodes_32 p (λ t _. S.build_tree_32 t) 0 vs vb good) in
+    let laid : merkle_layout d x ≡ P.Except-ok-con (record { leaves = Leaves-nested-con slots; limit = P.Option-none-con; mixin = word }) =
+        merkle_layout-eq_12 (E.ml_bools mask) (ν (S.field_count ss)) ds (E.embeds vs)
+        ∙ (λ i. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} Slot} {β = MerkleLayout} (placing i)
+            (λ got. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} (active_fields_word (E.ml_bools mask))
+                (λ w. X.Except-pure {0, 0} {ε = Err} {α = MerkleLayout} (MerkleLayout-nesting got P.Option-none-con (P.Option-some-con w)))))
+        ∙ (λ i. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = MerkleLayout} (M.active_word mask legal.1 i)
+            (λ w. X.Except-pure {0, 0} {ε = Err} {α = MerkleLayout} (MerkleLayout-nesting slots P.Option-none-con (P.Option-some-con w)))) in
+    let tree = M.progressive_inner p mask v ∙ M.masked_container_tree ss vs mask (M.some_bits mask legal.0) in
+    subst (λ t. Good d x t) (sym tree)
+        (progressive_nodes sha d x (Leaves-nested-con slots) ps wr laid
+            (nested_chunks d x slots ps P.Option-none-con word laid sl) r32
+            (omega only (M.positions_len mask nodes, legal.1)) (nested_deep slots ps sl P.Option-none-con word)
+            (M.root_progressive_container sha ν ss mask (field_roots ν ss fn) sh legal vs nv vb ((arity, children, good, fit), small)
+                ∙ ap (λ t. rooted (root t)) tree))
+
+-- ---- every schema of the shared domain, by induction on its size
+
+-- What the induction carries: the per-node form at a schema that is native and whose integers have SSZ's widths.
+abbrev pub Noding : E.Naming → S.Schema → Type 0
+Noding ν s = S.NativeSchema s → M.Widths s → Nodes ν s
+
+widths_field : (t : ℕ) (s rest : S.Schema) → M.Widths (S.field t s rest) → M.Widths s × M.Widths rest
+widths_field t s rest wd = grind only wd
+
+chain_nodes : (ν : E.Naming) (n : ℕ) → ((t : S.Schema) → S.schema_size t < n → Noding ν t) →
+    (ss : S.Schema) → S.schema_size ss < n → S.NativeSchema ss → M.Widths ss → FieldNodes ν ss
+chain_nodes ν n ih (S.field t s rest) lt native wd =
+    let both = widths_field t s rest wd in
+    (ih s (omega only lt) native.1 both.0, chain_nodes ν n ih rest (omega only lt) native.2 both.1)
+chain_nodes ν n ih S.no_fields lt native wd = tt
+chain_nodes ν n ih S.boolean lt native wd = tt
+chain_nodes ν n ih (S.unsigned _) lt native wd = tt
+chain_nodes ν n ih (S.byte_vector _) lt native wd = tt
+chain_nodes ν n ih (S.byte_list _) lt native wd = tt
+chain_nodes ν n ih (S.bit_vector _) lt native wd = tt
+chain_nodes ν n ih (S.bit_list _) lt native wd = tt
+chain_nodes ν n ih (S.vector_of _ _) lt native wd = tt
+chain_nodes ν n ih (S.list_of _ _) lt native wd = tt
+chain_nodes ν n ih (S.container _) lt native wd = tt
+chain_nodes ν n ih (S.progressive_of _ _) lt native wd = tt
+chain_nodes ν n ih (S.union_of _) lt native wd = tt
+chain_nodes ν n ih S.none_option lt native wd = tt
+
+step_boolean : M.PairIsSha → (ν : E.Naming) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value S.boolean v).0 →
+    NodesAgree ν S.boolean v
+step_boolean sha ν (S.truth b) nv vb good = nodes_boolean sha ν b
+step_boolean sha ν (S.number _ _) nv vb good = absurd good.1.0
+step_boolean sha ν (S.wide _) nv vb good = absurd good.1.0
+step_boolean sha ν (S.octets _) nv vb good = absurd good.1.0
+step_boolean sha ν (S.bits_value _) nv vb good = absurd good.1.0
+step_boolean sha ν (S.sequence _) nv vb good = absurd good.1.0.0
+step_boolean sha ν (S.selected _ _) nv vb good = absurd good.1.0
+step_boolean sha ν S.empty_values nv vb good = absurd good.1.0
+step_boolean sha ν (S.more_values _ _) nv vb good = absurd good.1.0
+step_boolean sha ν S.none_value nv vb good = absurd good.1.0
+
+step_unsigned : M.PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.unsigned n) v).0 →
+    NodesAgree ν (S.unsigned n) v
+step_unsigned sha ν n (S.number k x) nv vb good = nodes_number sha ν n k x nv good
+step_unsigned sha ν n (S.wide bs) nv vb good = nodes_wide sha ν n bs nv vb good
+step_unsigned sha ν n (S.truth _) nv vb good = absurd good.1.0
+step_unsigned sha ν n (S.octets _) nv vb good = absurd good.1.0
+step_unsigned sha ν n (S.bits_value _) nv vb good = absurd good.1.0
+step_unsigned sha ν n (S.sequence _) nv vb good = absurd good.1.0.0
+step_unsigned sha ν n (S.selected _ _) nv vb good = absurd good.1.0
+step_unsigned sha ν n S.empty_values nv vb good = absurd good.1.0
+step_unsigned sha ν n (S.more_values _ _) nv vb good = absurd good.1.0
+step_unsigned sha ν n S.none_value nv vb good = absurd good.1.0
+
+step_byte_vector : M.PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.byte_vector n) v).0 →
+    NodesAgree ν (S.byte_vector n) v
+step_byte_vector sha ν n (S.octets bs) nv vb good = nodes_byte_vector sha ν n bs vb good
+step_byte_vector sha ν n (S.truth _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.number _ _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.wide _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.bits_value _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.sequence _) nv vb good = absurd good.1.0.0
+step_byte_vector sha ν n (S.selected _ _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n S.empty_values nv vb good = absurd good.1.0
+step_byte_vector sha ν n (S.more_values _ _) nv vb good = absurd good.1.0
+step_byte_vector sha ν n S.none_value nv vb good = absurd good.1.0
+
+step_byte_list : M.PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.byte_list n) v).0 →
+    NodesAgree ν (S.byte_list n) v
+step_byte_list sha ν n (S.octets bs) nv vb good = nodes_byte_list sha ν n bs vb good
+step_byte_list sha ν n (S.truth _) nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.number _ _) nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.wide _) nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.bits_value _) nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.sequence _) nv vb good = absurd good.1.0.0
+step_byte_list sha ν n (S.selected _ _) nv vb good = absurd good.1.0
+step_byte_list sha ν n S.empty_values nv vb good = absurd good.1.0
+step_byte_list sha ν n (S.more_values _ _) nv vb good = absurd good.1.0
+step_byte_list sha ν n S.none_value nv vb good = absurd good.1.0
+
+step_bit_vector : M.PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.bit_vector n) v).0 →
+    NodesAgree ν (S.bit_vector n) v
+step_bit_vector sha ν n (S.bits_value bs) nv vb good = nodes_bit_vector sha ν n bs good
+step_bit_vector sha ν n (S.truth _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.number _ _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.wide _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.octets _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.sequence _) nv vb good = absurd good.1.0.0
+step_bit_vector sha ν n (S.selected _ _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n S.empty_values nv vb good = absurd good.1.0
+step_bit_vector sha ν n (S.more_values _ _) nv vb good = absurd good.1.0
+step_bit_vector sha ν n S.none_value nv vb good = absurd good.1.0
+
+step_bit_list : M.PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.bit_list n) v).0 →
+    NodesAgree ν (S.bit_list n) v
+step_bit_list sha ν n (S.bits_value bs) nv vb good = nodes_bit_list sha ν n bs good
+step_bit_list sha ν n (S.truth _) nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.number _ _) nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.wide _) nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.octets _) nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.sequence _) nv vb good = absurd good.1.0.0
+step_bit_list sha ν n (S.selected _ _) nv vb good = absurd good.1.0
+step_bit_list sha ν n S.empty_values nv vb good = absurd good.1.0
+step_bit_list sha ν n (S.more_values _ _) nv vb good = absurd good.1.0
+step_bit_list sha ν n S.none_value nv vb good = absurd good.1.0
+
+step_progressive_bit_list : M.PairIsSha → (ν : E.Naming) (n : ℕ) (mask : List Bool) (v : S.Value) → S.NativeValue v → S.ValueBytes v →
+    (S.write_value (S.bit_list n) v).0 → NodesAgree ν (S.progressive_of (S.bit_list n) mask) v
+step_progressive_bit_list sha ν n mask (S.bits_value bs) nv vb good = nodes_progressive_bit_list sha ν n mask bs good
+step_progressive_bit_list sha ν n mask (S.truth _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.number _ _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.wide _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.octets _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.sequence _) nv vb good = absurd good.1.0.0
+step_progressive_bit_list sha ν n mask (S.selected _ _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask S.empty_values nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask (S.more_values _ _) nv vb good = absurd good.1.0
+step_progressive_bit_list sha ν n mask S.none_value nv vb good = absurd good.1.0
+
+step_vector : M.PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → Nodes ν e → C.Shared e → M.Widths e → (v : S.Value) → S.NativeValue v → S.ValueBytes v →
+    (S.write_value (S.vector_of e n) v).0 → NodesAgree ν (S.vector_of e n) v
+step_vector sha ν e n ne se wd (S.sequence vs) nv vb good = 
+    elim (M.bool_cases (S.basic e))
+      [ inl basic ↦ nodes_vector_basic sha ν e n se basic wd vs nv vb good
+      | inr composite ↦ nodes_vector_composite sha ν e n ne se composite vs nv vb good ]
+step_vector sha ν e n ne se wd (S.truth _) nv vb good = absurd good.1.0
+step_vector sha ν e n ne se wd (S.number _ _) nv vb good = absurd good.1.0
+step_vector sha ν e n ne se wd (S.wide _) nv vb good = absurd good.1.0
+step_vector sha ν e n ne se wd (S.octets _) nv vb good = absurd good.1.0
+step_vector sha ν e n ne se wd (S.bits_value _) nv vb good = absurd good.1.0
+step_vector sha ν e n ne se wd (S.selected _ _) nv vb good = absurd good.1.0
+step_vector sha ν e n ne se wd S.empty_values nv vb good = absurd good.1.0
+step_vector sha ν e n ne se wd (S.more_values _ _) nv vb good = absurd good.1.0
+step_vector sha ν e n ne se wd S.none_value nv vb good = absurd good.1.0
+
+step_list : M.PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → Nodes ν e → C.Shared e → M.Widths e →
+    S.NativeSchema (S.list_of e n) → (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.list_of e n) v).0 → NodesAgree ν (S.list_of e n) v
+step_list sha ν e n ne se wd native (S.sequence vs) nv vb good = 
+    let counted : S.value_count vs < 2 ^ 64 = omega only (S.sequence_count_bound (S.list_of e n) vs native good) in
+    elim (M.bool_cases (S.basic e))
+      [ inl basic ↦ nodes_list_basic sha ν e n se basic wd vs nv vb counted good
+      | inr composite ↦ nodes_list_composite sha ν e n ne se composite vs nv vb counted good ]
+step_list sha ν e n ne se wd native (S.truth _) nv vb good = absurd good.1.0
+step_list sha ν e n ne se wd native (S.number _ _) nv vb good = absurd good.1.0
+step_list sha ν e n ne se wd native (S.wide _) nv vb good = absurd good.1.0
+step_list sha ν e n ne se wd native (S.octets _) nv vb good = absurd good.1.0
+step_list sha ν e n ne se wd native (S.bits_value _) nv vb good = absurd good.1.0
+step_list sha ν e n ne se wd native (S.selected _ _) nv vb good = absurd good.1.0
+step_list sha ν e n ne se wd native S.empty_values nv vb good = absurd good.1.0
+step_list sha ν e n ne se wd native (S.more_values _ _) nv vb good = absurd good.1.0
+step_list sha ν e n ne se wd native S.none_value nv vb good = absurd good.1.0
+
+step_progressive_list : M.PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → Nodes ν e → C.Shared e →
+    S.NativeSchema (S.list_of e n) → (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.list_of e n) v).0 →
+    NodesAgree ν (S.progressive_of (S.list_of e n) []) v
+step_progressive_list sha ν e n ne se native (S.sequence vs) nv vb good = 
+    let counted : S.value_count vs < 2 ^ 64 = omega only (S.sequence_count_bound (S.list_of e n) vs native good) in
+    elim (M.bool_cases (S.basic e))
+      [ inl basic ↦ nodes_progressive_list_basic sha ν e n se basic vs nv vb counted good
+      | inr composite ↦ nodes_progressive_list_composite sha ν e n ne se composite vs nv vb counted good ]
+step_progressive_list sha ν e n ne se native (S.truth _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n ne se native (S.number _ _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n ne se native (S.wide _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n ne se native (S.octets _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n ne se native (S.bits_value _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n ne se native (S.selected _ _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n ne se native S.empty_values nv vb good = absurd good.1.0
+step_progressive_list sha ν e n ne se native (S.more_values _ _) nv vb good = absurd good.1.0
+step_progressive_list sha ν e n ne se native S.none_value nv vb good = absurd good.1.0
+
+step_container : M.PairIsSha → (ν : E.Naming) (ss : S.Schema) → FieldNodes ν ss → C.Shape true ss → (v : S.Value) → S.NativeValue v → S.ValueBytes v →
+    (S.write_value (S.container ss) v).0 → NodesAgree ν (S.container ss) v
+step_container sha ν ss fn sh (S.sequence vs) nv vb good = nodes_container sha ν ss fn sh vs nv vb good.1
+step_container sha ν ss fn sh (S.truth _) nv vb good = absurd good.1.0
+step_container sha ν ss fn sh (S.number _ _) nv vb good = absurd good.1.0
+step_container sha ν ss fn sh (S.wide _) nv vb good = absurd good.1.0
+step_container sha ν ss fn sh (S.octets _) nv vb good = absurd good.1.0
+step_container sha ν ss fn sh (S.bits_value _) nv vb good = absurd good.1.0
+step_container sha ν ss fn sh (S.selected _ _) nv vb good = absurd good.1.0
+step_container sha ν ss fn sh S.empty_values nv vb good = absurd good.1.0
+step_container sha ν ss fn sh (S.more_values _ _) nv vb good = absurd good.1.0
+step_container sha ν ss fn sh S.none_value nv vb good = absurd good.1.0
+
+step_progressive_container : M.PairIsSha → (ν : E.Naming) (ss : S.Schema) (mask : List Bool) → FieldNodes ν ss → C.Shape true ss →
+    S.Mask mask (S.field_count ss) → (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value (S.container ss) v).0 →
+    NodesAgree ν (S.progressive_of (S.container ss) mask) v
+step_progressive_container sha ν ss mask fn sh legal (S.sequence vs) nv vb good = nodes_progressive_container sha ν ss mask fn sh legal vs nv vb good.1
+step_progressive_container sha ν ss mask fn sh legal (S.truth _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fn sh legal (S.number _ _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fn sh legal (S.wide _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fn sh legal (S.octets _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fn sh legal (S.bits_value _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fn sh legal (S.selected _ _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fn sh legal S.empty_values nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fn sh legal (S.more_values _ _) nv vb good = absurd good.1.0
+step_progressive_container sha ν ss mask fn sh legal S.none_value nv vb good = absurd good.1.0
+
+pub nodes_step : M.PairIsSha → (ν : E.Naming) (s : S.Schema) → ((t : S.Schema) → S.schema_size t < S.schema_size s → Noding ν t) → Noding ν s
+nodes_step sha ν S.boolean ih native wd sh v nv vb good = step_boolean sha ν v nv vb good
+nodes_step sha ν (S.unsigned n) ih native wd sh v nv vb good = step_unsigned sha ν n v nv vb good
+nodes_step sha ν (S.byte_vector n) ih native wd sh v nv vb good = step_byte_vector sha ν n v nv vb good
+nodes_step sha ν (S.byte_list n) ih native wd sh v nv vb good = step_byte_list sha ν n v nv vb good
+nodes_step sha ν (S.bit_vector n) ih native wd sh v nv vb good = step_bit_vector sha ν n v nv vb good
+nodes_step sha ν (S.bit_list n) ih native wd sh v nv vb good = step_bit_list sha ν n v nv vb good
+nodes_step sha ν (S.vector_of e n) ih native wd sh v nv vb good =
+    step_vector sha ν e n (ih e omega native.1 wd) sh wd v nv vb good
+nodes_step sha ν (S.list_of e n) ih native wd sh v nv vb good =
+    step_list sha ν e n (ih e omega native.1 wd) sh wd native v nv vb good
+nodes_step sha ν (S.container ss) ih native wd sh v nv vb good =
+    step_container sha ν ss (chain_nodes ν (S.schema_size (S.container ss)) ih ss omega native.1 wd) sh v nv vb good
+nodes_step sha ν (S.progressive_of (S.list_of e n) mask) ih native wd sh v nv vb good =
+    subst (λ m. NodesAgree ν (S.progressive_of (S.list_of e n) m) v) (sym good.0.0)
+        (step_progressive_list sha ν e n (ih e omega native.1 wd) sh native v nv vb (M.inner_ok (S.list_of e n) mask v good))
+nodes_step sha ν (S.progressive_of (S.bit_list n) mask) ih native wd sh v nv vb good =
+    step_progressive_bit_list sha ν n mask v nv vb (M.inner_ok (S.bit_list n) mask v good)
+nodes_step sha ν (S.progressive_of (S.container ss) mask) ih native wd sh v nv vb good =
+    step_progressive_container sha ν ss mask
+        (chain_nodes ν (S.schema_size (S.progressive_of (S.container ss) mask)) ih ss omega native.1 wd) sh good.0.0 v nv vb
+        (M.inner_ok (S.container ss) mask v good)
+nodes_step sha ν (S.progressive_of (S.byte_list _) mask) ih native wd sh v nv vb good = absurd sh
+nodes_step sha ν (S.progressive_of S.boolean mask) ih native wd sh v nv vb good = absurd good.0.0
+nodes_step sha ν (S.progressive_of (S.unsigned _) mask) ih native wd sh v nv vb good = absurd good.0.0
+nodes_step sha ν (S.progressive_of (S.byte_vector _) mask) ih native wd sh v nv vb good = absurd good.0.0
+nodes_step sha ν (S.progressive_of (S.bit_vector _) mask) ih native wd sh v nv vb good = absurd good.0.0
+nodes_step sha ν (S.progressive_of (S.vector_of _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
+nodes_step sha ν (S.progressive_of (S.progressive_of _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
+nodes_step sha ν (S.progressive_of (S.union_of _) mask) ih native wd sh v nv vb good = absurd good.0.0
+nodes_step sha ν (S.progressive_of S.no_fields mask) ih native wd sh v nv vb good = absurd good.0.0
+nodes_step sha ν (S.progressive_of (S.field _ _ _) mask) ih native wd sh v nv vb good = absurd good.0.0
+nodes_step sha ν (S.progressive_of S.none_option mask) ih native wd sh v nv vb good = absurd good.0.0
+nodes_step sha ν (S.union_of _) ih native wd sh v nv vb good = absurd sh
+nodes_step sha ν S.no_fields ih native wd sh v nv vb good = absurd sh
+nodes_step sha ν (S.field _ _ _) ih native wd sh v nv vb good = absurd sh
+nodes_step sha ν S.none_option ih native wd sh v nv vb good = elim sh [ ]
+
+nodes_below : M.PairIsSha → (ν : E.Naming) (n : ℕ) (s : S.Schema) → S.schema_size s < n → Noding ν s
+nodes_below sha ν zero s bad = absurd (omega only bad)
+nodes_below sha ν (suc n) s lt = nodes_step sha ν s (λ t smaller. nodes_below sha ν n t (omega only (lt, smaller)))
+
+-- Item 1, per node. On the shared domain (no legacy unions, no progressive byte lists), for a schema that is
+-- native and whose integers have SSZ's widths, and every value our encoder accepts: at every generalized index
+-- `g` where our tree has a node `n` (`lookup (build_tree s v false []) g ≡ some n`), EthLib's `nodeRoot` at
+-- the embedded schema and value answers that node's root. Those are all the nodes of our tree, the
+-- zero-padding subtrees of a bounded tree included.
+pub nodes_all : M.PairIsSha → (ν : E.Naming) (s : S.Schema) → C.Shared s → S.NativeSchema s → M.Widths s → Nodes ν s
+nodes_all sha ν s sh native wd = nodes_below sha ν (suc (S.schema_size s)) s omega native wd
+
+-- The same, as the goal states it: EthLib's node is our `tree_node` wherever our tree has a node.
+pub node_root_agrees : M.PairIsSha → (ν : E.Naming) (s : S.Schema) → C.Shared s → S.NativeSchema s → M.Widths s →
+    (v : S.Value) → S.NativeValue v → S.ValueBytes v → (S.write_value s v).0 →
+    (g : ℕ) → (lookup (M.tree_of s v) g ≡ none → ⊥) →
+    node_root (E.desc ν s) (E.embed v) g ≡ P.Except-ok-con (M.tree_node (M.tree_of s v) g)
+node_root_agrees sha ν s sh native wd v nv vb good g live = at_node (lookup (M.tree_of s v) g) refl
+  where
+    at_node : (found : Option Tree) → lookup (M.tree_of s v) g ≡ found →
+        node_root (E.desc ν s) (E.embed v) g ≡ P.Except-ok-con (M.tree_node (M.tree_of s v) g)
+    at_node none absent = absurd (live absent)
+    at_node (some n) present =
+        nodes_all sha ν s sh native wd sh v nv vb good g n present
+        ∙ ap (λ p. rooted (elim p [ none ↦ [] | some u ↦ root u ])) (sym present)
