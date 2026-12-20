@@ -5,7 +5,7 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌^◌, ◌+◌, �
 from std.Path use ◌≡◌, refl, sym, ap, ap₂, ◌∙◌, subst
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Bool use Bool, true, false, cond
-from native.List use length
+from native.List use length, replicate
 from ml.Base.Prop use El
 from ml.Base.Explicit use ≡ᵖ_intro, ≡ᵖ_elim, Eqᵖ
 from ml.Base.Data use Bool-rec
@@ -25,7 +25,7 @@ from Rattle.ssz.specs use Bytes, canonical, decoded_bound
 from native.Nat use pow-suc
 from ml.EthLib.Serialization.Ssz.Type'.Value use uint_fits, uint_fits_iff
 from ml.EthLib.Serialization.Ssz.Packing use uint_bytes
-from ml.EthLib.Serialization.Proofs.Ssz.Codec.Fits use EthLib-Serialization-Ssz-Fits, Fits-bool, Fits-uint, Fits-byte_vector, Fits-byte_list
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Fits use EthLib-Serialization-Ssz-Fits, Fits-bool, Fits-uint, Fits-byte_vector, Fits-byte_list, check_selector_of_range
 from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err
 from ml.EthLib.Serialization.Ssz.Codec.Serialize use assemble, head_width, body_width, head_of, bodies_of, head_of_from, bodies_of_from
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Loops use head_width-cons, body_width-cons-inline, body_width-cons_variable, head_of-cons-inline,
@@ -38,13 +38,16 @@ from ml.Base.Data use Prod-mk, Prod-coded
 from native.List use length-append
 from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-fixed_size, Desc-fields_fixed_size, Desc-is_fixed, EthLib-Serialization-Ssz-Desc, Desc-vector,
     Desc-fields_fixed_size-match_1
-from ml.EthLib.Serialization.Proofs.Ssz.Codec.Bounds use Desc-fixed_size-eq_5
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Bounds use Desc-fixed_size-eq_5, Desc-fixed_size-eq_8
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Table use Desc-fields_fixed_size-eq_2
 from ml.Init.Prelude use Option-some-con, Option-none-con, Option-map
 from ml.Base.Nat use Nat-div
 from std.Option use Option, some, none
-from Refine.Embed use descs, Naming, ml_bools
+from Refine.Embed use descs, Naming, ml_bools, chain_selectors, chain_options, compat_desc_chain
 from Rattle.ssz.specs use field_count
+from Rattle.ssz.specs use select, selected_smaller, tag_bound, PositiveTags, native_option
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Admits use serialize-eq_13
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-compatible_union, min_selector, max_selector
 from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
     container, progressive_of, union_of, compatible_union, no_fields, field, Valid, fixed, repeat_size, combine
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Bounds use Desc-fixed_size-eq_6, Desc-fixed_size-eq_7
@@ -52,6 +55,8 @@ from Rattle.ssz.specs use Value, truth, number, wide, octets, bits_value, sequen
     Writer, write_parts, write_value, smaller_writes, write_child, child, value_count, NativeValue, ValueBytes, schema_size
 from Refine.Embed use embeds
 from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize_each
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use lookup_option, check_selector
+from ml.Init.Data.List.Basic use List-find_idx?-go
 use ml.EthLib.Serialization.Ssz.Codec.Serialize as Ser
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Loops use serialize_each-cons, serialize_fields-cons
 from ml.Init.Control.Except use Except-bind, Except-pure
@@ -248,6 +253,16 @@ ml_append (x ∷ a) b = ap (λ t. List-cons-con (UInt8-of_nat x) t) (ml_append a
 pub bytes_append : (a b : List ℕ) → ByteArray-append (bytes a) (bytes b) ≡ bytes (a ++ b)
 bytes_append a b = λ i. record { data' = record { to_list = ml_append a b i } }
 
+pub bind_ok : {α β : Type 0} (m : P.Except {0, 0} EthLib-Serialization-Ssz-Err α) (a : α)
+    → m ≡ Except-ok-con a → {k : α → P.Except {0, 0} EthLib-Serialization-Ssz-Err β}
+    → Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = α} {β = β} m k ≡ k a
+bind_ok {α} {β} m a e {k} = λ i. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = α} {β = β} (e i) k
+
+pub bind_error : {α β : Type 0} (m : P.Except {0, 0} EthLib-Serialization-Ssz-Err α) (x : EthLib-Serialization-Ssz-Err)
+    → m ≡ Except-error-con x → {k : α → P.Except {0, 0} EthLib-Serialization-Ssz-Err β}
+    → Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = α} {β = β} m k ≡ Except-error-con x
+bind_error {α} {β} m x e {k} = λ i. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = α} {β = β} (e i) k
+
 pub bytes_size : (bs : List ℕ) → ByteArray-size (bytes bs) ≡ length bs
 bytes_size bs = ml_length bs
 
@@ -354,6 +369,7 @@ Shape false (container ss) = Shape true ss
 -- byte arrays, while EthLib's progressive byte list is a progressive list of uint8. Named, not hidden.
 Shape false (progressive_of (byte_list _) _) = ⊥
 Shape false (progressive_of s _) = Shape false s
+Shape false (compatible_union ss) = Shape true ss
 Shape false _ = ⊥
 
 abbrev pub Shared : Schema → Type 0
@@ -419,7 +435,10 @@ fixed_ok ν false (progressive_of (compatible_union _) mask) shape valid = absur
 fixed_ok ν false (progressive_of no_fields mask) shape valid = absurd valid.0
 fixed_ok ν false (progressive_of (field _ _ _) mask) shape valid = absurd valid.0
 fixed_ok ν false (union_of _) shape valid = absurd shape
-fixed_ok ν false (compatible_union _) shape valid = absurd shape
+fixed_ok ν false (compatible_union ss) shape valid =
+    Desc-fixed_size-eq_8 (desc ν (compatible_union ss))
+        (λ e. grind e) (λ _ e. grind e) (λ _ e. grind e) (λ _ e. grind e)
+        (λ _ _ e. grind e) (λ _ _ e. grind e) (λ _ _ _ e. grind e)
 fixed_ok ν false no_fields shape valid = absurd shape
 fixed_ok ν false (field _ _ _) shape valid = absurd shape
 fixed_ok ν true boolean shape valid = absurd shape
@@ -1350,6 +1369,186 @@ step_progressive_container ν ss mask ih sh empty_values nv vb good = absurd goo
 step_progressive_container ν ss mask ih sh (more_values _ _) nv vb good = absurd good.1.0
 step_progressive_container ν ss mask ih sh none_value nv vb good = absurd good.1.0
 
+sch_some_inj : (a b : Schema) → some a ≡ some b → a ≡ b
+sch_some_inj a b e = ap (λ o. elim o as (λ _. Schema) [ none ↦ a | some x ↦ x ]) e
+
+sch_none_some : (b : Schema) → ◌≡◌ {A = Option Schema} none (some b) → ⊥
+sch_none_some b e = subst (λ o. elim o as (λ _. Type 0) [ none ↦ Unit {0} | some _ ↦ ⊥ ]) e tt
+
+pub positive_at : (ss : Schema) (tag : ℕ) (s : Schema) → PositiveTags ss → select ss tag ≡ some s → 0 < tag
+positive_at (field t sch rest) tag s pos hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split [
+      inl same ↦ subst (λ x. 0 < x) same pos.0
+    | inr other ↦ positive_at rest tag s pos.1 (grind only (hit, other))
+    ]
+positive_at no_fields tag s pos hit = absurd (grind only hit)
+positive_at boolean tag s pos hit = absurd pos
+positive_at (unsigned _) tag s pos hit = absurd pos
+positive_at (byte_vector _) tag s pos hit = absurd pos
+positive_at (byte_list _) tag s pos hit = absurd pos
+positive_at (bit_vector _) tag s pos hit = absurd pos
+positive_at (bit_list _) tag s pos hit = absurd pos
+positive_at (vector_of _ _) tag s pos hit = absurd pos
+positive_at (list_of _ _) tag s pos hit = absurd pos
+positive_at (container _) tag s pos hit = absurd pos
+positive_at (progressive_of _ _) tag s pos hit = absurd pos
+positive_at (union_of _) tag s pos hit = absurd pos
+positive_at (compatible_union _) tag s pos hit = absurd pos
+positive_at none_option tag s pos hit = absurd pos
+
+pub valid_at : (ss : Schema) (tag : ℕ) (s : Schema) → Valid ss → select ss tag ≡ some s → Valid s
+valid_at (field t a rest) tag s valid hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split [
+      inl same ↦
+        let pick : a ≡ s = grind only (hit, same) in
+        subst (λ x. Valid x) pick valid.0
+    | inr other ↦ valid_at rest tag s valid.1 (grind only (hit, other))
+    ]
+valid_at boolean tag s valid hit = absurd (sch_none_some s hit)
+valid_at (unsigned _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at (byte_vector _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at (byte_list _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at (bit_vector _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at (bit_list _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at (vector_of _ _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at (list_of _ _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at (container _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at (progressive_of _ _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at (union_of _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at (compatible_union _) tag s valid hit = absurd (sch_none_some s hit)
+valid_at none_option tag s valid hit = absurd (sch_none_some s hit)
+valid_at no_fields tag s valid hit = absurd (sch_none_some s hit)
+
+pub chain_shape_at : (ss : Schema) → Shape true ss → (tag : ℕ) (s : Schema) → select ss tag ≡ some s → Shape false s
+chain_shape_at (field t a rest) sh tag s hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split [
+      inl same ↦
+        let pick : a ≡ s = grind only (hit, same) in
+        subst (λ x. Shape false x) pick sh.0
+    | inr other ↦ chain_shape_at rest sh.1 tag s (grind only (hit, other))
+    ]
+chain_shape_at no_fields sh tag s hit = absurd (grind only hit)
+chain_shape_at boolean sh tag s hit = absurd sh
+chain_shape_at (unsigned _) sh tag s hit = absurd sh
+chain_shape_at (byte_vector _) sh tag s hit = absurd sh
+chain_shape_at (byte_list _) sh tag s hit = absurd sh
+chain_shape_at (bit_vector _) sh tag s hit = absurd sh
+chain_shape_at (bit_list _) sh tag s hit = absurd sh
+chain_shape_at (vector_of _ _) sh tag s hit = absurd sh
+chain_shape_at (list_of _ _) sh tag s hit = absurd sh
+chain_shape_at (container _) sh tag s hit = absurd sh
+chain_shape_at (progressive_of _ _) sh tag s hit = absurd sh
+chain_shape_at (union_of _) sh tag s hit = absurd sh
+chain_shape_at (compatible_union _) sh tag s hit = absurd sh
+chain_shape_at none_option sh tag s hit = absurd sh
+
+pub compat_good : (ss : Schema) (tag : ℕ) (s : Schema) (v : Value) → select ss tag ≡ some s
+    → schema_size s < schema_size (compatible_union ss)
+    → (write_value (compatible_union ss) (compat_selected tag v)).0
+    → (write_value s v).0 × ((write_value (compatible_union ss) (compat_selected tag v)).1 ≡ tag ∷ (write_value s v).1)
+compat_good ss tag s v hit lt good =
+    let w = write_child (compatible_union ss) s lt in
+    (grind only (good, hit, w), grind only (good, hit, w))
+
+pub ite_bool {ℓ} : {A : Type ℓ} (b : Bool) (t e : A) →
+    P.ite {ℓ} {α = A} (Eqᵖ {0} Bool b true) ⦃h = P.inst_decidable_eq_bool b true⦄ t e ≡ cond b t e
+ite_bool true t e = refl
+ite_bool false t e = refl
+
+abbrev find_go : P.List {0} ℕ → ℕ → ℕ → P.Option {0} ℕ
+find_go l tag k = List-find_idx?-go {0} {α = ℕ} (λ x. (P.closed-1b866a419d70).beq x tag) l k
+
+nat_beq_false : (a b : ℕ) → a ≢ b → Nat-beq a b ≡ false
+nat_beq_false zero zero ne = absurd (ne refl)
+nat_beq_false zero (suc _) ne = refl
+nat_beq_false (suc _) zero ne = refl
+nat_beq_false (suc a) (suc b) ne = nat_beq_false a b (λ e. ne (ap suc e))
+
+find_chain : (f : Schema → EthLib-Serialization-Ssz-Desc) (ss : Schema) (tag : ℕ) (s : Schema) (k : ℕ) →
+    select ss tag ≡ some s →
+    (i : ℕ) × (find_go (chain_selectors ss) tag k ≡ P.Option-some-con (k + i)) ×
+    (List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (chain_options f ss) i ≡ P.Option-some-con (f s))
+find_chain f (field t s' rest) tag s k hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split
+      [ inl same ↦
+          let b : Nat-beq t tag ≡ true = ap (Nat-beq t) (sym same) ∙ beq_self t in
+          let pick : s' ≡ s = sch_some_inj s' s (grind only (hit, same)) in
+          (0, ite_bool (Nat-beq t tag) (P.Option-some-con k) (find_go (chain_selectors rest) tag (Nat-add k 1))
+                ∙ ap (λ c. cond c (P.Option-some-con k) (find_go (chain_selectors rest) tag (Nat-add k 1))) b ∙ ap P.Option-some-con (let e : k ≡ k + 0 = omega in e),
+           ap (λ x. P.Option-some-con (f x)) pick)
+      | inr other ↦
+          let b : Nat-beq t tag ≡ false = nat_beq_false t tag other in
+          let later : select rest tag ≡ some s = grind only (hit, other) in
+          let up = find_chain f rest tag s (k + 1) later in
+          let kk : Nat-add k 1 ≡ k + 1 = Nat-add_native k 1 ∙ omega in
+          (suc up.0,
+           ite_bool (Nat-beq t tag) (P.Option-some-con k) (find_go (chain_selectors rest) tag (Nat-add k 1))
+                ∙ ap (λ c. cond c (P.Option-some-con k) (find_go (chain_selectors rest) tag (Nat-add k 1))) b
+                ∙ ap (find_go (chain_selectors rest) tag) kk ∙ up.1 ∙ ap P.Option-some-con (let e : k + 1 + up.0 ≡ k + suc up.0 = omega in e),
+           up.2) ]
+find_chain f boolean tag s k hit = absurd (sch_none_some s hit)
+find_chain f (unsigned _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f (byte_vector _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f (byte_list _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f (bit_vector _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f (bit_list _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f (vector_of _ _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f (list_of _ _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f (container _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f (progressive_of _ _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f (union_of _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f (compatible_union _) tag s k hit = absurd (sch_none_some s hit)
+find_chain f none_option tag s k hit = absurd (sch_none_some s hit)
+find_chain f no_fields tag s k hit = absurd (sch_none_some s hit)
+
+pub lookup_chain : (f : Schema → EthLib-Serialization-Ssz-Desc) (ss : Schema) (tag : ℕ) (s : Schema) →
+    select ss tag ≡ some s → lookup_option (chain_selectors ss) (chain_options f ss) tag ≡ Except-ok-con (f s)
+lookup_chain f ss tag s hit =
+    let (i, found, at) = find_chain f ss tag s 0 hit in
+    let found0 : find_go (chain_selectors ss) tag 0 ≡ P.Option-some-con i = found ∙ ap P.Option-some-con (let e : 0 + i ≡ i = omega in e) in
+    rw (found0, at) refl
+
+step_compatible_union : (ν : Naming) (ss : Schema) → ((t : Schema) → schema_size t < schema_size (compatible_union ss) → Writes ν t)
+    → Shape true ss → (v : Value) → NativeValue v → ValueBytes v → (write_value (compatible_union ss) v).0
+    → serialize (desc ν (compatible_union ss)) (embed v) ≡ ok (bytes (write_value (compatible_union ss) v).1)
+step_compatible_union ν ss ih sh (compat_selected tag v) nv vb good =
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind only good.1 in
+    let s = found.0 in
+    let hit = found.1 in
+    let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s hit) in
+    let se : Shared s = chain_shape_at ss sh tag s hit in
+    let split = compat_good ss tag s v hit lt good in
+    let part_ok = split.0 in
+    let wire = split.1 in
+    let valid = good.0 in
+    let bound : tag < 128 = tag_bound ss (replicate 128 false) tag s (grind only valid) hit in
+    let pos : 0 < tag = positive_at ss tag s (grind only valid) hit in
+    let lookup = lookup_chain (desc ν) ss tag s hit in
+    let check = check_selector_of_range tag
+        (record { out = le_in min_selector tag (omega only pos) }, record { out = le_in tag max_selector (omega only bound) }) in
+    let ser = ih s lt se v nv vb part_ok in
+    ap (λ dd. serialize dd (embed (compat_selected tag v))) (compat_desc_chain ν ss)
+    ∙ serialize-eq_13 (chain_selectors ss) (chain_options (desc ν) ss) tag (embed v)
+    ∙ bind_ok (lookup_option (chain_selectors ss) (chain_options (desc ν) ss) tag) (desc ν s) lookup
+    ∙ bind_ok (check_selector tag) Unit-unit check
+    ∙ bind_ok (serialize (desc ν s) (embed v)) (bytes (write_value s v).1) ser
+    ∙ ap (λ b. ok b) (bytes_append [ tag ] (write_value s v).1)
+    ∙ sym (ap (λ q. ok (bytes q)) wire)
+step_compatible_union ν ss ih sh (truth _) nv vb good = absurd good.1.0
+step_compatible_union ν ss ih sh (number _ _) nv vb good = absurd good.1.0
+step_compatible_union ν ss ih sh (wide _) nv vb good = absurd good.1.0
+step_compatible_union ν ss ih sh (octets _) nv vb good = absurd good.1.0
+step_compatible_union ν ss ih sh (bits_value _) nv vb good = absurd good.1.0
+step_compatible_union ν ss ih sh (sequence _) nv vb good = absurd good.1.0.0
+step_compatible_union ν ss ih sh (selected _ _) nv vb good = absurd good.1.0
+step_compatible_union ν ss ih sh empty_values nv vb good = absurd good.1.0
+step_compatible_union ν ss ih sh (more_values _ _) nv vb good = absurd good.1.0
+step_compatible_union ν ss ih sh none_value nv vb good = absurd good.1.0
+
 -- what a progressive schema accepts and writes is what its inner schema does
 inner_ok : (s : Schema) (mask : List Bool) (v : Value) → (write_value (progressive_of s mask) v).0 → (write_value s v).0
 inner_ok s mask v good = subst (λ f. (f v).0) (write_child (progressive_of s mask) s omega) good.1
@@ -1389,7 +1588,7 @@ t1_step ν (progressive_of no_fields mask) ih sh v nv vb good = absurd good.0.0
 t1_step ν (progressive_of (field _ _ _) mask) ih sh v nv vb good = absurd good.0.0
 t1_step ν (progressive_of none_option mask) ih sh v nv vb good = absurd good.0.0
 t1_step ν (union_of _) ih sh v nv vb good = absurd sh
-t1_step ν (compatible_union _) ih sh v nv vb good = absurd sh
+t1_step ν (compatible_union ss) ih sh v nv vb good = step_compatible_union ν ss ih sh v nv vb good
 t1_step ν no_fields ih sh v nv vb good = absurd sh
 t1_step ν (field _ _ _) ih sh v nv vb good = absurd sh
 t1_step ν none_option ih sh v nv vb good = absurd sh
@@ -1475,6 +1674,10 @@ legible_parts read p i (more_values v vs) =
 legible_parts _ _ _ _ = ⊥
 
 abbrev pub legible_step : Reading → Reading
+legible_step read (compatible_union ss) (compat_selected tag v) =
+    elim (select ss tag) [ none ↦ ⊥ | some s ↦ read s v × (1 + length (write_value s v).1 < 2 ^ 32) ]
+legible_step read (compatible_union ss) (selected _ _) = ⊥
+legible_step read (compatible_union ss) none_value = ⊥
 legible_step read (progressive_of s _) v = read s v
 legible_step read p (sequence vs) = legible_parts read p 0 vs
 legible_step _ s v = LeafLegible s v
@@ -1870,6 +2073,9 @@ eqb_off a b h = grind
 
 ltb_out : (a b : ℕ) → ltb a b ≡ true → a < b
 ltb_out a b h = grind
+
+ltb_true : (a b : ℕ) → a < b → ltb a b ≡ true
+ltb_true a b h = grind
 
 ltb_off : (a b : ℕ) → ltb a b ≡ false → b ≤ a
 ltb_off a b h = grind
@@ -2751,6 +2957,110 @@ outer_sound s mask valid ss v leg h =
     (valid, subst (λ f. (f v).0) (sym (write_child (progressive_of s mask) s omega))
         (ss v (inner_leg s mask v leg) (inner_err s mask v none h)))
 
+pub compat_legible : (ss : Schema) (tag : ℕ) (v : Value) (s : Schema) → select ss tag ≡ some s →
+    Legible (compatible_union ss) (compat_selected tag v) ≡
+      (smaller_legible (compatible_union ss) s v × (1 + length (write_value s v).1 < 2 ^ 32))
+compat_legible ss tag v s hit =
+    ap (λ o. elim o as (λ _. Type 0) [ none ↦ ⊥ | some x ↦ smaller_legible (compatible_union ss) x v × (1 + length (write_value x v).1 < 2 ^ 32) ]) hit
+
+pub compat_found : (ss : Schema) (tag : ℕ) (v : Value) → Legible (compatible_union ss) (compat_selected tag v)
+    → (s : Schema) × (select ss tag ≡ some s)
+compat_found ss tag v leg = grind only leg
+
+pub sound_compatible_union : (ν : Naming) (ss : Schema) → Below ν (compatible_union ss) → Shape true ss
+    → Valid (compatible_union ss) → NativeSchema ss → SoundAt (compatible_union ss)
+sound_compatible_union ν ss ih sh valid ns (compat_selected tag val) leg h =
+    let found : (s : Schema) × (select ss tag ≡ some s) = compat_found ss tag val leg in
+    let s = found.0 in
+    let hit = found.1 in
+    let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s hit) in
+    let shs : Shared s = chain_shape_at ss sh tag s hit in
+    let vs : Valid s = valid_at ss tag s (grind only valid) hit in
+    let nss : NativeSchema s = native_option ss tag s ns hit in
+    let legp = subst (λ X. X) (compat_legible ss tag val s hit) leg in
+    let lv : Legible s val = subst (λ f. f val) (legible_child (compatible_union ss) s lt) legp.0 in
+    let hsmall : smaller_encode_err (compatible_union ss) s val ≡ none = grind only (h, hit) in
+    let hopt : encode_err s val ≡ none = subst (λ f. f val ≡ none) (encode_err_child (compatible_union ss) s lt) hsmall in
+    let part_ok : (write_value s val).0 = (ih s lt shs vs nss).0 val lv hopt in
+    let w = write_child (compatible_union ss) s lt in
+    let w0 : (smaller_writes (compatible_union ss) s val).0 = subst (λ f. (f val).0) (sym w) part_ok in
+    let wl : length (tag ∷ (smaller_writes (compatible_union ss) s val).1) ≡ length (tag ∷ (write_value s val).1) =
+        ap (λ f. length (tag ∷ (f val).1)) w in
+    let small1 : suc (length (write_value s val).1) < 2 ^ 32 = omega only legp.1 in
+    let lc : length (tag ∷ (write_value s val).1) ≡ suc (length (write_value s val).1) = refl in
+    let small0 : length (tag ∷ (write_value s val).1) < 2 ^ 32 = subst (λ q. q < 2 ^ 32) (sym lc) small1 in
+    let small : length (tag ∷ (smaller_writes (compatible_union ss) s val).1) < 2 ^ 32 =
+        subst (λ q. q < 2 ^ 32) (sym wl) small0 in
+    grind only (hit, w0, small, w, valid)
+sound_compatible_union ν ss ih sh valid ns (truth b) leg h = absurd (none_some (sym h))
+sound_compatible_union ν ss ih sh valid ns (number k x) leg h = absurd (none_some (sym h))
+sound_compatible_union ν ss ih sh valid ns (wide bs) leg h = absurd (none_some (sym h))
+sound_compatible_union ν ss ih sh valid ns (octets bs) leg h = absurd (none_some (sym h))
+sound_compatible_union ν ss ih sh valid ns (bits_value bs) leg h = absurd (none_some (sym h))
+sound_compatible_union ν ss ih sh valid ns (sequence vs) leg h = absurd (none_some (sym h))
+sound_compatible_union ν ss ih sh valid ns (selected g u) leg h = absurd leg
+sound_compatible_union ν ss ih sh valid ns empty_values leg h = absurd leg
+sound_compatible_union ν ss ih sh valid ns (more_values u us) leg h = absurd leg
+sound_compatible_union ν ss ih sh valid ns none_value leg h = absurd leg
+
+pub errs_compatible_union : (ν : Naming) (ss : Schema) → Below ν (compatible_union ss) → Shape true ss
+    → Valid (compatible_union ss) → NativeSchema ss → (v : Value) → NativeValue v → ValueBytes v
+    → Legible (compatible_union ss) v → (r : ErrKind) → encode_err (compatible_union ss) v ≡ some r
+    → Refuses (desc ν (compatible_union ss)) (embed v) r
+errs_compatible_union ν ss ih sh valid ns (compat_selected tag val) nv vb leg r h =
+    let found : (s : Schema) × (select ss tag ≡ some s) = compat_found ss tag val leg in
+    let s = found.0 in
+    let hit = found.1 in
+    let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s hit) in
+    let shs : Shared s = chain_shape_at ss sh tag s hit in
+    let vs : Valid s = valid_at ss tag s (grind only valid) hit in
+    let nss : NativeSchema s = native_option ss tag s ns hit in
+    let legp = subst (λ X. X) (compat_legible ss tag val s hit) leg in
+    let lv : Legible s val = subst (λ f. f val) (legible_child (compatible_union ss) s lt) legp.0 in
+    let pos : 0 < tag = positive_at ss tag s (grind only valid) hit in
+    let bound_tag : tag < 128 = tag_bound ss (replicate 128 false) tag s (grind only valid) hit in
+    let lookup = lookup_chain (desc ν) ss tag s hit in
+    let check = check_selector_of_range tag
+        (record { out = le_in min_selector tag (omega only pos) }, record { out = le_in tag max_selector (omega only bound_tag) }) in
+    let hred : elim (smaller_encode_err (compatible_union ss) s val) [ some e ↦ some e | none ↦ cond (ltb (1 + length (write_value s val).1) (2 ^ 32)) none (some err_overflow) ] ≡ some r =
+        grind only (h, hit) in
+    elim (split (smaller_encode_err (compatible_union ss) s val) (cond (ltb (1 + length (write_value s val).1) (2 ^ 32)) none (some err_overflow)) r hred)
+      [ inl a ↦
+          let hopt : encode_err s val ≡ some r = subst (λ f. f val ≡ some r) (encode_err_child (compatible_union ss) s lt) a in
+          let ref = (ih s lt shs vs nss).1 val nv vb lv r hopt in
+          (ref.0,
+           ap (λ dd. serialize dd (embed (compat_selected tag val))) (compat_desc_chain ν ss)
+           ∙ serialize-eq_13 (chain_selectors ss) (chain_options (desc ν) ss) tag (embed val)
+           ∙ bind_ok (lookup_option (chain_selectors ss) (chain_options (desc ν) ss) tag) (desc ν s) lookup
+           ∙ bind_ok (check_selector tag) Unit-unit check
+           ∙ bind_error (serialize (desc ν s) (embed val)) ref.0 ref.1,
+           ref.2)
+      | inr a ↦
+          let c = cond_some (ltb (1 + length (write_value s val).1) (2 ^ 32)) none err_overflow r a.1 in
+          elim c [
+            inl x ↦ absurd (none_some x.1)
+          | inr x ↦
+              let lt_false = x.0 in
+              let lt_true = ltb_true (1 + length (write_value s val).1) (2 ^ 32) legp.1 in
+              absurd (true_ne_false (sym lt_true ∙ lt_false))
+          ] ]
+errs_compatible_union ν ss ih sh valid ns (truth b) nv vb leg r h =
+    wrong (desc ν (compatible_union ss)) (embed (truth b)) refl r h
+errs_compatible_union ν ss ih sh valid ns (number k x) nv vb leg r h =
+    wrong (desc ν (compatible_union ss)) (embed (number k x)) refl r h
+errs_compatible_union ν ss ih sh valid ns (wide bs) nv vb leg r h =
+    wrong (desc ν (compatible_union ss)) (embed (wide bs)) refl r h
+errs_compatible_union ν ss ih sh valid ns (octets bs) nv vb leg r h =
+    wrong (desc ν (compatible_union ss)) (embed (octets bs)) refl r h
+errs_compatible_union ν ss ih sh valid ns (bits_value bs) nv vb leg r h =
+    wrong (desc ν (compatible_union ss)) (embed (bits_value bs)) refl r h
+errs_compatible_union ν ss ih sh valid ns (sequence vs) nv vb leg r h =
+    wrong (desc ν (compatible_union ss)) (embed (sequence vs)) (unfolded (desc ν (compatible_union ss)) (embed (sequence vs))) r h
+errs_compatible_union ν ss ih sh valid ns (selected g u) nv vb leg r h = absurd leg
+errs_compatible_union ν ss ih sh valid ns empty_values nv vb leg r h = absurd leg
+errs_compatible_union ν ss ih sh valid ns (more_values u us) nv vb leg r h = absurd leg
+errs_compatible_union ν ss ih sh valid ns none_value nv vb leg r h = absurd leg
+
 both_step : (ν : Naming) (s : Schema) → Below ν s → Both ν s
 both_step ν boolean ih sh valid ns = (sound_boolean valid, errs_boolean valid)
 both_step ν (unsigned n) ih sh valid ns = (sound_unsigned n valid, errs_unsigned n valid)
@@ -2787,13 +3097,14 @@ both_step ν (progressive_of (bit_vector _) mask) ih sh valid ns = absurd valid.
 both_step ν (progressive_of (vector_of _ _) mask) ih sh valid ns = absurd valid.0
 both_step ν (progressive_of (progressive_of _ _) mask) ih sh valid ns = absurd valid.0
 both_step ν (progressive_of (union_of _) mask) ih sh valid ns = absurd valid.0
-both_step ν (progressive_of (compatible_union _) mask) ih sh valid ns = elim sh [ ]
+both_step ν (progressive_of (compatible_union _) mask) ih sh valid ns = absurd valid.0
 both_step ν (progressive_of no_fields mask) ih sh valid ns = absurd valid.0
 both_step ν (progressive_of (field _ _ _) mask) ih sh valid ns = absurd valid.0
 both_step ν (progressive_of none_option mask) ih sh valid ns = absurd valid.0
 both_step ν (progressive_of (byte_list _) mask) ih sh valid ns = absurd sh
 both_step ν (union_of _) ih sh valid ns = absurd sh
-both_step ν (compatible_union _) ih sh valid ns = elim sh [ ]
+both_step ν (compatible_union ss) ih sh valid ns =
+    (sound_compatible_union ν ss ih sh valid ns, errs_compatible_union ν ss ih sh valid ns)
 both_step ν no_fields ih sh valid ns = absurd sh
 both_step ν (field _ _ _) ih sh valid ns = absurd sh
 both_step ν none_option ih sh valid ns = absurd sh
@@ -3049,14 +3360,25 @@ written_step (union_of ss) ih (sequence vs) good = parts_legible (union_of ss) i
 written_step (compatible_union ss) ih (sequence vs) good = parts_legible (compatible_union ss) ih 0 vs good.1.0.2
 written_step (union_of ss) ih (selected g u) good = tt
 written_step (union_of ss) ih (compat_selected g u) good = tt
-written_step (compatible_union ss) ih (selected g u) good = tt
-written_step (compatible_union ss) ih (compat_selected g u) good = tt
+written_step (compatible_union ss) ih (selected g u) good = absurd good.1.0
+written_step (compatible_union ss) ih (compat_selected g u) good =
+    let found : (s : Schema) × (select ss g ≡ some s) = grind only good.1 in
+    let s = found.0 in
+    let hit = found.1 in
+    let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss g s hit) in
+    let w = write_child (compatible_union ss) s lt in
+    let part_ok : (write_value s u).0 = grind only (good, hit, w) in
+    let bound : 1 + length (write_value s u).1 < 2 ^ 32 = grind only (good, hit, w) in
+    let leg_s : Legible s u = ih s lt u part_ok in
+    let leg_small : smaller_legible (compatible_union ss) s u = subst (λ f. f u) (sym (legible_child (compatible_union ss) s lt)) leg_s in
+    let pair : smaller_legible (compatible_union ss) s u × (1 + length (write_value s u).1 < 2 ^ 32) = (leg_small, bound) in
+    subst (λ c. elim c as (λ _. Type 0) [ none ↦ ⊥ | some x ↦ smaller_legible (compatible_union ss) x u × (1 + length (write_value x u).1 < 2 ^ 32) ]) (sym hit) pair
 written_step (union_of ss) ih empty_values good = absurd good.1.0
 written_step (compatible_union ss) ih empty_values good = absurd good.1.0
 written_step (union_of ss) ih (more_values u us) good = absurd good.1.0
 written_step (compatible_union ss) ih (more_values u us) good = absurd good.1.0
 written_step (union_of ss) ih none_value good = tt
-written_step (compatible_union ss) ih none_value good = tt
+written_step (compatible_union ss) ih none_value good = absurd good.1.0
 written_step no_fields ih (truth b) good = tt
 written_step no_fields ih (number k x) good = tt
 written_step no_fields ih (wide bs) good = tt
@@ -3110,6 +3432,7 @@ Formed true _ = ⊥
 Formed false (sequence vs) = Formed true vs
 Formed false empty_values = ⊥
 Formed false (more_values _ _) = ⊥
+Formed false (compat_selected _ v) = Formed false v
 Formed false _ = Unit {0}
 
 abbrev pub AllFormed : List Value → Type 0
@@ -3134,6 +3457,10 @@ outside_parts read p i (more_values v vs) =
 outside_parts _ _ _ _ = ⊥
 
 abbrev pub outside_step : Reading → Reading
+outside_step read (compatible_union ss) (compat_selected tag v) =
+    elim (select ss tag) [ none ↦ Unit {0} | some s ↦ read s v ⊎ (2 ^ 32 ≤ 1 + length (write_value s v).1) ]
+outside_step read (compatible_union ss) (selected _ _) = Unit {0}
+outside_step read (compatible_union ss) none_value = Unit {0}
 outside_step read (progressive_of s _) v = read s v
 outside_step read p (sequence vs) = outside_parts read p 0 vs
 outside_step _ s v = LeafOutside s v
@@ -3306,14 +3633,35 @@ decide_step (union_of ss) ih (sequence vs) fv = parts_decide (union_of ss) ih 0 
 decide_step (compatible_union ss) ih (sequence vs) fv = parts_decide (compatible_union ss) ih 0 vs fv
 decide_step (union_of ss) ih (selected g u) fv = inl tt
 decide_step (union_of ss) ih (compat_selected g u) fv = inl tt
-decide_step (compatible_union ss) ih (selected g u) fv = inl tt
-decide_step (compatible_union ss) ih (compat_selected g u) fv = inl tt
+decide_step (compatible_union ss) ih (selected g u) fv = inr tt
+decide_step (compatible_union ss) ih (compat_selected tag val) fv =
+    elim (opt_cases (select ss tag))
+      [ inl hn ↦
+          inr (subst (λ c. elim c as (λ _. Type 0) [ none ↦ Unit {0} | some s ↦ smaller_outside (compatible_union ss) s val ⊎ (2 ^ 32 ≤ 1 + length (write_value s val).1) ]) (sym hn) tt)
+      | inr hs ↦
+          let s = hs.0 in
+          let hit = hs.1 in
+          let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s hit) in
+          elim (ih s lt val fv)
+            [ inl leg ↦
+                elim (size_cases (1 + length (write_value s val).1))
+                  [ inl bound ↦
+                      let small : smaller_legible (compatible_union ss) s val = subst (λ f. f val) (sym (legible_child (compatible_union ss) s lt)) leg in
+                      let pair : smaller_legible (compatible_union ss) s val × (1 + length (write_value s val).1 < 2 ^ 32) = (small, bound) in
+                      inl (subst (λ c. elim c as (λ _. Type 0) [ none ↦ ⊥ | some x ↦ smaller_legible (compatible_union ss) x val × (1 + length (write_value x val).1 < 2 ^ 32) ]) (sym hit) pair)
+                  | inr over ↦
+                      let out : smaller_outside (compatible_union ss) s val ⊎ (2 ^ 32 ≤ 1 + length (write_value s val).1) = inr over in
+                      inr (subst (λ c. elim c as (λ _. Type 0) [ none ↦ Unit {0} | some x ↦ smaller_outside (compatible_union ss) x val ⊎ (2 ^ 32 ≤ 1 + length (write_value x val).1) ]) (sym hit) out) ]
+            | inr out ↦
+                let out' : smaller_outside (compatible_union ss) s val = subst (λ f. f val) (sym (outside_child (compatible_union ss) s lt)) out in
+                let u : smaller_outside (compatible_union ss) s val ⊎ (2 ^ 32 ≤ 1 + length (write_value s val).1) = inl out' in
+                inr (subst (λ c. elim c as (λ _. Type 0) [ none ↦ Unit {0} | some x ↦ smaller_outside (compatible_union ss) x val ⊎ (2 ^ 32 ≤ 1 + length (write_value x val).1) ]) (sym hit) u) ] ]
 decide_step (union_of ss) ih empty_values fv = absurd fv
 decide_step (compatible_union ss) ih empty_values fv = absurd fv
 decide_step (union_of ss) ih (more_values u us) fv = absurd fv
 decide_step (compatible_union ss) ih (more_values u us) fv = absurd fv
 decide_step (union_of ss) ih none_value fv = inl tt
-decide_step (compatible_union ss) ih none_value fv = inl tt
+decide_step (compatible_union ss) ih none_value fv = inr tt
 decide_step no_fields ih (truth b) fv = inl tt
 decide_step no_fields ih (number k x) fv = inl tt
 decide_step no_fields ih (wide bs) fv = inl tt
