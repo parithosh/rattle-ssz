@@ -60,7 +60,7 @@ fn next_field<'a, 's>(parent: &'a Schema, index: usize, bytes: &'a [u8], fields:
     -> (&'a Schema, &'a [u8], &'a [(usize, Packed<'s>)], &'a [u8], &'a [(usize, Packed<'s>)])
     total_if { (t : specs.Tree) × (ts : List specs.Tree) × specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) }
     panics_only_if { (t : specs.Tree) (ts : List specs.Tree) → specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) → ⊥ }
-    ensures { (t : specs.Tree) (ts : List specs.Tree) → specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) → let fs : specs.Inserts = map (λ x. (x.0, x.1)) result.2.now in specs.FieldStep parent.now index result.0.now result.1.now fs result.3.now (map (λ x. (x.0, x.1)) result.4.now) t ts × specs.NextVisit result.0.now result.1.now fs }
+    ensures { (t : specs.Tree) (ts : List specs.Tree) → specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) → let fs : specs.Inserts = map (λ x. (x.0, x.1)) result.2.now in specs.FieldStep parent.now index result.0.now result.1.now fs result.3.now (map (λ x. (x.0, x.1)) result.4.now) t ts × specs.NextVisit result.0.now result.1.now fs × specs.NextUnpacked result.0.now result.1.now fs }
 {
     let child = parent.child(index).unwrap();
     if let Some(width) = child.fixed().unwrap() {
@@ -470,10 +470,19 @@ impl Plan {
 
     #[total]
     fn visit(&mut self, schema: &Schema, data: &[u8], fields: &[(usize, Packed<'_>)]) -> Ref
-        requires { specs.Sound self.old × specs.Visit schema.now «data».now (map (λ x. (x.0, x.1)) fields.now) }
+        requires { specs.Sound self.old × specs.Visit schema.now «data».now (map (λ x. (x.0, x.1)) fields.now) × specs.Unpacked schema.now «data».now (map (λ x. (x.0, x.1)) fields.now) }
         ensures { specs.Builds self.old self.new result (specs.root (specs.wire_tree schema.now (specs.packed_wire «data».now (map (λ x. (x.0, x.1)) fields.now)))) }
     {
         match schema {
+            Schema::CompatibleUnion(_) => {
+                // The union's bytes: its selector, then its option's. The option is laid out here, and the
+                // selector mixed into its root.
+                let (&id, tail) = data.split_first().unwrap();
+                let option = schema.option(id).unwrap();
+                let record = option.unpack(tail).unwrap();
+                let node = self.visit(option, &record.fixed_bytes, &record.fields);
+                return self.mix(node, id as usize);
+            }
             Schema::Container(parts) => return self.children(schema, data, fields, parts.len(), parts.len()),
             Schema::List(item, max) | Schema::Vector(item, max) => {
                 if let Some(width) = item.fixed().unwrap() {

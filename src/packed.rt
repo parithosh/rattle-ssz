@@ -9,6 +9,7 @@ mod hash;
 
 /// A checked, owned record. Fixed runs use little-endian storage, while variable
 /// fields have their own storage and no wire offsets survive decoding.
+/// A compatible union keeps its bytes as they are: the selector, then its option's.
 pub struct Packed<'a> {
     schema: &'a Schema,
     fixed_bytes: Vec<u8>,
@@ -21,6 +22,7 @@ pub struct Packed<'a> {
     ghost bytes_valid: { specs.Bytes (specs.packed_wire fixed_bytes (map (λ x. (x.0, x.1)) fields)) },
     ghost traversable: { specs.Traversable schema.now (specs.packed_wire fixed_bytes (map (λ x. (x.0, x.1)) fields)) },
     ghost shape: { let fs : specs.Inserts = map (λ x. (x.0, x.1)) fields in specs.layout schema.now (specs.packed_wire fixed_bytes fs) ≡ (fixed_bytes, fs) },
+    ghost unpacked: { specs.Unpacked schema.now fixed_bytes (map (λ x. (x.0, x.1)) fields) },
 }
 
 impl<'a> core::marker::Model for Packed<'a> {
@@ -52,7 +54,16 @@ impl Schema {
         // Only a container with an offset has fields written in place whose refusals come before its table's.
         let early = matches!(kind, Self::Container(_)) && width.is_none();
         let count = match kind {
-            Self::Progressive(_, _) | Self::Union(_) | Self::CompatibleUnion(_) => return Err(Error::Schema),
+            Self::Progressive(_, _) | Self::Union(_) => return Err(Error::Schema),
+            Self::CompatibleUnion(_) => {
+                // The option is checked here and laid out when it is hashed; the union keeps its bytes.
+                let Some((&id, tail)) = bytes.split_first() else { return Err(Error::Length); };
+                let option = match kind.option(id) { Ok(s) => s, Err(e) => return Err(e) };
+                if let Err(e) = option.unpack(tail) { return Err(e); }
+                let mut bs = Vec::new();
+                crate::append_bytes(&mut bs, bytes);
+                return Ok(Packed { schema: self, fixed_bytes: bs, fields: Vec::new(), size });
+            }
             Self::Container(parts) => Some(parts.len()),
             Self::Vector(_, n) => Some(*n),
             Self::List(item, max) => {

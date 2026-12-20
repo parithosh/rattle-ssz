@@ -160,22 +160,95 @@ fn unpack_refusals_match_decode() {
     }
 }
 
-// The packed path holds no union. It refuses one as a schema where it reaches it, after the faults it meets first:
-// a field written in place, then the offset table. A union it never reaches, in an empty list, refuses nothing.
+// The packed path holds compatible unions: a record keeps the union's bytes, and expands, writes and hashes as the
+// value `decode` reads. It refuses what `decode` refuses, for the same reason.
 #[test]
-fn unpack_refuses_unions_as_schemas() {
+fn unpack_holds_compatible_unions() {
     let choice = || Schema::CompatibleUnion(vec![(1, Schema::Uint8), (2, Schema::Uint8)]);
-    let legacy = Schema::Union(vec![(1, Schema::Uint8)]);
+    let pair = || Schema::Container(vec![Schema::Uint16, Schema::ByteList(4)]);
+    let shaped = Schema::CompatibleUnion(vec![(1, pair()), (2, pair())]);
+    let nested = Schema::CompatibleUnion(vec![(3, Schema::List(Box::new(choice()), 4))]);
     let holder = Schema::Container(vec![Schema::Bool, choice()]);
     let many = Schema::List(Box::new(choice()), 4);
     let top = choice();
+    let held: Vec<(&Schema, Vec<u8>)> = vec![
+        (&top, vec![1, 7]),
+        (&top, vec![2, 7]),
+        (&shaped, vec![2, 2, 1, 6, 0, 0, 0, 7, 9]),
+        (&shaped, vec![1, 2, 1, 6, 0, 0, 0]),
+        (&nested, vec![3]),
+        (&nested, vec![3, 8, 0, 0, 0, 10, 0, 0, 0, 1, 7, 2, 9]),
+        (&holder, vec![1, 5, 0, 0, 0, 1, 7]),
+        (&many, vec![]),
+        (&many, vec![4, 0, 0, 0, 1, 7]),
+        (&many, vec![8, 0, 0, 0, 10, 0, 0, 0, 1, 7, 2, 9]),
+    ];
+    for (schema, bytes) in held {
+        let value = schema.decode(&bytes).unwrap();
+        let record = schema.unpack(&bytes).unwrap();
+        assert_eq!(record.encode(), bytes);
+        assert_eq!(record.expand(), value);
+        assert_eq!(record.hash_tree_root(), schema.hash_tree_root(&value).unwrap());
+    }
+    // The selector changes the root, and only the last byte of its chunk: the option's root is the same.
+    let one = top.unpack(&[1, 7]).unwrap().hash_tree_root();
+    let two = top.unpack(&[2, 7]).unwrap().hash_tree_root();
+    assert_ne!(one, two);
+    assert_eq!(one, pair_of(&Schema::Uint8.unpack(&[7]).unwrap().hash_tree_root(), 1));
+    assert_eq!(two, pair_of(&Schema::Uint8.unpack(&[7]).unwrap().hash_tree_root(), 2));
+    // A union in a container is a variable field with its own record, which keeps its bytes whole.
+    let record = holder.unpack(&[1, 5, 0, 0, 0, 2, 7]).unwrap();
+    let field = record.variable(0).unwrap();
+    assert_eq!(field.encode(), vec![2, 7]);
+    assert_eq!(field.hash_tree_root(), two);
+    assert!(field.variable(0).is_none());
+    assert!(record.variable(1).is_none());
+    let refused: Vec<(&Schema, Vec<u8>, Error)> = vec![
+        (&top, vec![], Error::Length),
+        (&top, vec![3, 7], Error::Type),
+        (&top, vec![0, 7], Error::Type),
+        (&top, vec![1], Error::Length),
+        (&top, vec![1, 7, 7], Error::Length),
+        (&shaped, vec![2, 2, 1, 7, 0, 0, 0, 7, 9], Error::Offset),
+        (&shaped, vec![2, 2, 1, 6, 0, 0, 0, 1, 2, 3, 4, 5], Error::Length),
+        (&nested, vec![3, 8, 0, 0, 0, 10, 0, 0, 0, 1, 7, 3, 9], Error::Type),
+        (&holder, vec![1, 5, 0, 0, 0, 3, 7], Error::Type),
+        (&holder, vec![2, 5, 0, 0, 0, 1, 7], Error::Boolean),
+        (&holder, vec![2, 5, 0, 0, 0, 3, 7], Error::Boolean),
+        (&holder, vec![1, 6, 0, 0, 0, 1, 7], Error::Offset),
+        (&holder, vec![1, 5, 0, 0], Error::Length),
+        (&many, vec![4, 0, 0, 0, 3, 7], Error::Type),
+        (&many, vec![4, 0, 0], Error::Length),
+    ];
+    for (schema, bytes, refusal) in refused {
+        assert_eq!(schema.decode(&bytes).err().as_ref(), Some(&refusal));
+        assert_eq!(schema.unpack(&bytes).err().as_ref(), Some(&refusal));
+    }
+}
+
+fn pair_of(left: &Root, selector: u8) -> Root {
+    let mut right = [0; 32];
+    right[0] = selector;
+    crate::sha256::pair(*left, right)
+}
+
+// The packed path holds no legacy union. It refuses one as a schema where it reaches it, also as the option of a
+// compatible union, after the faults it meets first. A union it never reaches, in an empty list, refuses nothing.
+#[test]
+fn unpack_refuses_unions_as_schemas() {
+    let legacy = || Schema::Union(vec![(1, Schema::Uint8)]);
+    let wrapped = Schema::CompatibleUnion(vec![(1, legacy())]);
+    let holder = Schema::Container(vec![Schema::Bool, legacy()]);
+    let many = Schema::List(Box::new(legacy()), 4);
+    let top = legacy();
     // (schema, bytes, what `decode` refuses for, what `unpack` refuses for)
     let cases: Vec<(&Schema, Vec<u8>, Option<Error>, Option<Error>)> = vec![
         (&top, vec![1, 7], None, Some(Error::Schema)),
-        (&top, vec![2, 7], None, Some(Error::Schema)),
         (&top, vec![], Some(Error::Length), Some(Error::Schema)),
         (&top, vec![3, 7], Some(Error::Type), Some(Error::Schema)),
-        (&legacy, vec![1, 7], None, Some(Error::Schema)),
+        (&wrapped, vec![1, 1, 7], None, Some(Error::Schema)),
+        (&wrapped, vec![2, 1, 7], Some(Error::Type), Some(Error::Type)),
+        (&wrapped, vec![], Some(Error::Length), Some(Error::Length)),
         (&holder, vec![1, 5, 0, 0, 0, 1, 7], None, Some(Error::Schema)),
         (&holder, vec![1, 5, 0, 0, 0, 3, 7], Some(Error::Type), Some(Error::Schema)),
         (&holder, vec![2, 5, 0, 0, 0, 1, 7], Some(Error::Boolean), Some(Error::Boolean)),

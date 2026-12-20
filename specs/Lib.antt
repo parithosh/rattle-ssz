@@ -38,7 +38,7 @@ from std.Bool use Bool, cond, true, false
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌↔◌, ◌≢◌, ◌⊎◌, inl, inr
 from std.Option use Option, some, none
-from std.Path use ap, ap₂, refl, sym, ◌≡◌, ◌∙◌
+from std.Path use ap, ap₂, refl, sym, ◌≡◌, ◌∙◌, subst
 
 abbrev pub decode : ℕ → List ℕ → Option ℕ
 decode width bytes = cond (eqb (length bytes) width) (some (of_little_endian bytes)) none
@@ -3829,12 +3829,19 @@ compact_sequence p b n valid (_, _, accepted, ok) =
 abbrev pub Packable : Schema → Type 0
 Packable (progressive_of s _) = Packable s
 Packable (union_of _) = ⊥
-Packable (compatible_union _) = ⊥
+Packable (compatible_union ss) = Packable ss
 Packable (list_of s _) = Packable s
 Packable (vector_of s _) = Packable s
 Packable (container ss) = Packable ss
 Packable (field _ s ss) = Packable s × Packable ss
 Packable _ = Unit {0}
+
+pub packable_option : (ss : Schema) (tag : ℕ) (s : Schema) → select ss tag ≡ some s → Packable ss → Packable s
+packable_option (field t u rest) tag s hit ok =
+    elim (eqb t tag) as (λ c. eqb t tag ≡ c → Packable s) [
+      true ↦ λ same. grind (ok.0)
+    | false ↦ λ other. packable_option rest tag s (grind) ok.1 ] refl
+packable_option _ tag s hit ok = absurd (grind only (hit))
 
 packable_member : (ss : Schema) (i : ℕ) (s : Schema) → member_at ss i ≡ some s → Packable ss → Packable s
 packable_member (field _ t rest) zero s hit ok = grind
@@ -4568,7 +4575,6 @@ InlineChildren p n = (i : ℕ) → i < n → (s : Schema) → child p i ≡ some
 abbrev pub Plain : Schema → Type 0
 Plain (progressive_of s _) = Plain s
 Plain (union_of _) = ⊥
-Plain (compatible_union _) = ⊥
 Plain _ = Unit {0}
 
 abbrev pub Traversable : Schema → List ℕ → Type 0
@@ -5527,11 +5533,10 @@ accepted_below (suc n) s lt = accepted_step s (λ t smaller. accepted_below n t 
 pub accepted_kind : (s : Schema) → Accepted s
 accepted_kind s = accepted_below (suc (schema_size s)) s omega
 
--- The packed path's refusals. `unpack` reads as `decode` does, except that it holds no union: a union or a
--- compatible union is refused as a schema, wherever it stands and whatever its bytes are, when it is reached.
+-- The packed path's refusals. `unpack` reads as `decode` does, compatible unions included, except that it holds no
+-- legacy union: one is refused as a schema, wherever it stands and whatever its bytes are, when it is reached.
 abbrev pub pack_body : ErrReader → ErrReader
 pack_body er (union_of _) _ = some err_schema
-pack_body er (compatible_union _) _ = some err_schema
 pack_body er s bs = kind_body er s bs
 
 abbrev pub pack_step : ErrReader → ErrReader
@@ -5555,7 +5560,7 @@ parts_inline_none er p i [] xs quiet = refl
 parts_inline_none er p i (inline_bytes _ ∷ _) [] quiet = refl
 parts_inline_none er p i (pointer ∷ _) [] quiet = refl
 
--- On a schema without a union anywhere (`Packable`), the packed path refuses exactly as `decode` does.
+-- On a schema without a legacy union anywhere (`Packable`), the packed path refuses exactly as `decode` does.
 abbrev pub PackAgrees : Schema → Type 0
 PackAgrees s = (b : List ℕ) → pack_kind s b ≡ decode_kind s b
 
@@ -5592,7 +5597,14 @@ agree_step (progressive_of s mask) ih pk b =
     let p = progressive_of s mask in
     grind (pack_child p s omega, kind_child p s omega, ih s omega pk b)
 agree_step (union_of ss) ih pk b = absurd pk
-agree_step (compatible_union ss) ih pk b = absurd pk
+agree_step (compatible_union ss) ih pk [] = refl
+agree_step (compatible_union ss) ih pk (tag ∷ tail) =
+    let p = compatible_union ss in
+    elim (select ss tag) as (λ o. select ss tag ≡ o → pack_kind p (tag ∷ tail) ≡ decode_kind p (tag ∷ tail)) [
+      none ↦ λ miss. grind
+    | some s ↦ λ hit.
+        let lt : schema_size s < schema_size p = omega only (selected_smaller ss tag s hit) in
+        grind (pack_child p s lt, kind_child p s lt, ih s lt (packable_option ss tag s hit pk) tail) ] refl
 agree_step (container ss) ih pk b =
     grind (table_agree (container ss) pk ih b (field_count ss) (has_offsets ss))
 agree_step (vector_of e n) ih pk b = grind (table_agree (vector_of e n) pk ih b n false)
@@ -5624,10 +5636,82 @@ pub table_accepted : (p : Schema) (bs : List ℕ) (n : ℕ) (early : Bool) →
     (read_sequence (smaller_reads p) p bs n).0 → table_kind (smaller_kind p) p bs n early ≡ none
 table_accepted p = sequence_accepted p (λ s _. accepted_kind s)
 
--- A union is refused as a schema below 2 ^ 32 bytes, and the packed path reads what `decode` reads elsewhere.
+-- A legacy union is refused as a schema below 2 ^ 32 bytes, and the packed path reads what `decode` reads elsewhere.
 pub pack_union : (ss : Schema) (b : List ℕ) → length b < 2 ^ 32 → pack_kind (union_of ss) b ≡ some err_schema
 pack_union ss b small = grind
 
-pub pack_compatible_union : (ss : Schema) (b : List ℕ) → length b < 2 ^ 32 →
-    pack_kind (compatible_union ss) b ≡ some err_schema
-pack_compatible_union ss b small = grind
+-- A compatible union is held: its selector, then what the packed path makes of the option it selects.
+pub pack_compatible_union : (ss : Schema) (tag : ℕ) (tail : List ℕ) (s : Schema) → select ss tag ≡ some s →
+    length tail + 1 < 2 ^ 32 → pack_kind (compatible_union ss) (tag ∷ tail) ≡ pack_kind s tail
+pack_compatible_union ss tag tail s hit small =
+    let p = compatible_union ss in
+    grind (pack_child p s (omega only (selected_smaller ss tag s hit)))
+
+-- What the packed path refuses nothing in. A packed record keeps this of its bytes, so that the option a compatible
+-- union selects can be laid out again when the record is hashed.
+abbrev pub Unpacked : Schema → List ℕ → Inserts → Type 0
+Unpacked s bs fs = pack_kind s (packed_wire bs fs) ≡ none
+
+abbrev pub NextUnpacked : Schema → List ℕ → Inserts → Type 0
+NextUnpacked s bs fs = ((w : ℕ) → fixed s ≡ some w → Packable s) → Unpacked s bs fs
+
+pub packable_unpacked : (s : Schema) (b : List ℕ) → Packable s → (read_value s b).0 → pack_kind s b ≡ none
+packable_unpacked s b packable reads = packable_kind s packable b ∙ accepted_kind s b reads
+
+-- The tree of a compatible union read from its bytes: the tree of the option it selects, read from the bytes after
+-- the selector, with the selector mixed in.
+pub union_wire_tree : (ss : Schema) (tag : ℕ) (tail : List ℕ) (s : Schema) → select ss tag ≡ some s →
+    (read_value (compatible_union ss) (tag ∷ tail)).0 →
+    (read_value s tail).0 × Valid s ×
+    (root (wire_tree (compatible_union ss) (tag ∷ tail)) ≡ pair (root (wire_tree s tail)) (length_chunk tag))
+union_wire_tree ss tag tail s hit reads =
+    let p = compatible_union ss in
+    let lt : schema_size s < schema_size p = omega only (selected_smaller ss tag s hit) in
+    grind (read_child p s lt, tree_child p s lt)
+
+-- A packed compatible union keeps its bytes whole. What the hasher needs of them: the option's bytes are read, the
+-- packed path refuses nothing in them, and the union's root is the option's with the selector mixed in.
+pub visit_union : (ss : Schema) (bs : List ℕ) (fs : Inserts) → Visit (compatible_union ss) bs fs →
+    Unpacked (compatible_union ss) bs fs → (tag : ℕ) (tail : List ℕ) → bs ≡ tag ∷ tail →
+    (s : Schema) → select ss tag ≡ some s →
+    (read_value s tail).0 × Valid s × (pack_kind s tail ≡ none) ×
+    (root (wire_tree (compatible_union ss) (packed_wire bs fs)) ≡ pair (root (wire_tree s tail)) (length_chunk tag))
+visit_union ss bs fs input unpacked tag tail cut s hit =
+    let b = packed_wire bs fs in
+    let whole : b ≡ tag ∷ tail = grind only (input, cut) in
+    let reads : (read_value (compatible_union ss) (tag ∷ tail)).0 =
+        subst (λ x. (read_value (compatible_union ss) x).0) whole input.1 in
+    let tree = union_wire_tree ss tag tail s hit reads in
+    let small : length tail + 1 < 2 ^ 32 = grind only (reads) in
+    let same = pack_compatible_union ss tag tail s hit small in
+    (tree.0, tree.1, grind only (same, unpacked, whole), grind only (tree, whole))
+
+abbrev pub Held : Schema → Type 0
+Held (compatible_union _) = Unit {0}
+Held _ = ⊥
+
+pub visit_held : (p : Schema) → Held p → (bs : List ℕ) (fs : Inserts) → Visit p bs fs → Unpacked p bs fs →
+    (tag : ℕ) (tail : List ℕ) → bs ≡ tag ∷ tail → (s : Schema) → option_for p tag ≡ some s →
+    (read_value s tail).0 × Valid s × (pack_kind s tail ≡ none) ×
+    (root (wire_tree p (packed_wire bs fs)) ≡ pair (root (wire_tree s tail)) (length_chunk tag))
+visit_held (compatible_union ss) _ bs fs input unpacked tag tail cut s hit =
+    visit_union ss bs fs input unpacked tag tail cut s hit
+visit_held _ bad _ _ _ _ _ _ _ _ _ = absurd bad
+
+-- A field written in place, and a field of a row: the packed path refuses nothing in what is read at a schema
+-- without a legacy union.
+pub unpacked_inline : (s : Schema) (bs : List ℕ) (w : ℕ) → fixed s ≡ some w →
+    (read_value s (packed_wire bs [])).0 → NextUnpacked s bs []
+unpacked_inline s bs w hit reads ready = packable_unpacked s (packed_wire bs []) (ready w hit) reads
+
+pub row_unpacked : (ss : List Schema) (w : ℕ) (b : List ℕ) (i : ℕ) →
+    let p = container (members ss) in let s = get_or ss i boolean in let r = get_or (spans ss 0) i (0, 0) in
+    let x = take (r.1 - r.0) (drop r.0 b) in FixedRow ss w → NativeSchema p → Packable p →
+    GoodRow ss w b → 2 ^ depth (length ss) ≡ length ss → i < length ss → Unpacked s x []
+row_unpacked ss w b i fixed-row native pack ok full lt =
+    let p = container (members ss) in let s = get_or ss i boolean in let r = get_or (spans ss 0) i (0, 0) in
+    let x = take (r.1 - r.0) (drop r.0 b) in
+    let found : child p i ≡ some s = grind (members_at ss i, package.native.List.get_elem?-eq-get_or ss boolean lt) in
+    let visit = (row_child ss w b i fixed-row native pack ok full lt).1 in
+    packable_unpacked s (packed_wire x []) (packable_child p i s found pack) visit.1
+
