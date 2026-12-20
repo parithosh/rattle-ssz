@@ -84,6 +84,13 @@ from Rattle.ssz.specs use bit_word, pack_bits, word_bound, at
 from Rattle.ssz.specs use vector_wire_length
 from ml.EthLib.Serialization.Ssz.Packing use pack_bits as pack_bits_e
 from ml.Init.Prelude use List-concat, Array-push
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-progressive_bit_list, Desc-list, Desc-progressive_list, Desc-container, Desc-progressive_container
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-seq
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use bound_check, serialize_sequence, serialize_struct
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Loops use serialize-vector-seq, serialize-list-seq, serialize-progressive_list-seq,
+    serialize-container-seq, serialize-progressive_container-seq
+from ml.Init.Prelude use Array-size, Unit-unit, PUnit
+from Rattle.ssz.specs use none_option, none_value
 from Rattle.ssz.specs use Slot, inline_bytes, pointer, head_size, Fits, header, variables, payload, serialize_fields, serialized_size
 
 -- ---- deciding a Lean `if`
@@ -1055,3 +1062,319 @@ packs bs k len =
         λ i b. pack_byte_word bs i ∙ ap UInt8-of_nat (sym (at_pack bs i (subst (λ q. i < q) len b))) in
     let list = Array-to_list-of_fn k UInt8 P.UInt8-coded (λ i. f i.val) ∙ of_fn_list k f (pack_bits bs false) len each in
     λ t. record { data' = record { to_list = list t } }
+
+-- ---- the bit leaves
+
+ml_bools_length : (bs : List Bool) → List-length (ml_bools bs) ≡ length bs
+ml_bools_length [] = refl
+ml_bools_length (b ∷ bs) = ap suc (ml_bools_length bs)
+
+pub write_bit_vector : (n : ℕ) (bs : List Bool) → length bs ≡ n
+    → serialize (Desc-bit_vector n) (Value-bits (bit_array bs)) ≡ ok (bytes (pack_bits bs false))
+write_bit_vector n bs len =
+    let size = Array-size {0} {α = Bool} (bit_array bs) in
+    let count : Nat-div (Nat-add n 7) 8 ≡ length (pack_bits bs false) =
+        ap (λ k. k / 8) (Nat-add_native n 7) ∙ omega only (vector_wire_length bs, len) in
+    if_true (P.inst_decidable_eq_bool (Nat-beq size n) true) (ap (λ q. Nat-beq q n) (ml_bools_length bs ∙ len) ∙ beq_self n)
+    ∙ ap ok (packs bs (Nat-div (Nat-add n 7) 8) count)
+
+delimited : (bs : List Bool) → Ser.pack_bits_delimited (bit_array bs) ≡ bytes (pack_bits bs true)
+delimited bs =
+    let size = Array-size {0} {α = Bool} (bit_array bs) in
+    let more = bs ++ (true ∷ []) in
+    let count : Nat-div (Nat-add size 8) 8 ≡ length (pack_bits more false) =
+        ap (λ k. k / 8) (Nat-add_native size 8 ∙ ap (λ q. 8 + q) (ml_bools_length bs))
+        ∙ omega only (vector_wire_length more, length-append bs (true ∷ [])) in
+    (λ t. pack_bits_e (record { to_list = push_true bs t }) (Nat-div (Nat-add size 8) 8))
+    ∙ packs more (Nat-div (Nat-add size 8) 8) count
+    ∙ ap bytes (sym (pack_true bs))
+
+below : (a n size : ℕ) → size ≡ a → a < suc n → size ≤ n
+below a n size e h = omega
+
+pub write_bit_list : (n : ℕ) (bs : List Bool) → length bs < suc n
+    → serialize (Desc-bit_list n) (Value-bits (bit_array bs)) ≡ ok (bytes (pack_bits bs true))
+write_bit_list n bs len =
+    let size = Array-size {0} {α = Bool} (bit_array bs) in
+    if_true (P.Nat-dec_le size n) (ble_true size n (below (length bs) n size (ml_bools_length bs) len))
+    ∙ ap ok (delimited bs)
+
+bound_ok : (n size : ℕ) → size < suc n → bound_check (Option-some-con n) size ≡ Except-ok-con Unit-unit
+bound_ok n size h = if_true (P.Nat-dec_le size n) (ble_true size n (below size n size refl h))
+
+pub write_progressive_bit_list : (n : ℕ) (bs : List Bool) → length bs < suc n
+    → serialize (Desc-progressive_bit_list (Option-some-con n)) (Value-bits (bit_array bs)) ≡ ok (bytes (pack_bits bs true))
+write_progressive_bit_list n bs len =
+    let size = Array-size {0} {α = Bool} (bit_array bs) in
+    (λ t. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = ByteArray}
+        (bound_ok n size (subst (λ q. q < suc n) (sym (ml_bools_length bs)) len) t)
+        (λ _. ok (Ser.pack_bits_delimited (bit_array bs))))
+    ∙ ap ok (delimited bs)
+
+-- ---- T1, schema by schema
+
+-- Each lemma takes what `write_value` accepts at one schema and gives EthLib's `serialize` at the schema's type.
+-- A progressive list, bit list or container writes what the plain one writes, under EthLib's progressive type.
+
+step_boolean : (v : Value) → NativeValue v → ValueBytes v → (write_value boolean v).0
+    → serialize Desc-bool (embed v) ≡ ok (bytes (write_value boolean v).1)
+step_boolean  (truth b) nv vb good = write_bool b
+step_boolean  (number _ _) nv vb good = absurd good.1.0
+step_boolean  (wide _) nv vb good = absurd good.1.0
+step_boolean  (octets _) nv vb good = absurd good.1.0
+step_boolean  (bits_value _) nv vb good = absurd good.1.0
+step_boolean  (selected _ _) nv vb good = absurd good.1.0
+step_boolean  empty_values nv vb good = absurd good.1.0
+step_boolean  (more_values _ _) nv vb good = absurd good.1.0
+step_boolean  none_value nv vb good = absurd good.1.0
+step_boolean  (sequence _) nv vb good = absurd good.1.0.0
+
+step_unsigned : (n : ℕ) (v : Value) → NativeValue v → ValueBytes v → (write_value (unsigned n) v).0
+    → serialize (Desc-uint n) (embed v) ≡ ok (bytes (write_value (unsigned n) v).1)
+step_unsigned n (number k x) nv vb good = write_uint n x (subst (λ q. x < 256 ^ q) (sym good.1.0) nv.1)
+step_unsigned n (wide bs) nv vb good = subst (λ q. serialize (Desc-uint q) (Value-uint (of_little_endian bs)) ≡ ok (bytes bs)) (sym good.1.0) (write_wide bs vb nv)
+step_unsigned n (truth _) nv vb good = absurd good.1.0
+step_unsigned n (octets _) nv vb good = absurd good.1.0
+step_unsigned n (bits_value _) nv vb good = absurd good.1.0
+step_unsigned n (selected _ _) nv vb good = absurd good.1.0
+step_unsigned n empty_values nv vb good = absurd good.1.0
+step_unsigned n (more_values _ _) nv vb good = absurd good.1.0
+step_unsigned n none_value nv vb good = absurd good.1.0
+step_unsigned n (sequence _) nv vb good = absurd good.1.0.0
+
+step_byte_vector : (n : ℕ) (v : Value) → NativeValue v → ValueBytes v → (write_value (byte_vector n) v).0
+    → serialize (Desc-byte_vector n) (embed v) ≡ ok (bytes (write_value (byte_vector n) v).1)
+step_byte_vector n (octets bs) nv vb good = write_byte_vector n bs good.1.0 good.1.1
+step_byte_vector n (truth _) nv vb good = absurd good.1.0
+step_byte_vector n (number _ _) nv vb good = absurd good.1.0
+step_byte_vector n (wide _) nv vb good = absurd good.1.0
+step_byte_vector n (bits_value _) nv vb good = absurd good.1.0
+step_byte_vector n (selected _ _) nv vb good = absurd good.1.0
+step_byte_vector n empty_values nv vb good = absurd good.1.0
+step_byte_vector n (more_values _ _) nv vb good = absurd good.1.0
+step_byte_vector n none_value nv vb good = absurd good.1.0
+step_byte_vector n (sequence _) nv vb good = absurd good.1.0.0
+
+step_byte_list : (n : ℕ) (v : Value) → NativeValue v → ValueBytes v → (write_value (byte_list n) v).0
+    → serialize (Desc-byte_list n) (embed v) ≡ ok (bytes (write_value (byte_list n) v).1)
+step_byte_list n (octets bs) nv vb good = write_byte_list n bs good.1.0 good.1.1
+step_byte_list n (truth _) nv vb good = absurd good.1.0
+step_byte_list n (number _ _) nv vb good = absurd good.1.0
+step_byte_list n (wide _) nv vb good = absurd good.1.0
+step_byte_list n (bits_value _) nv vb good = absurd good.1.0
+step_byte_list n (selected _ _) nv vb good = absurd good.1.0
+step_byte_list n empty_values nv vb good = absurd good.1.0
+step_byte_list n (more_values _ _) nv vb good = absurd good.1.0
+step_byte_list n none_value nv vb good = absurd good.1.0
+step_byte_list n (sequence _) nv vb good = absurd good.1.0.0
+
+step_bit_vector : (n : ℕ) (v : Value) → NativeValue v → ValueBytes v → (write_value (bit_vector n) v).0
+    → serialize (Desc-bit_vector n) (embed v) ≡ ok (bytes (write_value (bit_vector n) v).1)
+step_bit_vector n (bits_value bs) nv vb good = write_bit_vector n bs good.1.0
+step_bit_vector n (truth _) nv vb good = absurd good.1.0
+step_bit_vector n (number _ _) nv vb good = absurd good.1.0
+step_bit_vector n (wide _) nv vb good = absurd good.1.0
+step_bit_vector n (octets _) nv vb good = absurd good.1.0
+step_bit_vector n (selected _ _) nv vb good = absurd good.1.0
+step_bit_vector n empty_values nv vb good = absurd good.1.0
+step_bit_vector n (more_values _ _) nv vb good = absurd good.1.0
+step_bit_vector n none_value nv vb good = absurd good.1.0
+step_bit_vector n (sequence _) nv vb good = absurd good.1.0.0
+
+step_bit_list : (n : ℕ) (v : Value) → NativeValue v → ValueBytes v → (write_value (bit_list n) v).0
+    → serialize (Desc-bit_list n) (embed v) ≡ ok (bytes (write_value (bit_list n) v).1)
+step_bit_list n (bits_value bs) nv vb good = write_bit_list n bs good.1.0
+step_bit_list n (truth _) nv vb good = absurd good.1.0
+step_bit_list n (number _ _) nv vb good = absurd good.1.0
+step_bit_list n (wide _) nv vb good = absurd good.1.0
+step_bit_list n (octets _) nv vb good = absurd good.1.0
+step_bit_list n (selected _ _) nv vb good = absurd good.1.0
+step_bit_list n empty_values nv vb good = absurd good.1.0
+step_bit_list n (more_values _ _) nv vb good = absurd good.1.0
+step_bit_list n none_value nv vb good = absurd good.1.0
+step_bit_list n (sequence _) nv vb good = absurd good.1.0.0
+
+step_progressive_bit_list : (n : ℕ) (v : Value) → NativeValue v → ValueBytes v → (write_value (bit_list n) v).0
+    → serialize (Desc-progressive_bit_list (Option-some-con n)) (embed v) ≡ ok (bytes (write_value (bit_list n) v).1)
+step_progressive_bit_list n (bits_value bs) nv vb good = write_progressive_bit_list n bs good.1.0
+step_progressive_bit_list n (truth _) nv vb good = absurd good.1.0
+step_progressive_bit_list n (number _ _) nv vb good = absurd good.1.0
+step_progressive_bit_list n (wide _) nv vb good = absurd good.1.0
+step_progressive_bit_list n (octets _) nv vb good = absurd good.1.0
+step_progressive_bit_list n (selected _ _) nv vb good = absurd good.1.0
+step_progressive_bit_list n empty_values nv vb good = absurd good.1.0
+step_progressive_bit_list n (more_values _ _) nv vb good = absurd good.1.0
+step_progressive_bit_list n none_value nv vb good = absurd good.1.0
+step_progressive_bit_list n (sequence _) nv vb good = absurd good.1.0.0
+
+under : (a b : ℕ) → a ≤ b → a < suc b
+under a b h = omega
+
+vector_child : (e : Schema) (k j : ℕ) → j < k → child (vector_of e k) j ≡ some e
+vector_child e k j h = grind
+
+list_child : (e : Schema) (k j : ℕ) → j < k → child (list_of e k) j ≡ some e
+list_child e k j h = grind
+
+step_vector : (ν : Naming) (e : Schema) (k : ℕ) → Writes ν e → Shared e → (v : Value) → NativeValue v → ValueBytes v → (write_value (vector_of e k) v).0
+    → serialize (Desc-vector (desc ν e) k) (embed v) ≡ ok (bytes (write_value (vector_of e k) v).1)
+step_vector ν e k we se (sequence vs) nv vb good =
+    let p = vector_of e k in
+    let count : List-length (embeds vs) ≡ k = embeds_length vs ∙ good.1.0.0 in
+    let all : (j : ℕ) → j < value_count vs → child p j ≡ some e = λ j b. vector_child e k j (omega only (b, good.1.0.0)) in
+    serialize-vector-seq (desc ν e) k (embeds vs)
+    ∙ if_true (P.inst_decidable_eq_bool (Nat-beq (List-length (embeds vs)) k) true) (ap (λ q. Nat-beq q k) count ∙ beq_self k)
+    ∙ seq_core ν p e omega we se good.0.1 vs all nv vb good.1
+step_vector ν e k we se (truth _) nv vb good = absurd good.1.0
+step_vector ν e k we se (number _ _) nv vb good = absurd good.1.0
+step_vector ν e k we se (wide _) nv vb good = absurd good.1.0
+step_vector ν e k we se (octets _) nv vb good = absurd good.1.0
+step_vector ν e k we se (bits_value _) nv vb good = absurd good.1.0
+step_vector ν e k we se (selected _ _) nv vb good = absurd good.1.0
+step_vector ν e k we se empty_values nv vb good = absurd good.1.0
+step_vector ν e k we se (more_values _ _) nv vb good = absurd good.1.0
+step_vector ν e k we se none_value nv vb good = absurd good.1.0
+
+step_list : (ν : Naming) (e : Schema) (k : ℕ) → Writes ν e → Shared e → (v : Value) → NativeValue v → ValueBytes v → (write_value (list_of e k) v).0
+    → serialize (Desc-list (desc ν e) k) (embed v) ≡ ok (bytes (write_value (list_of e k) v).1)
+step_list ν e k we se (sequence vs) nv vb good =
+    let p = list_of e k in
+    let size = List-length (embeds vs) in
+    let fits : size ≤ k = below (value_count vs) k size (embeds_length vs) good.1.0.0 in
+    let all : (j : ℕ) → j < value_count vs → child p j ≡ some e = λ j b. list_child e k j (omega only (b, good.1.0.0)) in
+    serialize-list-seq (desc ν e) k (embeds vs)
+    ∙ if_true (P.Nat-dec_le size k) (ble_true size k fits)
+    ∙ seq_core ν p e omega we se good.0 vs all nv vb good.1
+step_list ν e k we se (truth _) nv vb good = absurd good.1.0
+step_list ν e k we se (number _ _) nv vb good = absurd good.1.0
+step_list ν e k we se (wide _) nv vb good = absurd good.1.0
+step_list ν e k we se (octets _) nv vb good = absurd good.1.0
+step_list ν e k we se (bits_value _) nv vb good = absurd good.1.0
+step_list ν e k we se (selected _ _) nv vb good = absurd good.1.0
+step_list ν e k we se empty_values nv vb good = absurd good.1.0
+step_list ν e k we se (more_values _ _) nv vb good = absurd good.1.0
+step_list ν e k we se none_value nv vb good = absurd good.1.0
+
+step_progressive_list : (ν : Naming) (e : Schema) (k : ℕ) → Writes ν e → Shared e → (v : Value) → NativeValue v → ValueBytes v → (write_value (list_of e k) v).0
+    → serialize (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed v) ≡ ok (bytes (write_value (list_of e k) v).1)
+step_progressive_list ν e k we se (sequence vs) nv vb good =
+    let p = list_of e k in
+    let size = List-length (embeds vs) in
+    let fits : size ≤ k = below (value_count vs) k size (embeds_length vs) good.1.0.0 in
+    let all : (j : ℕ) → j < value_count vs → child p j ≡ some e = λ j b. list_child e k j (omega only (b, good.1.0.0)) in
+    serialize-progressive_list-seq (desc ν e) (Option-some-con k) (embeds vs)
+    ∙ (λ t. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = ByteArray}
+        (bound_ok k size (under size k fits) t) (λ _. serialize_sequence (desc ν e) (embeds vs)))
+    ∙ seq_core ν p e omega we se good.0 vs all nv vb good.1
+step_progressive_list ν e k we se (truth _) nv vb good = absurd good.1.0
+step_progressive_list ν e k we se (number _ _) nv vb good = absurd good.1.0
+step_progressive_list ν e k we se (wide _) nv vb good = absurd good.1.0
+step_progressive_list ν e k we se (octets _) nv vb good = absurd good.1.0
+step_progressive_list ν e k we se (bits_value _) nv vb good = absurd good.1.0
+step_progressive_list ν e k we se (selected _ _) nv vb good = absurd good.1.0
+step_progressive_list ν e k we se empty_values nv vb good = absurd good.1.0
+step_progressive_list ν e k we se (more_values _ _) nv vb good = absurd good.1.0
+step_progressive_list ν e k we se none_value nv vb good = absurd good.1.0
+
+step_container : (ν : Naming) (ss : Schema) → ((e : Schema) → schema_size e < schema_size (container ss) → Writes ν e)
+    → Shape true ss → (v : Value) → NativeValue v → ValueBytes v → (write_value (container ss) v).0
+    → serialize (Desc-container (ν (field_count ss)) (descs ν ss)) (embed v) ≡ ok (bytes (write_value (container ss) v).1)
+step_container ν ss ih sh (sequence vs) nv vb good =
+    serialize-container-seq (ν (field_count ss)) (descs ν ss) (embeds vs)
+    ∙ struct_core ν ss ih sh good.0.1 vs nv vb good.1
+step_container ν ss ih sh (truth _) nv vb good = absurd good.1.0
+step_container ν ss ih sh (number _ _) nv vb good = absurd good.1.0
+step_container ν ss ih sh (wide _) nv vb good = absurd good.1.0
+step_container ν ss ih sh (octets _) nv vb good = absurd good.1.0
+step_container ν ss ih sh (bits_value _) nv vb good = absurd good.1.0
+step_container ν ss ih sh (selected _ _) nv vb good = absurd good.1.0
+step_container ν ss ih sh empty_values nv vb good = absurd good.1.0
+step_container ν ss ih sh (more_values _ _) nv vb good = absurd good.1.0
+step_container ν ss ih sh none_value nv vb good = absurd good.1.0
+
+step_progressive_container : (ν : Naming) (ss : Schema) (mask : List Bool) → ((e : Schema) → schema_size e < schema_size (container ss) → Writes ν e)
+    → Shape true ss → (v : Value) → NativeValue v → ValueBytes v → (write_value (container ss) v).0
+    → serialize (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed v) ≡ ok (bytes (write_value (container ss) v).1)
+step_progressive_container ν ss mask ih sh (sequence vs) nv vb good =
+    serialize-progressive_container-seq (ml_bools mask) (ν (field_count ss)) (descs ν ss) (embeds vs)
+    ∙ struct_core ν ss ih sh good.0.1 vs nv vb good.1
+step_progressive_container ν ss mask ih sh (truth _) nv vb good = absurd good.1.0
+step_progressive_container ν ss mask ih sh (number _ _) nv vb good = absurd good.1.0
+step_progressive_container ν ss mask ih sh (wide _) nv vb good = absurd good.1.0
+step_progressive_container ν ss mask ih sh (octets _) nv vb good = absurd good.1.0
+step_progressive_container ν ss mask ih sh (bits_value _) nv vb good = absurd good.1.0
+step_progressive_container ν ss mask ih sh (selected _ _) nv vb good = absurd good.1.0
+step_progressive_container ν ss mask ih sh empty_values nv vb good = absurd good.1.0
+step_progressive_container ν ss mask ih sh (more_values _ _) nv vb good = absurd good.1.0
+step_progressive_container ν ss mask ih sh none_value nv vb good = absurd good.1.0
+
+-- what a progressive schema accepts and writes is what its inner schema does
+inner_ok : (s : Schema) (mask : List Bool) (v : Value) → (write_value (progressive_of s mask) v).0 → (write_value s v).0
+inner_ok s mask v good = subst (λ f. (f v).0) (write_child (progressive_of s mask) s omega) good.1
+
+inner_wire : (s : Schema) (mask : List Bool) (v : Value) → (write_value s v).1 ≡ (write_value (progressive_of s mask) v).1
+inner_wire s mask v = ap (λ f. (f v).1) (sym (write_child (progressive_of s mask) s omega))
+
+pub t1_step : (ν : Naming) (s : Schema) → ((t : Schema) → schema_size t < schema_size s → Writes ν t) → Writes ν s
+t1_step ν boolean ih sh v nv vb good = step_boolean v nv vb good
+t1_step ν (unsigned n) ih sh v nv vb good = step_unsigned n v nv vb good
+t1_step ν (byte_vector n) ih sh v nv vb good = step_byte_vector n v nv vb good
+t1_step ν (byte_list n) ih sh v nv vb good = step_byte_list n v nv vb good
+t1_step ν (bit_vector n) ih sh v nv vb good = step_bit_vector n v nv vb good
+t1_step ν (bit_list n) ih sh v nv vb good = step_bit_list n v nv vb good
+t1_step ν (vector_of e k) ih sh v nv vb good = step_vector ν e k (ih e omega) sh v nv vb good
+t1_step ν (list_of e k) ih sh v nv vb good = step_list ν e k (ih e omega) sh v nv vb good
+t1_step ν (container ss) ih sh v nv vb good = step_container ν ss ih sh v nv vb good
+t1_step ν (progressive_of (list_of e k) mask) ih sh v nv vb good =
+    step_progressive_list ν e k (ih e omega) sh v nv vb (inner_ok (list_of e k) mask v good)
+    ∙ ap (λ l. ok (bytes l)) (inner_wire (list_of e k) mask v)
+t1_step ν (progressive_of (bit_list n) mask) ih sh v nv vb good =
+    step_progressive_bit_list n v nv vb (inner_ok (bit_list n) mask v good)
+    ∙ ap (λ l. ok (bytes l)) (inner_wire (bit_list n) mask v)
+t1_step ν (progressive_of (container ss) mask) ih sh v nv vb good =
+    step_progressive_container ν ss mask (λ e lt. ih e (omega only lt)) sh v nv vb (inner_ok (container ss) mask v good)
+    ∙ ap (λ l. ok (bytes l)) (inner_wire (container ss) mask v)
+t1_step ν (progressive_of boolean mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (progressive_of (unsigned _) mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (progressive_of (byte_vector _) mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (progressive_of (byte_list _) mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (progressive_of (bit_vector _) mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (progressive_of (vector_of _ _) mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (progressive_of (progressive_of _ _) mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (progressive_of (union_of _) mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (progressive_of no_fields mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (progressive_of (field _ _ _) mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (progressive_of none_option mask) ih sh v nv vb good = absurd good.0.0
+t1_step ν (union_of _) ih sh v nv vb good = absurd sh
+t1_step ν no_fields ih sh v nv vb good = absurd sh
+t1_step ν (field _ _ _) ih sh v nv vb good = absurd sh
+t1_step ν none_option ih sh v nv vb good = absurd sh
+
+writes_below : (ν : Naming) (n : ℕ) (s : Schema) → schema_size s < n → Writes ν s
+writes_below ν zero s bad = absurd (omega only bad)
+writes_below ν (suc n) s lt = t1_step ν s (λ t smaller. writes_below ν n t (omega only (lt, smaller)))
+
+-- T1. Every value our encoder accepts at a schema without unions, EthLib's `serialize` accepts at the schema's type,
+-- and it gives the same bytes. `ν` names the fields of containers, which EthLib's types carry and ours do not.
+pub writes_all : (ν : Naming) (s : Schema) → Writes ν s
+writes_all ν s = writes_below ν (suc (schema_size s)) s omega
+
+-- The premises of T1 can be met: a container of a uint16 and a list of at most four bytes, and its eight wire bytes.
+abbrev smoke_schema : Schema
+smoke_schema = container (field 0 (unsigned 2) (field 1 (byte_list 4) no_fields))
+
+abbrev smoke_value : Value
+smoke_value = sequence (more_values (number 2 258) (more_values (octets (7 ∷ 9 ∷ [])) empty_values))
+
+smoke_native : NativeValue smoke_value
+smoke_native = grind
+
+smoke_bytes : ValueBytes smoke_value
+smoke_bytes = grind
+
+smoke_good : (write_value smoke_schema smoke_value).0
+smoke_good = grind
+
+pub writes_smoke : (ν : Naming)
+    → serialize (desc ν smoke_schema) (embed smoke_value) ≡ ok (bytes (2 ∷ 1 ∷ 6 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ 9 ∷ []))
+writes_smoke ν = writes_all ν smoke_schema (tt, (tt, tt)) smoke_value smoke_native smoke_bytes smoke_good
