@@ -28,7 +28,7 @@ from native.List use length-set, length-replicate, length-take
 from native.List use get_or-set_same, get_or-set-ne
 from native.List use get_or-drop, get_or-take, take-suc, get_elem?
 from native.List use drop-take, take-take, take-append, drop-drop, take_of_length-le
-from native.List use take-add
+from native.List use take-add, get_or-drop, drop-append, drop_of_length-le
 from native.Nat use pow-succ', div-div-eq-div-mul, pow-le-pow_right
 from native.Bits use log2_self-le, lt-log2_self
 from native.Bits use bit_xor_step
@@ -815,6 +815,189 @@ pointers (suc n) = pointer ∷ pointers n
 pub table_width : (n : ℕ) → head_size (pointers n) ≡ 4 * n
 table_width zero = refl
 table_width (suc n) = omega only (table_width n)
+
+-- ---- a list of items at offsets, read from its offsets
+
+-- The ends of `n` items at offsets: where each starts, then the end of the bytes.
+abbrev pub item_ends : ℕ → List ℕ → List ℕ
+item_ends n b = starts (pointers n) (take (4 * n) b) ++ [ length b ]
+
+-- The items still to read, after `k` of them, the next starting at `t`.
+pub record Listed (n : ℕ) (b : List ℕ) (k t : ℕ) (ys : List (List ℕ)) : Type 0 where
+    pub inside : t < suc (length b)
+    pub framed : Framed t (drop (suc k) (item_ends n b)) (drop t b)
+    pub parts : ys ≡ split t (drop (suc k) (item_ends n b)) (drop t b)
+
+pub pointer_slots : (n : ℕ) → variable_slots (pointers n) ≡ n
+pointer_slots zero = refl
+pointer_slots (suc n) = ap suc (pointer_slots n)
+
+pub pointers_length : (n : ℕ) → length (pointers n) ≡ n
+pointers_length zero = refl
+pointers_length (suc n) = ap suc (pointers_length n)
+
+interleave_pointers : (n : ℕ) (h : List ℕ) (vs : List (List ℕ)) → length vs ≡ n → interleave (pointers n) h vs ≡ vs
+interleave_pointers zero h [] size = refl
+interleave_pointers zero h (v ∷ vs) size = absurd (grind (size))
+interleave_pointers (suc n) h [] size = absurd (grind (size))
+interleave_pointers (suc n) h (v ∷ vs) size = grind (interleave_pointers n (drop 4 h) vs (grind (size)))
+
+split_length : (p : ℕ) (qs b : List ℕ) → length (split p qs b) ≡ length qs
+split_length p [] b = refl
+split_length p (q ∷ qs) b = grind (split_length q qs (drop (q - p) b))
+
+pub listed_start : (n : ℕ) (b : List ℕ) → AcceptFields (pointers n) b → Listed n b 0 (4 * n) (parse_fields (pointers n) b)
+listed_start n b accept =
+    let ss = pointers n in let p = head_size ss in
+    let ready = table_ready ss b (starts ss b ++ [ length b ]) accept refl in
+    let rem = ready.1 in
+    let w : p ≡ 4 * n = table_width n in
+    let pre : starts ss (take (4 * n) b) ≡ starts ss b = grind (starts_prefix ss b, w) in
+    let qs = drop 1 (starts ss b ++ [ length b ]) in
+    let size : length (split p qs (drop p b)) ≡ n = grind (split_length p qs (drop p b), rem.1, pointer_slots n) in
+    let flat = interleave_pointers n (take p b) (split p qs (drop p b)) size in
+    record { inside = grind (length-take p b, rem.0, w);
+        framed = grind (rem.2, w, pre);
+        parts = grind (ready.2, w, pre, flat) }
+
+listed_step : (n : ℕ) (b : List ℕ) (k t : ℕ) (y : List ℕ) (ys : List (List ℕ)) (qs : List ℕ) →
+    qs ≡ drop (suc k) (item_ends n b) → t < suc (length b) → Framed t qs (drop t b) → y ∷ ys ≡ split t qs (drop t b) →
+    (y ≡ take (length y) (drop t b)) × (t + length y ≡ get_or (item_ends n b) (suc k) 0) × (t + length y < suc (length b)) ×
+    Listed n b (suc k) (t + length y) ys
+listed_step n b k t y ys [] e inside framed parts = absurd (grind (parts))
+listed_step n b k t y ys (q ∷ qs) e inside (lo, hi, framed) parts =
+    let T = item_ends n b in
+    let first : y ≡ take (q - t) (drop t b) = grind (parts) in
+    let rest : ys ≡ split q qs (drop (q - t) (drop t b)) = grind (parts) in
+    let size : length y ≡ q - t = grind (first, length-take (q - t) (drop t b), length-drop t b) in
+    let tail : drop (q - t) (drop t b) ≡ drop q b = grind (drop-drop (q - t) t b) in
+    let next : qs ≡ drop (suc (suc k)) T = grind (e, drop-drop 1 (suc k) T) in
+    let at : get_or T (suc k) 0 ≡ q = grind (e, get_or-drop (suc k) T 0 0) in
+    (grind (first, size), grind (at, size), grind (size, length-drop t b),
+     record { inside = grind (size, length-drop t b); framed = grind (framed, tail, size, next); parts = grind (rest, tail, size, next) })
+
+pub listed_next : (n : ℕ) (b : List ℕ) (k t : ℕ) (y : List ℕ) (ys : List (List ℕ)) → Listed n b k t (y ∷ ys) →
+    (y ≡ take (length y) (drop t b)) × (t + length y ≡ get_or (item_ends n b) (suc k) 0) × (t + length y < suc (length b)) ×
+    Listed n b (suc k) (t + length y) ys
+listed_next n b k t y ys l = listed_step n b k t y ys (drop (suc k) (item_ends n b)) refl l.inside l.framed l.parts
+
+-- The next item of a list that has one: it ends where the next end says.
+pub listed_head : (n : ℕ) (b : List ℕ) (k t : ℕ) (ys : List (List ℕ)) → Listed n b k t ys → 0 < length ys →
+    let e = get_or (item_ends n b) (suc k) 0 in
+    (t < suc e) × (e < suc (length b)) ×
+    (ys ≡ take (e - t) (drop t b) ∷ split e (drop (suc (suc k)) (item_ends n b)) (drop e b)) ×
+    Listed n b (suc k) e (split e (drop (suc (suc k)) (item_ends n b)) (drop e b))
+listed_head n b k t [] l pos = absurd (grind (pos))
+listed_head n b k t (y ∷ ys) l pos =
+    let r = listed_next n b k t y ys l in
+    let e = get_or (item_ends n b) (suc k) 0 in
+    let size : length y ≡ e - t = grind (r.1) in
+    let after = r.3 in
+    let rest : ys ≡ split e (drop (suc (suc k)) (item_ends n b)) (drop e b) = grind (after.parts, r.1) in
+    (grind (r.1), grind (r.1, r.2), grind (r.0, size, rest),
+     subst (λ v. Listed n b (suc k) v (split e (drop (suc (suc k)) (item_ends n b)) (drop e b))) (r.1)
+        (subst (λ v. Listed n b (suc k) (t + length y) v) rest after))
+
+starts_pointers_at : (n j : ℕ) (h : List ℕ) → j < n → get_or (starts (pointers n) h) j 0 ≡ of_little_endian (take 4 (drop (4 * j) h))
+starts_pointers_at zero j h lt = absurd (grind (lt))
+starts_pointers_at (suc n) zero h lt = refl
+starts_pointers_at (suc n) (suc j) h lt =
+    grind (starts_pointers_at n j (drop 4 h) (grind (lt)), drop-drop (4 * j) 4 h)
+
+-- An inner end is the offset that the header holds for the next item, and the last end is the end of the bytes.
+pub item_end_inner : (n k : ℕ) (b : List ℕ) → suc k < n → 4 * n < suc (length b) →
+    get_or (item_ends n b) (suc k) 0 ≡ of_little_endian (take 4 (drop (4 * suc k) b))
+item_end_inner n k b lt fits =
+    let h = take (4 * n) b in
+    let size : length (starts (pointers n) h) ≡ n = grind (starts_length (pointers n) h, pointer_slots n) in
+    let inner = starts_pointers_at n (suc k) h lt in
+    grind (get_or-append (starts (pointers n) h) [ length b ] 0 (suc k) (grind (size, lt)), inner,
+        drop-take (4 * suc k) (4 * n) b, take-take 4 (4 * n - 4 * suc k) (drop (4 * suc k) b))
+
+pub item_end_last : (n : ℕ) (b : List ℕ) → get_or (item_ends n b) n 0 ≡ length b
+item_end_last n b =
+    let h = take (4 * n) b in
+    let size : length (starts (pointers n) h) ≡ n = grind (starts_length (pointers n) h, pointer_slots n) in
+    grind (get_or-append_right (starts (pointers n) h) [ length b ] 0 n (grind (size)), size)
+
+-- The ends after the last offset that a list's check has read: the end of the bytes alone.
+pub item_ends_last : (n : ℕ) (b : List ℕ) → 0 < n → drop n (item_ends n b) ≡ [ length b ]
+item_ends_last n b pos =
+    let h = take (4 * n) b in
+    let size : length (starts (pointers n) h) ≡ n = grind (starts_length (pointers n) h, pointer_slots n) in
+    grind (drop-append n (starts (pointers n) h) [ length b ], size, drop_of_length-le (starts (pointers n) h) {i = n} grind)
+
+drop_get : (xs : List ℕ) (m : ℕ) → m < length xs → drop m xs ≡ get_or xs m 0 ∷ drop (suc m) xs
+drop_get [] m lt = absurd (grind (lt))
+drop_get (x ∷ xs) zero lt = refl
+drop_get (x ∷ xs) (suc m) lt = drop_get xs m (grind (lt))
+
+-- An end and the ends after it, from the next one on.
+pub item_ends_cons : (n m : ℕ) (b : List ℕ) → m < suc n → drop m (item_ends n b) ≡ get_or (item_ends n b) m 0 ∷ drop (suc m) (item_ends n b)
+item_ends_cons n m b lt =
+    let T = item_ends n b in
+    let size : length T ≡ suc n = grind (length-append (starts (pointers n) (take (4 * n) b)) [ length b ], starts_length (pointers n) (take (4 * n) b), pointer_slots n) in
+    drop_get T m (grind (size, lt))
+
+-- One check of a list's offsets: framed from `p` on, in absolute positions.
+pub framed_step : (p q : ℕ) (qs b : List ℕ) → p < suc (length b) →
+    (Framed p (q ∷ qs) (drop p b) → (p < suc q) × (q < suc (length b)) × Framed q qs (drop q b)) ×
+    ((p < suc q) → (q < suc (length b)) → Framed q qs (drop q b) → Framed p (q ∷ qs) (drop p b))
+framed_step p q qs b inside =
+    (λ f. (f.0, grind (f.1, length-drop p b), grind (f.2, drop-drop (q - p) p b)),
+     λ lo hi rest. (lo, grind (hi, length-drop p b), grind (rest, drop-drop (q - p) p b)))
+
+pub framed_end : (p : ℕ) (b : List ℕ) → p < suc (length b) → Framed p [ length b ] (drop p b)
+framed_end p b inside = (grind, grind (length-drop p b), grind (drop-drop (length b - p) p b, drop_of_length-le b {i = length b} grind))
+
+pub item_end_first : (n : ℕ) (b : List ℕ) → 0 < n → 4 * n < suc (length b) →
+    get_or (item_ends n b) 0 0 ≡ of_little_endian (take 4 (drop 0 b))
+item_end_first n b pos fits =
+    let h = take (4 * n) b in
+    let size : length (starts (pointers n) h) ≡ n = grind (starts_length (pointers n) h, pointer_slots n) in
+    grind (get_or-append (starts (pointers n) h) [ length b ] 0 0 (grind (size, pos)), starts_pointers_at n 0 h pos,
+        take-take 4 (4 * n) b)
+
+-- A list's offsets, checked: the first ends the header, and the rest frame the items.
+pub accept_pointers : (n : ℕ) (b : List ℕ) → 4 * n < suc (length b) → get_or (item_ends n b) 0 0 ≡ 4 * n →
+    Framed (4 * n) (drop 1 (item_ends n b)) (drop (4 * n) b) → AcceptFields (pointers n) b
+accept_pointers n b fits first framed =
+    let w : head_size (pointers n) ≡ 4 * n = table_width n in
+    let cons = item_ends_cons n 0 b grind in
+    grind (w, fits, first, framed, cons)
+
+pub accepted_pointers : (n : ℕ) (b : List ℕ) → AcceptFields (pointers n) b →
+    (4 * n < suc (length b)) × (get_or (item_ends n b) 0 0 ≡ 4 * n) × Framed (4 * n) (drop 1 (item_ends n b)) (drop (4 * n) b)
+accepted_pointers n b accept =
+    let w : head_size (pointers n) ≡ 4 * n = table_width n in
+    (grind (w, accept), grind (w, accept), grind (w, accept))
+
+-- One more offset of a list checked: at least the one before it and at most the end.
+pub framed_advance : (n : ℕ) (b : List ℕ) (k k' prev next : ℕ) → k' ≡ suc k → suc k < n → prev < suc (length b) →
+    next ≡ get_or (item_ends n b) (suc k) 0 → prev < suc next → next < suc (length b) →
+    (Framed prev (drop (suc k) (item_ends n b)) (drop prev b) → Framed next (drop (suc k') (item_ends n b)) (drop next b)) ×
+    (Framed next (drop (suc k') (item_ends n b)) (drop next b) → Framed prev (drop (suc k) (item_ends n b)) (drop prev b))
+framed_advance n b k k' prev next e lt inside at lo hi =
+    let T = item_ends n b in
+    let cons = item_ends_cons n (suc k) b (grind (lt)) in
+    let step = framed_step prev next (drop (suc (suc k)) T) b inside in
+    let fwd : Framed prev (drop (suc k) T) (drop prev b) → Framed next (drop (suc (suc k)) T) (drop next b) =
+        λ f. (step.0 (subst (λ v. Framed prev v (drop prev b)) {y = next ∷ drop (suc (suc k)) T} (grind (cons, at)) f)).2 in
+    let back : Framed next (drop (suc (suc k)) T) (drop next b) → Framed prev (drop (suc k) T) (drop prev b) =
+        λ g. subst (λ v. Framed prev v (drop prev b)) {x = next ∷ drop (suc (suc k)) T} {y = drop (suc k) T} (grind (cons, at)) (step.1 (grind (lo, at)) (grind (hi, at)) (grind (g, at))) in
+    let ek : suc k' ≡ suc (suc k) = grind (e) in
+    (λ f. subst (λ v. Framed next (drop v T) (drop next b)) (sym ek) (fwd f),
+     λ g. back (subst (λ v. Framed next (drop v T) (drop next b)) ek g))
+
+pub framed_refuse : (n : ℕ) (b : List ℕ) (k prev next : ℕ) → suc k < n → prev < suc (length b) →
+    next ≡ get_or (item_ends n b) (suc k) 0 → Framed prev (drop (suc k) (item_ends n b)) (drop prev b) →
+    (prev < suc next) × (next < suc (length b))
+framed_refuse n b k prev next lt inside at f =
+    let T = item_ends n b in
+    let cons = item_ends_cons n (suc k) b (grind (lt)) in
+    let step = framed_step prev next (drop (suc (suc k)) T) b inside in
+    let r = step.0 (subst (λ v. Framed prev v (drop prev b)) {y = next ∷ drop (suc (suc k)) T} (grind (cons, at)) f) in (r.0, r.1)
+
 
 abbrev pub read_count : List ℕ → ℕ
 read_count wire = of_little_endian (take 4 wire) / 4
@@ -1885,6 +2068,24 @@ pub widths_append : (ws : List (Option ℕ)) (w : Option ℕ) → widths (ws ++ 
 widths_append [] _ = refl
 widths_append (none ∷ ws) w = ap (λ xs. pointer ∷ xs) (widths_append ws w)
 widths_append (some k ∷ ws) w = ap (λ xs. inline_bytes k ∷ xs) (widths_append ws w)
+
+pointers_snoc : (n : ℕ) → pointers n ++ [ pointer ] ≡ pointer ∷ pointers n
+pointers_snoc zero = refl
+pointers_snoc (suc n) = ap (λ xs. pointer ∷ xs) (pointers_snoc n)
+
+-- The slots of `n` items of a variable size: an offset each.
+pub items_pointers : (p s : Schema) (n : ℕ) → ((i : ℕ) → i < n → child p i ≡ some s) → fixed s ≡ none →
+    widths (field_widths p n) ≡ pointers n
+items_pointers p s zero all unsized = refl
+items_pointers p s (suc n) all unsized =
+    let prev = items_pointers p s n (λ i lt. all i (grind (lt))) unsized in
+    let hit = all n (grind) in
+    grind (widths_append (field_widths p n) (elim (child p n) [ none ↦ none | some s ↦ fixed s ]), prev, hit, unsized, pointers_snoc n)
+
+pub pointers_next : (n i : ℕ) → i < n → pointers (n - i) ≡ pointer ∷ pointers (n - suc i)
+pointers_next n i lt =
+    let e : suc (n - suc i) ≡ n - i = grind (lt) in
+    subst (λ v. pointers v ≡ pointer ∷ pointers (n - suc i)) e refl
 
 pub homogeneous : (p s : Schema) (n : ℕ) → ((i : ℕ) → i < n → child p i ≡ some s) →
     widths (field_widths p n) ≡ repeated (fixed s) n
@@ -5701,6 +5902,15 @@ slots_kind er p bs ss early =
 -- a sequence of n parts
 abbrev pub table_kind : ErrReader → Schema → List ℕ → ℕ → Bool → Option ErrKind
 table_kind er p bs n early = slots_kind er p bs (widths (field_widths p n)) early
+
+-- A list of items at offsets whose offsets are refused: as an offset, or as a length when its header doesn't fit.
+pub list_refused : (read : Reader) (er : ErrReader) (p s : Schema) (n : ℕ) (b : List ℕ) →
+    ((i : ℕ) → i < n → child p i ≡ some s) → fixed s ≡ none → (AcceptFields (pointers n) b → ⊥) →
+    ((read_sequence read p b n).0 → ⊥) ×
+    (table_kind er p b n false ≡ cond (ltb (length b) (4 * n)) (some err_length) (some err_offset))
+list_refused read er p s n b all unsized bad =
+    let ptrs = items_pointers p s n all unsized in
+    (λ ok. bad (grind (ok.2, ptrs)), grind (ptrs, table_width n, accept_fields_ok_iff (pointers n) b, bad))
 
 -- the exact width first, where the schema has one
 abbrev pub sized_kind : ErrReader → Schema → List ℕ → ℕ → Bool → Option ErrKind

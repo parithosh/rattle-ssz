@@ -292,6 +292,11 @@ impl Schema {
                 }
             }
         }
+        if let Self::List(item, _) | Self::Vector(item, _) = self {
+            if !early && count > 0 && item.width_of().is_none() {
+                return self.pack_list(item, bytes, wire, at, count);
+            }
+        }
         if count > bytes.len() { return Err(Error::Length); }
         // A list reads its items' field widths once, and gives them to each item.
         let computed = match hint {
@@ -317,11 +322,6 @@ impl Schema {
             }
         };
         let parts = match &small { Some(ps) => ps.as_slice(), None => parsed.as_slice() };
-        if let Self::List(item, _) | Self::Vector(item, _) = self {
-            if !early && small.is_none() && item.width_of().is_none() {
-                return self.pack_items(item, bytes, wire, at, count, widths, parts);
-            }
-        }
         let items = items_hint(self);
         let item_hint = match &items { Some((a, b)) => Some((a.as_slice(), b.as_slice())), None => None };
         let mut rest = parts;
@@ -373,34 +373,41 @@ impl Schema {
         Ok((Bytes::owned(bs), fields))
     }
 
-    /// The items of a list or vector of variable-size items, from their parts: no item is in place.
+    /// The items of a list or vector of variable-size items, read straight from their offsets.
     #[total]
-    fn pack_items<'s>(&'s self, item: &'s Schema, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, count: usize, widths: &[Option<usize>], parts: &[&[u8]]) -> Result<(Bytes, Vec<(usize, Packed<'s>)>), Error>
-        requires { specs.Valid self.now × specs.NativeSchema self.now × (length bytes.now < 2 ^ 32) × specs.Repeats self.now item.now × specs.Arity self.now count × (specs.fixed item.now ≡ None) × (widths.now ≡ specs.field_widths self.now count) × specs.AcceptFields (specs.widths widths.now) bytes.now × (map (λ x. x.now) parts.now ≡ specs.parse_fields (specs.widths widths.now) bytes.now) × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] × (count ≤ length bytes.now) × specs.Children self.now count }
+    fn pack_list<'s>(&'s self, item: &'s Schema, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, count: usize) -> Result<(Bytes, Vec<(usize, Packed<'s>)>), Error>
+        requires { specs.Valid self.now × specs.NativeSchema self.now × (length bytes.now < 2 ^ 32) × specs.Repeats self.now item.now × specs.Arity self.now count × (specs.fixed item.now ≡ None) × (0 < count) × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] }
         ensures { let ok = (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 in let refusal = specs.table_kind (specs.smaller_pack self.now) self.now bytes.now count false in elim result [ Ok r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in ok × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
+        let size = bytes.len();
+        // The header holds an offset for each item: the first ends the header, and each is at least the one
+        // before it and at most the end. They are all checked before any item is read.
+        if count > size / 4 { return Err(Error::Length); }
+        let head = count * 4;
+        let first = match crate::offset(bytes, 0) { Ok(n) => n, Err(e) => return Err(e) };
+        if first != head { return Err(Error::Offset); }
+        let mut prev = head;
+        let mut k: usize = 0;
+        while k + 1 < count {
+            let next = match crate::offset(bytes, 4 * (k + 1)) { Ok(n) => n, Err(e) => return Err(e) };
+            if next < prev || next > size { return Err(Error::Offset); }
+            prev = next;
+            k += 1;
+        }
         let items = items_hint(self);
         let item_hint = match &items { Some((a, b)) => Some((a.as_slice(), b.as_slice())), None => None };
-        let mut rest = parts;
-        let mut slots = widths;
         let mut fields = Vec::with_capacity(count);
         let mut i: usize = 0;
-        // Where the next offset of the header is, and where the next item starts.
-        let mut head: usize = 0;
-        let mut tail = match crate::header_size(widths) { Ok(n) => n, Err(e) => return Err(e) };
-        while !rest.is_empty() {
-            let (part, more) = rest.split_first().unwrap();
-            let (_width, next) = slots.split_first().unwrap();
-            let start = tail;
-            head += 4;
-            tail += part.len();
-            let child = if let Some(record) = item.packed_leaf(*part, wire, at + start) { record } else {
-                match item.unpack_valid(*part, wire, at + start, item_hint, Some(None)) { Ok(c) => c, Err(e) => return Err(e) }
+        let mut start = head;
+        while i < count {
+            let end = if i + 1 < count { match crate::offset(bytes, 4 * (i + 1)) { Ok(n) => n, Err(e) => return Err(e) } } else { size };
+            let part = bytes.split_at(end).0.split_at(start).1;
+            let child = if let Some(record) = item.packed_leaf(part, wire, at + start) { record } else {
+                match item.unpack_valid(part, wire, at + start, item_hint, Some(None)) { Ok(c) => c, Err(e) => return Err(e) }
             };
             fields.push((0, child));
+            start = end;
             i += 1;
-            slots = next;
-            rest = more;
         }
         Ok((Bytes::shared(bytes.split_at(0).0, wire, at), fields))
     }
