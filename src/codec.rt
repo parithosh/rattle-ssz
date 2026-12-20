@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 
 ghost { from std.List use map };
+ghost { from Rattle.ssz.types use Error };
 
 use crate::{
     Error, add, bitlist_length, decode_bool, decode_fixed, decode_uint8, decode_uint16, decode_uint32,
@@ -147,7 +148,7 @@ impl Schema {
 
     #[total]
     pub(crate) fn option(&self, selector: u8) -> Result<&Schema, Error>
-        ensures { elim result [ Ok s ↦ (specs.option_for self.now selector ≡ Some s.now) × (specs.schema_size s.now < specs.schema_size self.now) | Err e ↦ specs.option_for self.now selector ≡ None ] }
+        ensures { elim result [ Ok s ↦ (specs.option_for self.now selector ≡ Some s.now) × (specs.schema_size s.now < specs.schema_size self.now) | Err e ↦ (e ≡ Error.Type) × (specs.option_for self.now selector ≡ None) ] }
     {
         if let Self::Union(options) = self {
             let mut rest = options.as_slice();
@@ -257,7 +258,7 @@ impl Schema {
 
     #[total]
     pub fn encode(&self, value: &Value) -> Result<Vec<u8>, Error>
-        ensures { let r = specs.write_value self.now value.now in elim result [ Ok b ↦ r.0 × (b ≡ r.1) × specs.NativeSchema self.now × specs.NativeValue value.now | Err e ↦ (r.0 → ⊥) ] }
+        ensures { let r = specs.write_value self.now value.now in let refusal = specs.encode_err self.now value.now in elim result [ Ok b ↦ r.0 × (b ≡ r.1) × specs.NativeSchema self.now × specs.NativeValue value.now × (refusal ≡ None) | Err e ↦ (r.0 → ⊥) × (specs.Valid self.now → specs.NativeSchema self.now × (refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ]))) ] }
     {
         if let Err(e) = self.fixed() { return Err(e); }
         if let Self::Progressive(inner, _) = self { return inner.encode(value); }
@@ -277,30 +278,34 @@ impl Schema {
 
     #[total]
     fn write_sequence(&self, items: &[Value]) -> Result<Vec<u8>, Error>
-        ensures { let r = specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now) in elim result [ Ok b ↦ r.0 × (b ≡ r.1) × specs.NativeValue (specs.values items.now) | Err e ↦ (r.0 → ⊥) ] }
+        ensures { let r = specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now) in let refusal = specs.encode_seq_err (specs.smaller_encode_err self.now) (specs.smaller_writes self.now) self.now (specs.values items.now) in elim result [ Ok b ↦ r.0 × (b ≡ r.1) × specs.NativeValue (specs.values items.now) × (refusal ≡ None) | Err e ↦ (r.0 → ⊥) × (specs.Valid self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
-        let valid = match self {
-            Self::Container(fields) => items.len() == fields.len(),
-            Self::Vector(_, n) => items.len() == *n,
-            Self::List(_, n) => items.len() <= *n,
+        match self {
+            Self::Container(_) => {}
+            Self::Vector(_, n) => { if items.len() != *n { return Err(Error::Length); } }
+            Self::List(_, n) => { if items.len() > *n { return Err(Error::Length); } }
             _ => return Err(Error::Type),
-        };
-        if !valid { return Err(Error::Length); }
-        let widths = match self.field_widths(items.len()) { Ok(ws) => ws, Err(e) => return Err(e) };
+        }
+        // EthLib's serializeFields refuses a value past the last field when it reaches it, and a missing value
+        // after the values it was given: an earlier value's refusal comes first.
         let mut parts = Vec::new();
         let mut rest = items;
         while !rest.is_empty() {
             let (v, more) = rest.split_first().unwrap();
-            let field = match self.child(parts.len()) { Ok(s) => s, Err(e) => return Err(e) };
+            let field = match self.child(parts.len()) { Ok(s) => s, Err(_) => return Err(Error::Type) };
             match field.encode(v) { Ok(b) => parts.push(b), Err(e) => return Err(e) }
             rest = more;
         }
+        if let Self::Container(fields) = self {
+            if items.len() != fields.len() { return Err(Error::Type); }
+        }
+        let widths = match self.field_widths(items.len()) { Ok(ws) => ws, Err(e) => return Err(e) };
         crate::serialize_fields(&widths, &parts)
     }
 
     #[total]
     fn encode_leaf(&self, value: &Value) -> Result<Vec<u8>, Error>
-        ensures { let r = specs.bounded_wire (specs.leaf_wire self.now value.now) in elim result [ Ok b ↦ r.0 × (b ≡ r.1) × specs.NativeValue value.now | Err e ↦ (r.0 → ⊥) ] }
+        ensures { let r = specs.bounded_wire (specs.leaf_wire self.now value.now) in elim result [ Ok b ↦ r.0 × (b ≡ r.1) × specs.NativeValue value.now × (specs.leaf_encode_err self.now value.now ≡ None) | Err e ↦ (r.0 → ⊥) × (specs.leaf_encode_err self.now value.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         let mut out = Vec::new();
         match (self, value) {

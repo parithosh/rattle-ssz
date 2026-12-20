@@ -73,6 +73,25 @@ fn reject_bad_offsets() {
     assert_eq!(field.decode(&[5, 0, 0, 0, 0]), Err(Error::Offset));
 }
 
+// EthLib's serializeFields order: a field's refusal first, then a value past the last field or a missing one, as a
+// type mismatch (refine/Codec.antt, refuses_short and refuses_long).
+#[test]
+fn container_refusals_in_ethlib_order() {
+    let schema = Schema::Container(vec![Schema::Uint16, Schema::ByteList(4)]);
+    let encode = |items: Vec<Value>| schema.encode(&Value::Sequence(items));
+    assert_eq!(encode(vec![Value::Uint16(258), Value::Bytes(vec![7, 9])]), Ok(vec![2, 1, 6, 0, 0, 0, 7, 9]));
+    assert_eq!(encode(vec![Value::Uint16(258)]), Err(Error::Type));
+    assert_eq!(encode(vec![]), Err(Error::Type));
+    assert_eq!(encode(vec![Value::Uint16(258), Value::Bytes(vec![7, 9]), Value::Bool(true)]), Err(Error::Type));
+    assert_eq!(encode(vec![Value::Uint16(258), Value::Bytes(vec![1, 2, 3, 4, 5]), Value::Bool(true)]), Err(Error::Length));
+    assert_eq!(encode(vec![Value::Uint16(258), Value::Bytes(vec![1, 2, 3, 4, 5])]), Err(Error::Length));
+    let vector = Schema::Vector(Box::new(Schema::Uint16), 2);
+    assert_eq!(vector.encode(&Value::Sequence(vec![Value::Bool(true)])), Err(Error::Length));
+    let list = Schema::List(Box::new(Schema::Uint16), 1);
+    assert_eq!(list.encode(&Value::Sequence(vec![Value::Bool(true), Value::Bool(true)])), Err(Error::Length));
+    assert_eq!(list.encode(&Value::Sequence(vec![Value::Bool(true)])), Err(Error::Type));
+}
+
 #[test]
 fn reject_wrong_shapes_and_widths() {
     assert_eq!(Schema::Bool.decode(&[2]), Err(Error::Boolean));

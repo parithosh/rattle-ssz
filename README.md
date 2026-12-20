@@ -41,8 +41,12 @@ the loops to the mathematical recurrences.
   decoding recovers every successfully encoded native value. `typed_canonical`
   proves encoding recovers every accepted byte string. These cover nested
   containers, lists, vectors, progressive wrappers and tagged unions. The
-  contracts distinguish rejection from success; matching EthLib's error
-  kinds is in progress.
+  contracts distinguish rejection from success. When `encode` refuses a
+  valid schema, its error is the kind the model's `encode_err` names, which
+  `refuses_or_outside` (refine/Codec.antt) ties to EthLib's refusal. The one
+  exception is written into that statement: an integer variant of the wrong
+  width, or a bit list of 2^32 packed bytes or more. Matching `decode`'s
+  error kinds is in progress.
 - The [packed codec](src/packed.rt) accepts exactly the same bytes as `decode`
   for `Packable` schemas (no unions; progressive types included). Every successful
   `unpack` preserves the schema and input bytes. `encode` rebuilds those bytes,

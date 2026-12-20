@@ -107,6 +107,7 @@ from Rattle.ssz.specs use interpret, stable, encoded_length, bitlist_length_inve
     encode_err_child, smaller_encode_err, encode_parts_err, serialize_fields_err, serialize_rest_err, native_child
 from Rattle.ssz.specs use Sized, FieldsOnly, Positive, missing_err, arity_err, Arity
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Loops use serialize_fields-nil-cons, serialize_fields-cons-nil
+from Rattle.ssz.specs use values
 from Rattle.ssz.specs use Slot, inline_bytes, pointer, head_size, Fits, header, variables, payload, serialize_fields, serialized_size
 
 -- ---- deciding a Lean `if`
@@ -2827,3 +2828,428 @@ refuses_short ν = refuses_all ν smoke_schema (tt, (tt, tt)) smoke_valid smoke_
 pub refuses_long : (ν : Naming) → Refuses (desc ν smoke_schema) (embed long_value) err_length
 refuses_long ν = refuses_all ν smoke_schema (tt, (tt, tt)) smoke_valid smoke_native_schema long_value long_native long_bytes
     long_legible err_length refl
+
+-- ---- who supplies `Legible`
+
+-- Everything our encoder accepts is legible, at every schema: the three things `Legible` asks are among what
+-- `write_value` checks. So `Legible` only ever narrows the inputs we refuse.
+
+opt_cases : (c : Option Schema) → (c ≡ none) ⊎ ((s : Schema) × (c ≡ some s))
+opt_cases none = inl refl
+opt_cases (some s) = inr (s, refl)
+
+abbrev WroteAt : Schema → ℕ → Value → Value → Option Schema → Type 0
+WroteAt p i v vs c = (elim c as (λ _. Type 0 × List (List ℕ)) [ none ↦ (⊥, []) | some s ↦
+    ((smaller_writes p s v).0 × (write_parts (smaller_writes p) p (suc i) vs).0,
+     (smaller_writes p s v).1 ∷ (write_parts (smaller_writes p) p (suc i) vs).1) ]).0
+
+abbrev Written : Schema → Type 0
+Written s = (v : Value) → (write_value s v).0 → Legible s v
+
+parts_legible : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Written s) → (i : ℕ) (vs : Value)
+    → (write_parts (smaller_writes p) p i vs).0 → legible_parts (smaller_legible p) p i vs
+parts_legible p ih i empty_values good = tt
+parts_legible p ih i (more_values v vs) good =
+    elim (opt_cases (child p i))
+      [ inl hn ↦ absurd (subst (λ c. WroteAt p i v vs c) hn good)
+      | inr hs ↦
+          let s = hs.0 in
+          let lt : schema_size s < schema_size p = child_smaller p i s hs.1 in
+          let g = subst (λ c. WroteAt p i v vs c) hs.1 good in
+          let head : Legible s v = ih s lt v (subst (λ f. (f v).0) (write_child p s lt) g.0) in
+          subst (λ c. LegAt p i v vs c) (sym hs.1)
+            (subst (λ f. f v) (sym (legible_child p s lt)) head, parts_legible p ih (suc i) vs g.1) ]
+parts_legible p ih i (truth _) good = absurd good
+parts_legible p ih i (number _ _) good = absurd good
+parts_legible p ih i (wide _) good = absurd good
+parts_legible p ih i (octets _) good = absurd good
+parts_legible p ih i (bits_value _) good = absurd good
+parts_legible p ih i (sequence _) good = absurd good
+parts_legible p ih i (selected _ _) good = absurd good
+parts_legible p ih i none_value good = absurd good
+
+written_step : (s : Schema) → ((t : Schema) → schema_size t < schema_size s → Written t) → Written s
+written_step (progressive_of s mask) ih v good =
+    let p = progressive_of s mask in
+    subst (λ f. f v) (sym (legible_child p s omega)) (ih s omega v (subst (λ f. (f v).0) (write_child p s omega) good.1))
+written_step boolean ih (truth b) good = tt
+written_step boolean ih (number k x) good = tt
+written_step boolean ih (wide bs) good = tt
+written_step boolean ih (octets bs) good = tt
+written_step boolean ih (bits_value bs) good = tt
+written_step boolean ih (sequence vs) good = parts_legible boolean ih 0 vs good.1.0.2
+written_step boolean ih (selected g u) good = tt
+written_step boolean ih empty_values good = absurd good.1.0
+written_step boolean ih (more_values u us) good = absurd good.1.0
+written_step boolean ih none_value good = tt
+written_step (unsigned w) ih (truth b) good = tt
+written_step (unsigned w) ih (number k x) good = (good.1.0, subst (λ q. q < 2 ^ 32) (encoded_length w x) good.1.1)
+written_step (unsigned w) ih (wide bs) good = good.1.0
+written_step (unsigned w) ih (octets bs) good = tt
+written_step (unsigned w) ih (bits_value bs) good = tt
+written_step (unsigned w) ih (sequence vs) good = parts_legible (unsigned w) ih 0 vs good.1.0.2
+written_step (unsigned w) ih (selected g u) good = tt
+written_step (unsigned w) ih empty_values good = absurd good.1.0
+written_step (unsigned w) ih (more_values u us) good = absurd good.1.0
+written_step (unsigned w) ih none_value good = tt
+written_step (byte_vector n) ih (truth b) good = tt
+written_step (byte_vector n) ih (number k x) good = tt
+written_step (byte_vector n) ih (wide bs) good = tt
+written_step (byte_vector n) ih (octets bs) good = tt
+written_step (byte_vector n) ih (bits_value bs) good = tt
+written_step (byte_vector n) ih (sequence vs) good = parts_legible (byte_vector n) ih 0 vs good.1.0.2
+written_step (byte_vector n) ih (selected g u) good = tt
+written_step (byte_vector n) ih empty_values good = absurd good.1.0
+written_step (byte_vector n) ih (more_values u us) good = absurd good.1.0
+written_step (byte_vector n) ih none_value good = tt
+written_step (byte_list n) ih (truth b) good = tt
+written_step (byte_list n) ih (number k x) good = tt
+written_step (byte_list n) ih (wide bs) good = tt
+written_step (byte_list n) ih (octets bs) good = tt
+written_step (byte_list n) ih (bits_value bs) good = tt
+written_step (byte_list n) ih (sequence vs) good = parts_legible (byte_list n) ih 0 vs good.1.0.2
+written_step (byte_list n) ih (selected g u) good = tt
+written_step (byte_list n) ih empty_values good = absurd good.1.0
+written_step (byte_list n) ih (more_values u us) good = absurd good.1.0
+written_step (byte_list n) ih none_value good = tt
+written_step (bit_vector n) ih (truth b) good = tt
+written_step (bit_vector n) ih (number k x) good = tt
+written_step (bit_vector n) ih (wide bs) good = tt
+written_step (bit_vector n) ih (octets bs) good = tt
+written_step (bit_vector n) ih (bits_value bs) good = tt
+written_step (bit_vector n) ih (sequence vs) good = parts_legible (bit_vector n) ih 0 vs good.1.0.2
+written_step (bit_vector n) ih (selected g u) good = tt
+written_step (bit_vector n) ih empty_values good = absurd good.1.0
+written_step (bit_vector n) ih (more_values u us) good = absurd good.1.0
+written_step (bit_vector n) ih none_value good = tt
+written_step (bit_list n) ih (truth b) good = tt
+written_step (bit_list n) ih (number k x) good = tt
+written_step (bit_list n) ih (wide bs) good = tt
+written_step (bit_list n) ih (octets bs) good = tt
+written_step (bit_list n) ih (bits_value bs) good = subst (λ q. q < 2 ^ 32) (bitlist_length_inverse bs).0 good.1.1
+written_step (bit_list n) ih (sequence vs) good = parts_legible (bit_list n) ih 0 vs good.1.0.2
+written_step (bit_list n) ih (selected g u) good = tt
+written_step (bit_list n) ih empty_values good = absurd good.1.0
+written_step (bit_list n) ih (more_values u us) good = absurd good.1.0
+written_step (bit_list n) ih none_value good = tt
+written_step (vector_of e n) ih (truth b) good = tt
+written_step (vector_of e n) ih (number k x) good = tt
+written_step (vector_of e n) ih (wide bs) good = tt
+written_step (vector_of e n) ih (octets bs) good = tt
+written_step (vector_of e n) ih (bits_value bs) good = tt
+written_step (vector_of e n) ih (sequence vs) good = parts_legible (vector_of e n) ih 0 vs good.1.0.2
+written_step (vector_of e n) ih (selected g u) good = tt
+written_step (vector_of e n) ih empty_values good = absurd good.1.0
+written_step (vector_of e n) ih (more_values u us) good = absurd good.1.0
+written_step (vector_of e n) ih none_value good = tt
+written_step (list_of e n) ih (truth b) good = tt
+written_step (list_of e n) ih (number k x) good = tt
+written_step (list_of e n) ih (wide bs) good = tt
+written_step (list_of e n) ih (octets bs) good = tt
+written_step (list_of e n) ih (bits_value bs) good = tt
+written_step (list_of e n) ih (sequence vs) good = parts_legible (list_of e n) ih 0 vs good.1.0.2
+written_step (list_of e n) ih (selected g u) good = tt
+written_step (list_of e n) ih empty_values good = absurd good.1.0
+written_step (list_of e n) ih (more_values u us) good = absurd good.1.0
+written_step (list_of e n) ih none_value good = tt
+written_step (container ss) ih (truth b) good = tt
+written_step (container ss) ih (number k x) good = tt
+written_step (container ss) ih (wide bs) good = tt
+written_step (container ss) ih (octets bs) good = tt
+written_step (container ss) ih (bits_value bs) good = tt
+written_step (container ss) ih (sequence vs) good = parts_legible (container ss) ih 0 vs good.1.0.2
+written_step (container ss) ih (selected g u) good = tt
+written_step (container ss) ih empty_values good = absurd good.1.0
+written_step (container ss) ih (more_values u us) good = absurd good.1.0
+written_step (container ss) ih none_value good = tt
+written_step (union_of ss) ih (truth b) good = tt
+written_step (union_of ss) ih (number k x) good = tt
+written_step (union_of ss) ih (wide bs) good = tt
+written_step (union_of ss) ih (octets bs) good = tt
+written_step (union_of ss) ih (bits_value bs) good = tt
+written_step (union_of ss) ih (sequence vs) good = parts_legible (union_of ss) ih 0 vs good.1.0.2
+written_step (union_of ss) ih (selected g u) good = tt
+written_step (union_of ss) ih empty_values good = absurd good.1.0
+written_step (union_of ss) ih (more_values u us) good = absurd good.1.0
+written_step (union_of ss) ih none_value good = tt
+written_step no_fields ih (truth b) good = tt
+written_step no_fields ih (number k x) good = tt
+written_step no_fields ih (wide bs) good = tt
+written_step no_fields ih (octets bs) good = tt
+written_step no_fields ih (bits_value bs) good = tt
+written_step no_fields ih (sequence vs) good = parts_legible no_fields ih 0 vs good.1.0.2
+written_step no_fields ih (selected g u) good = tt
+written_step no_fields ih empty_values good = absurd good.1.0
+written_step no_fields ih (more_values u us) good = absurd good.1.0
+written_step no_fields ih none_value good = tt
+written_step (field t e ss) ih (truth b) good = tt
+written_step (field t e ss) ih (number k x) good = tt
+written_step (field t e ss) ih (wide bs) good = tt
+written_step (field t e ss) ih (octets bs) good = tt
+written_step (field t e ss) ih (bits_value bs) good = tt
+written_step (field t e ss) ih (sequence vs) good = parts_legible (field t e ss) ih 0 vs good.1.0.2
+written_step (field t e ss) ih (selected g u) good = tt
+written_step (field t e ss) ih empty_values good = absurd good.1.0
+written_step (field t e ss) ih (more_values u us) good = absurd good.1.0
+written_step (field t e ss) ih none_value good = tt
+written_step none_option ih (truth b) good = tt
+written_step none_option ih (number k x) good = tt
+written_step none_option ih (wide bs) good = tt
+written_step none_option ih (octets bs) good = tt
+written_step none_option ih (bits_value bs) good = tt
+written_step none_option ih (sequence vs) good = parts_legible none_option ih 0 vs good.1.0.2
+written_step none_option ih (selected g u) good = tt
+written_step none_option ih empty_values good = absurd good.1.0
+written_step none_option ih (more_values u us) good = absurd good.1.0
+written_step none_option ih none_value good = tt
+
+written_below : (n : ℕ) (s : Schema) → schema_size s < n → Written s
+written_below zero s bad = absurd (omega only bad)
+written_below (suc n) s lt = written_step s (λ t smaller. written_below n t (omega only (lt, smaller)))
+
+-- What our encoder accepts is legible. No premise on the schema or the value.
+pub written_legible : (s : Schema) (v : Value) → (write_value s v).0 → Legible s v
+written_legible s = written_below (suc (schema_size s)) s omega
+
+-- A value of the Rust enum: a sequence holds a chain of such values that ends, and a chain stands nowhere else.
+-- The flag says that a chain is expected. `Value::Sequence(items)` is `sequence (values items)`, so the enum's
+-- constructors keep it (`formed_sequence`); the other constructors hold no value that the encoder at a schema
+-- without unions reads.
+abbrev pub Formed : Bool → Value → Type 0
+Formed true empty_values = Unit {0}
+Formed true (more_values v vs) = Formed false v × Formed true vs
+Formed true _ = ⊥
+Formed false (sequence vs) = Formed true vs
+Formed false empty_values = ⊥
+Formed false (more_values _ _) = ⊥
+Formed false _ = Unit {0}
+
+abbrev pub AllFormed : List Value → Type 0
+AllFormed [] = Unit {0}
+AllFormed (v ∷ vs) = Formed false v × AllFormed vs
+
+pub formed_sequence : (items : List Value) → AllFormed items → Formed false (sequence (values items))
+formed_sequence [] all = tt
+formed_sequence (v ∷ vs) all = (all.0, formed_sequence vs all.1)
+
+-- Where a value of the Rust enum is not legible: an integer at an integer type of another width (or of 2 ^ 32
+-- bytes or more, which no Rust schema has), or a bit list of 2 ^ 32 packed bytes or more, where the encoder reads it.
+abbrev pub LeafOutside : Schema → Value → Type 0
+LeafOutside (unsigned w) (number k _) = (w ≢ k) ⊎ (2 ^ 32 ≤ w)
+LeafOutside (unsigned w) (wide _) = w ≢ 32
+LeafOutside (bit_list _) (bits_value bs) = 2 ^ 32 ≤ length bs / 8 + 1
+LeafOutside _ _ = ⊥
+
+abbrev pub outside_parts : Reading → Schema → ℕ → Value → Type 0
+outside_parts read p i (more_values v vs) =
+    elim (child p i) [ none ↦ ⊥ | some s ↦ read s v ⊎ outside_parts read p (suc i) vs ]
+outside_parts _ _ _ _ = ⊥
+
+abbrev pub outside_step : Reading → Reading
+outside_step read (progressive_of s _) v = read s v
+outside_step read p (sequence vs) = outside_parts read p 0 vs
+outside_step _ s v = LeafOutside s v
+
+abbrev pub smaller_outside : Schema → Reading
+smaller_outside s = interpret outside_step (λ _. ⊥) (schema_size s)
+
+abbrev pub Outside : Reading
+Outside s = outside_step (smaller_outside s) s
+
+outside_child : (p s : Schema) → schema_size s < schema_size p → smaller_outside p s ≡ Outside s
+outside_child p s less = stable outside_step (λ _. ⊥) (schema_size p) s less
+
+abbrev OutAt : Schema → ℕ → Value → Value → Option Schema → Type 0
+OutAt p i v vs c = elim c [ none ↦ ⊥ | some s ↦ smaller_outside p s v ⊎ outside_parts (smaller_outside p) p (suc i) vs ]
+
+abbrev Decides : Schema → Type 0
+Decides s = (v : Value) → Formed false v → Legible s v ⊎ Outside s v
+
+tag_cases : (w k : ℕ) → ((w ≡ k) × (w < 2 ^ 32)) ⊎ ((w ≢ k) ⊎ (2 ^ 32 ≤ w))
+tag_cases w k = grind
+
+wide_cases : (w : ℕ) → (w ≡ 32) ⊎ (w ≢ 32)
+wide_cases w = grind
+
+size_cases : (n : ℕ) → (n < 2 ^ 32) ⊎ (2 ^ 32 ≤ n)
+size_cases n = omega
+
+parts_decide : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Decides s) → (i : ℕ) (vs : Value)
+    → Formed true vs → legible_parts (smaller_legible p) p i vs ⊎ outside_parts (smaller_outside p) p i vs
+parts_decide p ih i empty_values fv = inl tt
+parts_decide p ih i (more_values v vs) fv =
+    elim (opt_cases (child p i))
+      [ inl hn ↦ inl (subst (λ c. LegAt p i v vs c) (sym hn) tt)
+      | inr hs ↦
+          let s = hs.0 in
+          let lt : schema_size s < schema_size p = child_smaller p i s hs.1 in
+          elim (ih s lt v fv.0)
+            [ inl a ↦
+                elim (parts_decide p ih (suc i) vs fv.1)
+                  [ inl b ↦ inl (subst (λ c. LegAt p i v vs c) (sym hs.1) (subst (λ f. f v) (sym (legible_child p s lt)) a, b))
+                  | inr b ↦ inr (subst (λ c. OutAt p i v vs c) (sym hs.1) (inr b)) ]
+            | inr a ↦ inr (subst (λ c. OutAt p i v vs c) (sym hs.1) (inl (subst (λ f. f v) (sym (outside_child p s lt)) a))) ] ]
+parts_decide p ih i (truth _) fv = absurd fv
+parts_decide p ih i (number _ _) fv = absurd fv
+parts_decide p ih i (wide _) fv = absurd fv
+parts_decide p ih i (octets _) fv = absurd fv
+parts_decide p ih i (bits_value _) fv = absurd fv
+parts_decide p ih i (sequence _) fv = absurd fv
+parts_decide p ih i (selected _ _) fv = absurd fv
+parts_decide p ih i none_value fv = absurd fv
+
+decide_step : (s : Schema) → ((t : Schema) → schema_size t < schema_size s → Decides t) → Decides s
+decide_step (progressive_of s mask) ih v fv =
+    let p = progressive_of s mask in
+    elim (ih s omega v fv)
+      [ inl a ↦ inl (subst (λ f. f v) (sym (legible_child p s omega)) a)
+      | inr a ↦ inr (subst (λ f. f v) (sym (outside_child p s omega)) a) ]
+decide_step boolean ih (truth b) fv = inl tt
+decide_step boolean ih (number k x) fv = inl tt
+decide_step boolean ih (wide bs) fv = inl tt
+decide_step boolean ih (octets bs) fv = inl tt
+decide_step boolean ih (bits_value bs) fv = inl tt
+decide_step boolean ih (sequence vs) fv = parts_decide boolean ih 0 vs fv
+decide_step boolean ih (selected g u) fv = inl tt
+decide_step boolean ih empty_values fv = absurd fv
+decide_step boolean ih (more_values u us) fv = absurd fv
+decide_step boolean ih none_value fv = inl tt
+decide_step (unsigned w) ih (truth b) fv = inl tt
+decide_step (unsigned w) ih (number k x) fv = tag_cases w k
+decide_step (unsigned w) ih (wide bs) fv = wide_cases w
+decide_step (unsigned w) ih (octets bs) fv = inl tt
+decide_step (unsigned w) ih (bits_value bs) fv = inl tt
+decide_step (unsigned w) ih (sequence vs) fv = parts_decide (unsigned w) ih 0 vs fv
+decide_step (unsigned w) ih (selected g u) fv = inl tt
+decide_step (unsigned w) ih empty_values fv = absurd fv
+decide_step (unsigned w) ih (more_values u us) fv = absurd fv
+decide_step (unsigned w) ih none_value fv = inl tt
+decide_step (byte_vector n) ih (truth b) fv = inl tt
+decide_step (byte_vector n) ih (number k x) fv = inl tt
+decide_step (byte_vector n) ih (wide bs) fv = inl tt
+decide_step (byte_vector n) ih (octets bs) fv = inl tt
+decide_step (byte_vector n) ih (bits_value bs) fv = inl tt
+decide_step (byte_vector n) ih (sequence vs) fv = parts_decide (byte_vector n) ih 0 vs fv
+decide_step (byte_vector n) ih (selected g u) fv = inl tt
+decide_step (byte_vector n) ih empty_values fv = absurd fv
+decide_step (byte_vector n) ih (more_values u us) fv = absurd fv
+decide_step (byte_vector n) ih none_value fv = inl tt
+decide_step (byte_list n) ih (truth b) fv = inl tt
+decide_step (byte_list n) ih (number k x) fv = inl tt
+decide_step (byte_list n) ih (wide bs) fv = inl tt
+decide_step (byte_list n) ih (octets bs) fv = inl tt
+decide_step (byte_list n) ih (bits_value bs) fv = inl tt
+decide_step (byte_list n) ih (sequence vs) fv = parts_decide (byte_list n) ih 0 vs fv
+decide_step (byte_list n) ih (selected g u) fv = inl tt
+decide_step (byte_list n) ih empty_values fv = absurd fv
+decide_step (byte_list n) ih (more_values u us) fv = absurd fv
+decide_step (byte_list n) ih none_value fv = inl tt
+decide_step (bit_vector n) ih (truth b) fv = inl tt
+decide_step (bit_vector n) ih (number k x) fv = inl tt
+decide_step (bit_vector n) ih (wide bs) fv = inl tt
+decide_step (bit_vector n) ih (octets bs) fv = inl tt
+decide_step (bit_vector n) ih (bits_value bs) fv = inl tt
+decide_step (bit_vector n) ih (sequence vs) fv = parts_decide (bit_vector n) ih 0 vs fv
+decide_step (bit_vector n) ih (selected g u) fv = inl tt
+decide_step (bit_vector n) ih empty_values fv = absurd fv
+decide_step (bit_vector n) ih (more_values u us) fv = absurd fv
+decide_step (bit_vector n) ih none_value fv = inl tt
+decide_step (bit_list n) ih (truth b) fv = inl tt
+decide_step (bit_list n) ih (number k x) fv = inl tt
+decide_step (bit_list n) ih (wide bs) fv = inl tt
+decide_step (bit_list n) ih (octets bs) fv = inl tt
+decide_step (bit_list n) ih (bits_value bs) fv = size_cases (length bs / 8 + 1)
+decide_step (bit_list n) ih (sequence vs) fv = parts_decide (bit_list n) ih 0 vs fv
+decide_step (bit_list n) ih (selected g u) fv = inl tt
+decide_step (bit_list n) ih empty_values fv = absurd fv
+decide_step (bit_list n) ih (more_values u us) fv = absurd fv
+decide_step (bit_list n) ih none_value fv = inl tt
+decide_step (vector_of e n) ih (truth b) fv = inl tt
+decide_step (vector_of e n) ih (number k x) fv = inl tt
+decide_step (vector_of e n) ih (wide bs) fv = inl tt
+decide_step (vector_of e n) ih (octets bs) fv = inl tt
+decide_step (vector_of e n) ih (bits_value bs) fv = inl tt
+decide_step (vector_of e n) ih (sequence vs) fv = parts_decide (vector_of e n) ih 0 vs fv
+decide_step (vector_of e n) ih (selected g u) fv = inl tt
+decide_step (vector_of e n) ih empty_values fv = absurd fv
+decide_step (vector_of e n) ih (more_values u us) fv = absurd fv
+decide_step (vector_of e n) ih none_value fv = inl tt
+decide_step (list_of e n) ih (truth b) fv = inl tt
+decide_step (list_of e n) ih (number k x) fv = inl tt
+decide_step (list_of e n) ih (wide bs) fv = inl tt
+decide_step (list_of e n) ih (octets bs) fv = inl tt
+decide_step (list_of e n) ih (bits_value bs) fv = inl tt
+decide_step (list_of e n) ih (sequence vs) fv = parts_decide (list_of e n) ih 0 vs fv
+decide_step (list_of e n) ih (selected g u) fv = inl tt
+decide_step (list_of e n) ih empty_values fv = absurd fv
+decide_step (list_of e n) ih (more_values u us) fv = absurd fv
+decide_step (list_of e n) ih none_value fv = inl tt
+decide_step (container ss) ih (truth b) fv = inl tt
+decide_step (container ss) ih (number k x) fv = inl tt
+decide_step (container ss) ih (wide bs) fv = inl tt
+decide_step (container ss) ih (octets bs) fv = inl tt
+decide_step (container ss) ih (bits_value bs) fv = inl tt
+decide_step (container ss) ih (sequence vs) fv = parts_decide (container ss) ih 0 vs fv
+decide_step (container ss) ih (selected g u) fv = inl tt
+decide_step (container ss) ih empty_values fv = absurd fv
+decide_step (container ss) ih (more_values u us) fv = absurd fv
+decide_step (container ss) ih none_value fv = inl tt
+decide_step (union_of ss) ih (truth b) fv = inl tt
+decide_step (union_of ss) ih (number k x) fv = inl tt
+decide_step (union_of ss) ih (wide bs) fv = inl tt
+decide_step (union_of ss) ih (octets bs) fv = inl tt
+decide_step (union_of ss) ih (bits_value bs) fv = inl tt
+decide_step (union_of ss) ih (sequence vs) fv = parts_decide (union_of ss) ih 0 vs fv
+decide_step (union_of ss) ih (selected g u) fv = inl tt
+decide_step (union_of ss) ih empty_values fv = absurd fv
+decide_step (union_of ss) ih (more_values u us) fv = absurd fv
+decide_step (union_of ss) ih none_value fv = inl tt
+decide_step no_fields ih (truth b) fv = inl tt
+decide_step no_fields ih (number k x) fv = inl tt
+decide_step no_fields ih (wide bs) fv = inl tt
+decide_step no_fields ih (octets bs) fv = inl tt
+decide_step no_fields ih (bits_value bs) fv = inl tt
+decide_step no_fields ih (sequence vs) fv = parts_decide no_fields ih 0 vs fv
+decide_step no_fields ih (selected g u) fv = inl tt
+decide_step no_fields ih empty_values fv = absurd fv
+decide_step no_fields ih (more_values u us) fv = absurd fv
+decide_step no_fields ih none_value fv = inl tt
+decide_step (field t e ss) ih (truth b) fv = inl tt
+decide_step (field t e ss) ih (number k x) fv = inl tt
+decide_step (field t e ss) ih (wide bs) fv = inl tt
+decide_step (field t e ss) ih (octets bs) fv = inl tt
+decide_step (field t e ss) ih (bits_value bs) fv = inl tt
+decide_step (field t e ss) ih (sequence vs) fv = parts_decide (field t e ss) ih 0 vs fv
+decide_step (field t e ss) ih (selected g u) fv = inl tt
+decide_step (field t e ss) ih empty_values fv = absurd fv
+decide_step (field t e ss) ih (more_values u us) fv = absurd fv
+decide_step (field t e ss) ih none_value fv = inl tt
+decide_step none_option ih (truth b) fv = inl tt
+decide_step none_option ih (number k x) fv = inl tt
+decide_step none_option ih (wide bs) fv = inl tt
+decide_step none_option ih (octets bs) fv = inl tt
+decide_step none_option ih (bits_value bs) fv = inl tt
+decide_step none_option ih (sequence vs) fv = parts_decide none_option ih 0 vs fv
+decide_step none_option ih (selected g u) fv = inl tt
+decide_step none_option ih empty_values fv = absurd fv
+decide_step none_option ih (more_values u us) fv = absurd fv
+decide_step none_option ih none_value fv = inl tt
+
+decide_below : (n : ℕ) (s : Schema) → schema_size s < n → Decides s
+decide_below zero s bad = absurd (omega only bad)
+decide_below (suc n) s lt = decide_step s (λ t smaller. decide_below n t (omega only (lt, smaller)))
+
+-- A value of the Rust enum is legible at a schema, or is outside in one of the two named ways.
+pub formed_legible : (s : Schema) (v : Value) → Formed false v → Legible s v ⊎ Outside s v
+formed_legible s = decide_below (suc (schema_size s)) s omega
+
+-- Item 2 on every value of the Rust enum, with the exception in the statement: where we report a refusal, EthLib
+-- refuses for a reason of the same kind, unless the value holds a mistagged integer or an oversized bit list
+-- where the encoder reads it.
+pub refuses_or_outside : (ν : Naming) (s : Schema) → Shared s → Valid s → NativeSchema s → (v : Value) → Formed false v
+    → NativeValue v → ValueBytes v → (k : ErrKind) → encode_err s v ≡ some k
+    → Refuses (desc ν s) (embed v) k ⊎ Outside s v
+refuses_or_outside ν s sh valid ns v fv nv vb k h =
+    elim (formed_legible s v fv)
+      [ inl leg ↦ inl (refuses_all ν s sh valid ns v nv vb leg k h)
+      | inr out ↦ inr out ]
