@@ -29,7 +29,8 @@ rustup -q toolchain install nightly-2026-08-15 --profile minimal && rustup defau
 
 # 4. The climb layout the evaluator expects (same paths as the hub).
 mkdir -p "$climb/bin" "$climb/wbin"
-cp "$kit/climb/keep.txt" "$kit/climb/goal.txt" "$kit/climb/min-tests.txt" "$kit/climb/competitors.csv" "$climb/"
+cp "$kit/climb/keep.txt" "$kit/climb/goal.txt" "$kit/climb/min-tests.txt" "$climb/"
+[ -f "$climb/competitors.csv" ] || cp "$kit/climb/competitors.csv" "$climb/"
 mkdir -p "$climb/ethlib" && ln -sfn "$kit/ethlib-tree" "$climb/ethlib/tree"
 ln -sfn "$kit/fixtures" "$climb/fixtures"; ln -sfn "$kit/cst" "$climb/cst"
 [ -d "$HOME/ssz-benchmark/.git" ] || git clone -q https://github.com/pk910/ssz-benchmark "$HOME/ssz-benchmark"
