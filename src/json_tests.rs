@@ -214,3 +214,15 @@ fn compatible_unions() {
     assert_eq!(union.from_json(&text("1")), Err(Error::Type));
     assert_eq!(union.from_json(&doc("1", text("7"))), Ok(selected(1, Value::Uint16(7))));
 }
+
+#[test]
+fn progressive_byte_lists() {
+    // EIP-7916: ProgressiveByteList is ProgressiveList[byte], written as hex as a ByteList is.
+    let schema = Schema::Progressive(Box::new(Schema::ByteList(4)), vec![]);
+    assert_eq!(schema.to_json(&Value::Bytes(vec![1, 2])), Ok(text("0x0102")));
+    assert_eq!(schema.to_json(&Value::Bytes(vec![0; 5])), Err(Error::Length));
+    back(&schema, Value::Bytes(vec![0xde, 0xad, 0xbe]));
+    back(&schema, Value::Bytes(vec![]));
+    assert_eq!(schema.from_json(&text("0x0A")), Err(Error::Type));
+    assert_eq!(schema.from_json(&text("0x0102030405")), Err(Error::Length));
+}
