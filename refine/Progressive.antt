@@ -1,2 +1,116 @@
 -- Progressive byte lists against EthLib (item 7). Owned by worker F.
-from Rattle.ssz.specs use Schema
+-- EIP-7916 aliases ProgressiveByteList to ProgressiveList[byte], and EthLib has only the latter: a progressive list
+-- of uint8 over a sequence of uints, where our value is a run of bytes. `desc_at` and `embed_at` read a schema and a
+-- value through `norm_schema` and `norm_value`, which turn each progressive byte list into that list. Everywhere
+-- else they are `desc` and `embed` (`desc_at_clean`, `embed_at_clean`). The domain `Covered` is the schemas whose
+-- normal form is `Shared`; it holds every `Shared` schema (`shared_covered`) and every progressive byte list.
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, true, false
+from std.Option use some
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.List use [], ◌∷◌
+from Rattle.ssz.specs use Schema, Value, Valid, NativeSchema, NativeValue, ValueBytes, write_value, build_tree, root, byte_list, list_of,
+    unsigned, progressive_of, boolean, byte_vector, bit_vector, bit_list, vector_of, container, union_of, no_fields,
+    none_option, field, octets
+from Rattle.ssz.specs.Defaults use default_of
+from Rattle.ssz.specs.Progressive use norm_schema, norm_value, normed, norm_write, norm_native, norm_tree, norm_valid,
+    norm_default, Chained, has_pbl, normed_clean, norm_clean, norm_native_schema
+from Refine.Embed use Naming, desc, embed, bytes
+from Refine.Codec use Shape, Shared, ok, writes_all
+from Refine.Merkle use roots_all, Widths, PairIsSha, bytes_embed
+from Refine.Defaults use default_refines
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
+from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
+from ml.EthLib.Serialization.Ssz.Type'.Default use Desc-default
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, Desc-progressive_list, Desc-uint
+from ml.Init.Prelude use Except-ok-con, Option-some-con
+use ml.EthLib.Serialization.Ssz.Type'.Value as V
+use Refine.Merkle as M
+
+abbrev pub desc_at : Naming → Schema → EthLib-Serialization-Ssz-Desc
+desc_at ν s = desc ν (norm_schema s)
+
+abbrev pub embed_at : Schema → Value → V.Value
+embed_at s v = embed (norm_value s v)
+
+abbrev pub Covered : Schema → Type 0
+Covered s = Shared (norm_schema s)
+
+pub desc_at_byte_list : (ν : Naming) (n : ℕ) (m : _) →
+    desc_at ν (progressive_of (byte_list n) m) ≡ Desc-progressive_list (Desc-uint 1) (Option-some-con n)
+desc_at_byte_list ν n m = refl
+
+pub byte_list_covered : (n : ℕ) (m : _) → Covered (progressive_of (byte_list n) m)
+byte_list_covered n m = tt
+
+-- `Shape` rules out progressive byte lists, so normalizing a shaped schema changes nothing.
+pub shape_clean : (c : Bool) (s : Schema) → Shape c s → has_pbl s ≡ false
+shape_clean true no_fields _ = refl
+shape_clean true (field _ s rest) sh = grind (shape_clean false s sh.0, shape_clean true rest sh.1)
+shape_clean false (progressive_of (byte_list _) _) sh = absurd sh
+shape_clean false (progressive_of s _) sh = shape_clean false s sh
+shape_clean false (vector_of s _) sh = shape_clean false s sh
+shape_clean false (list_of s _) sh = shape_clean false s sh
+shape_clean false (container ss) sh = shape_clean true ss sh
+shape_clean c s sh = grind
+
+pub shared_covered : (s : Schema) → Shared s → Covered s
+shared_covered s sh = subst Shared (sym (norm_clean s (shape_clean false s sh))) sh
+
+pub desc_at_clean : (ν : Naming) (s : Schema) → Shared s → desc_at ν s ≡ desc ν s
+desc_at_clean ν s sh = ap (desc ν) (norm_clean s (shape_clean false s sh))
+
+pub embed_at_clean : (s : Schema) (v : Value) → Shared s → embed_at s v ≡ embed v
+embed_at_clean s v sh = ap embed (normed_clean false s 0 v (shape_clean false s sh))
+
+-- T1 on the covered domain: what our encoder accepts, EthLib serializes to the same bytes.
+pub writes_covered : (ν : Naming) (s : Schema) → Covered s → (v : Value) → NativeValue v → ValueBytes v →
+    (write_value s v).0 → serialize (desc_at ν s) (embed_at s v) ≡ ok (bytes (write_value s v).1)
+writes_covered ν s cov v nv vb good =
+    let w = norm_write s v vb good in
+    let n = norm_native false s 0 v nv vb in
+    writes_all ν (norm_schema s) cov (norm_value s v) n.0 n.1 w.0 ∙ ap (λ b. ok (bytes b)) w.1
+
+norm_widths_ok : (s : Schema) → Widths s → Widths (norm_schema s)
+norm_widths_ok (progressive_of (byte_list n) m) _ = refl
+norm_widths_ok (progressive_of s m) ok = norm_widths_ok s ok
+norm_widths_ok (vector_of s n) ok = norm_widths_ok s ok
+norm_widths_ok (list_of s n) ok = norm_widths_ok s ok
+norm_widths_ok (container ss) ok = norm_widths_ok ss ok
+norm_widths_ok (field t s rest) ok =
+    grind (norm_widths_ok s (grind only (ok)), norm_widths_ok rest (grind only (ok)))
+norm_widths_ok s ok = grind (ok)
+
+-- Roots on the covered domain, under the premises of `roots_all`.
+pub roots_covered : PairIsSha → (ν : Naming) (s : Schema) → Covered s → NativeSchema s → Widths s → (v : Value) →
+    NativeValue v → ValueBytes v → (write_value s v).0 →
+    hash_tree_root (desc_at ν s) (embed_at s v) ≡ Except-ok-con (bytes (root (build_tree s v false [])))
+roots_covered sha ν s cov native wd v nv vb good =
+    let w = norm_write s v vb good in
+    let n = norm_native false s 0 v nv vb in
+    let agrees = roots_all sha ν (norm_schema s) cov (norm_native_schema s native) (norm_widths_ok s wd) cov (norm_value s v) n.0 n.1 w.0 in
+    let tree = norm_tree s v vb good false [] in
+    agrees ∙ ap (λ t. Except-ok-con (M.bytes (root t))) tree ∙ ap (λ b. Except-ok-con b) (bytes_embed (root (build_tree s v false [])))
+
+shape_chained : (c : Bool) (s : Schema) → Shape c (norm_schema s) → Chained c s
+shape_chained true no_fields _ = tt
+shape_chained true (field _ s rest) sh = (shape_chained false s sh.0, shape_chained true rest sh.1)
+shape_chained false (progressive_of (byte_list _) _) _ = tt
+shape_chained false (progressive_of s _) sh = grind (shape_chained false s (grind))
+shape_chained false (vector_of s _) sh = shape_chained false s sh
+shape_chained false (list_of s _) sh = shape_chained false s sh
+shape_chained false (container ss) sh = shape_chained true ss sh
+shape_chained c s sh = grind
+
+-- Defaults on the covered domain: our default is EthLib's `Desc.default`.
+pub default_covered : (ν : Naming) (s : Schema) → Covered s → Valid s → (v : Value) → default_of s ≡ some v →
+    Desc-default (desc_at ν s) ≡ Except-ok-con (embed_at s v)
+default_covered ν s cov valid v hit =
+    default_refines ν (norm_schema s) cov (norm_valid s valid) (norm_value s v)
+        (norm_default s valid (shape_chained false s cov) v hit)
+
+-- The premises can be met at a progressive byte list: two bytes, written as they are.
+pub writes_byte_list_smoke : (ν : Naming) →
+    serialize (desc_at ν (progressive_of (byte_list 4) [])) (embed_at (progressive_of (byte_list 4) []) (octets (7 ∷ 9 ∷ [])))
+        ≡ ok (bytes (7 ∷ 9 ∷ []))
+writes_byte_list_smoke ν = writes_covered ν (progressive_of (byte_list 4) []) tt (octets (7 ∷ 9 ∷ [])) tt (omega, (omega, tt)) (grind)
