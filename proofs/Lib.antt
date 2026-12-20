@@ -11,6 +11,10 @@ pub mod Sha256
 pub mod Merkle
 pub mod Codec
 pub mod Refusal
+pub mod WideBits
+pub mod WideLanes
+pub mod WideExpand
+pub mod WideCompress
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
@@ -33,6 +37,15 @@ from std.List use List, ◌++◌, ◌∷◌, []
 from Rattle.ssz.specs use chunks, chunk_at
 from std.Path use refl, ◌≡◌
 use Rattle.ssz.crate.needs as needs
+use Rattle.ssz.crate.assembly as assembly
+from native.List use length-set, get_or-take, get_or-drop, length-take_of_le, get_or-append, get_or-append_right
+from Rattle.ssz.specs.Wide use scheduled_start, tab_length, tab_at, tab_eight, lane as wide_lane, rounds_zero, compressed_at, compressed_lane, compressed_same
+from std.Path use sym
+from Rattle.ssz.specs.Wide use message_at, tab_only as wide_only, expand_length
+from Rattle.ssz.specs use pad_block
+from native.List use length-replicate, length-take
+from Rattle.ssz.specs.Wide use wide_root
+from Rattle.ssz.specs.Wide use scheduled, scheduled_step, schedules, tab_only
 
 from std.List use append-nil, append_assoc, map, map-append
 from Rattle.ssz.specs use unpack_bits, bit_at
@@ -1237,3 +1250,256 @@ eight _ bad = absurd omega
 
 pub sha256-extract-returns {𝓁} : needs.sha256-extract-returns-goal {𝓁}
 sha256-extract-returns known = grind (eight known.args.batch.now, get_elem?-eq-get_or known.args.batch.now [], get_elem?-eq-get_or {A = ℕ} _ 0)
+
+pub sha256-expand16-asm-by_hand {𝓁} : assembly.sha256-expand16 {𝓁}
+sha256-expand16-asm-by_hand _ sched valid _ = WideExpand.implements {𝓁} sched.old valid
+
+-- The wide kernels' portable bodies.
+pub sha256-load-returns {𝓁} : needs.sha256-load-returns-goal {𝓁}
+sha256-load-returns known = λ k lt.
+    let m = known.args.m.now in let n = known.args.n in
+    grind (get_or-take 8 (drop n m) k 0 lt, get_or-drop n m k 0)
+
+pub sha256-store-returns {𝓁} : needs.sha256-store-returns-goal {𝓁}
+sha256-store-returns known =
+    let old = known.args.m.old in let n = known.args.n in let w = known.args.w in
+    let front = take n old in let rest = w ++ drop 8 (drop n old) in
+    let is : known.args.m.new ≡ front ++ rest = grind in
+    let size : length front ≡ n = length-take_of_le n old grind in
+    (grind (length-append front rest, length-append w (drop 8 (drop n old)), length-drop 8 (drop n old), length-drop n old),
+      λ k lt. grind (get_or-append_right front rest 0 (n + k) omega, get_or-append w (drop 8 (drop n old)) 0 k omega),
+      λ p side. elim side [
+        | inl low ↦ grind (get_or-append front rest 0 p omega, get_or-take n old p 0 low)
+        | inr high ↦ grind (get_or-append_right front rest 0 p omega, get_or-append_right w (drop 8 (drop n old)) 0 (p - n) omega,
+            get_or-drop 8 (drop n old) (p - n - 8) 0, get_or-drop n old (8 + (p - n - 8)) 0)
+      ])
+
+pub sha256-expand16-loop-i-init {𝓁} : needs.sha256-expand16-loop-i-init-goal {𝓁}
+sha256-expand16-loop-i-init known =
+    (omega, known.ranges.sched-length, λ p lt. sym (scheduled_start known.args.sched.old p omega), λ p le. refl)
+
+pub sha256-expand16-loop-i-preserved {𝓁} : needs.sha256-expand16-loop-i-preserved-goal {𝓁}
+sha256-expand16-loop-i-preserved known =
+    let i = known.loop-i.i in let m = known.args.sched.old in let now = known.loop-i.invariant in
+    let s2 = known.borrow-store-2.new in
+    let first = known.store.ensures.value in let second = known.store-2.ensures.value in
+    let low : (k : ℕ) → k < 8 → at s2 (16 * i + 256 + k) ≡ scheduled m (16 * (i + 16) + k) = λ k lt.
+      grind (second.2 (16 * i + 256 + k) (inl omega), first.1 k lt, known.schedule-low.ensures.value k lt,
+          known.load.ensures.value k lt, known.load-2.ensures.value k lt, known.load-3.ensures.value k lt,
+          known.load-4.ensures.value k lt, now.2 (16 * i + k) omega, now.2 (16 * (i + 1) + k) omega,
+          now.2 (16 * (i + 9) + k) omega, now.2 (16 * (i + 14) + k) omega, scheduled_step m i k omega omega) in
+    let high : (k : ℕ) → k < 8 → at s2 (16 * i + 264 + k) ≡ scheduled m (16 * (i + 16) + (8 + k)) = λ k lt.
+      grind (second.1 k lt, known.schedule-high.ensures.value k lt,
+          known.load-5.ensures.value k lt, known.load-6.ensures.value k lt, known.load-7.ensures.value k lt,
+          known.load-8.ensures.value k lt, now.2 (16 * i + (8 + k)) omega, now.2 (16 * (i + 1) + (8 + k)) omega,
+          now.2 (16 * (i + 9) + (8 + k)) omega, now.2 (16 * (i + 14) + (8 + k)) omega,
+          scheduled_step m i (8 + k) omega omega) in
+    (omega, grind,
+      λ p lt.
+        let cases : (p < 16 * i + 256) ⊎ ((16 * i + 256 ≤ p) × (p < 16 * i + 264)) ⊎ (16 * i + 264 ≤ p) = omega in
+        elim cases [
+          | inl before ↦ grind (second.2 p (inl omega), first.2 p (inl omega), now.2 p omega)
+          | inr (inl here) ↦ grind (low (p - (16 * i + 256)) omega)
+          | inr (inr there) ↦ grind (high (p - (16 * i + 264)) omega)
+        ],
+      λ p le. grind (second.2 p (inr omega), first.2 p (inr omega), now.3 p omega))
+
+pub sha256-expand16-returns {𝓁} : needs.sha256-expand16-returns-goal {𝓁}
+sha256-expand16-returns known =
+    let now = known.loop-i.invariant in
+    rw known.end-sched (tab_only 1024 (scheduled known.args.sched.old) known.loop-i.sched now.1 λ p lt. now.2 p omega)
+
+pub sha256-compress8-loop-i-init {𝓁} : needs.sha256-compress8-loop-i-init-goal {𝓁}
+sha256-compress8-loop-i-init known = (omega, λ j lt. sym (rounds_zero _ _ _))
+
+pub sha256-compress8-loop-i-preserved {𝓁} : needs.sha256-compress8-loop-i-preserved-goal {𝓁}
+sha256-compress8-loop-i-preserved known = (omega, λ j lt.
+    let i = known.loop-i.i in let half = known.args.half in let m = known.args.sched.now in
+    let start = [ known.load.result, known.load-2.result, known.load-3.result, known.load-4.result,
+        known.load-5.result, known.load-6.result, known.load-7.result, known.load-8.result ] in
+    grind (rounds-next (column start j) known.args.k.now (wide_lane m (half + j) 64) i,
+        column_at known.loop-i.v, get_elem?-eq-get_or known.args.k.now 0,
+        lane u32.add, get_or-replicate known.element-k.value 0 8 lt, known.loop-i.invariant.1 j lt,
+        known.load-9.ensures.value j lt, tab_at 64 (λ r. at m (16 * r + (half + j))) i omega,
+        known.round-v.ensures.value j lt))
+
+pub sha256-compress8-loop-r-init {𝓁} : needs.sha256-compress8-loop-r-init-goal {𝓁}
+sha256-compress8-loop-r-init known = (omega, known.ranges.state-length, λ r j lt is. absurd omega, λ p lt side. refl)
+
+pub sha256-compress8-loop-r-preserved {𝓁} : needs.sha256-compress8-loop-r-preserved-goal {𝓁}
+sha256-compress8-loop-r-preserved known =
+    let now = known.loop-r.invariant in let stored = known.store.ensures.value in
+    let r = known.loop-r.r in let half = known.args.half in
+    (omega, grind,
+      λ row j lt is.
+        let cases : (row < r) ⊎ (row ≡ r) = omega in
+        elim cases [
+          | inl before ↦ grind (stored.2 (16 * row + (half + j)) (inl omega), now.2 row j before is)
+          | inr here ↦ grind (stored.1 j is, column_at known.feed-sum.result r j known.element-sum.value known.element-sum.is)
+        ],
+      λ p lt side. grind (stored.2 p omega, now.3 p lt omega))
+
+pub sha256-compress8-returns {𝓁} : needs.sha256-compress8-returns-goal {𝓁}
+sha256-compress8-returns known =
+    let now = known.loop-r.invariant in let half = known.args.half in
+    let s = known.args.state.old in let m = known.args.sched.now in let k = known.args.k.now in
+    let start = [ known.load.result, known.load-2.result, known.load-3.result, known.load-4.result,
+        known.load-5.result, known.load-6.result, known.load-7.result, known.load-8.result ] in
+    let begun : (j : ℕ) → j < 8 → column start j ≡ wide_lane s (half + j) 8 = λ j is.
+      grind (tab_eight (λ i. at s (16 * i + (half + j))), known.load.ensures.value j is, known.load-2.ensures.value j is,
+          known.load-3.ensures.value j is, known.load-4.ensures.value j is, known.load-5.ensures.value j is,
+          known.load-6.ensures.value j is, known.load-7.ensures.value j is, known.load-8.ensures.value j is) in
+    (grind,
+      λ r j lt is. grind (now.2 r j omega is, known.feed-sum.ensures.value j is, known.loop-i.invariant.1 j is, begun j is,
+          compressed_lane s m k r (half + j) omega),
+      λ p lt side. grind (now.3 p lt omega))
+
+pub sha256-compress16-returns {𝓁} : needs.sha256-compress16-returns-goal {𝓁}
+sha256-compress16-returns known =
+    let s = known.args.state.old in let s1 = known.borrow-compress8.new in
+    let m = known.args.sched.now in let k = known.args.k.now in
+    let first = known.compress8.ensures.value in let second = known.compress8-2.ensures.value in
+    tab_only 128 (compressed_at s m k) known.args.state.new grind λ p lt.
+      let back : 16 * (p / 16) + p % 16 ≡ p = omega in
+      let cases : (p % 16 < 8) ⊎ (8 ≤ p % 16) = omega in
+      elim cases [
+        | inl low ↦ grind (second.2 p lt (inl low), first.1 (p / 16) (p % 16) omega low)
+        | inr high ↦ grind (second.1 (p / 16) (p % 16 - 8) omega omega,
+            compressed_same s s1 m k p (λ r is. first.2 (16 * r + p % 16) omega (inr omega)))
+      ]
+
+pub sha256-compress16-asm-by_hand {𝓁} : assembly.sha256-compress16 {𝓁}
+sha256-compress16-asm-by_hand _ state sched k valid _ = WideCompress.implements {𝓁} state.old sched.now k.now valid
+
+pub sha256-place-loop-i-init {𝓁} : needs.sha256-place-loop-i-init-goal {𝓁}
+sha256-place-loop-i-init known = (omega, known.ranges.sched-length, λ q lt. absurd omega, λ q l lt other. refl)
+
+pub sha256-place-loop-i-preserved {𝓁} : needs.sha256-place-loop-i-preserved-goal {𝓁}
+sha256-place-loop-i-preserved known =
+    let now = known.loop-i.invariant in let i = known.loop-i.i in let lane = known.args.lane in
+    let s0 = known.loop-i.sched in let a = known.read-sched.result in let b = known.read-sched-2.result in
+    let s1 = set s0 (16 * i + lane) a in
+    let size : length s1 ≡ 1024 = length-set s0 (16 * i + lane) a ∙ now.1 in
+    (omega, grind (length-set s1 (16 * (i + 8) + lane) b),
+      λ q lt.
+        let cases : (q < i) ⊎ (q ≡ i) = omega in
+        elim cases [
+          | inl before ↦
+              (grind (get_or-set-ne s1 (16 * (i + 8) + lane) (16 * q + lane) b 0 omega,
+                  get_or-set-ne s0 (16 * i + lane) (16 * q + lane) a 0 omega, (now.2 q before).0),
+                grind (get_or-set-ne s1 (16 * (i + 8) + lane) (16 * (q + 8) + lane) b 0 omega,
+                  get_or-set-ne s0 (16 * i + lane) (16 * (q + 8) + lane) a 0 omega, (now.2 q before).1))
+          | inr here ↦
+              (grind (get_or-set-ne s1 (16 * (i + 8) + lane) (16 * i + lane) b 0 omega,
+                  get_or-set_same s0 (16 * i + lane) a 0 omega),
+                grind (get_or-set_same s1 (16 * (i + 8) + lane) b 0 omega))
+        ],
+      λ q l lt other.
+        grind (get_or-set-ne s1 (16 * (i + 8) + lane) (16 * q + l) b 0 omega,
+            get_or-set-ne s0 (16 * i + lane) (16 * q + l) a 0 omega, now.3 q l lt other))
+
+pub sha256-place-returns {𝓁} : needs.sha256-place-returns-goal {𝓁}
+sha256-place-returns known =
+    let now = known.loop-i.invariant in let l = known.args.left.now in let r = known.args.right.now in
+    (λ i lt.
+        let cases : (i < 8) ⊎ (8 ≤ i) = omega in
+        elim cases [
+          | inl low ↦ grind ((now.2 i omega).0, (message_at l r 8 i low omega).0)
+          | inr high ↦ grind ((now.2 (i - 8) omega).1, (message_at l r 8 (i - 8) omega omega).1)
+        ],
+      λ q j lt other. grind (now.3 q j lt other))
+
+pub sha256-spread-loop-p-init {𝓁} : needs.sha256-spread-loop-p-init-goal {𝓁}
+sha256-spread-loop-p-init known = (omega, refl, λ q lt. absurd omega)
+
+pub sha256-spread-loop-p-preserved {𝓁} : needs.sha256-spread-loop-p-preserved-goal {𝓁}
+sha256-spread-loop-p-preserved known =
+    let now = known.loop-p.invariant in let p = known.loop-p.p in let out = known.loop-p.out in
+    let x = known.element-from.value in
+    (grind (length-set out p x), grind (length-set out p x),
+      λ q lt. grind (get_or-set_same out p x 0, get_or-set-ne out p q x 0, now.2 q,
+          get_elem?-eq-get_or known.args.from.now 0))
+
+pub sha256-spread-returns {𝓁} : needs.sha256-spread-returns-goal {𝓁}
+sha256-spread-returns known =
+    let now = known.loop-p.invariant in (grind, λ p lt. grind (now.2 p))
+
+pub sha256-root16-returns {𝓁} : needs.sha256-root16-returns-goal {𝓁}
+sha256-root16-returns known =
+    let s = known.args.state.now in
+    grind (tab_eight (λ i. at s (16 * i + known.args.lane)), get_elem?-eq-get_or s 0)
+
+pub sha256-start16-returns {𝓁} : needs.sha256-start16-returns-goal {𝓁}
+sha256-start16-returns known = λ j lt.
+    let out = known.borrow-spread.new in let each = known.spread.ensures.value.1 in
+    let row : (i : ℕ) → (16 * i + j) / 16 ≡ i = λ i. omega in
+    grind (tab_eight (λ i. at out (16 * i + j)), each (16 * 0 + j) grind, each (16 * 1 + j) grind, each (16 * 2 + j) grind,
+        each (16 * 3 + j) grind, each (16 * 4 + j) grind, each (16 * 5 + j) grind, each (16 * 6 + j) grind,
+        each (16 * 7 + j) grind, row 0, row 1, row 2, row 3, row 4, row 5, row 6, row 7,
+        length-replicate {A = ℕ} 128 0)
+
+pub sha256-padding16-returns {𝓁} : needs.sha256-padding16-returns-goal {𝓁}
+sha256-padding16-returns known = λ j lt.
+    let out = known.borrow-spread.new in let each = known.spread.ensures.value.1 in
+    let made : known.expand_schedule-schedule.result ≡ expand pad_block 48 = grind in
+    sym (wide_only 64 (λ i. at out (16 * i + j)) (expand pad_block 48)
+      (rw (← made) known.expand_schedule-schedule.range-length)
+      λ i is.
+        let row : (16 * i + j) / 16 ≡ i = omega in
+        grind (each (16 * i + j) (grind (length-replicate {A = ℕ} 1024 0))))
+
+-- Sixteen pairs through the wide kernels.
+pub packed-hash-fill-fetch-requires {𝓁} : needs.packed-hash-fill-fetch-requires-goal {𝓁}
+packed-hash-fill-fetch-requires known =
+    let xs = known.args.group.now in let i = known.loop-j.j in
+    let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
+    grind (job-at xs i, job_ready known.args.values.now (map (λ x. (x.0, x.1)) xs) i grind grind)
+
+pub packed-hash-fill-fetch-2-requires {𝓁} : needs.packed-hash-fill-fetch-2-requires-goal {𝓁}
+packed-hash-fill-fetch-2-requires known =
+    let xs = known.args.group.now in let i = known.loop-j.j in
+    let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
+    grind (job-at xs i, job_ready known.args.values.now (map (λ x. (x.0, x.1)) xs) i grind grind)
+
+pub packed-hash-fill-loop-j-preserved {𝓁} : needs.packed-hash-fill-loop-j-preserved-goal {𝓁}
+packed-hash-fill-loop-j-preserved known =
+    let now = known.loop-j.invariant in let j = known.loop-j.j in let placed = known.place.ensures.value in
+    (grind, λ q lt i is.
+      let cases : (q < j) ⊎ (q ≡ j) = omega in
+      elim cases [
+        | inl before ↦ placed.1 i q grind omega ∙ now.1 q before i is
+        | inr here ↦ grind (placed.0 i is, job-at known.args.group.now j)
+      ])
+
+pub packed-hash-fill-returns {𝓁} : needs.packed-hash-fill-returns-goal {𝓁}
+packed-hash-fill-returns known = λ j lt i is. grind (known.loop-j.invariant.1 j grind i is)
+
+pub packed-hash-wide-loop-j-init {𝓁} : needs.packed-hash-wide-loop-j-init-goal {𝓁}
+packed-hash-wide-loop-j-init known = grind (append-nil known.args.out.old)
+
+pub packed-hash-wide-loop-j-preserved {𝓁} : needs.packed-hash-wide-loop-j-preserved-goal {𝓁}
+packed-hash-wide-loop-j-preserved known =
+    let xs = known.args.group.now in let j = known.loop-j.j in let vs = known.args.values.now in
+    let js : Jobs = map (λ x. (x.0, x.1)) xs in
+    let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
+    let inside : j < length xs = grind in
+    let root = wide_root known.borrow-fill.new known.borrow-expand16.new known.borrow-compress16.new
+        known.borrow-compress16-2.new known.args.start.now known.args.pad.now
+        (fetch vs (job js j).0) (fetch vs (job js j).1) j omega
+        known.expand16.ensures.value known.compress16.ensures.value known.compress16-2.ensures.value refl
+        (known.requires.2 j omega) (known.requires.3 j omega) (known.fill.ensures.value j inside) in
+    grind (job_next vs js j grind, root, append_assoc {A = List ℕ})
+
+pub packed-hash-wide-returns {𝓁} : needs.packed-hash-wide-returns-goal {𝓁}
+packed-hash-wide-returns known =
+    let xs = known.args.group.now in
+    let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
+    grind (take_of_length-le {A = Id × Id} (map (λ x. (x.0, x.1)) xs) {i = length xs} grind)
+
+pub packed-hash-evaluate-wide-requires {𝓁} : needs.packed-hash-evaluate-wide-requires-goal {𝓁}
+packed-hash-evaluate-wide-requires known =
+    let xs = known.loop-jobs.jobs.now in let n = known.if-len-ge16.n in
+    let cut = job_cut known.args.values.now (map (λ x. (x.0, x.1)) xs) n known.loop-jobs.invariant.0 in
+    (grind (length-take n xs),
+      grind (cut.0, map-take {B = Id × Id} (λ x. (x.0, x.1)) n xs),
+      known.requires.2, known.requires.3)

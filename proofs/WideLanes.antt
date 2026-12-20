@@ -1,0 +1,59 @@
+-- What a vector register's sixteen lanes of 32 bits hold after each instruction of the wide kernels.
+from RattleGenerated.Prelude use ThisTarget
+mod WideLanes ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.ssz.crate.proofs.WideBits use xor_word
+from RattleAssembly.Proofs.Lanes use lane-first, lane-joined, lane-lt
+from RattleAssembly.State use joined, lane, size32
+from RattleAssembly.Wide use by_table
+from native.Nat use div-le_self, mod-eq_of_lt, mod-mod
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Lanes : (v : ℕ) → (ℕ → ℕ) → Type 0
+Lanes v f = (k : ℕ) → k < 16 → lane size32 k v ≡ f k
+
+pub small : {v : ℕ} {f : ℕ → ℕ} → Lanes v f → (k : ℕ) → k < 16 → f k < 2 ^ 32
+small {v = v} has k lt = rw (← has k lt) (lane-lt size32 k v)
+
+pub restated : {v : ℕ} {f g : ℕ → ℕ} → Lanes v f → ((k : ℕ) → k < 16 → f k ≡ g k) → Lanes v g
+restated has same k lt = has k lt ∙ same k lt
+
+-- A load of sixteen numbers from p on.
+pub read : (p : ℕ) (elements f : ℕ → ℕ)
+    → ((k : ℕ) → k < 16 → elements (p + k) ≡ f k)
+    → ((k : ℕ) → k < 16 → f k < 2 ^ 32)
+    → Lanes (joined size32 16 λ k. elements (p + k)) f
+read p elements f same fits k lt = lane-joined size32 k 16 _ lt ∙ rw (same k lt) (mod-eq_of_lt (fits k lt))
+
+-- `vpbroadcastd` of one number.
+pub spread : (n : ℕ) → n < 2 ^ 32 → Lanes (joined size32 16 λ _. lane size32 0 n) λ _. n
+spread n fits k lt = lane-joined size32 k 16 _ lt ∙ rw (lane-first size32 0 n omega, mod-mod) (mod-eq_of_lt fits)
+
+mod _ {x : ℕ} {f : ℕ → ℕ} (p : Lanes x f) where
+  -- `vpaddd`
+  pub added : {y : ℕ} {g : ℕ → ℕ} → Lanes y g
+      → Lanes (joined size32 16 λ k. lane size32 k x + lane size32 k y) λ k. (f k + g k) % 2 ^ 32
+  added q k lt = lane-joined size32 k 16 _ lt ∙ rw (p k lt, q k lt)
+
+  -- `vpsrld`
+  pub down : (n : ℕ) → Lanes (joined size32 16 λ k. lane size32 k x / 2 ^ n) λ k. f k / 2 ^ n
+  down n k lt =
+      lane-joined size32 k 16 _ lt
+      ∙ rw (p k lt) (mod-eq_of_lt (omega (small p k lt, div-le_self (f k) (2 ^ n))))
+
+  -- `vpslld`
+  pub up : (n : ℕ) → Lanes (joined size32 16 λ k. lane size32 k x * 2 ^ n % 2 ^ 32) λ k. f k * 2 ^ n % 2 ^ 32
+  up n k lt = lane-joined size32 k 16 _ lt ∙ rw (p k lt, mod-mod)
+
+  -- `vpternlogd`, whose first operand is also its destination.
+  pub mixed : (table : ℕ) {y z : ℕ} {g h : ℕ → ℕ} → Lanes y g → Lanes z h
+      → Lanes
+          (joined size32 16 λ k. by_table size32 table 8 (lane size32 k x) (lane size32 k y) (lane size32 k z))
+          λ k. by_table size32 table 8 (f k) (g k) (h k) % 2 ^ 32
+  mixed table q r k lt = lane-joined size32 k 16 _ lt ∙ rw (p k lt, q k lt, r k lt)
+
+  -- `vpxord`
+  pub crossed : {y : ℕ} {g : ℕ → ℕ} (q : Lanes y g)
+      → Lanes (joined size32 16 λ k. bit_xor (lane size32 k x) (lane size32 k y)) λ k. bit_xor (f k) (g k)
+  crossed q k lt =
+      lane-joined size32 k 16 _ lt ∙ rw (p k lt, q k lt) (xor_word (f k) _ (small p k lt) (small q k lt))

@@ -1,0 +1,276 @@
+-- Sixteen SHA-256 computations side by side, as the wide kernels of src/sha256.rt lay them out:
+-- number 16 * i + j of a list is word i of lane j.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌/◌, ◌%◌, ◌+◌, ◌*◌, ◌-◌, ◌^◌
+from native.List use length, get_or, set, length-set, get_or-set_same, get_or-set-ne
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, subst, ◌∙◌, ◌≡◌
+from std.Logic use ◌⊎◌, inl, inr
+from package.Rattle.ssz.specs use at, expand, expand_one, schedule_word, rounds, feed, step
+from package.Rattle.ssz.specs use message, read32, iv, constants, pad_block, digest, pair
+from native.List use length-replicate
+
+-- The list of f 0 to f (count - 1).
+unfoldable pub tab : (count : ℕ) → (ℕ → ℕ) → List ℕ
+tab zero _ = []
+tab (suc count) f = f 0 ∷ tab count λ i. f (suc i)
+
+pub tab_length : (count : ℕ) (f : ℕ → ℕ) → length (tab count f) ≡ count
+unfolding tab
+tab_length zero f = refl
+tab_length (suc count) f = omega (tab_length count λ i. f (suc i))
+
+pub tab_at : (count : ℕ) (f : ℕ → ℕ) (i : ℕ) → i < count → at (tab count f) i ≡ f i
+unfolding tab
+tab_at zero f i lt = absurd omega
+tab_at (suc count) f zero _ = refl
+tab_at (suc count) f (suc i) lt = tab_at count (λ i. f (suc i)) i omega
+
+pub tab_only : (count : ℕ) (f : ℕ → ℕ) (all : List ℕ) → length all ≡ count →
+    ((i : ℕ) → i < count → at all i ≡ f i) → all ≡ tab count f
+unfolding tab
+tab_only zero f [] _ _ = refl
+tab_only zero f (_ ∷ rest) len _ = absurd omega
+tab_only (suc count) f [] len _ = absurd omega
+tab_only (suc count) f (first ∷ rest) len each =
+    let later = tab_only count (λ i. f (suc i)) rest omega λ i lt. each (suc i) omega in
+    let head = each 0 omega in λ i. head i ∷ later i
+
+-- The first n words of lane j.
+abbrev pub lane : List ℕ → (j n : ℕ) → List ℕ
+lane m j n = tab n λ i. at m (16 * i + j)
+
+-- Number p of every lane's message schedule, expanded from its first sixteen words.
+abbrev pub scheduled : List ℕ → ℕ → ℕ
+scheduled m p = at (expand (lane m (p % 16) 64) 48) (p / 16)
+
+abbrev pub schedules : List ℕ → List ℕ
+schedules m = tab 1024 (scheduled m)
+
+-- Number n of every lane's state after one block whose schedule is its lane of m.
+abbrev pub compressed_at : (state m k : List ℕ) → ℕ → ℕ
+compressed_at state m k n =
+    let v = lane state (n % 16) 8 in at (feed v (rounds v k (lane m (n % 16) 64) 64) 8) (n / 16)
+
+abbrev pub compressed : (state m k : List ℕ) → List ℕ
+compressed state m k = tab 128 (compressed_at state m k)
+
+pub expand_length : (w : List ℕ) (n : ℕ) → length (expand w n) ≡ length w
+unfolding expand
+expand_length w zero = refl
+expand_length w (suc n) = length-set (expand w n) (16 + n) _ ∙ expand_length w n
+
+-- A step leaves the words before the one it sets.
+pub expand_keeps : (w : List ℕ) (n d i : ℕ) → i < 16 + n → at (expand w (d + n)) i ≡ at (expand w n) i
+unfolding expand
+expand_keeps w n zero i lt = let same : 0 + n ≡ n = omega in rw same
+expand_keeps w n (suc d) i lt =
+    let same : suc d + n ≡ suc (d + n) = omega in
+    rw same (get_or-set-ne (expand w (d + n)) (16 + (d + n)) i _ 0 omega ∙ expand_keeps w n d i lt)
+
+pub expand_next : (w : List ℕ) (n : ℕ) → 16 + n < length w →
+    let e = expand w n in
+    at (expand w (suc n)) (16 + n) ≡ schedule_word (at e n) (at e (n + 1)) (at e (n + 9)) (at e (n + 14))
+unfolding expand
+expand_next w n lt =
+    let a : 16 + n - 16 ≡ n = omega in let b : 16 + n - 15 ≡ n + 1 = omega in
+    let c : 16 + n - 7 ≡ n + 9 = omega in let d : 16 + n - 2 ≡ n + 14 = omega in
+    get_or-set_same (expand w n) (16 + n) _ 0 (rw (expand_length w n) lt) ∙ rw (a, b, c, d)
+
+pub expand_early : (w : List ℕ) (i : ℕ) → i < 16 → at (expand w 48) i ≡ at w i
+unfolding expand
+expand_early w i lt = expand_keeps w 0 48 i omega
+
+-- FIPS 180-4, 6.2.2, step 1, on the finished schedule.
+pub expand_word : (w : List ℕ) (n : ℕ) → n < 48 → length w ≡ 64 →
+    let e = expand w 48 in
+    at e (16 + n) ≡ schedule_word (at e n) (at e (n + 1)) (at e (n + 9)) (at e (n + 14))
+expand_word w n lt len =
+    let late : (i : ℕ) → i < 16 + n → at (expand w 48) i ≡ at (expand w n) i =
+      λ i is. let same : 48 - n + n ≡ 48 = omega in rw (← same) (expand_keeps w n (48 - n) i is) in
+    let here : at (expand w 48) (16 + n) ≡ at (expand w (suc n)) (16 + n) =
+      let same : 48 - suc n + suc n ≡ 48 = omega in rw (← same) (expand_keeps w (suc n) (48 - suc n) (16 + n) omega) in
+    here ∙ expand_next w n omega ∙ rw (← late n omega, ← late (n + 1) omega, ← late (n + 9) omega, ← late (n + 14) omega)
+
+pub scheduled_start : (m : List ℕ) (p : ℕ) → p < 256 → scheduled m p ≡ at m p
+scheduled_start m p lt =
+    let same : 16 * (p / 16) + p % 16 ≡ p = omega in
+    expand_early (lane m (p % 16) 64) (p / 16) omega ∙ tab_at 64 (λ i. at m (16 * i + p % 16)) (p / 16) omega ∙ rw same
+
+-- Row n + 16 comes from rows n, n + 1, n + 9 and n + 14 of the same lane.
+pub scheduled_step : (m : List ℕ) (n k : ℕ) → n < 48 → k < 16 →
+    scheduled m (16 * (n + 16) + k) ≡ schedule_word (scheduled m (16 * n + k)) (scheduled m (16 * (n + 1) + k))
+        (scheduled m (16 * (n + 9) + k)) (scheduled m (16 * (n + 14) + k))
+scheduled_step m n k lt is =
+    let w = lane m k 64 in
+    let lanes : (r : ℕ) → (16 * r + k) % 16 ≡ k = λ r. omega in
+    let rows : (r : ℕ) → (16 * r + k) / 16 ≡ r = λ r. omega in
+    let same : n + 16 ≡ 16 + n = omega in
+    rw (lanes (n + 16), lanes n, lanes (n + 1), lanes (n + 9), lanes (n + 14),
+        rows (n + 16), rows n, rows (n + 1), rows (n + 9), rows (n + 14), same)
+      (expand_word w n lt (tab_length 64 _))
+
+pub scheduled_small : (m : List ℕ) → ((p : ℕ) → p < 256 → at m p < 2 ^ 32) → (p : ℕ) → p < 1024 →
+    scheduled m p < 2 ^ 32
+scheduled_small m ok p lt =
+    let cases : (p < 256) ⊎ (256 ≤ p) = omega in
+    elim cases [
+      | inl early ↦ rw (scheduled_start m p early) (ok p early)
+      | inr late ↦
+          let same : 16 * (p / 16 - 16 + 16) + p % 16 ≡ p = omega in
+          subst (λ q. scheduled m q < 2 ^ 32) same
+            (rw (scheduled_step m (p / 16 - 16) (p % 16) omega omega) omega)
+    ]
+
+pub tab_same : (count : ℕ) (f g : ℕ → ℕ) → ((i : ℕ) → i < count → f i ≡ g i) → tab count f ≡ tab count g
+tab_same count f g same = tab_only count g (tab count f) (tab_length count f) λ i lt. tab_at count f i lt ∙ same i lt
+
+pub rounds_zero : (s k w : List ℕ) → rounds s k w 0 ≡ s
+unfolding rounds
+rounds_zero s k w = refl
+
+pub rounds_next : (s k w : List ℕ) (i : ℕ) →
+    rounds s k w (i + 1) ≡ step (rounds s k w i) ((at k i + at w i) % 2 ^ 32)
+unfolding rounds
+rounds_next s k w i = let same : i + 1 ≡ suc i = omega in rw same
+
+pub feed_length : (s v : List ℕ) (n : ℕ) → length (feed s v n) ≡ length s
+unfolding feed
+feed_length s v zero = refl
+feed_length s v (suc n) = length-set (feed s v n) n _ ∙ feed_length s v n
+
+pub feed_at : (s v : List ℕ) (n r : ℕ) → r < n → n ≤ length s → at (feed s v n) r ≡ (at s r + at v r) % 2 ^ 32
+unfolding feed
+feed_at s v zero r lt le = absurd omega
+feed_at s v (suc n) r lt le =
+    let cases : (r ≡ n) ⊎ (r < n) = omega in
+    elim cases [
+      | inl here ↦ rw here (get_or-set_same (feed s v n) n _ 0 (rw (feed_length s v n) omega))
+      | inr before ↦ get_or-set-ne (feed s v n) n r _ 0 omega ∙ feed_at s v n r before omega
+    ]
+
+-- A lane's state after the block, by its row and lane.
+pub compressed_lane : (state m k : List ℕ) (r l : ℕ) → l < 16 →
+    compressed_at state m k (16 * r + l)
+      ≡ at (feed (lane state l 8) (rounds (lane state l 8) k (lane m l 64) 64) 8) r
+compressed_lane state m k r l lt =
+    let lane_is : (16 * r + l) % 16 ≡ l = omega in let row_is : (16 * r + l) / 16 ≡ r = omega in
+    rw (lane_is, row_is)
+
+-- The feed-forward of number q + j, where q is the start of a row.
+pub compressed_word : (state m k : List ℕ) (q j : ℕ) → q % 16 ≡ 0 → q < 128 → j < 16 →
+    compressed_at state m k (q + j)
+      ≡ (at state (q + j) + at (rounds (lane state j 8) k (lane m j 64) 64) (q / 16)) % 2 ^ 32
+compressed_word state m k q j whole lt is =
+    let lane_is : (q + j) % 16 ≡ j = omega in let row_is : (q + j) / 16 ≡ q / 16 = omega in
+    let back : 16 * (q / 16) + j ≡ q + j = omega in
+    rw (lane_is, row_is)
+      (feed_at (lane state j 8) _ 8 (q / 16) omega (omega (tab_length 8 λ i. at state (16 * i + j)))
+        ∙ rw (tab_at 8 (λ i. at state (16 * i + j)) (q / 16) omega, back))
+
+-- A lane's new state rests on that lane alone.
+pub compressed_same : (state other m k : List ℕ) (p : ℕ) →
+    ((r : ℕ) → r < 8 → at other (16 * r + p % 16) ≡ at state (16 * r + p % 16)) →
+    compressed_at other m k p ≡ compressed_at state m k p
+compressed_same state other m k p same =
+    rw (tab_same 8 (λ i. at other (16 * i + p % 16)) (λ i. at state (16 * i + p % 16)) same)
+
+pub tab_eight : (f : ℕ → ℕ) → tab 8 f ≡ [ f 0, f 1, f 2, f 3, f 4, f 5, f 6, f 7 ]
+unfolding tab
+tab_eight f = refl
+
+pub compressed_small : (state m k : List ℕ) (p : ℕ) → p < 128 → compressed_at state m k p < 2 ^ 32
+compressed_small state m k p lt =
+    let same : 16 * (p / 16) + p % 16 ≡ p = omega in
+    subst (λ q. compressed_at state m k q < 2 ^ 32) same
+      (rw (compressed_word state m k (16 * (p / 16)) (p % 16) omega omega omega) omega)
+
+-- ## A pair of nodes in each lane
+
+pub message_length : (l r : List ℕ) (n : ℕ) → length (message l r n) ≡ 64
+unfolding message
+message_length l r zero = length-replicate 64 0
+message_length l r (suc n) = length-set _ (n + 8) _ ∙ length-set _ n _ ∙ message_length l r n
+
+pub message_at : (l r : List ℕ) (n i : ℕ) → i < n → n ≤ 8 →
+    (at (message l r n) i ≡ read32 l (4 * i)) × (at (message l r n) (i + 8) ≡ read32 r (4 * i))
+unfolding message
+message_at l r zero i lt le = absurd omega
+message_at l r (suc n) i lt le =
+    let before = message l r n in
+    let size : length before ≡ 64 = message_length l r n in
+    let first = set before n (read32 l (4 * n)) in
+    let size' : length first ≡ 64 = length-set before n _ ∙ size in
+    let cases : (i ≡ n) ⊎ (i < n) = omega in
+    elim cases [
+      | inl here ↦ rw here
+          (get_or-set-ne first (n + 8) n _ 0 omega ∙ get_or-set_same before n _ 0 omega,
+            get_or-set_same first (n + 8) _ 0 omega)
+      | inr early ↦
+          let was = message_at l r n i early omega in
+          (get_or-set-ne first (n + 8) i _ 0 omega ∙ get_or-set-ne before n i _ 0 omega ∙ was.0,
+            get_or-set-ne first (n + 8) (i + 8) _ 0 omega ∙ get_or-set-ne before n (i + 8) _ 0 omega ∙ was.1)
+    ]
+
+-- Schedules that agree on the message agree on every word.
+pub expand_agree : (u w : List ℕ) → length u ≡ 64 → length w ≡ 64 → ((i : ℕ) → i < 16 → at u i ≡ at w i) →
+    (n : ℕ) → n ≤ 48 → (i : ℕ) → i < 16 + n → at (expand u n) i ≡ at (expand w n) i
+unfolding expand
+expand_agree u w lu lw same zero le i lt = same i omega
+expand_agree u w lu lw same (suc n) le i lt =
+    let was = expand_agree u w lu lw same n omega in
+    let cases : (i ≡ 16 + n) ⊎ (i < 16 + n) = omega in
+    elim cases [
+      | inl here ↦ rw here
+          (expand_next u n omega ∙ rw (was n omega, was (n + 1) omega, was (n + 9) omega, was (n + 14) omega)
+            ∙ sym (expand_next w n omega))
+      | inr early ↦
+          let same : 1 + n ≡ suc n = omega in
+          rw same at (expand_keeps u n 1 i early) ∙ was i early ∙ sym (rw same at (expand_keeps w n 1 i early))
+    ]
+
+pub lane_schedules : (m : List ℕ) (j : ℕ) → j < 16 → lane (schedules m) j 64 ≡ expand (lane m j 64) 48
+lane_schedules m j lt =
+    sym (tab_only 64 (λ i. at (schedules m) (16 * i + j)) (expand (lane m j 64) 48)
+      (expand_length (lane m j 64) 48 ∙ tab_length 64 _)
+      λ i is.
+        let lane_is : (16 * i + j) % 16 ≡ j = omega in let row_is : (16 * i + j) / 16 ≡ i = omega in
+        sym (tab_at 1024 (scheduled m) (16 * i + j) omega ∙ rw (lane_is, row_is)))
+
+pub lane_compressed : (state m k : List ℕ) (j : ℕ) → j < 16 →
+    lane (compressed state m k) j 8 ≡ feed (lane state j 8) (rounds (lane state j 8) k (lane m j 64) 64) 8
+lane_compressed state m k j lt =
+    sym (tab_only 8 (λ i. at (compressed state m k) (16 * i + j))
+      (feed (lane state j 8) (rounds (lane state j 8) k (lane m j 64) 64) 8)
+      (feed_length (lane state j 8) _ 8 ∙ tab_length 8 _)
+      λ i is. sym (tab_at 128 (compressed_at state m k) (16 * i + j) omega ∙ compressed_lane state m k i j lt))
+
+-- The schedule of a lane that holds a pair's message.
+pub lane_message : (m l r : List ℕ) (j : ℕ) → j < 16 →
+    ((i : ℕ) → i < 16 → at m (16 * i + j) ≡ at (message l r 8) i) →
+    lane (schedules m) j 64 ≡ expand (message l r 8) 48
+lane_message m l r j lt same =
+    let u = lane m j 64 in let w = message l r 8 in
+    let lu : length u ≡ 64 = tab_length 64 _ in let lw : length w ≡ 64 = message_length l r 8 in
+    let each : (i : ℕ) → i < 64 → at (expand u 48) i ≡ at (expand w 48) i = λ i is.
+      expand_agree u w lu lw (λ q small. tab_at 64 (λ i. at m (16 * i + j)) q omega ∙ same q small) 48 omega i omega in
+    lane_schedules m j lt
+    ∙ tab_only 64 (at (expand w 48)) (expand u 48) (expand_length u 48 ∙ lu) each
+    ∙ sym (tab_only 64 (at (expand w 48)) (expand w 48) (expand_length w 48 ∙ lw) λ i is. refl)
+
+-- Two blocks through the wide kernels give a lane its pair's state.
+pub wide_pair : (m start pad k l r : List ℕ) (j : ℕ) → j < 16 → k ≡ constants → lane start j 8 ≡ iv →
+    lane pad j 64 ≡ expand pad_block 48 →
+    ((i : ℕ) → i < 16 → at m (16 * i + j) ≡ at (message l r 8) i) →
+    digest (lane (compressed (compressed start (schedules m) k) pad k) j 8) 8 ≡ pair l r
+wide_pair m start pad k l r j lt is_k is_iv is_pad same =
+    rw (lane_compressed (compressed start (schedules m) k) pad k j lt, lane_compressed start (schedules m) k j lt,
+      lane_message m l r j lt same, is_k, is_iv, is_pad)
+
+-- The same, by what each kernel returned.
+pub wide_root : {k : List ℕ} (m s0 s1 s2 start pad l r : List ℕ) (j : ℕ) → j < 16 →
+    s0 ≡ schedules m → s1 ≡ compressed start s0 k → s2 ≡ compressed s1 pad k → k ≡ constants →
+    lane start j 8 ≡ iv → lane pad j 64 ≡ expand pad_block 48 →
+    ((i : ℕ) → i < 16 → at m (16 * i + j) ≡ at (message l r 8) i) →
+    digest (lane s2 j 8) 8 ≡ pair l r
+wide_root {k = k} m s0 s1 s2 start pad l r j lt e0 e1 e2 is_k is_iv is_pad same =
+    rw (e2, e1, e0) (wide_pair m start pad k l r j lt is_k is_iv is_pad same)

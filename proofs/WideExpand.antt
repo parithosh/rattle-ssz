@@ -1,0 +1,86 @@
+-- `expand16`'s machine code meets its contract.
+from RattleGenerated.Prelude use ThisTarget
+mod WideExpand {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use rotate_right
+from RattleAssembly.Body use AreValid, Argument, Implements, array, passed, unique, unsigned
+from RattleAssembly.Calls use Entry, Passed, registers_at, saved
+from RattleAssembly.Proofs.Filling use IsFilled, fills, unfilled
+from RattleAssembly.Proofs.Running use Contents, From, Job, begin, job, run, within
+from RattleAssembly.State use Registers, rax, rdi, size32
+use Rattle.ssz.crate.assembly as assembly
+from Rattle.ssz.crate.proofs.WideBits use rotated17, rotated18, rotated19, rotated7, small_sigma
+from Rattle.ssz.crate.proofs.WideLanes use Lanes, added, down, mixed, read, restated, small, up
+from Rattle.ssz.specs use at, schedule_word
+from Rattle.ssz.specs.Wide use scheduled, scheduled_small, scheduled_start, scheduled_step, schedules, tab_at, tab_length
+from native.List use get_or, length
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (m : List ℕ) where
+  abbrev pub arguments : List Argument
+  arguments = [ unique (array (unsigned size32) 1024) m ]
+
+  abbrev call : List Passed
+  call = passed arguments (schedules m, tt)
+
+  -- At the head of the loop, the rows before n + 16 are filled.
+  record Progress (entry : Entry) (n : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    kept : saved s ≡ saved (registers_at entry)
+    registers : (s.general rdi ≡ entry.general rdi) × (s.general rax ≡ 64 * n) × (n < 48)
+    filled : IsFilled (16 * (n + 16)) (λ p. get_or m p 0) (scheduled m) (c 0)
+
+  mod _ (valid : AreValid arguments) (entry : Entry) (bounds : entry.general rdi + 4 * 1024 < 2 ^ 64) where
+    abbrev this : Job
+    this = job (assembly.sha256-expand16-body {𝓁}).code call none entry
+
+    fits : (p : ℕ) → p < 1024 → scheduled m p < 2 ^ 32
+    fits = scheduled_small m λ p lt. valid.0.1 p omega
+
+    by_rows : (left n : ℕ) (s : Registers) (c : Contents) → n + left ≡ 48 → Progress entry n s c → From this 0 s c
+    by_rows zero n s c count now = absurd (omega now.registers)
+    by_rows (suc left) n s c count now =
+        let registers = now.registers in
+        let row : (r : ℕ) → r < 16 → Lanes _ (λ k. scheduled m (16 * (n + r) + k)) =
+          λ r lt. read (16 * (n + r)) (c 0) _ (λ k is. now.filled.below _ omega) (λ k is. fits _ omega) in
+        let b = row 1 omega in
+        let d = row 14 omega in
+        let small0 = restated (mixed (mixed (down b 7) 0x96 (up b 25) (down b 18)) 0x96 (up b 14) (down b 3))
+          λ k is. small_sigma _ 7 18 3 (small b k is) (rotated7 _ (small b k is)) (rotated18 _ (small b k is)) in
+        let small1 = restated (mixed (mixed (down d 17) 0x96 (up d 15) (down d 19)) 0x96 (up d 13) (down d 10))
+          λ k is. small_sigma _ 17 19 10 (small d k is) (rotated17 _ (small d k is)) (rotated19 _ (small d k is)) in
+        let word = added (added (added small0 (row 0 omega)) (row 9 omega)) small1 in
+        let moved : 16 * (n + 16) + 16 ≡ 16 * (n + 1 + 16) = omega in
+        let first : n + 0 ≡ n = omega in
+        let filled = fills now.filled λ k is. word k is ∙ rw (scheduled_step m n k omega is, first) omega in
+        run (
+          within 0 (16 * (n + 1)) omega (
+            within 0 (16 * (n + 14)) omega (
+              within 0 (16 * (n + 0)) omega (
+                within 0 (16 * (n + 9)) omega (
+                  within 0 (16 * (n + 16)) omega
+                    (λ has_more. by_rows left (n + 1) _ _ omega (record {
+                      kept = now.kept;
+                      registers = grind_qf;
+                      filled = rw moved at filled;
+                    }),
+                      λ is_done. (now.kept, tt,
+                        (λ j is. filled.below j grind_qf ∙ sym (tab_at 1024 (scheduled m) j is), tt))))))))
+
+  pub implements : AreValid arguments → Implements (assembly.sha256-expand16-body {𝓁}) arguments none λ _ left. left.0 ≡ schedules m
+  implements valid = record {
+    result = tt;
+    left = (schedules m, tt);
+    is_valid = (tt, ((tab_length 1024 (scheduled m),
+        λ i lt. rw (tab_at 1024 (scheduled m) i lt) (scheduled_small m (λ p is. valid.0.1 p omega) i lt)), tt));
+    is_allowed = refl;
+    is_only = λ _ _ _ same. (refl, λ i. (same i, tt));
+    computes = begin omega λ entry known.
+        let passes = known.passes in
+        by_rows valid entry omega 48 0 _ _ omega (record {
+          kept = refl;
+          registers = omega;
+          filled = record { below = λ i lt. sym (scheduled_start m i lt); above = λ _ _. refl };
+        });
+  }

@@ -4,6 +4,8 @@ pub(crate) use crate::pair;
 use crate::Root;
 
 ghost { from Rattle.core.specs.Numbers.Bits use rotate_right };
+ghost { use Rattle.ssz.specs.Wide };
+ghost { from RattleAssembly.Mnemonics use add, at, cmp, imm, indexed, jb, label, machine_code, mov, rax, rcx, rdi, rdx, ret, rsi, vmovdqa64, vmovdqu32, vpaddd, vpbroadcastd, vpslld, vpsrld, vpternlogd, vpxord, vzeroupper, zmm16, zmm17, zmm18, zmm19, zmm20, zmm21, zmm22, zmm23, zmm24, zmm25, zmm26, zmm27, zmm28 };
 
 // FIPS 180-4, specialized to a pair of 32-byte SSZ nodes.
 pub(crate) const K: [u32; 64] = [
@@ -182,4 +184,250 @@ pub fn extract(batch: &Batch, j: usize) -> Root
         a.to_array()[j], b.to_array()[j], c.to_array()[j], d.to_array()[j],
         e.to_array()[j], f.to_array()[j], g.to_array()[j], h.to_array()[j],
     ])
+}
+
+// The wide kernels hash sixteen lanes at once: number 16 * i + j of a slice is word i of lane j.
+// Each is an `asm fn`: a build for AVX-512 runs its machine code, and any other build its body, which
+// works on two halves of eight lanes. Both are proved against the one contract.
+
+#[inline(always)]
+#[total]
+fn load(m: &[u32], n: usize) -> Word
+    requires { n + 8 ≤ length m.now }
+    ensures { (k : ℕ) → k < 8 → specs.at result k ≡ specs.at m.now (n + k) }
+{
+    Word::from_slice(m.split_at(n).1)
+}
+
+#[inline(always)]
+#[total]
+fn store(m: &mut [u32], n: usize, w: Word)
+    requires { n + 8 ≤ length m.old }
+    ensures { (length m.new ≡ length m.old) × ((k : ℕ) → k < 8 → specs.at m.new (n + k) ≡ specs.at w k) × ((p : ℕ) → (p < n) ⊎ (n + 8 ≤ p) → specs.at m.new p ≡ specs.at m.old p) }
+{
+    w.copy_to_slice(m.split_at_mut(n).1)
+}
+
+/// Expands every lane's message schedule: rows 16 to 63 from the sixteen rows before each.
+#[total]
+pub(crate) asm fn expand16(sched: &mut [u32; 1024])
+    ensures { sched.new ≡ Wide.schedules sched.old }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" {
+        machine_code [
+            -- `sched` is in rdi. rax is 64 times the row sixteen before the one to fill.
+            mov rax (imm 0),
+            label 0,
+            vmovdqu32 zmm24 (indexed rdi rax 1 64),
+            vmovdqu32 zmm25 (indexed rdi rax 1 896),
+            vpsrld zmm26 zmm24 7,
+            vpslld zmm27 zmm24 25,
+            vpsrld zmm28 zmm24 18,
+            vpternlogd zmm26 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm24 14,
+            vpsrld zmm28 zmm24 3,
+            vpternlogd zmm26 zmm27 zmm28 0x96,
+            vpsrld zmm24 zmm25 17,
+            vpslld zmm27 zmm25 15,
+            vpsrld zmm28 zmm25 19,
+            vpternlogd zmm24 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm25 13,
+            vpsrld zmm28 zmm25 10,
+            vpternlogd zmm24 zmm27 zmm28 0x96,
+            vpaddd zmm26 zmm26 (indexed rdi rax 1 0),
+            vpaddd zmm26 zmm26 (indexed rdi rax 1 576),
+            vpaddd zmm26 zmm26 zmm24,
+            vmovdqu32 (indexed rdi rax 1 1024) zmm26,
+            add rax (imm 64),
+            cmp rax (imm 3072),
+            jb 0,
+            vzeroupper,
+            ret
+        ]
+    }
+{
+    let mut i = 0;
+    while i < 48 {
+        let n = 16 * i;
+        let low = schedule(load(sched, n), load(sched, n + 16), load(sched, n + 144), load(sched, n + 224));
+        let high = schedule(load(sched, n + 8), load(sched, n + 24), load(sched, n + 152), load(sched, n + 232));
+        store(sched, n + 256, low);
+        store(sched, n + 264, high);
+        i += 1;
+    }
+}
+
+// The eight lanes from `half` on of `compress16`.
+#[total]
+fn compress8(state: &mut [u32; 128], sched: &[u32; 1024], k: &[u32; 64], half: usize)
+    requires { half + 8 ≤ 16 }
+    ensures { (length state.new ≡ 128) × ((r j : ℕ) → r < 8 → j < 8 → specs.at state.new (16 * r + (half + j)) ≡ Wide.compressed_at state.old sched.now k.now (16 * r + (half + j))) × ((p : ℕ) → p < 128 → (p % 16 < half) ⊎ (half + 8 ≤ p % 16) → specs.at state.new p ≡ specs.at state.old p) }
+{
+    let start = [
+        load(state, half), load(state, 16 + half), load(state, 32 + half), load(state, 48 + half),
+        load(state, 64 + half), load(state, 80 + half), load(state, 96 + half), load(state, 112 + half),
+    ];
+    let mut v = start;
+    let mut i = 0;
+    while i < 64 {
+        let [a, b, c, d, e, f, g, h] = v;
+        v = round(a, b, c, d, e, f, g, h, load(sched, 16 * i + half) + Word::splat(k[i]));
+        i += 1;
+    }
+    let sum = feed(start, v);
+    let mut r = 0;
+    while r < 8 {
+        store(state, 16 * r + half, sum[r]);
+        r += 1;
+    }
+}
+
+/// Compresses one block into every lane's state: sixty-four rounds over the rows of `sched`, then the feed-forward.
+#[total]
+pub(crate) asm fn compress16(state: &mut [u32; 128], sched: &[u32; 1024], k: &[u32; 64])
+    ensures { state.new ≡ Wide.compressed state.old sched.now k.now }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" {
+        machine_code [
+            -- `state` is in rdi, `sched` in rsi and `k` in rdx. zmm16 to zmm23 are a to h.
+            vmovdqu32 zmm16 (at rdi 0),
+            vmovdqu32 zmm17 (at rdi 64),
+            vmovdqu32 zmm18 (at rdi 128),
+            vmovdqu32 zmm19 (at rdi 192),
+            vmovdqu32 zmm20 (at rdi 256),
+            vmovdqu32 zmm21 (at rdi 320),
+            vmovdqu32 zmm22 (at rdi 384),
+            vmovdqu32 zmm23 (at rdi 448),
+            mov rax (imm 0),
+            mov rcx (imm 0),
+            -- rax is the round, and rcx 64 times it.
+            label 0,
+            -- zmm24 is h + Σ1(e) + Ch(e, f, g) + k + w.
+            vpbroadcastd zmm24 (indexed rdx rax 4 0),
+            vpaddd zmm24 zmm24 (indexed rsi rcx 1 0),
+            vpsrld zmm25 zmm20 6,
+            vpslld zmm27 zmm20 26,
+            vpsrld zmm28 zmm20 11,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm20 21,
+            vpsrld zmm28 zmm20 25,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm20 7,
+            vpxord zmm25 zmm25 zmm27,
+            vmovdqa64 zmm26 zmm20,
+            vpternlogd zmm26 zmm21 zmm22 0xCA,
+            vpaddd zmm24 zmm24 zmm23,
+            vpaddd zmm24 zmm24 zmm25,
+            vpaddd zmm24 zmm24 zmm26,
+            -- zmm25 is Σ0(a) + Maj(a, b, c).
+            vpsrld zmm25 zmm16 2,
+            vpslld zmm27 zmm16 30,
+            vpsrld zmm28 zmm16 13,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm16 19,
+            vpsrld zmm28 zmm16 22,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm16 10,
+            vpxord zmm25 zmm25 zmm27,
+            vmovdqa64 zmm26 zmm16,
+            vpternlogd zmm26 zmm17 zmm18 0xE8,
+            vpaddd zmm25 zmm25 zmm26,
+            vmovdqa64 zmm23 zmm22,
+            vmovdqa64 zmm22 zmm21,
+            vmovdqa64 zmm21 zmm20,
+            vpaddd zmm20 zmm19 zmm24,
+            vmovdqa64 zmm19 zmm18,
+            vmovdqa64 zmm18 zmm17,
+            vmovdqa64 zmm17 zmm16,
+            vpaddd zmm16 zmm24 zmm25,
+            add rax (imm 1),
+            add rcx (imm 64),
+            cmp rax (imm 64),
+            jb 0,
+            label 1,
+            -- The feed-forward.
+            vpaddd zmm16 zmm16 (at rdi 0),
+            vpaddd zmm17 zmm17 (at rdi 64),
+            vpaddd zmm18 zmm18 (at rdi 128),
+            vpaddd zmm19 zmm19 (at rdi 192),
+            vpaddd zmm20 zmm20 (at rdi 256),
+            vpaddd zmm21 zmm21 (at rdi 320),
+            vpaddd zmm22 zmm22 (at rdi 384),
+            vpaddd zmm23 zmm23 (at rdi 448),
+            vmovdqu32 (at rdi 0) zmm16,
+            vmovdqu32 (at rdi 64) zmm17,
+            vmovdqu32 (at rdi 128) zmm18,
+            vmovdqu32 (at rdi 192) zmm19,
+            vmovdqu32 (at rdi 256) zmm20,
+            vmovdqu32 (at rdi 320) zmm21,
+            vmovdqu32 (at rdi 384) zmm22,
+            vmovdqu32 (at rdi 448) zmm23,
+            vzeroupper,
+            ret
+        ]
+    }
+{
+    compress8(state, sched, k, 0);
+    compress8(state, sched, k, 8);
+}
+
+/// Writes a pair of nodes into a lane, as its sixteen message words.
+#[total]
+pub(crate) fn place(sched: &mut [u32; 1024], lane: usize, left: &Root, right: &Root)
+    requires { lane < 16 }
+    ensures { ((i : ℕ) → i < 16 → specs.at sched.new (16 * i + lane) ≡ specs.at (specs.message left.now right.now 8) i) × ((i l : ℕ) → l < 16 → (l ≡ lane → ⊥) → specs.at sched.new (16 * i + l) ≡ specs.at sched.old (16 * i + l)) }
+{
+    let mut i = 0;
+    while i < 8 {
+        sched[16 * i + lane] = read(left, 4 * i);
+        sched[16 * (i + 8) + lane] = read(right, 4 * i);
+        i += 1;
+    }
+}
+
+/// A lane's digest.
+#[total]
+pub(crate) fn root16(state: &[u32; 128], lane: usize) -> Root
+    requires { lane < 16 }
+    ensures { result ≡ specs.digest (Wide.lane state.now lane 8) 8 }
+{
+    crate::digest([
+        state[lane], state[16 + lane], state[32 + lane], state[48 + lane],
+        state[64 + lane], state[80 + lane], state[96 + lane], state[112 + lane],
+    ])
+}
+
+// Gives each number of `from` to all sixteen lanes of its row.
+#[total]
+fn spread(from: &[u32], out: &mut [u32])
+    requires { length out.old ≡ 16 * length from.now }
+    ensures { (length out.new ≡ length out.old) × ((p : ℕ) → p < length out.old → specs.at out.new p ≡ specs.at from.now (p / 16)) }
+{
+    let mut p = 0;
+    while p < out.len() {
+        out[p] = from[p / 16];
+        p += 1;
+    }
+}
+
+/// The initial state in every lane.
+#[total]
+pub fn start16() -> [u32; 128]
+    ensures { (j : ℕ) → j < 16 → Wide.lane result j 8 ≡ specs.iv }
+{
+    let mut out = [0; 128];
+    spread(&IV, &mut out);
+    out
+}
+
+/// The padding block's schedule in every lane.
+#[total]
+pub fn padding16() -> [u32; 1024]
+    ensures { (j : ℕ) → j < 16 → Wide.lane result j 64 ≡ specs.expand specs.pad_block 48 }
+{
+    let mut block = [0; 64];
+    block[0] = 0x80000000;
+    block[15] = 512;
+    let schedule = crate::expand_schedule(block);
+    let mut out = [0; 1024];
+    spread(&schedule, &mut out);
+    out
 }
