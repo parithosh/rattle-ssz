@@ -4969,22 +4969,30 @@ ErrWriter = Schema → Value → Option ErrKind
 abbrev pub encode_parts_err : ErrWriter → Schema → ℕ → Value → Option ErrKind
 encode_parts_err _ _ _ empty_values = none
 encode_parts_err ew p i (more_values v vs) =
-    elim (child p i) [ none ↦ some err_length | some s ↦
+    elim (child p i) [ none ↦ some err_type | some s ↦
         elim (ew s v) [ some e ↦ some e | none ↦ encode_parts_err ew p (suc i) vs ] ]
 encode_parts_err _ _ _ _ = some err_type
 
+-- A vector or a list is refused for its count before any element is written.
 abbrev pub arity_err : Schema → ℕ → Option ErrKind
-arity_err (container ss) n = cond (eqb n (field_count ss)) none (some err_type)
+arity_err (container _) _ = none
 arity_err (vector_of _ k) n = cond (eqb n k) none (some err_length)
 arity_err (list_of _ k) n = cond (ltb n (suc k)) none (some err_length)
 arity_err _ _ = some err_type
+
+-- A container is refused for missing values only after the values it was given are written, as EthLib's
+-- serializeFields does. A value past the last field is refused in `encode_parts_err`, when it is reached.
+abbrev pub missing_err : Schema → ℕ → Option ErrKind
+missing_err (container ss) n = cond (eqb n (field_count ss)) none (some err_type)
+missing_err _ _ = none
 
 abbrev pub encode_seq_err : ErrWriter → Writer → Schema → Value → Option ErrKind
 encode_seq_err ew write p vs =
     let n = value_count vs in
     elim (arity_err p n) [ some e ↦ some e | none ↦
         elim (encode_parts_err ew p 0 vs) [ some e ↦ some e | none ↦
-            serialize_fields_err (widths (field_widths p n)) (write_parts write p 0 vs).1 ] ]
+            elim (missing_err p n) [ some e ↦ some e | none ↦
+                serialize_fields_err (widths (field_widths p n)) (write_parts write p 0 vs).1 ] ] ]
 
 abbrev pub encode_err_body : ErrWriter → Writer → Schema → Value → Option ErrKind
 encode_err_body ew _ (progressive_of inner _) v = ew inner v
@@ -5000,9 +5008,10 @@ encode_err_body ew _ (union_of ss) (selected tag val) =
 encode_err_body _ _ (union_of _) _ = some err_type
 encode_err_body _ _ s v = leaf_encode_err s v
 
+-- The refusal of a value at a valid schema, in the order `encode` reports it. An invalid schema is refused
+-- before its value is read, by `fixed`, with `fixed_err`.
 abbrev pub encode_err_step : ErrWriter → ErrWriter
-encode_err_step ew s v =
-    elim (fixed_err s) [ some e ↦ some e | none ↦ encode_err_body ew (smaller_writes s) s v ]
+encode_err_step ew s v = encode_err_body ew (smaller_writes s) s v
 
 abbrev pub smaller_encode_err : Schema → ErrWriter
 smaller_encode_err s = interpret encode_err_step (λ _. some err_type) (schema_size s)

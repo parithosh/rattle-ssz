@@ -91,6 +91,22 @@ from ml.EthLib.Serialization.Proofs.Ssz.Codec.Loops use serialize-vector-seq, se
     serialize-container-seq, serialize-progressive_container-seq
 from ml.Init.Prelude use Array-size, Unit-unit, PUnit
 from Rattle.ssz.specs use none_option, none_value
+from Rattle.ssz.specs use ErrKind, err_schema, err_type, err_length, err_offset, err_boolean, err_overflow, encode_err
+from ml.EthLib.Serialization.Ssz.Error use Err-type_mismatch-con, Err-over_limit-con, Err-scope-con, Err-offset_overflow-con,
+    Err-scope_too_small-con, Err-scope_undivided-con, Err-scope_widthless-con, Err-first_offset-con, Err-offset_unordered-con,
+    Err-offset_past_scope-con, Err-offset_unaligned-con, Err-offset_below_table-con, Err-truncated-con, Err-not_a_bit-con,
+    Err-count-con, Err-padding_bits-con, Err-empty_encoding-con, Err-no_delimiter-con, Err-trailing_zeros-con,
+    Err-no_selector-con, Err-unknown_selector-con, Err-bad_declaration-con
+from native.Bool use eqb, ltb
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-brec_on-eq, Value-brec_on-go, Value-union
+from ml.Base.Explicit use Coded, Π_coded'
+from ml.EthLib.Serialization.Ssz.Error use closed-07f95e8d23a4, closed-7647ab550c20, closed-a2fde063265b, closed-cc755663ac40
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc-coded, closed-dfbba3f27a41
+from Rattle.ssz.specs use interpret, stable, encoded_length, bitlist_length_inverse, NativeSchema, typed_round_trip, Children,
+    encode_err_child, smaller_encode_err, encode_parts_err, serialize_fields_err, serialize_rest_err, native_child
+from Rattle.ssz.specs use Sized, FieldsOnly, Positive, missing_err, arity_err, Arity
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Loops use serialize_fields-nil-cons, serialize_fields-cons-nil
 from Rattle.ssz.specs use Slot, inline_bytes, pointer, head_size, Fits, header, variables, payload, serialize_fields, serialized_size
 
 -- ---- deciding a Lean `if`
@@ -1381,3 +1397,1433 @@ smoke_good = grind
 pub writes_smoke : (ν : Naming)
     → serialize (desc ν smoke_schema) (embed smoke_value) ≡ ok (bytes (2 ∷ 1 ∷ 6 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ 9 ∷ []))
 writes_smoke ν = writes_all ν smoke_schema (tt, (tt, tt)) smoke_value smoke_native smoke_bytes smoke_good
+
+-- ---- refusals: `kind`, and the values EthLib's untyped values can speak for
+
+-- EthLib's refusals of a declaration, a value or an encoding, as the six kinds rattle-ssz reports.
+-- Forgetful: ours ≡ kind of EthLib's. What neither codec direction raises is `err_type`.
+abbrev pub kind : EthLib-Serialization-Ssz-Err → ErrKind
+kind Err-type_mismatch-con = err_type
+kind (Err-over_limit-con _ _) = err_length
+kind (Err-scope-con _ _) = err_length
+kind (Err-scope_too_small-con _ _) = err_length
+kind (Err-scope_undivided-con _ _) = err_length
+kind Err-scope_widthless-con = err_length
+kind (Err-first_offset-con _ _) = err_offset
+kind (Err-offset_unordered-con _ _) = err_offset
+kind (Err-offset_past_scope-con _ _) = err_offset
+kind (Err-offset_unaligned-con _) = err_offset
+kind (Err-offset_below_table-con _) = err_offset
+kind (Err-truncated-con _ _) = err_length
+kind (Err-not_a_bit-con _) = err_boolean
+kind (Err-count-con _ _) = err_length
+kind (Err-padding_bits-con _) = err_length
+kind Err-empty_encoding-con = err_length
+kind Err-no_delimiter-con = err_length
+kind Err-trailing_zeros-con = err_length
+kind Err-no_selector-con = err_length
+kind (Err-unknown_selector-con _) = err_type
+kind Err-bad_declaration-con = err_schema
+kind (Err-offset_overflow-con _) = err_overflow
+kind _ = err_type
+
+-- An EthLib value carries no integer width and no size limit of its own. `Legible s v` says that `v`, as our
+-- encoder walks it at `s`, says nothing that its embedding loses:
+--   an integer sits at an integer type of its own width (ours refuses `Uint8` at `uint16`; EthLib sees a number that fits);
+--   a bit list packs into less than 2 ^ 32 bytes (ours refuses it; EthLib's serialize has no such bound on a bit list);
+--   a sequence holds a chain of values that ends, and a chain stands only there (every value of the Rust enum is so).
+abbrev pub LeafLegible : Schema → Value → Type 0
+LeafLegible (unsigned w) (number k _) = (w ≡ k) × (w < 2 ^ 32)
+LeafLegible (unsigned w) (wide _) = w ≡ 32
+LeafLegible (bit_list _) (bits_value bs) = length bs / 8 + 1 < 2 ^ 32
+LeafLegible _ empty_values = ⊥
+LeafLegible _ (more_values _ _) = ⊥
+LeafLegible _ _ = Unit {0}
+
+abbrev pub Reading : Type 1
+Reading = Schema → Value → Type 0
+
+abbrev pub legible_parts : Reading → Schema → ℕ → Value → Type 0
+legible_parts _ _ _ empty_values = Unit {0}
+legible_parts read p i (more_values v vs) =
+    elim (child p i) [ none ↦ Unit {0} | some s ↦ read s v × legible_parts read p (suc i) vs ]
+legible_parts _ _ _ _ = ⊥
+
+abbrev pub legible_step : Reading → Reading
+legible_step read (progressive_of s _) v = read s v
+legible_step read p (sequence vs) = legible_parts read p 0 vs
+legible_step _ s v = LeafLegible s v
+
+abbrev pub smaller_legible : Schema → Reading
+smaller_legible s = interpret legible_step (λ _. ⊥) (schema_size s)
+
+abbrev pub Legible : Reading
+Legible s = legible_step (smaller_legible s) s
+
+pub legible_child : (p s : Schema) → schema_size s < schema_size p → smaller_legible p s ≡ Legible s
+legible_child p s less = stable legible_step (λ _. ⊥) (schema_size p) s less
+
+-- ---- Lean's tests, where they fail
+
+beq_false : (a b : ℕ) → a ≢ b → Nat-beq a b ≡ false
+beq_false zero zero d = absurd (d refl)
+beq_false zero (suc b) d = refl
+beq_false (suc a) zero d = refl
+beq_false (suc a) (suc b) d = beq_false a b (λ e. d (ap suc e))
+
+bne_diff : (a b : ℕ) → a ≢ b → bne ⦃i1 = P.closed-1b866a419d70⦄ a b ≡ true
+bne_diff a b d = ap (λ r. Bool-rec {motive = λ _. Bool} true false r) (beq_false a b d)
+
+big_true : (s : ℕ) → 2 ^ 32 ≤ s → Nat-ble (Nat-pow 2 (Nat-mul 8 4)) s ≡ true
+big_true s h = ble_true (Nat-pow 2 (Nat-mul 8 4)) s (subst (λ p. p ≤ s) (sym two32) h)
+
+-- ---- `serialize` at a sequence against a type that holds none
+
+abbrev Outcome : Type 0
+Outcome = closed-a2fde063265b
+
+abbrev PartsOutcome : Type 0
+PartsOutcome = closed-7647ab550c20
+
+abbrev Motive2 : Type 0
+Motive2 = P.PProd {0, 0} (P.List {0} EthLib-Serialization-Ssz-Desc → PartsOutcome)
+    (P.PProd {0, 0} (P.List {0} EthLib-Serialization-Ssz-Desc → P.List {0} ByteArray → PartsOutcome)
+      (P.PProd {0, 0} (EthLib-Serialization-Ssz-Desc → PartsOutcome) (EthLib-Serialization-Ssz-Desc → P.List {0} ByteArray → PartsOutcome)))
+
+abbrev coded1 : Coded {0} (EthLib-Serialization-Ssz-Desc → Outcome)
+coded1 = Π_coded' {0, 0} EthLib-Serialization-Ssz-Desc (λ _. Outcome) EthLib-Serialization-Ssz-Desc-coded (λ _. closed-07f95e8d23a4)
+
+abbrev coded_parts : Coded {0} (P.List {0} ByteArray → PartsOutcome)
+coded_parts = Π_coded' {0, 0} (P.List {0} ByteArray) (λ _. PartsOutcome) P.closed-0c635fae5781 (λ _. closed-cc755663ac40)
+
+abbrev coded2 : Coded {0} Motive2
+coded2 =
+    let s1 = P.List {0} EthLib-Serialization-Ssz-Desc in
+    let s2 = s1 → PartsOutcome in
+    let s3 = P.List {0} ByteArray → PartsOutcome in
+    let s4 = s1 → s3 in
+    let s5 = EthLib-Serialization-Ssz-Desc → PartsOutcome in
+    let s6 = EthLib-Serialization-Ssz-Desc → s3 in
+    let s7 = P.PProd {0, 0} s5 s6 in
+    let s8 = P.PProd {0, 0} s4 s7 in
+    P.PProd-coded {0, 0} {α = s2} ⦃cα = Π_coded' {0, 0} s1 (λ _. PartsOutcome) closed-dfbba3f27a41 (λ _. closed-cc755663ac40)⦄ {β = s8}
+      ⦃cβ = P.PProd-coded {0, 0} {α = s4} ⦃cα = Π_coded' {0, 0} s1 (λ _. s3) closed-dfbba3f27a41 (λ _. coded_parts)⦄ {β = s7}
+        ⦃cβ = P.PProd-coded {0, 0} {α = s5}
+          ⦃cα = Π_coded' {0, 0} EthLib-Serialization-Ssz-Desc (λ _. PartsOutcome) EthLib-Serialization-Ssz-Desc-coded (λ _. closed-cc755663ac40)⦄
+          {β = s6} ⦃cβ = Π_coded' {0, 0} EthLib-Serialization-Ssz-Desc (λ _. s3) EthLib-Serialization-Ssz-Desc-coded (λ _. coded_parts)⦄⦄⦄
+
+-- `serialize` unfolded once, by EthLib's own equation for its recursion: what it does at a value, given what it
+-- does at the value's parts. At a sequence it does not compute, so the cases that refuse one go through this.
+unfolded : (d : EthLib-Serialization-Ssz-Desc) (v : V.Value)
+    → serialize d v ≡ Ser.serialize-f v
+        (Value-brec_on-go {0} {motive_1 = λ _. EthLib-Serialization-Ssz-Desc → Outcome} ⦃cmotive_1 = λ _. coded1⦄
+          {motive_2 = λ _. Motive2} ⦃cmotive_2 = λ _. coded2⦄ v Ser.serialize-f
+          (λ t f. record { fst = Ser.serialize_fields-f t f; snd = record { fst = Ser.serialize_fields_from-f t f;
+            snd = record { fst = Ser.serialize_each-f t f; snd = Ser.serialize_each_from-f t f } } })).snd d
+unfolded d v = ap (λ r. r d)
+    (Value-brec_on-eq {0} (λ _. EthLib-Serialization-Ssz-Desc → Outcome) (λ _. coded1) (λ _. Motive2) (λ _. coded2) v Ser.serialize-f
+      (λ t f. record { fst = Ser.serialize_fields-f t f; snd = record { fst = Ser.serialize_fields_from-f t f;
+        snd = record { fst = Ser.serialize_each-f t f; snd = Ser.serialize_each_from-f t f } } }))
+
+abbrev mismatch : Outcome
+mismatch = Except-error-con Err-type_mismatch-con
+
+-- ---- what a refusal is, on EthLib's side
+
+-- EthLib refuses the value, for a reason of the kind `k`.
+abbrev pub Refuses : EthLib-Serialization-Ssz-Desc → V.Value → ErrKind → Type 0
+Refuses d w k = (e : EthLib-Serialization-Ssz-Err) × (serialize d w ≡ Except-error-con e) × (kind e ≡ k)
+
+none_some : {k : ErrKind} → none ≡ some k → ⊥
+none_some h = grind
+
+some_same : {a b : ErrKind} → some a ≡ some b → a ≡ b
+some_same h = grind
+
+-- our `err_type` against EthLib's type mismatch
+wrong : (d : EthLib-Serialization-Ssz-Desc) (w : V.Value) → serialize d w ≡ mismatch → (k : ErrKind) → some err_type ≡ some k → Refuses d w k
+wrong d w p k h = (Err-type_mismatch-con, p, some_same h)
+
+-- ---- the leaves: what our checks decide, as facts about lengths
+
+uint_some : (w k : ℕ) (r : ErrKind) → w ≡ k → cond (eqb w k) none (some err_type) ≡ some r → ⊥
+uint_some w k r e h = grind
+
+wide_none : (w len : ℕ) → cond (eqb w 32) (cond (ltb len (2 ^ 32)) none (some err_overflow)) (some err_type) ≡ none
+    → (w ≡ 32) × (len < 2 ^ 32)
+wide_none w len h = grind
+
+wide_some : (w len : ℕ) (r : ErrKind) → w ≡ 32 → len ≡ 32
+    → cond (eqb w 32) (cond (ltb len (2 ^ 32)) none (some err_overflow)) (some err_type) ≡ some r → ⊥
+wide_some w len r e f h = grind
+
+bv_none : (len n : ℕ) → cond (eqb len n) (cond (ltb len (2 ^ 32)) none (some err_overflow)) (some err_length) ≡ none
+    → (len ≡ n) × (len < 2 ^ 32)
+bv_none len n h = grind
+
+bv_some : (len n : ℕ) (r : ErrKind) → cond (eqb len n) (cond (ltb len (2 ^ 32)) none (some err_overflow)) (some err_length) ≡ some r
+    → ((len ≢ n) × (r ≡ err_length)) ⊎ ((len ≡ n) × (2 ^ 32 ≤ len) × (r ≡ err_overflow))
+bv_some len n r h = grind
+
+bl_none : (len n : ℕ) → cond (ltb len (suc n)) (cond (ltb len (2 ^ 32)) none (some err_overflow)) (some err_length) ≡ none
+    → (len < suc n) × (len < 2 ^ 32)
+bl_none len n h = grind
+
+bl_some : (len n : ℕ) (r : ErrKind) → cond (ltb len (suc n)) (cond (ltb len (2 ^ 32)) none (some err_overflow)) (some err_length) ≡ some r
+    → ((n < len) × (r ≡ err_length)) ⊎ ((len < suc n) × (2 ^ 32 ≤ len) × (r ≡ err_overflow))
+bl_some len n r h = grind
+
+bitv_none : (len n : ℕ)
+    → cond (eqb len n) (cond (ltb (len / 8 + cond (eqb (len % 8) 0) 0 1) (2 ^ 32)) none (some err_overflow)) (some err_length) ≡ none
+    → (len ≡ n) × ((len + 7) / 8 < 2 ^ 32)
+bitv_none len n h = grind
+
+bitv_some : (len n : ℕ) (r : ErrKind) → 0 < n → 1 + (n - 1) / 8 < 2 ^ 32
+    → cond (eqb len n) (cond (ltb (len / 8 + cond (eqb (len % 8) 0) 0 1) (2 ^ 32)) none (some err_overflow)) (some err_length) ≡ some r
+    → (len ≢ n) × (r ≡ err_length)
+bitv_some len n r pos small h = grind
+
+bitl_none : (len n : ℕ) → cond (ltb len (suc n)) (cond (ltb (len / 8 + 1) (2 ^ 32)) none (some err_overflow)) (some err_length) ≡ none
+    → (len < suc n) × (len / 8 + 1 < 2 ^ 32)
+bitl_none len n h = grind
+
+bitl_some : (len n : ℕ) (r : ErrKind) → len / 8 + 1 < 2 ^ 32
+    → cond (ltb len (suc n)) (cond (ltb (len / 8 + 1) (2 ^ 32)) none (some err_overflow)) (some err_length) ≡ some r
+    → (n < len) × (r ≡ err_length)
+bitl_some len n r small h = grind
+
+bound_bad : (n size : ℕ) → n < size → bound_check (Option-some-con n) size ≡ Except-error-con (Err-over_limit-con n size)
+bound_bad n size h = if_false (P.Nat-dec_le size n) (ble_false size n h)
+
+-- ---- the leaves, value by value: `sound_*` is ours accepting, `errs_*` is EthLib refusing as we do
+
+sound_boolean : Valid boolean → (v : Value) → Legible boolean v → encode_err boolean v ≡ none
+    → (write_value boolean v).0
+sound_boolean valid (truth b) leg h = (tt, (tt, omega))
+sound_boolean valid (number w x) leg h = absurd (none_some (sym h))
+sound_boolean valid (wide bs) leg h = absurd (none_some (sym h))
+sound_boolean valid (octets bs) leg h = absurd (none_some (sym h))
+sound_boolean valid (bits_value bs) leg h = absurd (none_some (sym h))
+sound_boolean valid (sequence vs) leg h = absurd (none_some (sym h))
+sound_boolean valid (selected t u) leg h = absurd (none_some (sym h))
+sound_boolean valid empty_values leg h = absurd leg
+sound_boolean valid (more_values u us) leg h = absurd leg
+sound_boolean valid none_value leg h = absurd (none_some (sym h))
+
+errs_boolean : Valid boolean → (v : Value) → NativeValue v → ValueBytes v → Legible boolean v
+    → (k : ErrKind) → encode_err boolean v ≡ some k → Refuses (Desc-bool) (embed v) k
+errs_boolean valid (truth b) nv vb leg k h = absurd (none_some h)
+errs_boolean valid (number w x) nv vb leg k h = wrong (Desc-bool) (embed (number w x)) refl k h
+errs_boolean valid (wide bs) nv vb leg k h = wrong (Desc-bool) (embed (wide bs)) refl k h
+errs_boolean valid (octets bs) nv vb leg k h = wrong (Desc-bool) (embed (octets bs)) refl k h
+errs_boolean valid (bits_value bs) nv vb leg k h = wrong (Desc-bool) (embed (bits_value bs)) refl k h
+errs_boolean valid (sequence vs) nv vb leg k h = wrong (Desc-bool) (embed (sequence vs)) (unfolded (Desc-bool) (embed (sequence vs))) k h
+errs_boolean valid (selected t u) nv vb leg k h = wrong (Desc-bool) (embed (selected t u)) refl k h
+errs_boolean valid empty_values nv vb leg k h = absurd leg
+errs_boolean valid (more_values u us) nv vb leg k h = absurd leg
+errs_boolean valid none_value nv vb leg k h = wrong (Desc-bool) (embed none_value) refl k h
+
+sound_unsigned : (n : ℕ) → Valid (unsigned n) → (v : Value) → Legible (unsigned n) v → encode_err (unsigned n) v ≡ none
+    → (write_value (unsigned n) v).0
+sound_unsigned n valid (truth b) leg h = absurd (none_some (sym h))
+sound_unsigned n valid (number w x) leg h = (tt, (leg.0, subst (λ q. q < 2 ^ 32) (sym (encoded_length n x)) leg.1))
+sound_unsigned n valid (wide bs) leg h = let r = wide_none n (length bs) h in (tt, (r.0, r.1))
+sound_unsigned n valid (octets bs) leg h = absurd (none_some (sym h))
+sound_unsigned n valid (bits_value bs) leg h = absurd (none_some (sym h))
+sound_unsigned n valid (sequence vs) leg h = absurd (none_some (sym h))
+sound_unsigned n valid (selected t u) leg h = absurd (none_some (sym h))
+sound_unsigned n valid empty_values leg h = absurd leg
+sound_unsigned n valid (more_values u us) leg h = absurd leg
+sound_unsigned n valid none_value leg h = absurd (none_some (sym h))
+
+errs_unsigned : (n : ℕ) → Valid (unsigned n) → (v : Value) → NativeValue v → ValueBytes v → Legible (unsigned n) v
+    → (k : ErrKind) → encode_err (unsigned n) v ≡ some k → Refuses (Desc-uint n) (embed v) k
+errs_unsigned n valid (truth b) nv vb leg k h = wrong (Desc-uint n) (embed (truth b)) refl k h
+errs_unsigned n valid (number w x) nv vb leg k h = absurd (uint_some n w k leg.0 h)
+errs_unsigned n valid (wide bs) nv vb leg k h = absurd (wide_some n (length bs) k leg nv h)
+errs_unsigned n valid (octets bs) nv vb leg k h = wrong (Desc-uint n) (embed (octets bs)) refl k h
+errs_unsigned n valid (bits_value bs) nv vb leg k h = wrong (Desc-uint n) (embed (bits_value bs)) refl k h
+errs_unsigned n valid (sequence vs) nv vb leg k h = wrong (Desc-uint n) (embed (sequence vs)) (unfolded (Desc-uint n) (embed (sequence vs))) k h
+errs_unsigned n valid (selected t u) nv vb leg k h = wrong (Desc-uint n) (embed (selected t u)) refl k h
+errs_unsigned n valid empty_values nv vb leg k h = absurd leg
+errs_unsigned n valid (more_values u us) nv vb leg k h = absurd leg
+errs_unsigned n valid none_value nv vb leg k h = wrong (Desc-uint n) (embed none_value) refl k h
+
+sound_byte_vector : (n : ℕ) → Valid (byte_vector n) → (v : Value) → Legible (byte_vector n) v → encode_err (byte_vector n) v ≡ none
+    → (write_value (byte_vector n) v).0
+sound_byte_vector n valid (truth b) leg h = absurd (none_some (sym h))
+sound_byte_vector n valid (number w x) leg h = absurd (none_some (sym h))
+sound_byte_vector n valid (wide bs) leg h = absurd (none_some (sym h))
+sound_byte_vector n valid (octets bs) leg h = let r = bv_none (length bs) n h in (valid, (r.0, r.1))
+sound_byte_vector n valid (bits_value bs) leg h = absurd (none_some (sym h))
+sound_byte_vector n valid (sequence vs) leg h = absurd (none_some (sym h))
+sound_byte_vector n valid (selected t u) leg h = absurd (none_some (sym h))
+sound_byte_vector n valid empty_values leg h = absurd leg
+sound_byte_vector n valid (more_values u us) leg h = absurd leg
+sound_byte_vector n valid none_value leg h = absurd (none_some (sym h))
+
+errs_byte_vector : (n : ℕ) → Valid (byte_vector n) → (v : Value) → NativeValue v → ValueBytes v → Legible (byte_vector n) v
+    → (k : ErrKind) → encode_err (byte_vector n) v ≡ some k → Refuses (Desc-byte_vector n) (embed v) k
+errs_byte_vector n valid (truth b) nv vb leg k h = wrong (Desc-byte_vector n) (embed (truth b)) refl k h
+errs_byte_vector n valid (number w x) nv vb leg k h = wrong (Desc-byte_vector n) (embed (number w x)) refl k h
+errs_byte_vector n valid (wide bs) nv vb leg k h = wrong (Desc-byte_vector n) (embed (wide bs)) refl k h
+errs_byte_vector n valid (octets bs) nv vb leg k h = 
+    let size = ByteArray-size (bytes bs) in
+    elim (bv_some (length bs) n k h)
+      [ inl c ↦ (Err-scope-con n size,
+            if_true (P.inst_decidable_eq_bool (bne ⦃i1 = P.closed-1b866a419d70⦄ size n) true) (bne_diff size n (λ e. c.0 (sym (ml_length bs) ∙ e))),
+            sym c.1)
+      | inr c ↦ (Err-offset_overflow-con size,
+            if_false (P.inst_decidable_eq_bool (bne ⦃i1 = P.closed-1b866a419d70⦄ size n) true) (bne_same size n (ml_length bs ∙ c.0))
+            ∙ if_true (P.Nat-dec_le (Nat-pow 2 (Nat-mul 8 4)) size) (big_true size (subst (λ q. 2 ^ 32 ≤ q) (sym (ml_length bs)) c.1)),
+            sym c.2) ]
+errs_byte_vector n valid (bits_value bs) nv vb leg k h = wrong (Desc-byte_vector n) (embed (bits_value bs)) refl k h
+errs_byte_vector n valid (sequence vs) nv vb leg k h = wrong (Desc-byte_vector n) (embed (sequence vs)) (unfolded (Desc-byte_vector n) (embed (sequence vs))) k h
+errs_byte_vector n valid (selected t u) nv vb leg k h = wrong (Desc-byte_vector n) (embed (selected t u)) refl k h
+errs_byte_vector n valid empty_values nv vb leg k h = absurd leg
+errs_byte_vector n valid (more_values u us) nv vb leg k h = absurd leg
+errs_byte_vector n valid none_value nv vb leg k h = wrong (Desc-byte_vector n) (embed none_value) refl k h
+
+sound_byte_list : (n : ℕ) → Valid (byte_list n) → (v : Value) → Legible (byte_list n) v → encode_err (byte_list n) v ≡ none
+    → (write_value (byte_list n) v).0
+sound_byte_list n valid (truth b) leg h = absurd (none_some (sym h))
+sound_byte_list n valid (number w x) leg h = absurd (none_some (sym h))
+sound_byte_list n valid (wide bs) leg h = absurd (none_some (sym h))
+sound_byte_list n valid (octets bs) leg h = let r = bl_none (length bs) n h in (tt, (r.0, r.1))
+sound_byte_list n valid (bits_value bs) leg h = absurd (none_some (sym h))
+sound_byte_list n valid (sequence vs) leg h = absurd (none_some (sym h))
+sound_byte_list n valid (selected t u) leg h = absurd (none_some (sym h))
+sound_byte_list n valid empty_values leg h = absurd leg
+sound_byte_list n valid (more_values u us) leg h = absurd leg
+sound_byte_list n valid none_value leg h = absurd (none_some (sym h))
+
+errs_byte_list : (n : ℕ) → Valid (byte_list n) → (v : Value) → NativeValue v → ValueBytes v → Legible (byte_list n) v
+    → (k : ErrKind) → encode_err (byte_list n) v ≡ some k → Refuses (Desc-byte_list n) (embed v) k
+errs_byte_list n valid (truth b) nv vb leg k h = wrong (Desc-byte_list n) (embed (truth b)) refl k h
+errs_byte_list n valid (number w x) nv vb leg k h = wrong (Desc-byte_list n) (embed (number w x)) refl k h
+errs_byte_list n valid (wide bs) nv vb leg k h = wrong (Desc-byte_list n) (embed (wide bs)) refl k h
+errs_byte_list n valid (octets bs) nv vb leg k h = 
+    let size = ByteArray-size (bytes bs) in
+    elim (bl_some (length bs) n k h)
+      [ inl c ↦ (Err-over_limit-con n size,
+            if_true (P.Nat-dec_lt n size) (ble_true (suc n) size (subst (λ q. n < q) (sym (ml_length bs)) c.0)),
+            sym c.1)
+      | inr c ↦ (Err-offset_overflow-con size,
+            if_false (P.Nat-dec_lt n size) (ble_false (suc n) size (subst (λ q. q < suc n) (sym (ml_length bs)) c.0))
+            ∙ if_true (P.Nat-dec_le (Nat-pow 2 (Nat-mul 8 4)) size) (big_true size (subst (λ q. 2 ^ 32 ≤ q) (sym (ml_length bs)) c.1)),
+            sym c.2) ]
+errs_byte_list n valid (bits_value bs) nv vb leg k h = wrong (Desc-byte_list n) (embed (bits_value bs)) refl k h
+errs_byte_list n valid (sequence vs) nv vb leg k h = wrong (Desc-byte_list n) (embed (sequence vs)) (unfolded (Desc-byte_list n) (embed (sequence vs))) k h
+errs_byte_list n valid (selected t u) nv vb leg k h = wrong (Desc-byte_list n) (embed (selected t u)) refl k h
+errs_byte_list n valid empty_values nv vb leg k h = absurd leg
+errs_byte_list n valid (more_values u us) nv vb leg k h = absurd leg
+errs_byte_list n valid none_value nv vb leg k h = wrong (Desc-byte_list n) (embed none_value) refl k h
+
+sound_bit_vector : (n : ℕ) → Valid (bit_vector n) → (v : Value) → Legible (bit_vector n) v → encode_err (bit_vector n) v ≡ none
+    → (write_value (bit_vector n) v).0
+sound_bit_vector n valid (truth b) leg h = absurd (none_some (sym h))
+sound_bit_vector n valid (number w x) leg h = absurd (none_some (sym h))
+sound_bit_vector n valid (wide bs) leg h = absurd (none_some (sym h))
+sound_bit_vector n valid (octets bs) leg h = absurd (none_some (sym h))
+sound_bit_vector n valid (bits_value bs) leg h = let r = bitv_none (length bs) n h in (valid, (r.0, subst (λ q. q < 2 ^ 32) (sym (vector_wire_length bs)) r.1))
+sound_bit_vector n valid (sequence vs) leg h = absurd (none_some (sym h))
+sound_bit_vector n valid (selected t u) leg h = absurd (none_some (sym h))
+sound_bit_vector n valid empty_values leg h = absurd leg
+sound_bit_vector n valid (more_values u us) leg h = absurd leg
+sound_bit_vector n valid none_value leg h = absurd (none_some (sym h))
+
+errs_bit_vector : (n : ℕ) → Valid (bit_vector n) → (v : Value) → NativeValue v → ValueBytes v → Legible (bit_vector n) v
+    → (k : ErrKind) → encode_err (bit_vector n) v ≡ some k → Refuses (Desc-bit_vector n) (embed v) k
+errs_bit_vector n valid (truth b) nv vb leg k h = wrong (Desc-bit_vector n) (embed (truth b)) refl k h
+errs_bit_vector n valid (number w x) nv vb leg k h = wrong (Desc-bit_vector n) (embed (number w x)) refl k h
+errs_bit_vector n valid (wide bs) nv vb leg k h = wrong (Desc-bit_vector n) (embed (wide bs)) refl k h
+errs_bit_vector n valid (octets bs) nv vb leg k h = wrong (Desc-bit_vector n) (embed (octets bs)) refl k h
+errs_bit_vector n valid (bits_value bs) nv vb leg k h = 
+    let size = Array-size {0} {α = Bool} (bit_array bs) in
+    let c = bitv_some (length bs) n k valid.0 valid.1 h in
+    (Err-scope-con n size,
+        if_false (P.inst_decidable_eq_bool (Nat-beq size n) true) (beq_false size n (λ e. c.0 (sym (ml_bools_length bs) ∙ e))),
+        sym c.1)
+errs_bit_vector n valid (sequence vs) nv vb leg k h = wrong (Desc-bit_vector n) (embed (sequence vs)) (unfolded (Desc-bit_vector n) (embed (sequence vs))) k h
+errs_bit_vector n valid (selected t u) nv vb leg k h = wrong (Desc-bit_vector n) (embed (selected t u)) refl k h
+errs_bit_vector n valid empty_values nv vb leg k h = absurd leg
+errs_bit_vector n valid (more_values u us) nv vb leg k h = absurd leg
+errs_bit_vector n valid none_value nv vb leg k h = wrong (Desc-bit_vector n) (embed none_value) refl k h
+
+sound_bit_list : (n : ℕ) → Valid (bit_list n) → (v : Value) → Legible (bit_list n) v → encode_err (bit_list n) v ≡ none
+    → (write_value (bit_list n) v).0
+sound_bit_list n valid (truth b) leg h = absurd (none_some (sym h))
+sound_bit_list n valid (number w x) leg h = absurd (none_some (sym h))
+sound_bit_list n valid (wide bs) leg h = absurd (none_some (sym h))
+sound_bit_list n valid (octets bs) leg h = absurd (none_some (sym h))
+sound_bit_list n valid (bits_value bs) leg h = let r = bitl_none (length bs) n h in (tt, (r.0, subst (λ q. q < 2 ^ 32) (sym (bitlist_length_inverse bs).0) r.1))
+sound_bit_list n valid (sequence vs) leg h = absurd (none_some (sym h))
+sound_bit_list n valid (selected t u) leg h = absurd (none_some (sym h))
+sound_bit_list n valid empty_values leg h = absurd leg
+sound_bit_list n valid (more_values u us) leg h = absurd leg
+sound_bit_list n valid none_value leg h = absurd (none_some (sym h))
+
+errs_bit_list : (n : ℕ) → Valid (bit_list n) → (v : Value) → NativeValue v → ValueBytes v → Legible (bit_list n) v
+    → (k : ErrKind) → encode_err (bit_list n) v ≡ some k → Refuses (Desc-bit_list n) (embed v) k
+errs_bit_list n valid (truth b) nv vb leg k h = wrong (Desc-bit_list n) (embed (truth b)) refl k h
+errs_bit_list n valid (number w x) nv vb leg k h = wrong (Desc-bit_list n) (embed (number w x)) refl k h
+errs_bit_list n valid (wide bs) nv vb leg k h = wrong (Desc-bit_list n) (embed (wide bs)) refl k h
+errs_bit_list n valid (octets bs) nv vb leg k h = wrong (Desc-bit_list n) (embed (octets bs)) refl k h
+errs_bit_list n valid (bits_value bs) nv vb leg k h = 
+    let size = Array-size {0} {α = Bool} (bit_array bs) in
+    let c = bitl_some (length bs) n k leg h in
+    (Err-over_limit-con n size,
+        if_false (P.Nat-dec_le size n) (ble_false size n (subst (λ q. n < q) (sym (ml_bools_length bs)) c.0)),
+        sym c.1)
+errs_bit_list n valid (sequence vs) nv vb leg k h = wrong (Desc-bit_list n) (embed (sequence vs)) (unfolded (Desc-bit_list n) (embed (sequence vs))) k h
+errs_bit_list n valid (selected t u) nv vb leg k h = wrong (Desc-bit_list n) (embed (selected t u)) refl k h
+errs_bit_list n valid empty_values nv vb leg k h = absurd leg
+errs_bit_list n valid (more_values u us) nv vb leg k h = absurd leg
+errs_bit_list n valid none_value nv vb leg k h = wrong (Desc-bit_list n) (embed none_value) refl k h
+
+errs_progressive_bit_list : (n : ℕ) → Valid (bit_list n) → (v : Value) → NativeValue v → ValueBytes v → Legible (bit_list n) v
+    → (k : ErrKind) → encode_err (bit_list n) v ≡ some k → Refuses (Desc-progressive_bit_list (Option-some-con n)) (embed v) k
+errs_progressive_bit_list n valid (truth b) nv vb leg k h = wrong (Desc-progressive_bit_list (Option-some-con n)) (embed (truth b)) refl k h
+errs_progressive_bit_list n valid (number w x) nv vb leg k h = wrong (Desc-progressive_bit_list (Option-some-con n)) (embed (number w x)) refl k h
+errs_progressive_bit_list n valid (wide bs) nv vb leg k h = wrong (Desc-progressive_bit_list (Option-some-con n)) (embed (wide bs)) refl k h
+errs_progressive_bit_list n valid (octets bs) nv vb leg k h = wrong (Desc-progressive_bit_list (Option-some-con n)) (embed (octets bs)) refl k h
+errs_progressive_bit_list n valid (bits_value bs) nv vb leg k h = 
+    let size = Array-size {0} {α = Bool} (bit_array bs) in
+    let c = bitl_some (length bs) n k leg h in
+    (Err-over_limit-con n size,
+        (λ t. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = ByteArray}
+            (bound_bad n size (subst (λ q. n < q) (sym (ml_bools_length bs)) c.0) t) (λ _. ok (Ser.pack_bits_delimited (bit_array bs)))),
+        sym c.1)
+errs_progressive_bit_list n valid (sequence vs) nv vb leg k h = wrong (Desc-progressive_bit_list (Option-some-con n)) (embed (sequence vs)) (unfolded (Desc-progressive_bit_list (Option-some-con n)) (embed (sequence vs))) k h
+errs_progressive_bit_list n valid (selected t u) nv vb leg k h = wrong (Desc-progressive_bit_list (Option-some-con n)) (embed (selected t u)) refl k h
+errs_progressive_bit_list n valid empty_values nv vb leg k h = absurd leg
+errs_progressive_bit_list n valid (more_values u us) nv vb leg k h = absurd leg
+errs_progressive_bit_list n valid none_value nv vb leg k h = wrong (Desc-progressive_bit_list (Option-some-con n)) (embed none_value) refl k h
+
+
+-- ---- our checks on a sequence, taken apart
+
+split : (o rest : Option ErrKind) (r : ErrKind) → elim o [ some e ↦ some e | none ↦ rest ] ≡ some r
+    → (o ≡ some r) ⊎ ((o ≡ none) × (rest ≡ some r))
+split none rest r h = inr (refl, h)
+split (some e) rest r h = inl h
+
+both_none : (o rest : Option ErrKind) → elim o [ some e ↦ some e | none ↦ rest ] ≡ none → (o ≡ none) × (rest ≡ none)
+both_none none rest h = (refl, h)
+both_none (some e) rest h = absurd (none_some (sym h))
+
+cond_none : (c : Bool) (a : Option ErrKind) (k : ErrKind) → cond c a (some k) ≡ none → (c ≡ true) × (a ≡ none)
+cond_none true a k h = (refl, h)
+cond_none false a k h = absurd (none_some (sym h))
+
+cond_some : (c : Bool) (a : Option ErrKind) (k r : ErrKind) → cond c a (some k) ≡ some r
+    → ((c ≡ true) × (a ≡ some r)) ⊎ ((c ≡ false) × (r ≡ k))
+cond_some true a k r h = inl (refl, h)
+cond_some false a k r h = inr (refl, sym (some_same h))
+
+eqb_out : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+eqb_out a b h = grind
+
+eqb_in : (a b : ℕ) → a ≡ b → eqb a b ≡ true
+eqb_in a b h = grind
+
+eqb_off : (a b : ℕ) → eqb a b ≡ false → a ≢ b
+eqb_off a b h = grind
+
+ltb_out : (a b : ℕ) → ltb a b ≡ true → a < b
+ltb_out a b h = grind
+
+ltb_off : (a b : ℕ) → ltb a b ≡ false → b ≤ a
+ltb_off a b h = grind
+
+-- ours accepting a value at a schema, and EthLib refusing it as we do: the two halves, at one schema
+abbrev SoundAt : Schema → Type 0
+SoundAt s = (v : Value) → Legible s v → encode_err s v ≡ none → (write_value s v).0
+
+abbrev ErrsAt : Naming → Schema → Type 0
+ErrsAt ν s = (v : Value) → NativeValue v → ValueBytes v → Legible s v
+    → (k : ErrKind) → encode_err s v ≡ some k → Refuses (desc ν s) (embed v) k
+
+abbrev LegAt : Schema → ℕ → Value → Value → Option Schema → Type 0
+LegAt p i v vs c = elim c [ none ↦ Unit {0} | some s ↦ smaller_legible p s v × legible_parts (smaller_legible p) p (suc i) vs ]
+
+abbrev ErrAt : Schema → ℕ → Value → Value → Option Schema → Option ErrKind
+ErrAt p i v vs c = elim c [ none ↦ some err_type | some s ↦
+    elim (smaller_encode_err p s v) [ some e ↦ some e | none ↦ encode_parts_err (smaller_encode_err p) p (suc i) vs ] ]
+
+leg_head : (p e : Schema) (i : ℕ) (v vs : Value) → child p i ≡ some e → legible_parts (smaller_legible p) p i (more_values v vs)
+    → smaller_legible p e v × legible_parts (smaller_legible p) p (suc i) vs
+leg_head p e i v vs hc leg = subst (λ c. LegAt p i v vs c) hc leg
+
+err_head : (p e : Schema) (i : ℕ) (v vs : Value) (o : Option ErrKind) → child p i ≡ some e
+    → encode_parts_err (smaller_encode_err p) p i (more_values v vs) ≡ o
+    → elim (smaller_encode_err p e v) [ some x ↦ some x | none ↦ encode_parts_err (smaller_encode_err p) p (suc i) vs ] ≡ o
+err_head p e i v vs o hc h = subst (λ c. ErrAt p i v vs c ≡ o) hc h
+
+err_past : (p : Schema) (i : ℕ) (v vs : Value) (o : Option ErrKind) → child p i ≡ none
+    → encode_parts_err (smaller_encode_err p) p i (more_values v vs) ≡ o → some err_type ≡ o
+err_past p i v vs o hc h = subst (λ c. ErrAt p i v vs c ≡ o) hc h
+
+parts_join : (w : Writer) (p e : Schema) (i : ℕ) (v rest : Value) → child p i ≡ some e
+    → (w e v).0 → (write_parts w p (suc i) rest).0 → (write_parts w p i (more_values v rest)).0
+parts_join w p e i v rest hc a b =
+    subst (λ c. (elim c as (λ _. Type 0 × List (List ℕ)) [ none ↦ (⊥, []) | some s ↦
+        ((w s v).0 × (write_parts w p (suc i) rest).0, (w s v).1 ∷ (write_parts w p (suc i) rest).1) ]).0) (sym hc) (a, b)
+
+-- the elements of a vector or a list: ours accepts each
+each_sound : (p e : Schema) → schema_size e < schema_size p → SoundAt e → (i : ℕ) (vs : Value)
+    → ((j : ℕ) → j < i + value_count vs → child p j ≡ some e)
+    → legible_parts (smaller_legible p) p i vs → encode_parts_err (smaller_encode_err p) p i vs ≡ none
+    → (write_parts (smaller_writes p) p i vs).0
+each_sound p e lt se i empty_values all leg h = tt
+each_sound p e lt se i (more_values v rest) all leg h =
+    let hc : child p i ≡ some e = all i omega in
+    let l = leg_head p e i v rest hc leg in
+    let b = both_none (smaller_encode_err p e v) (encode_parts_err (smaller_encode_err p) p (suc i) rest) (err_head p e i v rest none hc h) in
+    let first : (write_value e v).0 =
+        se v (subst (λ f. f v) (legible_child p e lt) l.0) (subst (λ f. f v ≡ none) (encode_err_child p e lt) b.0) in
+    let head : (smaller_writes p e v).0 = subst (λ f. (f v).0) (sym (write_child p e lt)) first in
+    let tail = each_sound p e lt se (suc i) rest (λ j bd. all j omega) l.1 b.1 in
+    parts_join (smaller_writes p) p e i v rest hc head tail
+each_sound p e lt se i (truth _) all leg h = absurd leg
+each_sound p e lt se i (number _ _) all leg h = absurd leg
+each_sound p e lt se i (wide _) all leg h = absurd leg
+each_sound p e lt se i (octets _) all leg h = absurd leg
+each_sound p e lt se i (bits_value _) all leg h = absurd leg
+each_sound p e lt se i (sequence _) all leg h = absurd leg
+each_sound p e lt se i (selected _ _) all leg h = absurd leg
+each_sound p e lt se i none_value all leg h = absurd leg
+
+abbrev PartsRefused : Parts → ErrKind → Type 0
+PartsRefused parts k = (x : EthLib-Serialization-Ssz-Err) × (parts ≡ Except-error-con x) × (kind x ≡ k)
+
+-- one element refused, or accepted before a refusal further on: either way the run of them is refused
+head_refused : (head : Ok) (tail : Parts) (x : EthLib-Serialization-Ssz-Err) → head ≡ Except-error-con x
+    → Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = ByteArray} {β = P.List {0} ByteArray} head
+        (λ h. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = P.List {0} ByteArray} tail
+          (λ t. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} (List-cons-con h t)))
+      ≡ Except-error-con x
+head_refused head tail x ph = λ i.
+    Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = ByteArray} {β = P.List {0} ByteArray} (ph i)
+        (λ h. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = P.List {0} ByteArray} tail
+          (λ t. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} (List-cons-con h t)))
+
+tail_refused : (head : Ok) (tail : Parts) (b : List ℕ) (x : EthLib-Serialization-Ssz-Err) → head ≡ ok (bytes b) → tail ≡ Except-error-con x
+    → Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = ByteArray} {β = P.List {0} ByteArray} head
+        (λ h. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = P.List {0} ByteArray} tail
+          (λ t. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} (List-cons-con h t)))
+      ≡ Except-error-con x
+tail_refused head tail b x ph pt = λ i.
+    Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = ByteArray} {β = P.List {0} ByteArray} (ph i)
+        (λ h. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = P.List {0} ByteArray} (pt i)
+          (λ t. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} (List-cons-con h t)))
+
+-- the elements of a vector or a list: EthLib refuses the first one that we refuse
+each_errs : (ν : Naming) (p e : Schema) → schema_size e < schema_size p → Writes ν e → SoundAt e → ErrsAt ν e → Shared e
+    → (i : ℕ) (vs : Value) → ((j : ℕ) → j < i + value_count vs → child p j ≡ some e) → NativeValue vs → ValueBytes vs
+    → legible_parts (smaller_legible p) p i vs → (r : ErrKind) → encode_parts_err (smaller_encode_err p) p i vs ≡ some r
+    → PartsRefused (serialize_each (desc ν e) (embeds vs)) r
+each_errs ν p e lt we se ee she i empty_values all nv vb leg r h = absurd (none_some h)
+each_errs ν p e lt we se ee she i (more_values v rest) all nv vb leg r h =
+    let hc : child p i ≡ some e = all i omega in
+    let l = leg_head p e i v rest hc leg in
+    let lv : Legible e v = subst (λ f. f v) (legible_child p e lt) l.0 in
+    let tail = serialize_each (desc ν e) (embeds rest) in
+    elim (split (smaller_encode_err p e v) (encode_parts_err (smaller_encode_err p) p (suc i) rest) r (err_head p e i v rest (some r) hc h))
+      [ inl a ↦
+          let x = ee v nv.0 vb.0 lv r (subst (λ f. f v ≡ some r) (encode_err_child p e lt) a) in
+          (x.0, serialize_each-cons (desc ν e) (embed v) (embeds rest) ∙ head_refused (serialize (desc ν e) (embed v)) tail x.0 x.1, x.2)
+      | inr a ↦
+          let first : (write_value e v).0 = se v lv (subst (λ f. f v ≡ none) (encode_err_child p e lt) a.0) in
+          let x = each_errs ν p e lt we se ee she (suc i) rest (λ j bd. all j omega) nv.1 vb.1 l.1 r a.1 in
+          (x.0, serialize_each-cons (desc ν e) (embed v) (embeds rest)
+                ∙ tail_refused (serialize (desc ν e) (embed v)) tail (write_value e v).1 x.0 (we she v nv.0 vb.0 first) x.1, x.2) ]
+each_errs ν p e lt we se ee she i (truth _) all nv vb leg r h = absurd leg
+each_errs ν p e lt we se ee she i (number _ _) all nv vb leg r h = absurd leg
+each_errs ν p e lt we se ee she i (wide _) all nv vb leg r h = absurd leg
+each_errs ν p e lt we se ee she i (octets _) all nv vb leg r h = absurd leg
+each_errs ν p e lt we se ee she i (bits_value _) all nv vb leg r h = absurd leg
+each_errs ν p e lt we se ee she i (sequence _) all nv vb leg r h = absurd leg
+each_errs ν p e lt we se ee she i (selected _ _) all nv vb leg r h = absurd leg
+each_errs ν p e lt we se ee she i none_value all nv vb leg r h = absurd leg
+
+-- what the induction gives at every schema below `p`
+abbrev Both : Naming → Schema → Type 0
+Both ν s = Shared s → Valid s → NativeSchema s → SoundAt s × ErrsAt ν s
+
+abbrev Below : Naming → Schema → Type 0
+Below ν p = (e : Schema) → schema_size e < schema_size p → Both ν e
+
+-- the fields of a container: ours accepts each value it is given, and is given no more than there are fields
+fields_sound : (ν : Naming) (p : Schema) → Below ν p → (ss : Schema) → Shape true ss → Valid ss → NativeSchema ss
+    → (i : ℕ) (vs : Value) → ((j : ℕ) → child p (i + j) ≡ member_at ss j)
+    → legible_parts (smaller_legible p) p i vs → encode_parts_err (smaller_encode_err p) p i vs ≡ none
+    → (write_parts (smaller_writes p) p i vs).0 × (value_count vs ≤ field_count ss)
+fields_sound ν p ih no_fields sh valid ns i empty_values link leg h = (tt, omega)
+fields_sound ν p ih (field t s rest) sh valid ns i empty_values link leg h = (tt, omega)
+fields_sound ν p ih (field t s rest) sh valid ns i (more_values v vs) link leg h =
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : child p i ≡ some s = ap (child p) zero_more ∙ link 0 in
+    let lt : schema_size s < schema_size p = child_smaller p i s hc in
+    let l = leg_head p s i v vs hc leg in
+    let b = both_none (smaller_encode_err p s v) (encode_parts_err (smaller_encode_err p) p (suc i) vs) (err_head p s i v vs none hc h) in
+    let first : (write_value s v).0 =
+        (ih s lt sh.0 valid.0 ns.1).0 v (subst (λ f. f v) (legible_child p s lt) l.0) (subst (λ f. f v ≡ none) (encode_err_child p s lt) b.0) in
+    let head : (smaller_writes p s v).0 = subst (λ f. (f v).0) (sym (write_child p s lt)) first in
+    let next : (j : ℕ) → child p (suc i + j) ≡ member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (child p) e ∙ link (suc j) in
+    let tail = fields_sound ν p ih rest sh.1 valid.1 ns.2 (suc i) vs next l.1 b.1 in
+    (parts_join (smaller_writes p) p s i v vs hc head tail.0, omega only tail.1)
+fields_sound ν p ih no_fields sh valid ns i (more_values v vs) link leg h =
+    let zero_more : i ≡ i + 0 = omega in
+    let hn : child p i ≡ none = ap (child p) zero_more ∙ link 0 in
+    absurd (none_some (sym (err_past p i v vs none hn h)))
+fields_sound ν p ih no_fields sh valid ns i (truth _) link leg h = absurd leg
+fields_sound ν p ih no_fields sh valid ns i (number _ _) link leg h = absurd leg
+fields_sound ν p ih no_fields sh valid ns i (wide _) link leg h = absurd leg
+fields_sound ν p ih no_fields sh valid ns i (octets _) link leg h = absurd leg
+fields_sound ν p ih no_fields sh valid ns i (bits_value _) link leg h = absurd leg
+fields_sound ν p ih no_fields sh valid ns i (sequence _) link leg h = absurd leg
+fields_sound ν p ih no_fields sh valid ns i (selected _ _) link leg h = absurd leg
+fields_sound ν p ih no_fields sh valid ns i none_value link leg h = absurd leg
+fields_sound ν p ih (field _ _ _) sh valid ns i (truth _) link leg h = absurd leg
+fields_sound ν p ih (field _ _ _) sh valid ns i (number _ _) link leg h = absurd leg
+fields_sound ν p ih (field _ _ _) sh valid ns i (wide _) link leg h = absurd leg
+fields_sound ν p ih (field _ _ _) sh valid ns i (octets _) link leg h = absurd leg
+fields_sound ν p ih (field _ _ _) sh valid ns i (bits_value _) link leg h = absurd leg
+fields_sound ν p ih (field _ _ _) sh valid ns i (sequence _) link leg h = absurd leg
+fields_sound ν p ih (field _ _ _) sh valid ns i (selected _ _) link leg h = absurd leg
+fields_sound ν p ih (field _ _ _) sh valid ns i none_value link leg h = absurd leg
+fields_sound ν p ih boolean sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih (unsigned _) sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih (byte_vector _) sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih (byte_list _) sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih (bit_vector _) sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih (bit_list _) sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih (vector_of _ _) sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih (list_of _ _) sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih (container _) sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih (progressive_of _ _) sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih (union_of _) sh valid ns i vs link leg h = absurd sh
+fields_sound ν p ih none_option sh valid ns i vs link leg h = absurd sh
+
+-- the fields of a container: EthLib refuses the first value that we refuse, and a value past the last field
+fields_errs : (ν : Naming) (p : Schema) → Below ν p → (ss : Schema) → Shape true ss → Valid ss → NativeSchema ss
+    → (i : ℕ) (vs : Value) → ((j : ℕ) → child p (i + j) ≡ member_at ss j) → NativeValue vs → ValueBytes vs
+    → legible_parts (smaller_legible p) p i vs → (r : ErrKind) → encode_parts_err (smaller_encode_err p) p i vs ≡ some r
+    → PartsRefused (Ser.serialize_fields (descs ν ss) (embeds vs)) r
+fields_errs ν p ih no_fields sh valid ns i empty_values link nv vb leg r h = absurd (none_some h)
+fields_errs ν p ih (field t s rest) sh valid ns i empty_values link nv vb leg r h = absurd (none_some h)
+fields_errs ν p ih no_fields sh valid ns i (more_values v vs) link nv vb leg r h =
+    let zero_more : i ≡ i + 0 = omega in
+    let hn : child p i ≡ none = ap (child p) zero_more ∙ link 0 in
+    (Err-type_mismatch-con, serialize_fields-nil-cons (embed v) (embeds vs), some_same (err_past p i v vs (some r) hn h))
+fields_errs ν p ih (field t s rest) sh valid ns i (more_values v vs) link nv vb leg r h =
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : child p i ≡ some s = ap (child p) zero_more ∙ link 0 in
+    let lt : schema_size s < schema_size p = child_smaller p i s hc in
+    let l = leg_head p s i v vs hc leg in
+    let lv : Legible s v = subst (λ f. f v) (legible_child p s lt) l.0 in
+    let both = ih s lt sh.0 valid.0 ns.1 in
+    let tail = Ser.serialize_fields (descs ν rest) (embeds vs) in
+    let next : (j : ℕ) → child p (suc i + j) ≡ member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (child p) e ∙ link (suc j) in
+    elim (split (smaller_encode_err p s v) (encode_parts_err (smaller_encode_err p) p (suc i) vs) r (err_head p s i v vs (some r) hc h))
+      [ inl a ↦
+          let x = both.1 v nv.0 vb.0 lv r (subst (λ f. f v ≡ some r) (encode_err_child p s lt) a) in
+          (x.0, serialize_fields-cons (desc ν s) (descs ν rest) (embed v) (embeds vs)
+                ∙ head_refused (serialize (desc ν s) (embed v)) tail x.0 x.1, x.2)
+      | inr a ↦
+          let first : (write_value s v).0 = both.0 v lv (subst (λ f. f v ≡ none) (encode_err_child p s lt) a.0) in
+          let x = fields_errs ν p ih rest sh.1 valid.1 ns.2 (suc i) vs next nv.1 vb.1 l.1 r a.1 in
+          (x.0, serialize_fields-cons (desc ν s) (descs ν rest) (embed v) (embeds vs)
+                ∙ tail_refused (serialize (desc ν s) (embed v)) tail (write_value s v).1 x.0 (writes_all ν s sh.0 v nv.0 vb.0 first) x.1, x.2) ]
+fields_errs ν p ih no_fields sh valid ns i (truth _) link nv vb leg r h = absurd leg
+fields_errs ν p ih no_fields sh valid ns i (number _ _) link nv vb leg r h = absurd leg
+fields_errs ν p ih no_fields sh valid ns i (wide _) link nv vb leg r h = absurd leg
+fields_errs ν p ih no_fields sh valid ns i (octets _) link nv vb leg r h = absurd leg
+fields_errs ν p ih no_fields sh valid ns i (bits_value _) link nv vb leg r h = absurd leg
+fields_errs ν p ih no_fields sh valid ns i (sequence _) link nv vb leg r h = absurd leg
+fields_errs ν p ih no_fields sh valid ns i (selected _ _) link nv vb leg r h = absurd leg
+fields_errs ν p ih no_fields sh valid ns i none_value link nv vb leg r h = absurd leg
+fields_errs ν p ih (field _ _ _) sh valid ns i (truth _) link nv vb leg r h = absurd leg
+fields_errs ν p ih (field _ _ _) sh valid ns i (number _ _) link nv vb leg r h = absurd leg
+fields_errs ν p ih (field _ _ _) sh valid ns i (wide _) link nv vb leg r h = absurd leg
+fields_errs ν p ih (field _ _ _) sh valid ns i (octets _) link nv vb leg r h = absurd leg
+fields_errs ν p ih (field _ _ _) sh valid ns i (bits_value _) link nv vb leg r h = absurd leg
+fields_errs ν p ih (field _ _ _) sh valid ns i (sequence _) link nv vb leg r h = absurd leg
+fields_errs ν p ih (field _ _ _) sh valid ns i (selected _ _) link nv vb leg r h = absurd leg
+fields_errs ν p ih (field _ _ _) sh valid ns i none_value link nv vb leg r h = absurd leg
+fields_errs ν p ih boolean sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih (unsigned _) sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih (byte_vector _) sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih (byte_list _) sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih (bit_vector _) sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih (bit_list _) sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih (vector_of _ _) sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih (list_of _ _) sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih (container _) sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih (progressive_of _ _) sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih (union_of _) sh valid ns i vs link nv vb leg r h = absurd sh
+fields_errs ν p ih none_option sh valid ns i vs link nv vb leg r h = absurd sh
+
+-- the fields of a container: with every value accepted and a field left over, EthLib finds the type mismatched
+fields_short : (ν : Naming) (p : Schema) → Below ν p → (ss : Schema) → Shape true ss → Valid ss → NativeSchema ss
+    → (i : ℕ) (vs : Value) → ((j : ℕ) → child p (i + j) ≡ member_at ss j) → NativeValue vs → ValueBytes vs
+    → legible_parts (smaller_legible p) p i vs → encode_parts_err (smaller_encode_err p) p i vs ≡ none
+    → value_count vs < field_count ss
+    → Ser.serialize_fields (descs ν ss) (embeds vs) ≡ Except-error-con Err-type_mismatch-con
+fields_short ν p ih no_fields sh valid ns i empty_values link nv vb leg h short = absurd (omega only short)
+fields_short ν p ih no_fields sh valid ns i (more_values v vs) link nv vb leg h short = absurd (omega only short)
+fields_short ν p ih (field t s rest) sh valid ns i empty_values link nv vb leg h short = serialize_fields-cons-nil (desc ν s) (descs ν rest)
+fields_short ν p ih (field t s rest) sh valid ns i (more_values v vs) link nv vb leg h short =
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : child p i ≡ some s = ap (child p) zero_more ∙ link 0 in
+    let lt : schema_size s < schema_size p = child_smaller p i s hc in
+    let l = leg_head p s i v vs hc leg in
+    let b = both_none (smaller_encode_err p s v) (encode_parts_err (smaller_encode_err p) p (suc i) vs) (err_head p s i v vs none hc h) in
+    let first : (write_value s v).0 =
+        (ih s lt sh.0 valid.0 ns.1).0 v (subst (λ f. f v) (legible_child p s lt) l.0) (subst (λ f. f v ≡ none) (encode_err_child p s lt) b.0) in
+    let next : (j : ℕ) → child p (suc i + j) ≡ member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (child p) e ∙ link (suc j) in
+    let tail = fields_short ν p ih rest sh.1 valid.1 ns.2 (suc i) vs next nv.1 vb.1 l.1 b.1 (omega only short) in
+    serialize_fields-cons (desc ν s) (descs ν rest) (embed v) (embeds vs)
+    ∙ tail_refused (serialize (desc ν s) (embed v)) (Ser.serialize_fields (descs ν rest) (embeds vs)) (write_value s v).1
+        Err-type_mismatch-con (writes_all ν s sh.0 v nv.0 vb.0 first) tail
+fields_short ν p ih no_fields sh valid ns i (truth _) link nv vb leg h short = absurd leg
+fields_short ν p ih no_fields sh valid ns i (number _ _) link nv vb leg h short = absurd leg
+fields_short ν p ih no_fields sh valid ns i (wide _) link nv vb leg h short = absurd leg
+fields_short ν p ih no_fields sh valid ns i (octets _) link nv vb leg h short = absurd leg
+fields_short ν p ih no_fields sh valid ns i (bits_value _) link nv vb leg h short = absurd leg
+fields_short ν p ih no_fields sh valid ns i (sequence _) link nv vb leg h short = absurd leg
+fields_short ν p ih no_fields sh valid ns i (selected _ _) link nv vb leg h short = absurd leg
+fields_short ν p ih no_fields sh valid ns i none_value link nv vb leg h short = absurd leg
+fields_short ν p ih (field _ _ _) sh valid ns i (truth _) link nv vb leg h short = absurd leg
+fields_short ν p ih (field _ _ _) sh valid ns i (number _ _) link nv vb leg h short = absurd leg
+fields_short ν p ih (field _ _ _) sh valid ns i (wide _) link nv vb leg h short = absurd leg
+fields_short ν p ih (field _ _ _) sh valid ns i (octets _) link nv vb leg h short = absurd leg
+fields_short ν p ih (field _ _ _) sh valid ns i (bits_value _) link nv vb leg h short = absurd leg
+fields_short ν p ih (field _ _ _) sh valid ns i (sequence _) link nv vb leg h short = absurd leg
+fields_short ν p ih (field _ _ _) sh valid ns i (selected _ _) link nv vb leg h short = absurd leg
+fields_short ν p ih (field _ _ _) sh valid ns i none_value link nv vb leg h short = absurd leg
+fields_short ν p ih boolean sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih (unsigned _) sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih (byte_vector _) sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih (byte_list _) sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih (bit_vector _) sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih (bit_list _) sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih (vector_of _ _) sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih (list_of _ _) sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih (container _) sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih (progressive_of _ _) sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih (union_of _) sh valid ns i vs link nv vb leg h short = absurd sh
+fields_short ν p ih none_option sh valid ns i vs link nv vb leg h short = absurd sh
+
+-- ---- the layout of the parts: our refusal there is EthLib's offset overflow
+
+-- parts that pair with their slots and have the widths of the inline ones, with no bound on the whole
+abbrev Sizes : List Slot → List (List ℕ) → Type 0
+Sizes [] [] = Unit {0}
+Sizes (inline_bytes n ∷ ss) (x ∷ xs) = (length x ≡ n) × Sizes ss xs
+Sizes (pointer ∷ ss) (x ∷ xs) = Sizes ss xs
+Sizes _ _ = ⊥
+
+sizes_count : (ss : List Slot) (xs : List (List ℕ)) → Sizes ss xs → length xs ≡ length ss
+sizes_count [] [] sz = refl
+sizes_count (inline_bytes _ ∷ ss) (_ ∷ xs) sz = ap suc (sizes_count ss xs sz.1)
+sizes_count (pointer ∷ ss) (_ ∷ xs) sz = ap suc (sizes_count ss xs sz)
+sizes_count [] (_ ∷ _) bad = absurd bad
+sizes_count (inline_bytes _ ∷ _) [] bad = absurd bad
+sizes_count (pointer ∷ _) [] bad = absurd bad
+
+rest_none : (ss : List Slot) (xs : List (List ℕ)) (pos : ℕ) → pos < 2 ^ 32 → serialize_rest_err ss xs pos ≡ none
+    → Fits ss xs pos × (pos + length (payload (variables ss xs)) < 2 ^ 32)
+rest_none [] [] pos small h = (tt, omega only small)
+rest_none (inline_bytes n ∷ ss) (x ∷ xs) pos small h =
+    let c = cond_none (eqb (length x) n) (serialize_rest_err ss xs pos) err_length h in
+    let r = rest_none ss xs pos small c.1 in
+    ((eqb_out (length x) n c.0, r.0), r.1)
+rest_none (pointer ∷ ss) (x ∷ xs) pos small h =
+    let c = cond_none (ltb (pos + length x) (2 ^ 32)) (serialize_rest_err ss xs (pos + length x)) err_overflow h in
+    let next : pos + length x < 2 ^ 32 = ltb_out (pos + length x) (2 ^ 32) c.0 in
+    let r = rest_none ss xs (pos + length x) next c.1 in
+    let e : 256 ^ 4 ≡ 2 ^ 32 = refl in
+    ((subst (λ q. pos < q) (sym e) small, r.0), omega only (r.1, length-append x (payload (variables ss xs))))
+rest_none [] (_ ∷ _) pos small h = absurd (none_some (sym h))
+rest_none (inline_bytes _ ∷ _) [] pos small h = absurd (none_some (sym h))
+rest_none (pointer ∷ _) [] pos small h = absurd (none_some (sym h))
+
+rest_some : (ss : List Slot) (xs : List (List ℕ)) (pos : ℕ) (r : ErrKind) → Sizes ss xs → serialize_rest_err ss xs pos ≡ some r
+    → (r ≡ err_overflow) × (2 ^ 32 ≤ pos + length (payload (variables ss xs)))
+rest_some [] [] pos r sz h = absurd (none_some h)
+rest_some (inline_bytes n ∷ ss) (x ∷ xs) pos r sz h =
+    rest_some ss xs pos r sz.1
+      (subst (λ c. cond c (serialize_rest_err ss xs pos) (some err_length) ≡ some r) (eqb_in (length x) n sz.0) h)
+rest_some (pointer ∷ ss) (x ∷ xs) pos r sz h =
+    elim (cond_some (ltb (pos + length x) (2 ^ 32)) (serialize_rest_err ss xs (pos + length x)) err_overflow r h)
+      [ inl c ↦ let t = rest_some ss xs (pos + length x) r sz c.1 in
+          (t.0, omega only (t.1, length-append x (payload (variables ss xs))))
+      | inr c ↦ (c.1, omega only (ltb_off (pos + length x) (2 ^ 32) c.0, length-append x (payload (variables ss xs)))) ]
+rest_some [] (_ ∷ _) pos r bad h = absurd bad
+rest_some (inline_bytes _ ∷ _) [] pos r bad h = absurd bad
+rest_some (pointer ∷ _) [] pos r bad h = absurd bad
+
+fields_none : (ss : List Slot) (xs : List (List ℕ)) → serialize_fields_err ss xs ≡ none
+    → Fits ss xs (head_size ss) × (length (serialize_fields ss xs) < 2 ^ 32)
+fields_none ss xs h =
+    let c = cond_none (ltb (head_size ss) (2 ^ 32)) (serialize_rest_err ss xs (head_size ss)) err_overflow h in
+    let r = rest_none ss xs (head_size ss) (ltb_out (head_size ss) (2 ^ 32) c.0) c.1 in
+    (r.0, omega only (r.1, serialized_size ss xs r.0))
+
+fields_some : (ss : List Slot) (xs : List (List ℕ)) (r : ErrKind) → Sizes ss xs → serialize_fields_err ss xs ≡ some r
+    → (r ≡ err_overflow) × (2 ^ 32 ≤ head_size ss + length (payload (variables ss xs)))
+fields_some ss xs r sz h =
+    elim (cond_some (ltb (head_size ss) (2 ^ 32)) (serialize_rest_err ss xs (head_size ss)) err_overflow r h)
+      [ inl c ↦ rest_some ss xs (head_size ss) r sz c.1
+      | inr c ↦ (c.1, omega only (ltb_off (head_size ss) (2 ^ 32) c.0)) ]
+
+sz_head_width : (ss : List Slot) (xs : List (List ℕ)) → Sizes ss xs → head_width (zipped ss xs) ≡ head_size ss
+sz_head_width [] [] sz = refl
+sz_head_width (inline_bytes n ∷ ss) (x ∷ xs) sz =
+    let e : head_size ss + n ≡ n + head_size ss = omega in
+    head_width-cons true (bytes x) (zipped ss xs)
+    ∙ Nat-add_native (ByteArray-size (bytes x)) (head_width (zipped ss xs))
+    ∙ (λ i. sz_head_width ss xs sz.1 i + (bytes_size x ∙ sz.0) i)
+    ∙ e
+sz_head_width (pointer ∷ ss) (x ∷ xs) sz =
+    let e : head_size ss + 4 ≡ 4 + head_size ss = omega in
+    head_width-cons false (bytes x) (zipped ss xs)
+    ∙ Nat-add_native 4 (head_width (zipped ss xs))
+    ∙ ap (λ k. k + 4) (sz_head_width ss xs sz)
+    ∙ e
+sz_head_width [] (_ ∷ _) bad = absurd bad
+sz_head_width (inline_bytes _ ∷ _) [] bad = absurd bad
+sz_head_width (pointer ∷ _) [] bad = absurd bad
+
+sz_body_width : (ss : List Slot) (xs : List (List ℕ)) → Sizes ss xs → body_width (zipped ss xs) ≡ length (payload (variables ss xs))
+sz_body_width [] [] sz = refl
+sz_body_width (inline_bytes n ∷ ss) (x ∷ xs) sz = body_width-cons-inline (bytes x) (zipped ss xs) ∙ sz_body_width ss xs sz.1
+sz_body_width (pointer ∷ ss) (x ∷ xs) sz =
+    let e : length (payload (variables ss xs)) + length x ≡ length x + length (payload (variables ss xs)) = omega in
+    body_width-cons_variable (bytes x) (zipped ss xs)
+    ∙ Nat-add_native (ByteArray-size (bytes x)) (body_width (zipped ss xs))
+    ∙ (λ i. sz_body_width ss xs sz i + bytes_size x i)
+    ∙ e
+    ∙ sym (length-append x (payload (variables ss xs)))
+sz_body_width [] (_ ∷ _) bad = absurd bad
+sz_body_width (inline_bytes _ ∷ _) [] bad = absurd bad
+sz_body_width (pointer ∷ _) [] bad = absurd bad
+
+-- Parts of the right widths that take 2 ^ 32 bytes or more: `assemble` refuses them, for an offset that would wrap.
+assemble_bad : (ss : List Slot) (xs : List (List ℕ)) → Sizes ss xs → 2 ^ 32 ≤ head_size ss + length (payload (variables ss xs))
+    → (x : EthLib-Serialization-Ssz-Err) × (assemble (ml_flags ss) (ml_parts xs) ≡ Except-error-con x) × (kind x ≡ err_overflow)
+assemble_bad ss xs sz big =
+    let z = zipped ss xs in
+    let total = Nat-add (head_width z) (body_width z) in
+    let e : length (payload (variables ss xs)) + head_size ss ≡ head_size ss + length (payload (variables ss xs)) = omega in
+    let size : total ≡ head_size ss + length (payload (variables ss xs)) =
+        Nat-add_native (head_width z) (body_width z) ∙ (λ i. sz_body_width ss xs sz i + sz_head_width ss xs sz i) ∙ e in
+    (Err-offset_overflow-con total,
+     if_true (P.Nat-dec_le (Nat-pow 2 (Nat-mul 8 4)) total) (big_true total (subst (λ q. 2 ^ 32 ≤ q) (sym size) big)),
+     refl)
+
+-- ---- the widths of what was written
+
+wire_sized : (s : Schema) → NativeSchema s → (v : Value) → NativeValue v → (write_value s v).0 → Sized s (write_value s v).1
+wire_sized s ns v nv good = (typed_round_trip s ns v nv good).0.2
+
+sized_slot : (o : Option ℕ) (x : List ℕ) (ss : List Slot) (xs : List (List ℕ))
+    → (elim o [ none ↦ Unit {0} | some w ↦ length x ≡ w ]) → Sizes ss xs → Sizes (slot_of o ∷ ss) (x ∷ xs)
+sized_slot none x ss xs _ t = t
+sized_slot (some w) x ss xs e t = (e, t)
+
+repeated_suc : (o : Option ℕ) (n : ℕ) → repeated o (suc n) ≡ slot_of o ∷ repeated o n
+repeated_suc none n = refl
+repeated_suc (some w) n = refl
+
+repeated_zero : (o : Option ℕ) → Sizes (repeated o 0) []
+repeated_zero none = tt
+repeated_zero (some w) = tt
+
+each_sizes : (p e : Schema) → schema_size e < schema_size p → NativeSchema e → (i : ℕ) (vs : Value)
+    → ((j : ℕ) → j < i + value_count vs → child p j ≡ some e) → NativeValue vs → (write_parts (smaller_writes p) p i vs).0
+    → Sizes (repeated (fixed e) (value_count vs)) (write_parts (smaller_writes p) p i vs).1
+each_sizes p e lt ns i empty_values all nv good = repeated_zero (fixed e)
+each_sizes p e lt ns i (more_values v rest) all nv good =
+    let w = smaller_writes p in
+    let hc : child p i ≡ some e = all i omega in
+    let sp = parts_head w p e i v rest hc good in
+    let same : w e ≡ write_value e = write_child p e lt in
+    let first : (write_value e v).0 = subst (λ f. (f v).0) same sp.0 in
+    let sized : Sized e (w e v).1 = subst (λ f. Sized e (f v).1) (sym same) (wire_sized e ns v nv.0 first) in
+    let tail = each_sizes p e lt ns (suc i) rest (λ j b. all j omega) nv.1 sp.1 in
+    subst (λ l. Sizes (repeated (fixed e) (suc (value_count rest))) l) (sym (parts_wire w p e i v rest hc))
+      (subst (λ l. Sizes l ((w e v).1 ∷ (write_parts w p (suc i) rest).1)) (sym (repeated_suc (fixed e) (value_count rest)))
+        (sized_slot (fixed e) (w e v).1 (repeated (fixed e) (value_count rest)) (write_parts w p (suc i) rest).1 sized tail))
+each_sizes p e lt ns i (truth _) all nv good = absurd good
+each_sizes p e lt ns i (number _ _) all nv good = absurd good
+each_sizes p e lt ns i (wide _) all nv good = absurd good
+each_sizes p e lt ns i (octets _) all nv good = absurd good
+each_sizes p e lt ns i (bits_value _) all nv good = absurd good
+each_sizes p e lt ns i (sequence _) all nv good = absurd good
+each_sizes p e lt ns i (selected _ _) all nv good = absurd good
+each_sizes p e lt ns i none_value all nv good = absurd good
+
+fields_sizes : (p ss : Schema) → Shape true ss → NativeSchema ss → (i : ℕ) (vs : Value)
+    → ((j : ℕ) → child p (i + j) ≡ member_at ss j) → NativeValue vs → (write_parts (smaller_writes p) p i vs).0
+    → value_count vs ≡ field_count ss → Sizes (chain_slots ss) (write_parts (smaller_writes p) p i vs).1
+fields_sizes p no_fields sh ns i empty_values link nv good count = tt
+fields_sizes p (field t s rest) sh ns i (more_values v vs) link nv good count =
+    let w = smaller_writes p in
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : child p i ≡ some s = ap (child p) zero_more ∙ link 0 in
+    let lt : schema_size s < schema_size p = child_smaller p i s hc in
+    let sp = parts_head w p s i v vs hc good in
+    let same : w s ≡ write_value s = write_child p s lt in
+    let first : (write_value s v).0 = subst (λ f. (f v).0) same sp.0 in
+    let sized : Sized s (w s v).1 = subst (λ f. Sized s (f v).1) (sym same) (wire_sized s ns.1 v nv.0 first) in
+    let next : (j : ℕ) → child p (suc i + j) ≡ member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (child p) e ∙ link (suc j) in
+    let tail = fields_sizes p rest sh.1 ns.2 (suc i) vs next nv.1 sp.1 (omega only count) in
+    subst (λ l. Sizes (slot_of (fixed s) ∷ chain_slots rest) l) (sym (parts_wire w p s i v vs hc))
+      (sized_slot (fixed s) (w s v).1 (chain_slots rest) (write_parts w p (suc i) vs).1 sized tail)
+fields_sizes p no_fields sh ns i (more_values _ _) link nv good count = absurd (omega only count)
+fields_sizes p (field _ _ _) sh ns i empty_values link nv good count = absurd (omega only count)
+fields_sizes p no_fields sh ns i (truth _) link nv good count = absurd good
+fields_sizes p no_fields sh ns i (number _ _) link nv good count = absurd good
+fields_sizes p no_fields sh ns i (wide _) link nv good count = absurd good
+fields_sizes p no_fields sh ns i (octets _) link nv good count = absurd good
+fields_sizes p no_fields sh ns i (bits_value _) link nv good count = absurd good
+fields_sizes p no_fields sh ns i (sequence _) link nv good count = absurd good
+fields_sizes p no_fields sh ns i (selected _ _) link nv good count = absurd good
+fields_sizes p no_fields sh ns i none_value link nv good count = absurd good
+fields_sizes p (field _ _ _) sh ns i (truth _) link nv good count = absurd good
+fields_sizes p (field _ _ _) sh ns i (number _ _) link nv good count = absurd good
+fields_sizes p (field _ _ _) sh ns i (wide _) link nv good count = absurd good
+fields_sizes p (field _ _ _) sh ns i (octets _) link nv good count = absurd good
+fields_sizes p (field _ _ _) sh ns i (bits_value _) link nv good count = absurd good
+fields_sizes p (field _ _ _) sh ns i (sequence _) link nv good count = absurd good
+fields_sizes p (field _ _ _) sh ns i (selected _ _) link nv good count = absurd good
+fields_sizes p (field _ _ _) sh ns i none_value link nv good count = absurd good
+fields_sizes p boolean sh ns i vs link nv good count = absurd sh
+fields_sizes p (unsigned _) sh ns i vs link nv good count = absurd sh
+fields_sizes p (byte_vector _) sh ns i vs link nv good count = absurd sh
+fields_sizes p (byte_list _) sh ns i vs link nv good count = absurd sh
+fields_sizes p (bit_vector _) sh ns i vs link nv good count = absurd sh
+fields_sizes p (bit_list _) sh ns i vs link nv good count = absurd sh
+fields_sizes p (vector_of _ _) sh ns i vs link nv good count = absurd sh
+fields_sizes p (list_of _ _) sh ns i vs link nv good count = absurd sh
+fields_sizes p (container _) sh ns i vs link nv good count = absurd sh
+fields_sizes p (progressive_of _ _) sh ns i vs link nv good count = absurd sh
+fields_sizes p (union_of _) sh ns i vs link nv good count = absurd sh
+fields_sizes p none_option sh ns i vs link nv good count = absurd sh
+
+-- ---- the children of a valid schema are valid
+
+children_same : (p e : Schema) (n : ℕ) → ((j : ℕ) → j < n → child p j ≡ some e) → Valid e → Children p n
+children_same p e zero all ve = tt
+children_same p e (suc n) all ve =
+    (children_same p e n (λ j b. all j (omega only b)) ve,
+     subst (λ c. elim c [ none ↦ ⊥ | some s ↦ Valid s ]) (sym (all n omega)) ve)
+
+member_valid : (ss : Schema) (i : ℕ) → Valid ss → i < field_count ss → elim (member_at ss i) [ none ↦ ⊥ | some s ↦ Valid s ]
+member_valid (field t s rest) zero valid lt = valid.0
+member_valid (field t s rest) (suc i) valid lt = member_valid rest i valid.1 (omega only lt)
+member_valid boolean i valid lt = absurd (omega only lt)
+member_valid (unsigned _) i valid lt = absurd (omega only lt)
+member_valid (byte_vector _) i valid lt = absurd (omega only lt)
+member_valid (byte_list _) i valid lt = absurd (omega only lt)
+member_valid (bit_vector _) i valid lt = absurd (omega only lt)
+member_valid (bit_list _) i valid lt = absurd (omega only lt)
+member_valid (vector_of _ _) i valid lt = absurd (omega only lt)
+member_valid (list_of _ _) i valid lt = absurd (omega only lt)
+member_valid (container _) i valid lt = absurd (omega only lt)
+member_valid (progressive_of _ _) i valid lt = absurd (omega only lt)
+member_valid (union_of _) i valid lt = absurd (omega only lt)
+member_valid no_fields i valid lt = absurd (omega only lt)
+member_valid none_option i valid lt = absurd (omega only lt)
+
+children_container : (ss : Schema) (n : ℕ) → Valid ss → n ≤ field_count ss → Children (container ss) n
+children_container ss zero valid le = tt
+children_container ss (suc n) valid le = (children_container ss n valid (omega only le), member_valid ss n valid (omega only le))
+-- ---- a vector, a list, a container: the parts, then their layout
+
+abbrev seq_run : Naming → Schema → Value → Ok
+seq_run ν e vs = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray}
+    (serialize_each (desc ν e) (embeds vs)) (λ parts. assemble_sequence (desc ν e) parts)
+
+abbrev struct_run : Naming → Schema → Value → Ok
+struct_run ν ss vs = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray}
+    (Ser.serialize_fields (descs ν ss) (embeds vs)) (λ parts. assemble_struct (descs ν ss) parts)
+
+abbrev RunRefused : Ok → ErrKind → Type 0
+RunRefused run k = (x : EthLib-Serialization-Ssz-Err) × (run ≡ Except-error-con x) × (kind x ≡ k)
+
+seq_sound : (p e : Schema) → schema_size e < schema_size p → SoundAt e → (vs : Value)
+    → ((j : ℕ) → j < value_count vs → child p j ≡ some e) → Arity p (value_count vs) → Children p (value_count vs)
+    → legible_parts (smaller_legible p) p 0 vs
+    → elim (encode_parts_err (smaller_encode_err p) p 0 vs) [ some x ↦ some x | none ↦
+        serialize_fields_err (widths (field_widths p (value_count vs))) (write_parts (smaller_writes p) p 0 vs).1 ] ≡ none
+    → (write_sequence (smaller_writes p) p vs).0
+seq_sound p e lt se vs all arity children leg h =
+    let ss = widths (field_widths p (value_count vs)) in
+    let xs = (write_parts (smaller_writes p) p 0 vs).1 in
+    let b = both_none (encode_parts_err (smaller_encode_err p) p 0 vs) (serialize_fields_err ss xs) h in
+    let parts = each_sound p e lt se 0 vs (λ j bd. all j (omega only bd)) leg b.0 in
+    let f = fields_none ss xs b.1 in
+    ((arity, children, parts, f.0), f.1)
+
+seq_errs : (ν : Naming) (p e : Schema) → schema_size e < schema_size p → Writes ν e → SoundAt e → ErrsAt ν e → Shared e → Valid e
+    → NativeSchema e → (vs : Value) → ((j : ℕ) → j < value_count vs → child p j ≡ some e) → NativeValue vs → ValueBytes vs
+    → legible_parts (smaller_legible p) p 0 vs → (r : ErrKind)
+    → elim (encode_parts_err (smaller_encode_err p) p 0 vs) [ some x ↦ some x | none ↦
+        serialize_fields_err (widths (field_widths p (value_count vs))) (write_parts (smaller_writes p) p 0 vs).1 ] ≡ some r
+    → RunRefused (seq_run ν e vs) r
+seq_errs ν p e lt we se ee she ve nse vs all nv vb leg r h =
+    let n = value_count vs in
+    let ss = widths (field_widths p n) in
+    let xs = (write_parts (smaller_writes p) p 0 vs).1 in
+    let all0 : (j : ℕ) → j < 0 + value_count vs → child p j ≡ some e = λ j bd. all j (omega only bd) in
+    elim (split (encode_parts_err (smaller_encode_err p) p 0 vs) (serialize_fields_err ss xs) r h)
+      [ inl a ↦
+          let x = each_errs ν p e lt we se ee she 0 vs all0 nv vb leg r a in
+          (x.0, (λ k. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray} (x.1 k)
+                  (λ parts. assemble_sequence (desc ν e) parts)), x.2)
+      | inr a ↦
+          let good = each_sound p e lt se 0 vs all0 leg a.0 in
+          let each = each_ok ν p e lt we she 0 vs all0 nv vb good in
+          let sz : Sizes ss xs = subst (λ l. Sizes l xs) (sym (homogeneous p e n all)) (each_sizes p e lt nse 0 vs all0 nv good) in
+          let fs = fields_some ss xs r sz a.1 in
+          let count : length xs ≡ n = sizes_count ss xs sz ∙ widths_count (field_widths p n) ∙ field_count_exact p n in
+          let flags : List-map {0, 0} {α = ByteArray} {β = Bool} ⦃cβ = Bool-coded⦄ (λ _. Desc-is_fixed (desc ν e)) (ml_parts xs) ≡ ml_flags ss =
+              const_flags (Desc-is_fixed (desc ν e)) (fixed e) xs (is_fixed_ok ν e she ve)
+              ∙ ap (λ k. ml_flags (repeated (fixed e) k)) count
+              ∙ ap ml_flags (sym (homogeneous p e n all)) in
+          let bad = assemble_bad ss xs sz fs.1 in
+          (bad.0,
+           (λ k. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray} (each k)
+              (λ parts. assemble_sequence (desc ν e) parts))
+           ∙ (λ k. assemble (flags k) (ml_parts xs))
+           ∙ bad.1,
+           bad.2 ∙ sym fs.0) ]
+
+struct_sound : (ν : Naming) (ss : Schema) → Below ν (container ss) → Shape true ss → Valid ss → NativeSchema ss → (vs : Value)
+    → legible_parts (smaller_legible (container ss)) (container ss) 0 vs
+    → encode_err (container ss) (sequence vs) ≡ none
+    → (write_sequence (smaller_writes (container ss)) (container ss) vs).0
+struct_sound ν ss ih sh valid ns vs leg h =
+    let p = container ss in
+    let n = value_count vs in
+    let slots = widths (field_widths p n) in
+    let xs = (write_parts (smaller_writes p) p 0 vs).1 in
+    let counted = cond (eqb n (field_count ss)) none (some err_type) in
+    let b = both_none (encode_parts_err (smaller_encode_err p) p 0 vs)
+        (elim counted [ some x ↦ some x | none ↦ serialize_fields_err slots xs ]) h in
+    let b2 = both_none counted (serialize_fields_err slots xs) b.1 in
+    let arity : n ≡ field_count ss = eqb_out n (field_count ss) (cond_none (eqb n (field_count ss)) none err_type b2.0).0 in
+    let link : (j : ℕ) → child p (0 + j) ≡ member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (child p) e in
+    let fs = fields_sound ν p ih ss sh valid ns 0 vs link leg b.0 in
+    let f = fields_none slots xs b2.1 in
+    ((arity, children_container ss n valid (omega only arity), fs.0, f.0), f.1)
+
+struct_errs : (ν : Naming) (ss : Schema) → Below ν (container ss) → Shape true ss → Valid ss → NativeSchema ss → (vs : Value)
+    → NativeValue vs → ValueBytes vs → legible_parts (smaller_legible (container ss)) (container ss) 0 vs
+    → (r : ErrKind) → encode_err (container ss) (sequence vs) ≡ some r
+    → RunRefused (struct_run ν ss vs) r
+struct_errs ν ss ih sh valid ns vs nv vb leg r h =
+    let p = container ss in
+    let n = value_count vs in
+    let slots = widths (field_widths p n) in
+    let xs = (write_parts (smaller_writes p) p 0 vs).1 in
+    let counted = cond (eqb n (field_count ss)) none (some err_type) in
+    let link : (j : ℕ) → child p (0 + j) ≡ member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (child p) e in
+    elim (split (encode_parts_err (smaller_encode_err p) p 0 vs)
+            (elim counted [ some x ↦ some x | none ↦ serialize_fields_err slots xs ]) r h)
+      [ inl a ↦
+          let x = fields_errs ν p ih ss sh valid ns 0 vs link nv vb leg r a in
+          (x.0, (λ k. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray} (x.1 k)
+                  (λ parts. assemble_struct (descs ν ss) parts)), x.2)
+      | inr a ↦
+          let fs = fields_sound ν p ih ss sh valid ns 0 vs link leg a.0 in
+          elim (split counted (serialize_fields_err slots xs) r a.1)
+            [ inl m ↦
+                elim (cond_some (eqb n (field_count ss)) none err_type r m)
+                  [ inl c ↦ absurd (none_some c.1)
+                  | inr c ↦
+                      let short = fields_short ν p ih ss sh valid ns 0 vs link nv vb leg a.0
+                          (omega only (fs.1, eqb_off n (field_count ss) c.0)) in
+                      (Err-type_mismatch-con,
+                       (λ k. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray} (short k)
+                          (λ parts. assemble_struct (descs ν ss) parts)),
+                       sym c.1) ]
+            | inr m ↦
+                let arity : n ≡ field_count ss = eqb_out n (field_count ss) (cond_none (eqb n (field_count ss)) none err_type m.0).0 in
+                let fields = fields_ok ν p (λ e lt. writes_all ν e) ss sh 0 vs link nv vb arity fs.0 in
+                let same : slots ≡ chain_slots ss = ap (λ k. widths (field_widths p k)) arity ∙ chain_widths ss in
+                let sz : Sizes slots xs = subst (λ l. Sizes l xs) (sym same) (fields_sizes p ss sh ns 0 vs link nv fs.0 arity) in
+                let fo = fields_some slots xs r sz m.1 in
+                let flags : List-map {0, 0} {α = EthLib-Serialization-Ssz-Desc} {β = Bool} ⦃cβ = Bool-coded⦄ Desc-is_fixed (descs ν ss) ≡ ml_flags slots =
+                    chain_flags ν ss sh valid ∙ ap ml_flags (sym same) in
+                let bad = assemble_bad slots xs sz fo.1 in
+                (bad.0,
+                 (λ k. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = P.List {0} ByteArray} {β = ByteArray} (fields k)
+                    (λ parts. assemble_struct (descs ν ss) parts))
+                 ∙ (λ k. assemble (flags k) (ml_parts xs))
+                 ∙ bad.1,
+                 bad.2 ∙ sym fo.0) ] ]
+-- ---- schema by schema
+
+sound_vector : (e : Schema) (k : ℕ) → SoundAt e → Valid (vector_of e k) → SoundAt (vector_of e k)
+sound_vector e k se valid (sequence vs) leg h =
+    let p = vector_of e k in
+    let n = value_count vs in
+    let b = both_none (cond (eqb n k) none (some err_length))
+        (elim (encode_parts_err (smaller_encode_err p) p 0 vs) [ some x ↦ some x | none ↦
+            serialize_fields_err (widths (field_widths p n)) (write_parts (smaller_writes p) p 0 vs).1 ]) h in
+    let arity : n ≡ k = eqb_out n k (cond_none (eqb n k) none err_length b.0).0 in
+    let all : (j : ℕ) → j < n → child p j ≡ some e = λ j bd. vector_child e k j (omega only (bd, arity)) in
+    (valid, seq_sound p e omega se vs all arity (children_same p e n all valid.1) leg b.1)
+sound_vector e k se valid (truth b) leg h = absurd (none_some (sym h))
+sound_vector e k se valid (number w x) leg h = absurd (none_some (sym h))
+sound_vector e k se valid (wide bs) leg h = absurd (none_some (sym h))
+sound_vector e k se valid (octets bs) leg h = absurd (none_some (sym h))
+sound_vector e k se valid (bits_value bs) leg h = absurd (none_some (sym h))
+sound_vector e k se valid (selected t u) leg h = absurd (none_some (sym h))
+sound_vector e k se valid empty_values leg h = absurd (none_some (sym h))
+sound_vector e k se valid (more_values u us) leg h = absurd (none_some (sym h))
+sound_vector e k se valid none_value leg h = absurd (none_some (sym h))
+
+errs_vector : (ν : Naming) (e : Schema) (k : ℕ) → Writes ν e → SoundAt e → ErrsAt ν e → Shared e → NativeSchema e
+    → Valid (vector_of e k) → (v : Value) → NativeValue v → ValueBytes v → Legible (vector_of e k) v
+    → (r : ErrKind) → encode_err (vector_of e k) v ≡ some r → Refuses (Desc-vector (desc ν e) k) (embed v) r
+errs_vector ν e k we se ee she nse valid (sequence vs) nv vb leg r h =
+    let p = vector_of e k in
+    let n = value_count vs in
+    let size = List-length (embeds vs) in
+    elim (split (cond (eqb n k) none (some err_length))
+            (elim (encode_parts_err (smaller_encode_err p) p 0 vs) [ some x ↦ some x | none ↦
+                serialize_fields_err (widths (field_widths p n)) (write_parts (smaller_writes p) p 0 vs).1 ]) r h)
+      [ inl a ↦
+          elim (cond_some (eqb n k) none err_length r a)
+            [ inl c ↦ absurd (none_some c.1)
+            | inr c ↦
+                (Err-scope-con k size,
+                 serialize-vector-seq (desc ν e) k (embeds vs)
+                 ∙ if_false (P.inst_decidable_eq_bool (Nat-beq size k) true)
+                     (beq_false size k (λ q. eqb_off n k c.0 (sym (embeds_length vs) ∙ q))),
+                 sym c.1) ]
+      | inr a ↦
+          let arity : n ≡ k = eqb_out n k (cond_none (eqb n k) none err_length a.0).0 in
+          let all : (j : ℕ) → j < n → child p j ≡ some e = λ j bd. vector_child e k j (omega only (bd, arity)) in
+          let x = seq_errs ν p e omega we se ee she valid.1 nse vs all nv vb leg r a.1 in
+          (x.0,
+           serialize-vector-seq (desc ν e) k (embeds vs)
+           ∙ if_true (P.inst_decidable_eq_bool (Nat-beq size k) true) (ap (λ q. Nat-beq q k) (embeds_length vs ∙ arity) ∙ beq_self k)
+           ∙ x.1,
+           x.2) ]
+errs_vector ν e k we se ee she nse valid (truth b) nv vb leg r h = wrong (Desc-vector (desc ν e) k) (embed (truth b)) refl r h
+errs_vector ν e k we se ee she nse valid (number w x) nv vb leg r h = wrong (Desc-vector (desc ν e) k) (embed (number w x)) refl r h
+errs_vector ν e k we se ee she nse valid (wide bs) nv vb leg r h = wrong (Desc-vector (desc ν e) k) (embed (wide bs)) refl r h
+errs_vector ν e k we se ee she nse valid (octets bs) nv vb leg r h = wrong (Desc-vector (desc ν e) k) (embed (octets bs)) refl r h
+errs_vector ν e k we se ee she nse valid (bits_value bs) nv vb leg r h = wrong (Desc-vector (desc ν e) k) (embed (bits_value bs)) refl r h
+errs_vector ν e k we se ee she nse valid (selected t u) nv vb leg r h = wrong (Desc-vector (desc ν e) k) (embed (selected t u)) refl r h
+errs_vector ν e k we se ee she nse valid empty_values nv vb leg r h = wrong (Desc-vector (desc ν e) k) (embed empty_values) refl r h
+errs_vector ν e k we se ee she nse valid (more_values u us) nv vb leg r h = wrong (Desc-vector (desc ν e) k) (embed (more_values u us)) refl r h
+errs_vector ν e k we se ee she nse valid none_value nv vb leg r h = wrong (Desc-vector (desc ν e) k) (embed none_value) refl r h
+
+sound_list : (e : Schema) (k : ℕ) → SoundAt e → Valid (list_of e k) → SoundAt (list_of e k)
+sound_list e k se valid (sequence vs) leg h =
+    let p = list_of e k in
+    let n = value_count vs in
+    let b = both_none (cond (ltb n (suc k)) none (some err_length))
+        (elim (encode_parts_err (smaller_encode_err p) p 0 vs) [ some x ↦ some x | none ↦
+            serialize_fields_err (widths (field_widths p n)) (write_parts (smaller_writes p) p 0 vs).1 ]) h in
+    let arity : n < suc k = ltb_out n (suc k) (cond_none (ltb n (suc k)) none err_length b.0).0 in
+    let all : (j : ℕ) → j < n → child p j ≡ some e = λ j bd. list_child e k j (omega only (bd, arity)) in
+    (valid, seq_sound p e omega se vs all arity (children_same p e n all valid) leg b.1)
+sound_list e k se valid (truth b) leg h = absurd (none_some (sym h))
+sound_list e k se valid (number w x) leg h = absurd (none_some (sym h))
+sound_list e k se valid (wide bs) leg h = absurd (none_some (sym h))
+sound_list e k se valid (octets bs) leg h = absurd (none_some (sym h))
+sound_list e k se valid (bits_value bs) leg h = absurd (none_some (sym h))
+sound_list e k se valid (selected t u) leg h = absurd (none_some (sym h))
+sound_list e k se valid empty_values leg h = absurd (none_some (sym h))
+sound_list e k se valid (more_values u us) leg h = absurd (none_some (sym h))
+sound_list e k se valid none_value leg h = absurd (none_some (sym h))
+
+errs_list : (ν : Naming) (e : Schema) (k : ℕ) → Writes ν e → SoundAt e → ErrsAt ν e → Shared e → NativeSchema e
+    → Valid (list_of e k) → (v : Value) → NativeValue v → ValueBytes v → Legible (list_of e k) v
+    → (r : ErrKind) → encode_err (list_of e k) v ≡ some r → Refuses (Desc-list (desc ν e) k) (embed v) r
+errs_list ν e k we se ee she nse valid (sequence vs) nv vb leg r h =
+    let p = list_of e k in
+    let n = value_count vs in
+    let size = List-length (embeds vs) in
+    elim (split (cond (ltb n (suc k)) none (some err_length))
+            (elim (encode_parts_err (smaller_encode_err p) p 0 vs) [ some x ↦ some x | none ↦
+                serialize_fields_err (widths (field_widths p n)) (write_parts (smaller_writes p) p 0 vs).1 ]) r h)
+      [ inl a ↦
+          elim (cond_some (ltb n (suc k)) none err_length r a)
+            [ inl c ↦ absurd (none_some c.1)
+            | inr c ↦
+                (Err-over_limit-con k size,
+                 serialize-list-seq (desc ν e) k (embeds vs)
+                 ∙ if_false (P.Nat-dec_le size k)
+                     (ble_false size k (subst (λ q. k < q) (sym (embeds_length vs)) (ltb_off n (suc k) c.0))),
+                 sym c.1) ]
+      | inr a ↦
+          let arity : n < suc k = ltb_out n (suc k) (cond_none (ltb n (suc k)) none err_length a.0).0 in
+          let all : (j : ℕ) → j < n → child p j ≡ some e = λ j bd. list_child e k j (omega only (bd, arity)) in
+          let x = seq_errs ν p e omega we se ee she valid nse vs all nv vb leg r a.1 in
+          (x.0,
+           serialize-list-seq (desc ν e) k (embeds vs)
+           ∙ if_true (P.Nat-dec_le size k) (ble_true size k (below n k size (embeds_length vs) arity))
+           ∙ x.1,
+           x.2) ]
+errs_list ν e k we se ee she nse valid (truth b) nv vb leg r h = wrong (Desc-list (desc ν e) k) (embed (truth b)) refl r h
+errs_list ν e k we se ee she nse valid (number w x) nv vb leg r h = wrong (Desc-list (desc ν e) k) (embed (number w x)) refl r h
+errs_list ν e k we se ee she nse valid (wide bs) nv vb leg r h = wrong (Desc-list (desc ν e) k) (embed (wide bs)) refl r h
+errs_list ν e k we se ee she nse valid (octets bs) nv vb leg r h = wrong (Desc-list (desc ν e) k) (embed (octets bs)) refl r h
+errs_list ν e k we se ee she nse valid (bits_value bs) nv vb leg r h = wrong (Desc-list (desc ν e) k) (embed (bits_value bs)) refl r h
+errs_list ν e k we se ee she nse valid (selected t u) nv vb leg r h = wrong (Desc-list (desc ν e) k) (embed (selected t u)) refl r h
+errs_list ν e k we se ee she nse valid empty_values nv vb leg r h = wrong (Desc-list (desc ν e) k) (embed empty_values) refl r h
+errs_list ν e k we se ee she nse valid (more_values u us) nv vb leg r h = wrong (Desc-list (desc ν e) k) (embed (more_values u us)) refl r h
+errs_list ν e k we se ee she nse valid none_value nv vb leg r h = wrong (Desc-list (desc ν e) k) (embed none_value) refl r h
+
+errs_progressive_list : (ν : Naming) (e : Schema) (k : ℕ) → Writes ν e → SoundAt e → ErrsAt ν e → Shared e → NativeSchema e
+    → Valid (list_of e k) → (v : Value) → NativeValue v → ValueBytes v → Legible (list_of e k) v
+    → (r : ErrKind) → encode_err (list_of e k) v ≡ some r
+    → Refuses (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed v) r
+errs_progressive_list ν e k we se ee she nse valid (sequence vs) nv vb leg r h =
+    let p = list_of e k in
+    let n = value_count vs in
+    let size = List-length (embeds vs) in
+    elim (split (cond (ltb n (suc k)) none (some err_length))
+            (elim (encode_parts_err (smaller_encode_err p) p 0 vs) [ some x ↦ some x | none ↦
+                serialize_fields_err (widths (field_widths p n)) (write_parts (smaller_writes p) p 0 vs).1 ]) r h)
+      [ inl a ↦
+          elim (cond_some (ltb n (suc k)) none err_length r a)
+            [ inl c ↦ absurd (none_some c.1)
+            | inr c ↦
+                (Err-over_limit-con k size,
+                 serialize-progressive_list-seq (desc ν e) (Option-some-con k) (embeds vs)
+                 ∙ (λ t. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = ByteArray}
+                     (bound_bad k size (subst (λ q. k < q) (sym (embeds_length vs)) (ltb_off n (suc k) c.0)) t)
+                     (λ _. serialize_sequence (desc ν e) (embeds vs))),
+                 sym c.1) ]
+      | inr a ↦
+          let arity : n < suc k = ltb_out n (suc k) (cond_none (ltb n (suc k)) none err_length a.0).0 in
+          let all : (j : ℕ) → j < n → child p j ≡ some e = λ j bd. list_child e k j (omega only (bd, arity)) in
+          let x = seq_errs ν p e omega we se ee she valid nse vs all nv vb leg r a.1 in
+          (x.0,
+           serialize-progressive_list-seq (desc ν e) (Option-some-con k) (embeds vs)
+           ∙ (λ t. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = ByteArray}
+               (bound_ok k size (under size k (below n k size (embeds_length vs) arity)) t)
+               (λ _. serialize_sequence (desc ν e) (embeds vs)))
+           ∙ x.1,
+           x.2) ]
+errs_progressive_list ν e k we se ee she nse valid (truth b) nv vb leg r h = wrong (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed (truth b)) refl r h
+errs_progressive_list ν e k we se ee she nse valid (number w x) nv vb leg r h = wrong (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed (number w x)) refl r h
+errs_progressive_list ν e k we se ee she nse valid (wide bs) nv vb leg r h = wrong (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed (wide bs)) refl r h
+errs_progressive_list ν e k we se ee she nse valid (octets bs) nv vb leg r h = wrong (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed (octets bs)) refl r h
+errs_progressive_list ν e k we se ee she nse valid (bits_value bs) nv vb leg r h = wrong (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed (bits_value bs)) refl r h
+errs_progressive_list ν e k we se ee she nse valid (selected t u) nv vb leg r h = wrong (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed (selected t u)) refl r h
+errs_progressive_list ν e k we se ee she nse valid empty_values nv vb leg r h = wrong (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed empty_values) refl r h
+errs_progressive_list ν e k we se ee she nse valid (more_values u us) nv vb leg r h = wrong (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed (more_values u us)) refl r h
+errs_progressive_list ν e k we se ee she nse valid none_value nv vb leg r h = wrong (Desc-progressive_list (desc ν e) (Option-some-con k)) (embed none_value) refl r h
+
+sound_container : (ν : Naming) (ss : Schema) → Below ν (container ss) → Shape true ss → Valid (container ss) → NativeSchema ss
+    → SoundAt (container ss)
+sound_container ν ss ih sh valid ns (sequence vs) leg h = (valid, struct_sound ν ss ih sh valid.1 ns vs leg h)
+sound_container ν ss ih sh valid ns (truth b) leg h = absurd (none_some (sym h))
+sound_container ν ss ih sh valid ns (number w x) leg h = absurd (none_some (sym h))
+sound_container ν ss ih sh valid ns (wide bs) leg h = absurd (none_some (sym h))
+sound_container ν ss ih sh valid ns (octets bs) leg h = absurd (none_some (sym h))
+sound_container ν ss ih sh valid ns (bits_value bs) leg h = absurd (none_some (sym h))
+sound_container ν ss ih sh valid ns (selected t u) leg h = absurd (none_some (sym h))
+sound_container ν ss ih sh valid ns empty_values leg h = absurd (none_some (sym h))
+sound_container ν ss ih sh valid ns (more_values u us) leg h = absurd (none_some (sym h))
+sound_container ν ss ih sh valid ns none_value leg h = absurd (none_some (sym h))
+
+errs_container : (ν : Naming) (ss : Schema) → Below ν (container ss) → Shape true ss → Valid (container ss) → NativeSchema ss
+    → (v : Value) → NativeValue v → ValueBytes v → Legible (container ss) v
+    → (r : ErrKind) → encode_err (container ss) v ≡ some r → Refuses (Desc-container (ν (field_count ss)) (descs ν ss)) (embed v) r
+errs_container ν ss ih sh valid ns (sequence vs) nv vb leg r h =
+    let x = struct_errs ν ss ih sh valid.1 ns vs nv vb leg r h in
+    (x.0, serialize-container-seq (ν (field_count ss)) (descs ν ss) (embeds vs) ∙ x.1, x.2)
+errs_container ν ss ih sh valid ns (truth b) nv vb leg r h = wrong (Desc-container (ν (field_count ss)) (descs ν ss)) (embed (truth b)) refl r h
+errs_container ν ss ih sh valid ns (number w x) nv vb leg r h = wrong (Desc-container (ν (field_count ss)) (descs ν ss)) (embed (number w x)) refl r h
+errs_container ν ss ih sh valid ns (wide bs) nv vb leg r h = wrong (Desc-container (ν (field_count ss)) (descs ν ss)) (embed (wide bs)) refl r h
+errs_container ν ss ih sh valid ns (octets bs) nv vb leg r h = wrong (Desc-container (ν (field_count ss)) (descs ν ss)) (embed (octets bs)) refl r h
+errs_container ν ss ih sh valid ns (bits_value bs) nv vb leg r h = wrong (Desc-container (ν (field_count ss)) (descs ν ss)) (embed (bits_value bs)) refl r h
+errs_container ν ss ih sh valid ns (selected t u) nv vb leg r h = wrong (Desc-container (ν (field_count ss)) (descs ν ss)) (embed (selected t u)) refl r h
+errs_container ν ss ih sh valid ns empty_values nv vb leg r h = wrong (Desc-container (ν (field_count ss)) (descs ν ss)) (embed empty_values) refl r h
+errs_container ν ss ih sh valid ns (more_values u us) nv vb leg r h = wrong (Desc-container (ν (field_count ss)) (descs ν ss)) (embed (more_values u us)) refl r h
+errs_container ν ss ih sh valid ns none_value nv vb leg r h = wrong (Desc-container (ν (field_count ss)) (descs ν ss)) (embed none_value) refl r h
+
+errs_progressive_container : (ν : Naming) (ss : Schema) (mask : List Bool) → Below ν (container ss) → Shape true ss
+    → Valid (container ss) → NativeSchema ss → (v : Value) → NativeValue v → ValueBytes v → Legible (container ss) v
+    → (r : ErrKind) → encode_err (container ss) v ≡ some r
+    → Refuses (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed v) r
+errs_progressive_container ν ss mask ih sh valid ns (sequence vs) nv vb leg r h =
+    let x = struct_errs ν ss ih sh valid.1 ns vs nv vb leg r h in
+    (x.0, serialize-progressive_container-seq (ml_bools mask) (ν (field_count ss)) (descs ν ss) (embeds vs) ∙ x.1, x.2)
+errs_progressive_container ν ss mask ih sh valid ns (truth b) nv vb leg r h = wrong (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed (truth b)) refl r h
+errs_progressive_container ν ss mask ih sh valid ns (number w x) nv vb leg r h = wrong (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed (number w x)) refl r h
+errs_progressive_container ν ss mask ih sh valid ns (wide bs) nv vb leg r h = wrong (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed (wide bs)) refl r h
+errs_progressive_container ν ss mask ih sh valid ns (octets bs) nv vb leg r h = wrong (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed (octets bs)) refl r h
+errs_progressive_container ν ss mask ih sh valid ns (bits_value bs) nv vb leg r h = wrong (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed (bits_value bs)) refl r h
+errs_progressive_container ν ss mask ih sh valid ns (selected t u) nv vb leg r h = wrong (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed (selected t u)) refl r h
+errs_progressive_container ν ss mask ih sh valid ns empty_values nv vb leg r h = wrong (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed empty_values) refl r h
+errs_progressive_container ν ss mask ih sh valid ns (more_values u us) nv vb leg r h = wrong (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed (more_values u us)) refl r h
+errs_progressive_container ν ss mask ih sh valid ns none_value nv vb leg r h = wrong (Desc-progressive_container (ml_bools mask) (ν (field_count ss)) (descs ν ss)) (embed none_value) refl r h
+
+-- a progressive schema reads, refuses and writes as its inner schema does
+inner_leg : (s : Schema) (mask : List Bool) (v : Value) → Legible (progressive_of s mask) v → Legible s v
+inner_leg s mask v leg = subst (λ f. f v) (legible_child (progressive_of s mask) s omega) leg
+
+inner_err : (s : Schema) (mask : List Bool) (v : Value) (o : Option ErrKind) → encode_err (progressive_of s mask) v ≡ o → encode_err s v ≡ o
+inner_err s mask v o h = subst (λ f. f v ≡ o) (encode_err_child (progressive_of s mask) s omega) h
+
+outer_sound : (s : Schema) (mask : List Bool) → Valid (progressive_of s mask) → SoundAt s → SoundAt (progressive_of s mask)
+outer_sound s mask valid ss v leg h =
+    (valid, subst (λ f. (f v).0) (sym (write_child (progressive_of s mask) s omega))
+        (ss v (inner_leg s mask v leg) (inner_err s mask v none h)))
+
+both_step : (ν : Naming) (s : Schema) → Below ν s → Both ν s
+both_step ν boolean ih sh valid ns = (sound_boolean valid, errs_boolean valid)
+both_step ν (unsigned n) ih sh valid ns = (sound_unsigned n valid, errs_unsigned n valid)
+both_step ν (byte_vector n) ih sh valid ns = (sound_byte_vector n valid, errs_byte_vector n valid)
+both_step ν (byte_list n) ih sh valid ns = (sound_byte_list n valid, errs_byte_list n valid)
+both_step ν (bit_vector n) ih sh valid ns = (sound_bit_vector n valid, errs_bit_vector n valid)
+both_step ν (bit_list n) ih sh valid ns = (sound_bit_list n valid, errs_bit_list n valid)
+both_step ν (vector_of e k) ih sh valid ns =
+    let b = ih e omega sh valid.1 ns.1 in
+    (sound_vector e k b.0 valid, errs_vector ν e k (writes_all ν e) b.0 b.1 sh ns.1 valid)
+both_step ν (list_of e k) ih sh valid ns =
+    let b = ih e omega sh valid ns.1 in
+    (sound_list e k b.0 valid, errs_list ν e k (writes_all ν e) b.0 b.1 sh ns.1 valid)
+both_step ν (container ss) ih sh valid ns =
+    (sound_container ν ss ih sh valid ns.1, errs_container ν ss ih sh valid ns.1)
+both_step ν (progressive_of (list_of e k) mask) ih sh valid ns =
+    let b = ih e omega sh valid.1 ns.1 in
+    (outer_sound (list_of e k) mask valid (sound_list e k b.0 valid.1),
+     λ v nv vb leg r h. errs_progressive_list ν e k (writes_all ν e) b.0 b.1 sh ns.1 valid.1 v nv vb
+        (inner_leg (list_of e k) mask v leg) r (inner_err (list_of e k) mask v (some r) h))
+both_step ν (progressive_of (bit_list n) mask) ih sh valid ns =
+    (outer_sound (bit_list n) mask valid (sound_bit_list n valid.1),
+     λ v nv vb leg r h. errs_progressive_bit_list n valid.1 v nv vb
+        (inner_leg (bit_list n) mask v leg) r (inner_err (bit_list n) mask v (some r) h))
+both_step ν (progressive_of (container ss) mask) ih sh valid ns =
+    let below : Below ν (container ss) = λ e lt. ih e (omega only lt) in
+    (outer_sound (container ss) mask valid (sound_container ν ss below sh valid.1 ns.1),
+     λ v nv vb leg r h. errs_progressive_container ν ss mask below sh valid.1 ns.1 v nv vb
+        (inner_leg (container ss) mask v leg) r (inner_err (container ss) mask v (some r) h))
+both_step ν (progressive_of boolean mask) ih sh valid ns = absurd valid.0
+both_step ν (progressive_of (unsigned _) mask) ih sh valid ns = absurd valid.0
+both_step ν (progressive_of (byte_vector _) mask) ih sh valid ns = absurd valid.0
+both_step ν (progressive_of (bit_vector _) mask) ih sh valid ns = absurd valid.0
+both_step ν (progressive_of (vector_of _ _) mask) ih sh valid ns = absurd valid.0
+both_step ν (progressive_of (progressive_of _ _) mask) ih sh valid ns = absurd valid.0
+both_step ν (progressive_of (union_of _) mask) ih sh valid ns = absurd valid.0
+both_step ν (progressive_of no_fields mask) ih sh valid ns = absurd valid.0
+both_step ν (progressive_of (field _ _ _) mask) ih sh valid ns = absurd valid.0
+both_step ν (progressive_of none_option mask) ih sh valid ns = absurd valid.0
+both_step ν (progressive_of (byte_list _) mask) ih sh valid ns = absurd sh
+both_step ν (union_of _) ih sh valid ns = absurd sh
+both_step ν no_fields ih sh valid ns = absurd sh
+both_step ν (field _ _ _) ih sh valid ns = absurd sh
+both_step ν none_option ih sh valid ns = absurd sh
+
+both_below : (ν : Naming) (n : ℕ) (s : Schema) → schema_size s < n → Both ν s
+both_below ν zero s bad = absurd (omega only bad)
+both_below ν (suc n) s lt = both_step ν s (λ t smaller. both_below ν n t (omega only (lt, smaller)))
+-- ---- item 2, encode side: our encoder and EthLib's `serialize` refuse the same values, for reasons of the same kind
+
+-- `encode_err` is the refusal our encoder reports at a valid schema (specs), `none` when it reports none.
+-- The domain: a schema without unions (`Shared`), valid (`Valid`) and of the Rust enum (`NativeSchema`); a value
+-- of the Rust enum (`NativeValue`, `ValueBytes`) that its EthLib embedding speaks for (`Legible`).
+
+-- Where we report no refusal, our encoder accepts.
+pub encode_sound : (s : Schema) → Shared s → Valid s → NativeSchema s → (v : Value) → Legible s v
+    → encode_err s v ≡ none → (write_value s v).0
+encode_sound s sh valid ns = (both_below (λ _. List-nil-con) (suc (schema_size s)) s omega sh valid ns).0
+
+-- Where we report a refusal, EthLib's `serialize` refuses too, and `kind` of its refusal is ours.
+pub refuses_all : (ν : Naming) (s : Schema) → Shared s → Valid s → NativeSchema s → (v : Value) → NativeValue v → ValueBytes v
+    → Legible s v → (k : ErrKind) → encode_err s v ≡ some k → Refuses (desc ν s) (embed v) k
+refuses_all ν s sh valid ns = (both_below ν (suc (schema_size s)) s omega sh valid ns).1
+
+-- What our report means on EthLib's side: no refusal, and `serialize` gives our bytes; a refusal, and `serialize`
+-- refuses for a reason of that kind.
+abbrev pub Agreement : Naming → Schema → Value → Option ErrKind → Type 0
+Agreement ν s v none = (write_value s v).0 × (serialize (desc ν s) (embed v) ≡ ok (bytes (write_value s v).1))
+Agreement ν s v (some k) = Refuses (desc ν s) (embed v) k
+
+agree_at : (ν : Naming) (s : Schema) → Shared s → Valid s → NativeSchema s → (v : Value) → NativeValue v → ValueBytes v
+    → Legible s v → (o : Option ErrKind) → encode_err s v ≡ o → Agreement ν s v o
+agree_at ν s sh valid ns v nv vb leg none h =
+    let good = encode_sound s sh valid ns v leg h in (good, writes_all ν s sh v nv vb good)
+agree_at ν s sh valid ns v nv vb leg (some k) h = refuses_all ν s sh valid ns v nv vb leg k h
+
+pub encode_agrees : (ν : Naming) (s : Schema) → Shared s → Valid s → NativeSchema s → (v : Value) → NativeValue v → ValueBytes v
+    → Legible s v → Agreement ν s v (encode_err s v)
+encode_agrees ν s sh valid ns v nv vb leg = agree_at ν s sh valid ns v nv vb leg (encode_err s v) refl
+
+abbrev IsOk : Ok → Type 0
+IsOk (Except-ok-con _) = Unit {0}
+IsOk (Except-error-con _) = ⊥
+
+abbrev got : Ok → ByteArray → ByteArray
+got (Except-ok-con x) _ = x
+got (Except-error-con _) d = d
+
+back_at : (ν : Naming) (s : Schema) (v : Value) (o : Option ErrKind) → encode_err s v ≡ o → Agreement ν s v o
+    → (b : ByteArray) → serialize (desc ν s) (embed v) ≡ ok b
+    → (encode_err s v ≡ none) × (write_value s v).0 × (b ≡ bytes (write_value s v).1)
+back_at ν s v none h agreed b given = (h, agreed.0, ap (λ r. got r b) (sym given ∙ agreed.1))
+back_at ν s v (some k) h agreed b given = absurd (subst IsOk (sym given ∙ agreed.1) tt)
+
+-- The other way: what EthLib's `serialize` accepts, we report no refusal for, we accept, and the bytes are ours.
+pub accepts_back : (ν : Naming) (s : Schema) → Shared s → Valid s → NativeSchema s → (v : Value) → NativeValue v → ValueBytes v
+    → Legible s v → (b : ByteArray) → serialize (desc ν s) (embed v) ≡ ok b
+    → (encode_err s v ≡ none) × (write_value s v).0 × (b ≡ bytes (write_value s v).1)
+accepts_back ν s sh valid ns v nv vb leg =
+    back_at ν s v (encode_err s v) refl (encode_agrees ν s sh valid ns v nv vb leg)
+
+-- The premises can be met, and the order is EthLib's. The container of `writes_smoke`, a uint16 and a list of at
+-- most four bytes: with one value for its two fields, both sides find the type mismatched; with a list of five
+-- bytes and a value too many, both report the length of the list, which comes first.
+smoke_valid : Valid smoke_schema
+smoke_valid = grind
+
+smoke_native_schema : NativeSchema smoke_schema
+smoke_native_schema = grind
+
+abbrev short_value : Value
+short_value = sequence (more_values (number 2 258) empty_values)
+
+abbrev long_value : Value
+long_value = sequence (more_values (number 2 258) (more_values (octets (1 ∷ 2 ∷ 3 ∷ 4 ∷ 5 ∷ [])) (more_values (truth true) empty_values)))
+
+short_native : NativeValue short_value
+short_native = grind
+
+short_legible : Legible smoke_schema short_value
+short_legible = grind
+
+long_native : NativeValue long_value
+long_native = grind
+
+long_bytes : ValueBytes long_value
+long_bytes = grind
+
+long_legible : Legible smoke_schema long_value
+long_legible = grind
+
+pub refuses_short : (ν : Naming) → Refuses (desc ν smoke_schema) (embed short_value) err_type
+refuses_short ν = refuses_all ν smoke_schema (tt, (tt, tt)) smoke_valid smoke_native_schema short_value short_native (tt, tt)
+    short_legible err_type refl
+
+pub refuses_long : (ν : Naming) → Refuses (desc ν smoke_schema) (embed long_value) err_length
+refuses_long ν = refuses_all ν smoke_schema (tt, (tt, tt)) smoke_valid smoke_native_schema long_value long_native long_bytes
+    long_legible err_length refl
