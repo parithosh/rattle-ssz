@@ -18,11 +18,14 @@ spec)
     rg -v '0 rejected, 0 with holes' "$scratch/spec.txt" | rg ':[0-9]+:[0-9]+: |libraries checked|axiom:|rejected' | sed 's@.*/tmp\.[A-Za-z0-9]*/@@' | head -60
     ;;
 trial)
-    kit=$scratch/dev
-    [ -x "$kit/ssz.dev" ] || { rm -rf "$kit"; mkdir -p "$kit"; tar -xzf "$climb/dev.tgz" -C "$kit"; }
-    main=$kit/ssz.dev.runfiles/_main
-    for d in src specs proofs; do rm -rf "$main/$d"; cp -r "$tree/$d" "$main/$d"; done
-    (cd "$main" && ../../ssz.dev ${2:+--only "$2"}) 2>&1 | tail -60
+    # One unpacked kit is shared read-only; each tree gets its own sources and state (a few MB).
+    shared=$climb/devkit/ssz.dev.runfiles
+    kit=$scratch/dev/ssz.dev.runfiles
+    rm -rf "$scratch/dev"; mkdir -p "$kit/_main"
+    for e in "$shared"/*; do [ "$(basename "$e")" = _main ] || ln -s "$e" "$kit/"; done
+    for e in "$shared"/_main/*; do case $(basename "$e") in src|specs|proofs) ;; *) ln -s "$e" "$kit/_main/" ;; esac; done
+    for d in src specs proofs; do cp -r "$tree/$d" "$kit/_main/$d"; done
+    (cd "$kit/_main" && RATTLE_DEV_STATE=$scratch/dev-state bash "$climb/devkit/ssz.dev" ${2:+--only "$2"}) 2>&1 | tail -60
     ;;
 test)
     tools/check-host.sh "$climb/fixtures/ssz" 2>&1 | tail -30
