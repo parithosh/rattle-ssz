@@ -3,6 +3,8 @@
 # Gates, in order, each fatal: guard (no statement or public contract removed or weakened), check-spec
 # (0 not admitted, only the three base axioms), bazel //:ssz_test //bench:deneb (every contract proved,
 # every test passes, at least as many tests), check-host (fixtures), check-forks (768 fork fixtures).
+# Builds with --define=processor=${CLIMB_PROCESSOR:-avx512}; the proofs of both bodies of each asm fn are checked
+# in every build, and check-host and check-forks run the portable bodies under host rustc.
 # Then times the Deneb suite on CPU ${CLIMB_CPU:-1} and prints NANOCLIMB_SCORE (lower is better):
 # 1000 x geometric mean over the 12 cases of max(ours / best competitor, 0.8).
 set -euo pipefail
@@ -38,7 +40,7 @@ axioms=$(rg -o 'axiom: \S+' "$log/spec.txt" | sort -u | tr '\n' ' ')
 [ "$axioms" = "axiom: Prim.Axiom.ac axiom: Prim.Axiom.lem axiom: ml.Base.Choice.eps " ] || fail "axioms changed: $axioms"
 
 source "$HOME/.cargo/env"
-taskset -c "${CLIMB_BUILD_CPUS:-2-15}" "$HOME/.cargo/bin/bazel" test --override_module=rattle="$rattle" //:ssz_test //bench:deneb \
+taskset -c "${CLIMB_BUILD_CPUS:-2-15}" "$HOME/.cargo/bin/bazel" test --override_module=rattle="$rattle" --define=processor="${CLIMB_PROCESSOR:-avx512}" //:ssz_test //bench:deneb \
     > "$log/bazel.txt" 2>&1 || { rg -n '^(error|ERROR)' -A12 "$log/bazel.txt" | head -60 > "$log/bazel-err.txt"; fail "bazel (contracts, proofs or tests)" "$log/bazel-err.txt" 60; }
 passed=$(rg -o '[0-9]+ passed, 0 failed' bazel-testlogs/ssz_test/test.log | rg -o '^[0-9]+' | tail -1)
 [ "${passed:-0}" -ge "$(cat "$climb/min-tests.txt")" ] || fail "only ${passed:-0} tests passed"

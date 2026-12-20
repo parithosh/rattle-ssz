@@ -14,7 +14,7 @@ cd "$repo"
 trap 'git -C "$repo" checkout -q -- $keep' EXIT
 for f in $keep; do cp "$cand/$f" "$repo/$f"; done
 source "$HOME/.cargo/env"
-taskset -c "${CLIMB_BUILD_CPUS:-2-15}" "$HOME/.cargo/bin/bazel" build --override_module=rattle="$rattle" //bench:deneb \
+taskset -c "${CLIMB_BUILD_CPUS:-2-15}" "$HOME/.cargo/bin/bazel" build --override_module=rattle="$rattle" --define=processor="${CLIMB_PROCESSOR:-avx512}" //bench:deneb \
     > "$out.build.log" 2>&1 || { tail -40 "$out.build.log"; exit 1; }
 mkdir -p "$(dirname "$out")"; rm -f "$out"; cp -L bazel-bin/bench/deneb "$out"
 echo "built $out"
