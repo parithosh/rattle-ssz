@@ -533,13 +533,15 @@ fn fetch(values: &[Vec<Root>], id: Ref) -> Root
 
 #[total]
 fn gather(values: &[Vec<Root>], group: &[(Ref, Ref)], right: bool) -> [Root; 8]
-    requires { (length group.now ≡ 8) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) }
-    ensures { (j : ℕ) → j < 8 → let ab = specs.job (map (λ x. (x.0, x.1)) group.now) j in specs.row result j ≡ specs.fetch values.now (cond right ab.1 ab.0) }
+    requires { (0 < length group.now) × (length group.now ≤ 8) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) }
+    ensures { (j : ℕ) → j < length group.now → let ab = specs.job (map (λ x. (x.0, x.1)) group.now) j in specs.row result j ≡ specs.fetch values.now (cond right ab.1 ab.0) }
 {
+    // Lanes past the group repeat its first pair, and their results are left out.
     let mut rows = [[0; 32]; 8];
     let mut i = 0;
     while i < 8 {
-        let id = if right { group[i].1 } else { group[i].0 };
+        let k = if i < group.len() { i } else { 0 };
+        let id = if right { group[k].1 } else { group[k].0 };
         rows[i] = fetch(values, id);
         i += 1;
     }
@@ -548,12 +550,12 @@ fn gather(values: &[Vec<Root>], group: &[(Ref, Ref)], right: bool) -> [Root; 8]
 
 #[total]
 fn batch(values: &[Vec<Root>], group: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], out: &mut Vec<Root>)
-    requires { (length group.now ≡ 8) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) }
+    requires { (0 < length group.now) × (length group.now ≤ 8) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) }
     ensures { out.new ≡ out.old ++ specs.results values.now (map (λ x. (x.0, x.1)) group.now) }
 {
     let hashes = sha256::pairs(&gather(values, group, false), &gather(values, group, true), pad);
     let mut j = 0;
-    while j < 8 {
+    while j < group.len() {
         out.push(sha256::extract(&hashes, j));
         j += 1;
     }
@@ -566,8 +568,10 @@ fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u3
 {
     let mut out = Vec::with_capacity(jobs.len());
     while !jobs.is_empty() {
-        if jobs.len() >= 8 {
-            let (group, more) = jobs.split_at(8);
+        if jobs.len() >= 2 {
+            // Up to eight pairs share one pass through the lanes, a short group too.
+            let n = if jobs.len() >= 8 { 8 } else { jobs.len() };
+            let (group, more) = jobs.split_at(n);
             batch(values, group, pad, &mut out);
             jobs = more;
         } else {

@@ -41,9 +41,19 @@ impl Schema {
     pub fn unpack(&self, bytes: &[u8]) -> Result<Packed<'_>, Error>
         ensures { let ok = (specs.read_value self.now bytes.now).0 in let refusal = specs.pack_kind self.now bytes.now in let total = Refusal.pack_refusal self.now bytes.now in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) × (refusal ≡ None) × (total ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.Valid self.now → specs.Packable self.now → specs.decode_kind self.now bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (specs.Valid self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (total ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
+        if let Err(e) = crate::add(0, bytes.len()) { return Err(e); }
+        let width = match self.fixed() { Ok(w) => w, Err(e) => return Err(e) };
+        self.unpack_sized(bytes, width)
+    }
+
+    /// `unpack`, given the schema's width, which a parent has found already.
+    #[total]
+    fn unpack_sized(&self, bytes: &[u8], width: Option<usize>) -> Result<Packed<'_>, Error>
+        requires { specs.Valid self.now × (width ≡ specs.fixed self.now) × specs.Positive width × specs.NativeSchema self.now × (specs.fixed_err self.now ≡ None) }
+        ensures { let ok = (specs.read_value self.now bytes.now).0 in let refusal = specs.pack_kind self.now bytes.now in let total = Refusal.pack_refusal self.now bytes.now in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) × (refusal ≡ None) × (total ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.Valid self.now → specs.Packable self.now → specs.decode_kind self.now bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (specs.Valid self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (total ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
+    {
         let size = bytes.len();
         if let Err(e) = crate::add(0, size) { return Err(e); }
-        let width = match self.fixed() { Ok(w) => w, Err(e) => return Err(e) };
         // A progressive schema has its inner schema's wire format and layout.
         let kind = if let Self::Progressive(inner, _) = self { inner.as_ref() } else { self };
         // A container or a vector of a fixed size has exactly that size; a leaf checks its own.
@@ -106,18 +116,19 @@ impl Schema {
 
     #[total]
     fn pack_sequence(&self, bytes: &[u8], count: usize, early: bool) -> Result<(Vec<u8>, Vec<(usize, Packed<'_>)>), Error>
-        requires { specs.Valid self.now × (length bytes.now < 2 ^ 32) × specs.Sized self.now bytes.now × specs.SequenceInput self.now count bytes.now }
+        requires { specs.Valid self.now × (length bytes.now < 2 ^ 32) × specs.Sized self.now bytes.now × specs.SequenceInput self.now count bytes.now × specs.NativeSchema self.now }
         ensures { let ok = (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 in let refusal = specs.table_kind (specs.smaller_pack self.now) self.now bytes.now count early in elim result [ Ok r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in ok × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         if let Self::List(item, _) | Self::Vector(item, _) = self {
-            if let Some(_w) = item.fixed().unwrap() {
+            if let Some(w) = item.fixed().unwrap() {
                 if matches!(item.as_ref(), Self::Uint8 | Self::Uint16 | Self::Uint32 | Self::Uint64 |
                     Self::Uint128 | Self::Uint256 | Self::ByteVector(_)) {
                     let mut raw = Vec::new();
                     crate::append_bytes(&mut raw, bytes);
                     return Ok((raw, Vec::new()));
                 }
-                if item.fixed_rows(_w, bytes) {
+                // Fixed rows that all decode in place are kept as they are, like the free rows above.
+                if item.rows_fit(w, bytes) {
                     let mut raw = Vec::new();
                     crate::append_bytes(&mut raw, bytes);
                     return Ok((raw, Vec::new()));
@@ -140,34 +151,31 @@ impl Schema {
         let mut rest = parts.as_slice();
         let mut slots = widths.as_slice();
         let mut bs = Vec::new();
-        let mut fields = Vec::new();
+        let mut fields = Vec::with_capacity(count);
         let mut i = 0;
         while !rest.is_empty() {
             let (part, more) = rest.split_first().unwrap();
             let (width, next) = slots.split_first().unwrap();
             let field = match self.child(i) { Ok(s) => s, Err(_) => return Err(Error::Length) };
-            if field.inline_fits(*width, *part) {
-                // A fixed field that its own check accepts is copied in place, with no record of its own.
-                crate::append_bytes(&mut bs, *part);
-                i += 1;
-                slots = next;
-                rest = more;
-                continue;
-            }
-            let child = match field.unpack(*part) {
-                Ok(c) => c,
-                Err(e) => {
-                    // A field written in place that is refused comes first, wherever it stands.
-                    if early {
-                        if let Err(first) = self.inline_refusal(&widths, bytes) { return Err(first); }
-                    }
-                    return Err(e);
-                }
-            };
-            if width.is_some() {
+            // A field written in place that decodes where it stands is copied without a record of its own.
+            if width.is_some() && !part.is_empty() && field.fit_field(*part) == part.len() {
                 crate::append_bytes(&mut bs, *part);
             } else {
-                fields.push((bs.len(), child));
+                let child = match field.unpack_sized(*part, *width) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        // A field written in place that is refused comes first, wherever it stands.
+                        if early {
+                            if let Err(first) = self.inline_refusal(&widths, bytes) { return Err(first); }
+                        }
+                        return Err(e);
+                    }
+                };
+                if width.is_some() {
+                    crate::append_bytes(&mut bs, *part);
+                } else {
+                    fields.push((bs.len(), child));
+                }
             }
             i += 1;
             slots = next;
@@ -176,94 +184,78 @@ impl Schema {
         Ok((bs, fields))
     }
 
-    /// Rows of this fixed schema, each accepted, that exactly fill the bytes.
+    /// Every row of `width` bytes decodes as this schema. False also when a row is not checked here.
     #[total]
-    fn fixed_rows(&self, width: usize, bytes: &[u8]) -> bool
-        requires { specs.Valid self.now × (specs.fixed self.now ≡ Some width) × (length bytes.now < 2 ^ 32) }
-        ensures { result ≡ true → specs.Rows self.now width (length bytes.now / width) bytes.now × specs.Packable self.now }
+    fn rows_fit(&self, width: usize, bytes: &[u8]) -> bool
+        requires { specs.Valid self.now }
+        ensures { (result ≡ true) → (0 < width) × specs.Rows self.now width (length bytes.now / width) bytes.now }
     {
-        if bytes.is_empty() { return false; }
+        if width == 0 { return false; }
         let mut rest = bytes;
         while !rest.is_empty() {
-            match self.fixed_prefix(rest) {
-                Some(k) => { rest = rest.split_at(k).1; }
-                None => return false,
-            }
+            if self.fit_field(rest) != width { return false; }
+            rest = rest.split_at(width).1;
         }
         true
     }
 
-    /// The width of this fixed schema, when a prefix of the bytes that long is accepted.
-    /// `None` only says that this check does not vouch for the bytes.
+    /// As `fit_prefix`, with the leaves that only need a length checked here.
     #[total]
-    fn fixed_prefix(&self, bytes: &[u8]) -> Option<usize>
-        requires { specs.Valid self.now × (length bytes.now < 2 ^ 32) }
-        ensures { elim result [ Some k ↦ specs.Prefix self.now k bytes.now | None ↦ ⊤ ] }
-    {
-        match self {
-            Self::Container(fields) => {
-                let mut members = fields.as_slice();
-                let mut used = 0;
-                while !members.is_empty() {
-                    let (field, more) = members.split_first().unwrap();
-                    match field.fixed_prefix(bytes.split_at(used).1) {
-                        Some(k) => { used += k; }
-                        None => return None,
-                    }
-                    members = more;
-                }
-                if used == 0 { return None; }
-                Some(used)
-            }
-            Self::Vector(item, n) => {
-                let w = match item.fixed_prefix(bytes) { Some(w) => w, None => return None };
-                let k = match crate::vector_size(w, *n) { Ok(k) => k, Err(_) => return None };
-                if k > bytes.len() { return None; }
-                if !item.fixed_rows(w, bytes.split_at(k).0) { return None; }
-                Some(k)
-            }
-            _ => self.leaf_prefix(bytes),
-        }
-    }
-
-    /// A field written in place, of this width, that `fixed_prefix` accepts whole.
-    #[total]
-    fn inline_fits(&self, width: Option<usize>, part: &[u8]) -> bool
+    fn fit_field(&self, bytes: &[u8]) -> usize
         requires { specs.Valid self.now }
-        ensures { result ≡ true → (width ≡ Some (length part.now)) × specs.Prefix self.now (length part.now) part.now }
+        ensures { (0 < result) → (specs.fixed self.now ≡ Some result) × (result ≤ length bytes.now) × (specs.read_value self.now (take result bytes.now)).0 }
     {
-        let Some(w) = width else { return false; };
-        if crate::add(0, part.len()).is_err() { return false; }
-        match self.fixed_prefix(part) {
-            Some(k) => k == w && k == part.len(),
-            None => false,
+        let size = bytes.len();
+        match self {
+            Self::Uint8 => return if size < 1 { 0 } else { 1 },
+            Self::Uint16 => return if size < 2 { 0 } else { 2 },
+            Self::Uint32 => return if size < 4 { 0 } else { 4 },
+            Self::Uint64 => return if size < 8 { 0 } else { 8 },
+            Self::Uint128 => return if size < 16 { 0 } else { 16 },
+            Self::Uint256 => return if size < 32 { 0 } else { 32 },
+            Self::ByteVector(n) => return if size < *n { 0 } else { *n },
+            _ => return self.fit_prefix(bytes),
         }
     }
 
-    /// A leaf of a fixed width: its width, when a prefix that long is accepted.
+    /// The bytes begin with an encoding of this fixed schema, checked in place, and the result is its width.
+    /// Zero also when the schema is not checked here.
     #[total]
-    fn leaf_prefix(&self, bytes: &[u8]) -> Option<usize>
-        requires { specs.Valid self.now × (length bytes.now < 2 ^ 32) }
-        ensures { elim result [ Some k ↦ specs.Prefix self.now k bytes.now | None ↦ ⊤ ] }
+    fn fit_prefix(&self, bytes: &[u8]) -> usize
+        requires { specs.Valid self.now }
+        ensures { (0 < result) → (specs.fixed self.now ≡ Some result) × (result ≤ length bytes.now) × (specs.read_value self.now (take result bytes.now)).0 }
     {
-        let (k, free) = match self {
-            Self::Bool => (1, false),
-            Self::Uint8 => (1, true),
-            Self::Uint16 => (2, true),
-            Self::Uint32 => (4, true),
-            Self::Uint64 => (8, true),
-            Self::Uint128 => (16, true),
-            Self::Uint256 => (32, true),
-            Self::ByteVector(n) => (*n, true),
-            Self::BitVector(n) => {
-                if *n == 0 { return None; }
-                (1 + (*n - 1) / 8, false)
+        let size = bytes.len();
+        match self {
+            Self::Bool => return if size != 0 && bytes[0] < 2 { 1 } else { 0 },
+            Self::Uint8 => return if size < 1 { 0 } else { 1 },
+            Self::Uint16 => return if size < 2 { 0 } else { 2 },
+            Self::Uint32 => return if size < 4 { 0 } else { 4 },
+            Self::Uint64 => return if size < 8 { 0 } else { 8 },
+            Self::Uint128 => return if size < 16 { 0 } else { 16 },
+            Self::Uint256 => return if size < 32 { 0 } else { 32 },
+            Self::ByteVector(n) => return if size < *n { 0 } else { *n },
+            Self::Vector(item, n) => {
+                let w = match item.fixed() { Ok(Some(w)) => w, _ => return 0 };
+                if size / w < *n { return 0; }
+                let total = w * *n;
+                if !item.rows_fit(w, bytes.split_at(total).0) { return 0; }
+                return total;
             }
-            _ => return None,
-        };
-        if k == 0 || k > bytes.len() { return None; }
-        if !free && self.check_leaf(bytes.split_at(k).0).is_err() { return None; }
-        Some(k)
+            Self::Container(fields) => {
+                let mut head = bytes;
+                let mut i = 0;
+                while i < fields.len() {
+                    let field = match self.child(i) { Ok(s) => s, Err(_) => return 0 };
+                    let w = field.fit_field(head);
+                    if w == 0 { return 0; }
+                    head = head.split_at(w).1;
+                    i += 1;
+                }
+                return size - head.len();
+            }
+            _ => return 0,
+        }
     }
 
     /// The first refusal among the fields written in place, read from the header in order.

@@ -150,7 +150,7 @@ fn read_table(mut widths: &[Option<usize>], bytes: &[u8]) -> Result<Vec<usize>, 
     ensures { let ss = specs.widths widths.now in elim result [ Ok table ↦ specs.AcceptFields ss bytes.now × (table ≡ specs.starts ss bytes.now ++ [ length bytes.now ]) | Err e ↦ (specs.AcceptFields ss bytes.now → ⊥) × (specs.table_err ss bytes.now ≡ (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
 {
     let mut tail = bytes;
-    let mut table = Vec::new();
+    let mut table = Vec::with_capacity(widths.len());
     while !widths.is_empty() {
         let (width, rest) = widths.split_first().unwrap();
         match *width {
@@ -179,7 +179,7 @@ fn extract_fields<'a>(mut widths: &[Option<usize>], mut head: &'a [u8], mut pos:
     requires { specs.Remaining (specs.widths widths.now) head.now pos ends.now tail.now }
     ensures { map (λ it. it.now) result ≡ specs.interleave (specs.widths widths.now) head.now (specs.split pos ends.now tail.now) }
 {
-    let mut parts = Vec::new();
+    let mut parts = Vec::with_capacity(widths.len());
     while !widths.is_empty() {
         let (width, rest) = widths.split_first().unwrap();
         match *width {
@@ -485,15 +485,31 @@ fn pair(left: Root, right: Root) -> Root
 }
 
 #[total]
-fn equal_root(mut a: &[u8], mut b: &[u8]) -> bool
+fn equal_root(a: &[u8], b: &[u8]) -> bool
     ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
 {
-    while !a.is_empty() {
-        if b.is_empty() || a[0] != b[0] { return false; }
-        a = a.split_at(1).1;
-        b = b.split_at(1).1;
+    if a.len() != b.len() { return false; }
+    // Sixteen bytes at a time: equal words have equal little-endian bytes.
+    let mut wide = a;
+    let mut other = b;
+    while wide.len() >= 16 {
+        let (x, more) = wide.split_at(16);
+        let (y, others) = other.split_at(16);
+        match (decode_uint128(x), decode_uint128(y)) {
+            (Ok(p), Ok(q)) => if p != q { return false; },
+            _ => return false,
+        }
+        wide = more;
+        other = others;
     }
-    b.is_empty()
+    let mut rest = wide;
+    let mut tail = other;
+    while !rest.is_empty() {
+        if tail.is_empty() || rest[0] != tail[0] { return false; }
+        rest = rest.split_at(1).1;
+        tail = tail.split_at(1).1;
+    }
+    tail.is_empty()
 }
 
 #[total]

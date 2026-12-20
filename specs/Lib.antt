@@ -17,7 +17,7 @@ from Rattle.core.specs.Numbers.Bits use rotate_right, of_big_endian, big_endian
 pub from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
 from native.Bool use eqb, ltb
 from Prim.Native.Nat use log2
-from native.List use take-nil, drop-nil, length-drop, length-eq-zero_iff
+from native.List use take-nil, drop-nil, length-drop, length-eq-zero_iff, take-add
 from native.List use get_or-append, get_or-append_right
 from native.List use replicate-append-replicate, take-replicate, drop-replicate
 from native.Nat use min-eq_left, min-eq_right
@@ -3914,16 +3914,125 @@ free_rows s w (suc n) b ok hit free size small =
     let ih = free_rows s w n (drop w b) ok hit free omega omega in
     grind (length-take_of_le w b omega)
 
--- A run of fixed fields, each accepted on its own slice in order, that exactly fills the bytes.
-abbrev pub Cols : Schema → List ℕ → Type 0
-Cols no_fields b = b ≡ []
-Cols (field _ s ss) b = (w : ℕ) × (fixed s ≡ some w) × (0 < w) × (w < suc (length b)) ×
-    (read_value s (take w b)).0 × Packable s × Cols ss (drop w b)
-Cols _ _ = ⊥
+-- A fixed container's fields, checked in place one after another, without a field table.
+abbrev pub Cells : Schema → ℕ → List Slot → List ℕ → Type 0
+Cells p i [] b = b ≡ []
+Cells p i (inline_bytes w ∷ ss) b = (w < suc (length b)) ×
+    elim (child p i) [ none ↦ ⊥ | some s ↦ (read_value s (take w b)).0 ] × Cells p (suc i) ss (drop w b)
+Cells p i (pointer ∷ ss) b = ⊥
 
--- A fixed schema of width `k` accepts the first `k` bytes.
-abbrev pub Prefix : Schema → ℕ → List ℕ → Type 0
-Prefix s k b = (fixed s ≡ some k) × (0 < k) × (k < suc (length b)) × (read_value s (take k b)).0 × Packable s
+pub cell_fields : (p : Schema) (i off : ℕ) (ss : List Slot) (b : List ℕ) → Cells p i ss b →
+    let xs = interleave ss b [] in
+    Fits ss xs off × (header ss xs off ≡ b) × (variables ss xs ≡ []) × (read_parts (smaller_reads p) p i xs).0
+cell_fields p i off [] b ok = grind
+cell_fields p i off (inline_bytes w ∷ ss) b ok =
+    let found : (s : Schema) × (child p i ≡ some s) = grind in
+    let same = read_child p found.0 (child_smaller p i found.0 found.1) in
+    let ih = cell_fields p (suc i) off ss (drop w b) ok.2 in
+    grind (take-append-drop w b, length-take_of_le w b omega)
+cell_fields p i off (pointer ∷ ss) b bad = absurd bad
+
+pub cell_sequence : (p : Schema) (n : ℕ) (b : List ℕ) → n < suc (length b) → Children p n →
+    Cells p 0 (widths (field_widths p n)) b → (read_sequence (smaller_reads p) p b n).0
+cell_sequence p n b bound children ok =
+    let ss = widths (field_widths p n) in let xs = interleave ss b [] in
+    let fields = cell_fields p 0 (head_size ss) ss b ok in
+    let wire : serialize_fields ss xs ≡ b = grind (append-nil b) in
+    grind (encoded_fields ss xs fields.0, fields_round_trip ss xs fields.0)
+
+pub members_only : (fs : List Schema) → FieldsOnly (members fs)
+members_only [] = tt
+members_only (s ∷ ss) = members_only ss
+
+inline_head : (ss : List Slot) (n : ℕ) → Inline ss n → head_size ss ≡ n
+inline_head [] n ok = grind
+inline_head (inline_bytes w ∷ ss) n ok = grind (inline_head ss (n - w) ok.1)
+inline_head (pointer ∷ ss) n bad = absurd bad
+
+cells_size : (p : Schema) (i : ℕ) (ss : List Slot) (b : List ℕ) → Cells p i ss b → length b ≡ head_size ss
+cells_size p i [] b ok = grind
+cells_size p i (inline_bytes w ∷ ss) b ok = grind (cells_size p (suc i) ss (drop w b) ok.2, length-drop w b)
+cells_size p i (pointer ∷ ss) b bad = absurd bad
+
+pub cell_value : (fs : List Schema) (b : List ℕ) → Valid (container (members fs)) → length b < 2 ^ 32 →
+    field_count (members fs) < suc (length b) → Children (container (members fs)) (field_count (members fs)) →
+    Cells (container (members fs)) 0 (widths (field_widths (container (members fs)) (field_count (members fs)))) b →
+    (read_value (container (members fs)) b).0
+cell_value fs b valid small bound children ok =
+    let p = container (members fs) in let n = field_count (members fs) in
+    let ss = widths (field_widths p n) in
+    let size = cells_size p 0 ss b ok in
+    let seq = cell_sequence p n b bound children ok in
+    let width : (w : ℕ) → fixed (members fs) ≡ some w → length b ≡ w =
+        λ w hit. grind (inline_head ss w (fixed_container (members fs) w (members_only fs) hit)) in
+    grind
+
+pub cells_snoc : (p : Schema) (i : ℕ) (ss : List Slot) (x y : List ℕ) (w : ℕ) (s : Schema) → Cells p i ss x →
+    child p (i + length ss) ≡ some s → length y ≡ w → (read_value s y).0 → Cells p i (ss ++ [ inline_bytes w ]) (x ++ y)
+cells_snoc p i [] x y w s ok hit size read = grind (append-nil y, take-length y, drop-length y)
+cells_snoc p i (inline_bytes k ∷ ss) x y w s ok hit size read =
+    let ih = cells_snoc p (suc i) ss (drop k x) y w s ok.2 grind size read in
+    grind (take-append_of_le k x y omega, drop-append_of_le k x y omega, length-append x y)
+cells_snoc p i (pointer ∷ ss) x y w s bad hit size read = absurd bad
+
+pub cells_step : (p : Schema) (i k w : ℕ) (b : List ℕ) (s : Schema) →
+    Cells p 0 (widths (field_widths p i)) (take k b) → child p i ≡ some s → fixed s ≡ some w →
+    k + w < suc (length b) → (read_value s (take w (drop k b))).0 →
+    Cells p 0 (widths (field_widths p (suc i))) (take (k + w) b)
+cells_step p i k w b s ok hit width room read =
+    let ss = widths (field_widths p i) in
+    let count : length ss ≡ i = grind (widths_count (field_widths p i), field_count_exact p i) in
+    let more = cells_snoc p 0 ss (take k b) (take w (drop k b)) w s ok grind grind read in
+    grind (widths_append (field_widths p i) (some w), take-add k w b)
+
+cells_shift : (t : ℕ) (s ss : Schema) (i : ℕ) (sl : List Slot) (x : List ℕ) →
+    Cells (container (field t s ss)) (suc i) sl x → Cells (container ss) i sl x
+cells_shift t s ss i [] x ok = ok
+cells_shift t s ss i (inline_bytes w ∷ sl) x ok = (ok.0, ok.1, cells_shift t s ss (suc i) sl (drop w x) ok.2)
+cells_shift t s ss i (pointer ∷ sl) x bad = absurd bad
+
+-- Fields that are all written in place give the container its fixed size.
+pub cells_fixed : (fs : List Schema) (x : List ℕ) →
+    Cells (container (members fs)) 0 (widths (field_widths (container (members fs)) (field_count (members fs)))) x →
+    fixed (members fs) ≡ some (length x)
+cells_fixed [] x ok = grind
+cells_fixed (s ∷ fs) x ok =
+    let n = field_count (members fs) in
+    let tail = container_tail s (members fs) n in
+    let found : (w : ℕ) × (fixed s ≡ some w) = grind in
+    let w = found.0 in
+    let rest = cells_shift 0 s (members fs) 0 (widths (field_widths (container (members fs)) n)) (drop w x) (grind) in
+    let ih = cells_fixed fs (drop w x) rest in
+    grind (length-drop w x)
+
+-- The fixed size of a field chain is the size of its section.
+pub fixed_section : (ss : Schema) (k : ℕ) → FieldsOnly ss → fixed ss ≡ some k → section_size ss ≡ k
+fixed_section (field t s rest) k only hit =
+    let a : (m : ℕ) × (fixed s ≡ some m) = grind in let b : (m : ℕ) × (fixed rest ≡ some m) = grind in
+    grind (fixed_section rest b.0 only b.1)
+fixed_section no_fields k only hit = grind
+fixed_section _ k only hit = absurd only
+
+-- A schema of a fixed size holds no legacy union.
+pub fixed_packs : (s : Schema) (w : ℕ) → fixed s ≡ some w → Packable s
+fixed_packs (vector_of s n) w hit = let head : (k : ℕ) × (fixed s ≡ some k) = grind in fixed_packs s head.0 head.1
+fixed_packs (container ss) w hit = fixed_packs ss w hit
+fixed_packs (progressive_of s m) w hit = fixed_packs s w hit
+fixed_packs (field t s ss) w hit =
+    let a : (k : ℕ) × (fixed s ≡ some k) = grind in let b : (k : ℕ) × (fixed ss ≡ some k) = grind in
+    (fixed_packs s a.0 a.1, fixed_packs ss b.0 b.1)
+fixed_packs (union_of ss) w hit = absurd (grind)
+fixed_packs (compatible_union ss) w hit = absurd (grind)
+fixed_packs (list_of s n) w hit = absurd (grind)
+fixed_packs _ w hit = grind
+
+-- A vector of fixed items whose rows all decode is accepted.
+pub vector_value : (s : Schema) (w n : ℕ) (b : List ℕ) → Valid (vector_of s n) → length b < 2 ^ 32 →
+    fixed s ≡ some w → 0 < w → length b ≡ w * n → Rows s w n b → (read_value (vector_of s n) b).0
+vector_value s w n b valid small hit pos size rows =
+    let back = vector_rows s w n b valid.1 hit pos size in
+    grind
+
 
 abbrev pub SequenceInput : Schema → ℕ → List ℕ → Type 0
 SequenceInput (list_of s m) n b = Countable (fixed s) m b × (n ≡ list_count (fixed s) b)

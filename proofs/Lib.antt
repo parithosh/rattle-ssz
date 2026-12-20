@@ -16,7 +16,9 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Prim.Native.Nat use ℕ, suc, ◌-◌, ◌+◌, ◌%◌, ◌^◌, ◌*◌, ◌≤◌
 from native.Nat use pow-le-pow_right
-from native.Bits use lt-log2_self
+from native.Bits use lt-log2_self, eq_of_test_bit-eq, test_bit, test_bit-bit_xor, test_bit-bit_and
+from std.Bool use beq, not, ◌&&◌
+from Prim.Native.Nat use bit_and, bit_xor
 from native.List use get_elem?-eq-get_or, set, drop-replicate, take, drop, take_of_length-le, drop_of_length-le, length-eq-zero_iff
 from Rattle.ssz.specs use Tree, tip, fork, padded, tree_root, zero_root, empty_tree, pair, spine, lookup_one, lookup_step
 from native.List use length, replicate, length-drop, get_or
@@ -80,7 +82,7 @@ from Rattle.ssz.specs use Dirty, reuse_pair, sweep_step, Builds, refreshed_root
 from Rattle.ssz.specs use next_tree, advance_visit, visit_sequence, visit_inline, wire_children, packed_wire, bytes_cut
 from Rattle.ssz.specs use fixed_wire_count, variable_wire_count, byte32_wire_root, visit_rows, full_depth
 from Rattle.ssz.specs use visit_direct, visit_bit_list, pop_marker, typed_canonical, decoded_node_bound
-from native.List use get_or-map_of_lt, length-set, take-take
+from native.List use get_or-map_of_lt, length-set, take-take, take-length
 from native.Bool use ltb
 from std.Bool use true
 from Rattle.ssz.specs use row_width, row_head, row_child, row_shape, row_nodes, row_trees, GoodRow, span_bounds, spans
@@ -677,14 +679,20 @@ job-at (y ∷ ys) (suc i) x hit = job-at ys i x hit
 
 pub packed-hash-gather-fetch-rows-requires {𝓁} : needs.packed-hash-gather-fetch-rows-requires-goal {𝓁}
 packed-hash-gather-fetch-rows-requires known =
-    let xs = known.args.group.now in let i = known.loop-i.i in
+    let xs = known.args.group.now in let k = known.if-i-len.k in
     let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
-    grind (job-at xs i, job_ready known.args.values.now (map (λ x. (x.0, x.1)) xs) i grind grind)
+    let inside : k < length xs = grind in
+    grind (job-at xs k, job_ready known.args.values.now (map (λ x. (x.0, x.1)) xs) k grind grind)
 
 pub packed-hash-gather-loop-i-preserved {𝓁} : needs.packed-hash-gather-loop-i-preserved-goal {𝓁}
 packed-hash-gather-loop-i-preserved known =
     let i = known.loop-i.i in let xs = known.loop-i.rows in let x = known.fetch-rows.result in
-    (grind, λ j lt. grind (job-at known.args.group.now i, get_or-set_same xs i x [] grind, get_or-set-ne xs i j x []))
+    (grind, grind (length-set xs i x), λ j lt within. grind (job-at known.args.group.now i, get_or-set_same xs i x [] grind, get_or-set-ne xs i j x []))
+
+pub packed-hash-batch-returns {𝓁} : needs.packed-hash-batch-returns-goal {𝓁}
+packed-hash-batch-returns known =
+    let gs : Jobs = map (λ x. (x.0, x.1)) known.args.group.now in
+    grind (take-length gs, length-map {B = Id × Id} known.args.group.now (λ x. (x.0, x.1)))
 
 pub packed-hash-batch-loop-j-init {𝓁} : needs.packed-hash-batch-loop-j-init-goal {𝓁}
 packed-hash-batch-loop-j-init known = grind (append-nil known.args.out.old)
@@ -720,8 +728,8 @@ packed-impl-Packed-variable-returns-then-index-len known =
 pub packed-impl-Packed-variable-returns {𝓁} : needs.packed-impl-Packed-variable-returns-goal {𝓁}
 packed-impl-Packed-variable-returns known = grind (insertion-at known.fields_of-self.fields known.args.index)
 
-pub packed-impl-Schema-unpack-invariant_of-result-2 {𝓁} : needs.packed-impl-Schema-unpack-invariant_of-result-2-goal {𝓁}
-packed-impl-Schema-unpack-invariant_of-result-2 known =
+pub packed-impl-Schema-unpack_sized-invariant_of-result-2 {𝓁} : needs.packed-impl-Schema-unpack_sized-invariant_of-result-2-goal {𝓁}
+packed-impl-Schema-unpack_sized-invariant_of-result-2 known =
     let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) known.after-match-count.value-field-1 in
     let b = known.args.bytes.now in
     record {
@@ -742,8 +750,8 @@ packed-impl-Schema-unpack-invariant_of-result-2 known =
       unpacked = grind (members_length, append-nil b);
     }
 
-pub packed-impl-Schema-unpack-returns {𝓁} : needs.packed-impl-Schema-unpack-returns-goal {𝓁}
-packed-impl-Schema-unpack-returns known =
+pub packed-impl-Schema-unpack_sized-returns {𝓁} : needs.packed-impl-Schema-unpack_sized-returns-goal {𝓁}
+packed-impl-Schema-unpack_sized-returns known =
     let p = known.args.self.now in let b = known.args.bytes.now in
     (grind (members_length, append-nil b), grind (append-nil b), grind (append-nil b), grind (members_length, append-nil b, fixed_packable p b),
      grind (members_length, append-nil b), grind (members_length, append-nil b))
@@ -791,9 +799,27 @@ sha256-rotate-returns known = λ i lt.
     grind (lane u32.shr x known.splat.result i, lane u32.shl x known.splat-2.result i,
         lane u32.add known.shr.result known.shl.result i, get_or-replicate n 0 8 lt, get_or-replicate (32 - n) 0 8 lt)
 
+-- The majority, as b where a and b agree and c where they differ.
+majority_alt : (a b c : ℕ) →
+    bit_xor b (bit_and (bit_xor a b) (bit_xor b c)) ≡ bit_xor (bit_xor (bit_and a b) (bit_and a c)) (bit_and b c)
+majority_alt a b c = eq_of_test_bit-eq _ _ (λ i.
+    let x = test_bit a i in let y = test_bit b i in let z = test_bit c i in
+    let same : not (beq y (not (beq x y) && not (beq y z))) ≡ not (beq (not (beq (x && y) (x && z))) (y && z)) =
+        elim x as (λ u. not (beq y (not (beq u y) && not (beq y z))) ≡ not (beq (not (beq (u && y) (u && z))) (y && z))) [
+          true ↦ elim y as (λ v. not (beq v (not (beq true v) && not (beq v z))) ≡ not (beq (not (beq (true && v) (true && z))) (v && z))) [
+              true ↦ elim z as (λ w. not (beq true (not (beq true true) && not (beq true w))) ≡ not (beq (not (beq (true && true) (true && w))) (true && w))) [ true ↦ refl | false ↦ refl ]
+            | false ↦ elim z as (λ w. not (beq false (not (beq true false) && not (beq false w))) ≡ not (beq (not (beq (true && false) (true && w))) (false && w))) [ true ↦ refl | false ↦ refl ] ]
+        | false ↦ elim y as (λ v. not (beq v (not (beq false v) && not (beq v z))) ≡ not (beq (not (beq (false && v) (false && z))) (v && z))) [
+              true ↦ elim z as (λ w. not (beq true (not (beq false true) && not (beq true w))) ≡ not (beq (not (beq (false && true) (false && w))) (true && w))) [ true ↦ refl | false ↦ refl ]
+            | false ↦ elim z as (λ w. not (beq false (not (beq false false) && not (beq false w))) ≡ not (beq (not (beq (false && false) (false && w))) (false && w))) [ true ↦ refl | false ↦ refl ] ] ] in
+    grind (test_bit-bit_xor, test_bit-bit_and))
+
 pub sha256-round-returns {𝓁} : needs.sha256-round-returns-goal {𝓁}
-sha256-round-returns known = λ i lt.
-    grind (lane u32.xor, lane u32.and, lane u32.add, get_or-map_same known.args.e 0 i u32.not)
+sha256-round-returns known = (λ i lt.
+    let ab = lane u32.xor known.args.a known.args.b i grind grind in
+    grind (lane u32.xor, lane u32.and, lane u32.add, get_or-map_same known.args.e 0 i u32.not,
+        majority_alt (at known.args.a i) (at known.args.b i) (at known.args.c i), known.requires i lt),
+    λ i lt. grind (lane u32.xor known.args.a known.args.b i))
 
 pub sha256-schedule-returns {𝓁} : needs.sha256-schedule-returns-goal {𝓁}
 sha256-schedule-returns known = λ i lt.
@@ -1178,7 +1204,8 @@ sha256-padding-returns known = λ j lt.
 
 pub sha256-rounds-loop-i-init {𝓁} : needs.sha256-rounds-loop-i-init-goal {𝓁}
 unfolding rounds
-sha256-rounds-loop-i-init known = (omega, λ j lt. refl)
+sha256-rounds-loop-i-init known = (omega, λ j lt. refl, λ j lt.
+    grind (lane u32.xor, column_at known.args.state 1 j, column_at known.args.state 2 j))
 
 pub sha256-feed-loop-i-init {𝓁} : needs.sha256-feed-loop-i-init-goal {𝓁}
 unfolding feed
@@ -1193,7 +1220,15 @@ sha256-rounds-loop-i-preserved known = (omega, λ j lt.
     let i = known.loop-i.i in
     grind (rounds-next (column known.args.state j) known.args.k.now (column known.args.w.now j) i,
         column_at known.loop-i.v, column_at known.args.w.now i j known.element-w.value, get_elem?-eq-get_or known.args.k.now 0,
-        lane u32.add, get_or-replicate known.element-k.value 0 8 lt, known.loop-i.invariant.1 j lt))
+        lane u32.add, get_or-replicate known.element-k.value 0 8 lt, known.loop-i.invariant.1 j lt),
+    λ j lt. let r = known.round-next.ensures.value in
+        grind (r.0 j lt, r.1 j lt, column_at known.loop-i.v 0 j known.element-v.value known.element-v.is,
+            column_at known.loop-i.v 1 j known.element-v-2.value known.element-v-2.is))
+
+pub sha256-rounds-round-next-requires {𝓁} : needs.sha256-rounds-round-next-requires-goal {𝓁}
+sha256-rounds-round-next-requires known = λ j lt.
+    grind (known.loop-i.invariant.2 j lt, column_at known.loop-i.v 1 j known.element-v-2.value known.element-v-2.is,
+        column_at known.loop-i.v 2 j known.element-v-3.value known.element-v-3.is)
 
 pub sha256-feed-loop-i-preserved {𝓁} : needs.sha256-feed-loop-i-preserved-goal {𝓁}
 sha256-feed-loop-i-preserved known = (omega, λ j lt.

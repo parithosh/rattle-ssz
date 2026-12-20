@@ -4,6 +4,7 @@ pub(crate) use crate::pair;
 use crate::Root;
 
 ghost { from Rattle.core.specs.Numbers.Bits use rotate_right };
+ghost { from Prim.Native.Nat use bit_xor };
 
 // FIPS 180-4, specialized to a pair of 32-byte SSZ nodes.
 pub(crate) const K: [u32; 64] = [
@@ -46,14 +47,17 @@ pub fn padding() -> [Word; 64]
 
 #[inline(always)]
 #[total]
-fn round(a: Word, b: Word, c: Word, d: Word, e: Word, f: Word, g: Word, h: Word, kw: Word) -> Batch
-    ensures { (i : ℕ) → i < 8 → specs.column result i ≡ specs.sha_round (specs.at a i) (specs.at b i) (specs.at c i) (specs.at d i) (specs.at e i) (specs.at f i) (specs.at g i) (specs.at h i) (specs.at kw i) }
+fn round(a: Word, b: Word, c: Word, d: Word, e: Word, f: Word, g: Word, h: Word, kw: Word, bc: Word) -> (Batch, Word)
+    requires { (i : ℕ) → i < 8 → specs.at bc i ≡ bit_xor (specs.at b i) (specs.at c i) }
+    ensures { ((i : ℕ) → i < 8 → specs.column result.0 i ≡ specs.sha_round (specs.at a i) (specs.at b i) (specs.at c i) (specs.at d i) (specs.at e i) (specs.at f i) (specs.at g i) (specs.at h i) (specs.at kw i)) × ((i : ℕ) → i < 8 → specs.at result.1 i ≡ bit_xor (specs.at a i) (specs.at b i)) }
 {
     let s1 = rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25);
     let t1 = (h + kw) + (s1 + ((e & f) ^ (!e & g)));
     let s0 = rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22);
-    let t2 = s0 + ((a & b) ^ (a & c) ^ (b & c));
-    [t1 + t2, a, b, c, d + t1, e, f, g]
+    // The majority: b where a and b agree, c where they differ. This round's a ^ b is the next one's b ^ c.
+    let ab = a ^ b;
+    let t2 = s0 + (b ^ (ab & bc));
+    ([t1 + t2, a, b, c, d + t1, e, f, g], ab)
 }
 
 #[inline(always)]
@@ -71,10 +75,13 @@ fn rounds(state: Batch, k: &[u32; 64], w: &[Word; 64]) -> Batch
     ensures { (j : ℕ) → j < 8 → specs.column result j ≡ specs.rounds (specs.column state j) k.now (specs.column w.now j) 64 }
 {
     let mut v = state;
+    let mut bc = state[1] ^ state[2];
     let mut i = 0;
     while i < 64 {
         let [a, b, c, d, e, f, g, h] = v;
-        v = round(a, b, c, d, e, f, g, h, w[i] + Word::splat(k[i]));
+        let (next, ab) = round(a, b, c, d, e, f, g, h, w[i] + Word::splat(k[i]), bc);
+        v = next;
+        bc = ab;
         i += 1;
     }
     v
