@@ -1,0 +1,213 @@
+#![dialect(Rust)]
+
+ghost { use Rattle.ssz.specs.Json };
+use crate::{Error, Schema, Value};
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
+ghost { from native.List use length };
+
+/// A JSON document, as the consensus-specs mapping writes SSZ values: strings are their UTF-8 bytes
+/// (all ASCII here), and an object holds its members' documents in field order. Field names come
+/// from the schema's naming, which `Schema` does not carry.
+#[derive(Debug, PartialEq)]
+pub enum Json {
+    Bool(bool),
+    Text(Vec<u8>),
+    Array(Vec<Json>),
+    Object(Vec<Json>),
+}
+
+impl Drop for Json {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Json {
+    ghost Value = { Json.Doc };
+    ghost Bool = { Json.flag };
+    ghost Text = { Json.text };
+    ghost Array = { λ ds. Json.array (Json.docs ds) };
+    ghost Object = { λ ds. Json.object (Json.docs ds) };
+}
+
+#[total]
+fn hex_digit(d: u8) -> u8
+    requires { d < 16 }
+    ensures { result ≡ Json.hex_char d }
+{
+    if d < 10 { b'0' + d } else { b'a' - 10 + d }
+}
+
+/// `0x`, then two lowercase hex digits for each byte.
+#[total]
+pub(crate) fn hex(mut bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ Json.hex bytes.now }
+{
+    let mut out = Vec::new();
+    out.push(b'0');
+    out.push(b'x');
+    while !bytes.is_empty() {
+        let (&b, rest) = bytes.split_first().unwrap();
+        out.push(hex_digit(b / 16));
+        out.push(hex_digit(b % 16));
+        bytes = rest;
+    }
+    out
+}
+
+/// The decimal digits of `n`, most significant first, then `tail`.
+#[total]
+fn decimal_from(n: u128, tail: &[u8]) -> Vec<u8>
+    ensures { result ≡ Json.decimal_from (n + 1) n tail.now }
+{
+    let mut out = Vec::new();
+    out.push(b'0' + (n % 10) as u8);
+    crate::append_bytes(&mut out, tail);
+    if n / 10 == 0 {
+        return out;
+    }
+    decimal_from(n / 10, &out)
+}
+
+/// The decimal digits of `n`, as Lean's `toString` writes a natural number.
+#[total]
+pub(crate) fn decimal(n: u128) -> Vec<u8>
+    ensures { result ≡ Json.decimal n }
+{
+    decimal_from(n, &[])
+}
+
+/// The quotient of the little-endian number that `n` holds by 10, in as many bytes, and the remainder.
+#[total]
+fn div10(n: &[u8]) -> (Vec<u8>, u8)
+    ensures { (of_little_endian result.0 * 10 + result.1 ≡ of_little_endian n.now) × (result.1 < 10) × (length result.0 ≡ length n.now) }
+{
+    let Some((&b, rest)) = n.split_first() else { return (Vec::new(), 0); };
+    let (q, r) = div10(rest);
+    let c = b as u16 + 256 * r as u16;
+    let mut out = Vec::new();
+    out.push((c / 10) as u8);
+    crate::append_bytes(&mut out, &q);
+    (out, (c % 10) as u8)
+}
+
+/// Whether the little-endian number that `n` holds is zero.
+#[total]
+fn is_zero(n: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (of_little_endian n.now ≡ 0) }
+{
+    let Some((&b, rest)) = n.split_first() else { return true; };
+    b == 0 && is_zero(rest)
+}
+
+/// The decimal digits of the little-endian number that `n` holds, then `tail`.
+#[total]
+fn wide_from(n: &[u8], tail: &[u8]) -> Vec<u8>
+    ensures { let m = of_little_endian n.now in result ≡ Json.decimal_from (m + 1) m tail.now }
+{
+    let (q, r) = div10(n);
+    let mut out = Vec::new();
+    out.push(b'0' + r);
+    crate::append_bytes(&mut out, tail);
+    if is_zero(&q) {
+        return out;
+    }
+    wide_from(&q, &out)
+}
+
+/// The decimal digits of a 256-bit integer held as 32 little-endian bytes.
+#[total]
+pub(crate) fn decimal_wide(bytes: &[u8; 32]) -> Vec<u8>
+    ensures { result ≡ Json.decimal (of_little_endian bytes.now) }
+{
+    wide_from(bytes, &[])
+}
+
+impl Schema {
+    /// The JSON document of `value` under this schema, as the consensus-specs mapping writes it.
+    /// A union has none: EIP-8016's compatible union is not this crate's legacy union.
+    #[total]
+    pub fn to_json(&self, value: &Value) -> Result<Json, Error>
+        ensures { let r = Json.document self.now value.now in elim result [ Ok d ↦ r.0 × (d ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match (self, value) {
+            (Self::Bool, Value::Bool(b)) => Ok(Json::Bool(*b)),
+            (Self::Uint8, Value::Uint8(x)) => Ok(Json::Text(decimal(*x as u128))),
+            (Self::Uint16, Value::Uint16(x)) => Ok(Json::Text(decimal(*x as u128))),
+            (Self::Uint32, Value::Uint32(x)) => Ok(Json::Text(decimal(*x as u128))),
+            (Self::Uint64, Value::Uint64(x)) => Ok(Json::Text(decimal(*x as u128))),
+            (Self::Uint128, Value::Uint128(x)) => Ok(Json::Text(decimal(*x))),
+            (Self::Uint256, Value::Uint256(bytes)) => Ok(Json::Text(decimal_wide(bytes))),
+            (Self::ByteVector(n), Value::Bytes(bytes)) => {
+                if bytes.len() != *n { return Err(Error::Length); }
+                Ok(Json::Text(hex(bytes)))
+            }
+            (Self::ByteList(n), Value::Bytes(bytes)) => {
+                if bytes.len() > *n { return Err(Error::Length); }
+                Ok(Json::Text(hex(bytes)))
+            }
+            (Self::BitVector(n), Value::Bits(bits)) => {
+                if bits.len() != *n { return Err(Error::Length); }
+                let mut out = Vec::new();
+                crate::pack_bits(bits, false, &mut out);
+                Ok(Json::Text(hex(&out)))
+            }
+            (Self::BitList(n), Value::Bits(bits)) => {
+                if bits.len() > *n { return Err(Error::Length); }
+                let mut out = Vec::new();
+                crate::pack_bits(bits, true, &mut out);
+                Ok(Json::Text(hex(&out)))
+            }
+            (Self::Vector(item, n), Value::Sequence(items)) => {
+                if items.len() != *n { return Err(Error::Length); }
+                match item.json_items(items) { Ok(ds) => Ok(Json::Array(ds)), Err(e) => Err(e) }
+            }
+            (Self::List(item, n), Value::Sequence(items)) => {
+                if items.len() > *n { return Err(Error::Length); }
+                match item.json_items(items) { Ok(ds) => Ok(Json::Array(ds)), Err(e) => Err(e) }
+            }
+            (Self::Container(fields), Value::Sequence(items)) => {
+                match json_fields(fields, items) { Ok(ds) => Ok(Json::Object(ds)), Err(e) => Err(e) }
+            }
+            // EIP-7916 and EIP-7495: a progressive list, bitlist or container is written as the plain one.
+            (Self::Progressive(inner, _), _) => match **inner {
+                Self::List(_, _) | Self::BitList(_) | Self::Container(_) => inner.to_json(value),
+                _ => Err(Error::Schema),
+            },
+            _ => Err(Error::Type),
+        }
+    }
+
+    /// The documents of the elements of a sequence, each under this schema.
+    #[total]
+    fn json_items(&self, items: &[Value]) -> Result<Vec<Json>, Error>
+        ensures { let r = Json.json Json.items self.now (specs.values items.now) in elim result [ Ok ds ↦ r.0 × (Json.docs ds ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let mut out = Vec::new();
+        let mut rest = items;
+        while !rest.is_empty() {
+            let (v, more) = rest.split_first().unwrap();
+            match self.to_json(v) { Ok(d) => out.push(d), Err(e) => return Err(e) }
+            rest = more;
+        }
+        Ok(out)
+    }
+}
+
+/// The documents of a container's fields, each under its own schema.
+#[total]
+fn json_fields(fields: &[Schema], items: &[Value]) -> Result<Vec<Json>, Error>
+    ensures { let r = Json.json Json.fields_of (specs.members fields.now) (specs.values items.now) in elim result [ Ok ds ↦ r.0 × (Json.docs ds ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    if fields.len() != items.len() { return Err(Error::Length); }
+    let mut out = Vec::new();
+    let mut schemas = fields;
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (v, more) = rest.split_first().unwrap();
+        let (s, others) = schemas.split_first().unwrap();
+        match s.to_json(v) { Ok(d) => out.push(d), Err(e) => return Err(e) }
+        rest = more;
+        schemas = others;
+    }
+    Ok(out)
+}

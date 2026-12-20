@@ -1,0 +1,178 @@
+-- The JSON document of an SSZ value, as the consensus-specs mapping writes it: a boolean as a JSON boolean, an
+-- integer as its decimal digits in a string, bytes and bitfields as the lowercase hex of their bytes behind `0x`, a
+-- vector or list as an array, and a container as an object with one member per field, in declaration order.
+-- Our schemas do not name fields, so an object here holds its members' documents in order; the field names
+-- come with the schema's naming, where the document is read (refine/Json.antt).
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌/◌, ◌%◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, cond, true, false
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
+from native.Bool use ltb, eqb
+from native.List use length, get_elem?
+from std.Option use some
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
+    container, progressive_of, no_fields, field, union_of, none_option, members
+from package.Rattle.ssz.specs use Value, truth, number, wide, octets, bits_value, sequence, empty_values, more_values,
+    value_count, pack_bits, values
+
+-- ---- text: a string is the list of its characters' codes, all of them ASCII here
+
+-- The decimal digits of n, most significant first, with ds after them. The fuel is spent one digit at a time, as
+-- Lean's `Nat.toDigitsCore` spends it.
+abbrev pub decimal_from : ℕ → ℕ → List ℕ → List ℕ
+decimal_from zero _ ds = ds
+decimal_from (suc f) n ds = cond (eqb (n / 10) 0) ((48 + n % 10) ∷ ds) (decimal_from f (n / 10) ((48 + n % 10) ∷ ds))
+
+abbrev pub decimal : ℕ → List ℕ
+decimal n = decimal_from (suc n) n []
+
+-- A hex digit below 16, lowercase.
+abbrev pub hex_char : ℕ → ℕ
+hex_char d = cond (ltb d 10) (48 + d) (87 + d)
+
+abbrev pub hex_digits : List ℕ → List ℕ
+hex_digits [] = []
+hex_digits (b ∷ bs) = hex_char (b / 16) ∷ hex_char (b % 16) ∷ hex_digits bs
+
+-- `0x`, then two digits for each byte, high digit first.
+abbrev pub hex : List ℕ → List ℕ
+hex bs = 48 ∷ 120 ∷ hex_digits bs
+
+-- ---- documents
+
+-- A run of documents is a chain, as a run of values is.
+pub data Doc : Type 0 where
+    flag : Bool → Doc
+    text : List ℕ → Doc
+    array : Doc → Doc
+    object : Doc → Doc
+    no_docs : Doc
+    more_docs : Doc → Doc → Doc
+
+abbrev pub docs : List Doc → Doc
+docs [] = no_docs
+docs (d ∷ ds) = more_docs d (docs ds)
+
+abbrev pub doc_count : Doc → ℕ
+doc_count (more_docs _ ds) = suc (doc_count ds)
+doc_count _ = 0
+
+-- ---- the mapping
+
+-- What is written: one value, the elements of a sequence under their one type, or the fields of a container
+-- under the chain of their types.
+pub data Part : Type 0 where
+    whole : Part
+    items : Part
+    fields_of : Part
+
+-- The document of a value, and what the mapping needs to write it. Unions and the `None` option have no document
+-- here: EIP-8016's compatible union is not our legacy union.
+abbrev pub json : Part → Schema → Value → Type 0 × Doc
+json whole boolean (truth b) = (Unit {0}, flag b)
+json whole (unsigned w) (number k x) = ((w ≡ k) × (x < 256 ^ w), text (decimal x))
+json whole (unsigned w) (wide bs) = ((w ≡ 32) × (length bs ≡ 32), text (decimal (of_little_endian bs)))
+json whole (byte_vector n) (octets bs) = (length bs ≡ n, text (hex bs))
+json whole (byte_list n) (octets bs) = (length bs < suc n, text (hex bs))
+json whole (bit_vector n) (bits_value bs) = (length bs ≡ n, text (hex (pack_bits bs false)))
+json whole (bit_list n) (bits_value bs) = (length bs < suc n, text (hex (pack_bits bs true)))
+json whole (vector_of s n) (sequence vs) = let r = json items s vs in ((value_count vs ≡ n) × r.0, array r.1)
+json whole (list_of s n) (sequence vs) = let r = json items s vs in ((value_count vs < suc n) × r.0, array r.1)
+json whole (container ss) (sequence vs) = let r = json fields_of ss vs in (r.0, object r.1)
+-- EIP-7916 and EIP-7495: a progressive list, bitlist or container is written as the plain one.
+json whole (progressive_of (list_of s n) _) (sequence vs) = let r = json items s vs in ((value_count vs < suc n) × r.0, array r.1)
+json whole (progressive_of (bit_list n) _) (bits_value bs) = (length bs < suc n, text (hex (pack_bits bs true)))
+json whole (progressive_of (container ss) _) (sequence vs) = let r = json fields_of ss vs in (r.0, object r.1)
+json items _ empty_values = (Unit {0}, no_docs)
+json items s (more_values v vs) = let a = json whole s v in let r = json items s vs in (a.0 × r.0, more_docs a.1 r.1)
+json fields_of no_fields empty_values = (Unit {0}, no_docs)
+json fields_of (field _ s rest) (more_values v vs) = let a = json whole s v in let r = json fields_of rest vs in (a.0 × r.0, more_docs a.1 r.1)
+json _ _ _ = (⊥, no_docs)
+
+abbrev pub document : Schema → Value → Type 0 × Doc
+document s v = json whole s v
+
+-- A document's size, which falls from a run of documents to each of them.
+abbrev pub doc_size : Doc → ℕ
+doc_size (array d) = suc (doc_size d)
+doc_size (object d) = suc (doc_size d)
+doc_size (more_docs d ds) = suc (doc_size d + doc_size ds)
+doc_size _ = 1
+
+pub doc_smaller : (ds : List Doc) (i : ℕ) (d : Doc) → get_elem? ds i ≡ some d → doc_size d < doc_size (docs ds)
+doc_smaller [] _ _ impossible = grind
+doc_smaller (x ∷ xs) zero d ok = grind
+doc_smaller (x ∷ xs) (suc i) d ok = omega only (doc_smaller xs i d ok)
+
+-- The fuel only has to outlast the digits.
+fuel_step : (f g n : ℕ) (ds : List ℕ) (b : Bool) → eqb (n / 10) 0 ≡ b → n < suc f → n < suc g
+    → ((m : ℕ) (es : List ℕ) → m < f → m < g → decimal_from f m es ≡ decimal_from g m es)
+    → decimal_from (suc f) n ds ≡ decimal_from (suc g) n ds
+fuel_step f g n ds true e hf hg rec =
+    let d = 48 + n % 10 in
+    ap (λ c. cond c (d ∷ ds) (decimal_from f (n / 10) (d ∷ ds))) e
+    ∙ sym (ap (λ c. cond c (d ∷ ds) (decimal_from g (n / 10) (d ∷ ds))) e)
+fuel_step f g n ds false e hf hg rec =
+    let d = 48 + n % 10 in
+    let big : 0 < n / 10 = grind in
+    ap (λ c. cond c (d ∷ ds) (decimal_from f (n / 10) (d ∷ ds))) e
+    ∙ rec (n / 10) (d ∷ ds) omega omega
+    ∙ sym (ap (λ c. cond c (d ∷ ds) (decimal_from g (n / 10) (d ∷ ds))) e)
+
+pub decimal_fuel : (f g n : ℕ) (ds : List ℕ) → n < f → n < g → decimal_from f n ds ≡ decimal_from g n ds
+decimal_fuel zero g n ds hf hg = absurd omega
+decimal_fuel (suc f) zero n ds hf hg = absurd omega
+decimal_fuel (suc f) (suc g) n ds hf hg = fuel_step f g n ds (eqb (n / 10) 0) refl hf hg (λ m es. decimal_fuel f g m es)
+
+-- One more digit in front, for a number with more than one digit.
+pub decimal_step : (n : ℕ) (ds : List ℕ) → 0 < n / 10
+    → decimal_from (n + 1) n ds ≡ decimal_from (n / 10 + 1) (n / 10) ((48 + n % 10) ∷ ds)
+decimal_step n ds big =
+    let d = 48 + n % 10 in
+    let more : eqb (n / 10) 0 ≡ false = grind in
+    let fuel : n + 1 ≡ suc n = omega in
+    ap (λ f. decimal_from f n ds) fuel
+    ∙ ap (λ c. cond c (d ∷ ds) (decimal_from n (n / 10) (d ∷ ds))) more
+    ∙ decimal_fuel n (n / 10 + 1) (n / 10) (d ∷ ds) omega omega
+
+-- A list of documents in front of a run of documents.
+abbrev pub docs_then : List Doc → Doc → Doc
+docs_then [] d = d
+docs_then (x ∷ xs) d = more_docs x (docs_then xs d)
+
+pub docs_then_nil : (ds : List Doc) → docs_then ds no_docs ≡ docs ds
+docs_then_nil [] = refl
+docs_then_nil (d ∷ ds) = ap (more_docs d) (docs_then_nil ds)
+
+pub docs_then_snoc : (ds : List Doc) (x d : Doc) → docs_then (ds ++ [ x ]) d ≡ docs_then ds (more_docs x d)
+docs_then_snoc [] x d = refl
+docs_then_snoc (y ∷ ys) x d = ap (more_docs y) (docs_then_snoc ys x d)
+
+-- 1 for a progressive schema, which the writer passes on to its inner schema with the same value.
+abbrev pub wrapped : Schema → ℕ
+wrapped (progressive_of _ _) = 1
+wrapped _ = 0
+
+pub wrapped_le : (s : Schema) → wrapped s < 2
+wrapped_le (progressive_of _ _) = omega
+wrapped_le boolean = omega
+wrapped_le (unsigned _) = omega
+wrapped_le (byte_vector _) = omega
+wrapped_le (byte_list _) = omega
+wrapped_le (bit_vector _) = omega
+wrapped_le (bit_list _) = omega
+wrapped_le (vector_of _ _) = omega
+wrapped_le (list_of _ _) = omega
+wrapped_le (container _) = omega
+wrapped_le (union_of _) = omega
+wrapped_le no_fields = omega
+wrapped_le (field _ _ _) = omega
+wrapped_le none_option = omega
+
+-- A container's fields are written only as many as its schemas.
+pub members_len : (fs : List Schema) (vs : List Value) → (json fields_of (members fs) (values vs)).0 → length fs ≡ length vs
+members_len [] [] ok = refl
+members_len (f ∷ fs) (v ∷ vs) ok = ap suc (members_len fs vs ok.1)
+members_len [] (v ∷ vs) ok = absurd ok
+members_len (f ∷ fs) [] ok = absurd ok
