@@ -55,7 +55,6 @@ use Refine.Codec as C
 from Rattle.ssz.specs use Schema, Value, unsigned, number, write_value, NativeValue, ValueBytes
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Size use Representable, representable_of_serialize, Representable-serialize,
     size_of_representable_uint
-from ml.EthLib.Serialization.Proofs.Ssz.Codec.Fits use EthLib-Serialization-Ssz-Fits
 from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
 from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
 from ml.EthLib.Serialization.Ssz.Type'.Valid use Desc-well_formed
@@ -71,10 +70,23 @@ from ml.EthLib.Serialization.Proofs.Ssz.Merkle.CommitmentTree use CommitmentTree
 from Rattle.ssz.specs use NativeSchema, build_tree, wire_injective, write_value_bytes
 use ml.EthLib.Serialization.Ssz.Type'.Value as V
 use Refine.Decode as Dec
+use Rattle.ssz.specs as SP
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc-coded, EthLib-Serialization-Ssz-Desc
+use Refine.WellFormed as W
+use Refine.Domain as D
+from Refine.WellFormed use canon
 from ml.EthLib.Serialization.Ssz.Codec.Deserialize use deserialize
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Canonicality use serialize_of_deserialize, deserialize_injective
-from Rattle.ssz.specs use read_value, typed_round_trip, Valid, list_of
-from ml.EthLib.Serialization.Proofs.Ssz.Codec.RoundTrip use round_trip_of_encoding
+from Rattle.ssz.specs use read_value, typed_round_trip, Valid, list_of, Slot, inline_bytes, pointer, Fits, header, payload,
+    variables, parse_fields, typed_canonical, accepted_fields, widths, field_widths, read_parts, read_sequence, smaller_reads,
+    child, child_smaller, read_child, native_child, native_option, select, selected_smaller, values, decoded_bound,
+    container, vector_of, progressive_of, union_of, schema_size, list_count, fixed, little_endian, field_count, head_size
+from std.Option use some
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Summary use hash_tree_root-list_summary, hash_tree_root-container_roots
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-list, Desc-byte_vector, Desc-container
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-seq, Value-bytes
+from Rattle.ssz.specs use child_nodes, smaller_trees, basic, byte_vector, deneb_Validator, sequence, field, no_fields, value_count, deneb_BeaconState
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.RoundTrip use round_trip_of_encoding, serialize_injective_of_encoding
 
 -- ---- Collisions: EthLib's form and ours are the same thing
 
@@ -614,17 +626,26 @@ uint_size_smoke = uint_size 2 (number 2 258) grind grind grind
 ok_same : (a b : ByteArray) → C.ok a ≡ C.ok b → a ≡ b
 ok_same a b eq = λ k. elim (eq k) as (λ _. ByteArray) [ P.Except-error-con _ ↦ a | P.Except-ok-con x ↦ x ]
 
--- 4c. Every size EthLib's `Representable` witnesses for a value it admits is the length our encoder writes
--- (Codec/Size `Representable.serialize`). `Fits` is EthLib's admissibility; it drops out once
--- `Desc.wellFormed (desc ν s) = .ok ()` is proved of our schemas, by `fits_of_serialize` and `writes_all`.
-pub representable_size : (ν : E.Naming) (s : Schema) (v : Value) (k : ℕ) → C.Shared s → NativeValue v → ValueBytes v →
-    (write_value s v).0 → Representable (E.desc ν s) (E.embed v) k → EthLib-Serialization-Ssz-Fits (E.desc ν s) (E.embed v) →
-    k ≡ length (write_value s v).1
-representable_size ν s v k shared nv bv ok represented fits =
+-- EthLib accepts the type of a schema under the field naming `ν` (`Desc.wellFormed`).
+abbrev pub WellFormedAt : E.Naming → Schema → Type 0
+WellFormedAt ν s = Desc-well_formed (E.desc ν s) ≡ P.Except-ok-con Unit-unit
+
+-- 4c. Every size EthLib's `Representable` witnesses is the length our encoder writes (Codec/Size
+-- `Representable.serialize`). EthLib's admissibility `Fits` comes from `fits_of_serialize` and `writes_all`, given that
+-- EthLib accepts the type (`WellFormedAt`; under `canon`, from Shared, Valid and Widths: `representable_size_canon`).
+pub representable_size : (ν : E.Naming) (s : Schema) (v : Value) (k : ℕ) → WellFormedAt ν s → C.Shared s → NativeValue v → ValueBytes v →
+    (write_value s v).0 → Representable (E.desc ν s) (E.embed v) k → k ≡ length (write_value s v).1
+representable_size ν s v k wf shared nv bv ok represented =
     let w = (write_value s v).1 in
     let wrote = C.writes_all ν s shared v nv bv ok in
+    let fits = fits_of_serialize (E.desc ν s) (E.embed v) wf ∣ (E.bytes w, wrote) ∣₁ in
     ∥∥₁_elim (Representable-serialize (E.desc ν s) (E.embed v) k represented fits) (path-prop ℕ ℕ_coded k (length w))
         (λ got. sym got.1.1 ∙ ap P.ByteArray-size (ok_same got.0 (E.bytes w) (sym got.1.0 ∙ wrote)) ∙ C.bytes_size w)
+
+pub representable_size_canon : (s : Schema) (v : Value) (k : ℕ) → C.Shared s → Valid s → D.widths_ok s ≡ true →
+    NativeValue v → ValueBytes v → (write_value s v).0 → Representable (E.desc canon s) (E.embed v) k → k ≡ length (write_value s v).1
+representable_size_canon s v k shared valid wd =
+    representable_size canon s v k (W.well_formed_canon s shared valid wd) shared
 
 -- ---- 5. Root binding through EthLib
 
@@ -641,9 +662,6 @@ embed_injective ν s shared native v1 v2 n1 b1 w1 n2 b2 w2 same =
     wire_injective s native v1 v2 n1 n2 w1 w2
         (Dec.bytes_inj _ _ (write_value_bytes s v1 b1 w1) (write_value_bytes s v2 b2 w2) wires)
 
--- EthLib accepts the type of a schema under the field naming `ν` (`Desc.wellFormed`).
-abbrev pub WellFormedAt : E.Naming → Schema → Type 0
-WellFormedAt ν s = Desc-well_formed (E.desc ν s) ≡ P.Except-ok-con Unit-unit
 
 abbrev Trees : Type 0
 Trees = P.Except {0, 0} EthLib-Serialization-Ssz-Err CommitmentTree
@@ -733,17 +751,6 @@ read_is_written ν s wf shared native b yb rb nv bv ok =
     let ours = C.writes_all ν s shared v nv bv ok in
     Dec.bytes_inj (write_value s v).1 b (write_value_bytes s v bv ok) yb (ok_same _ _ (sym ours ∙ theirs))
 
--- 5e. Our reader reads back what our encoder writes, up to the embedding. From EthLib's `roundTrip_of_encoding`
--- (Proofs/Ssz/Codec/RoundTrip), through `writes_all` and G's `accepts_all`. (`decode_refines` gives the same
--- EthLib-side fact from our own round trip; this direction rests on EthLib's.)
-pub round_trip_ethlib : (ν : E.Naming) (s : Schema) → WellFormedAt ν s → C.Shared s → Valid s → NativeSchema s → (v : Value) →
-    NativeValue v → ValueBytes v → (write_value s v).0 → length (write_value s v).1 < 2 ^ 32 →
-    (read_value s (write_value s v).1).0 × (E.embed (read_value s (write_value s v).1).1 ≡ E.embed v)
-round_trip_ethlib ν s wf shared valid native v nv bv ok short =
-    let w = (write_value s v).1 in
-    let theirs = round_trip_of_encoding (E.desc ν s) (E.embed v) (E.bytes w) wf (C.writes_all ν s shared v nv bv ok) in
-    Dec.accepts_all ν s shared valid native w (write_value_bytes s v bv ok) short (E.embed v) theirs
-
 -- The WellFormedAt premises can be met, with no field names, at List[uint64, 16].
 pub uint64_list_wf : WellFormedAt (λ _. P.List-nil-con) (list_of (unsigned 8) 16)
 uint64_list_wf = refl
@@ -752,3 +759,216 @@ pub uint64_list_canonical : (b1 b2 : List ℕ) → Bytes b1 → Bytes b2 →
     (read_value (list_of (unsigned 8) 16) b1).0 → (read_value (list_of (unsigned 8) 16) b2).0 →
     (read_value (list_of (unsigned 8) 16) b1).1 ≡ (read_value (list_of (unsigned 8) 16) b2).1 → b1 ≡ b2
 uint64_list_canonical = read_canonical (λ _. P.List-nil-con) (list_of (unsigned 8) 16) uint64_list_wf tt (grind, omega)
+
+-- 5f. Our encoder is injective at a schema: one wire is written by one value. From EthLib's
+-- `serialize_injective_of_encoding` (Proofs/Ssz/Codec/RoundTrip) under `canon`, then `embed_injective`.
+-- (specs `wire_injective` states the same of our model; `embed_injective` uses it to read EthLib's value equality back.)
+pub encoding_injective : (s : Schema) → C.Shared s → Valid s → NativeSchema s → D.widths_ok s ≡ true → (v1 v2 : Value) →
+    NativeValue v1 → ValueBytes v1 → (write_value s v1).0 → NativeValue v2 → ValueBytes v2 → (write_value s v2).0 →
+    (write_value s v1).1 ≡ (write_value s v2).1 → v1 ≡ v2
+encoding_injective s shared valid native wd v1 v2 n1 b1 w1 n2 b2 w2 same =
+    let d = E.desc canon s in
+    let s1 = C.writes_all canon s shared v1 n1 b1 w1 in
+    let s2 = C.writes_all canon s shared v2 n2 b2 w2 ∙ ap (λ x. C.ok (E.bytes x)) (sym same) in
+    let images = serialize_injective_of_encoding d (E.embed v1) (E.embed v2) (E.bytes (write_value s v1).1)
+        (W.well_formed_canon s shared valid wd) s1 s2 in
+    embed_injective canon s shared native v1 v2 n1 b1 w1 n2 b2 w2 images
+
+-- ---- what our reader returns, our encoder accepts as a value
+
+-- (Our model's lemma, here because Inherit needs it: every value `read_value` returns from bytes is native and holds
+-- bytes. With specs `typed_canonical` it makes the read value encodable.)
+abbrev Parts : List (List ℕ) → Type 0
+Parts [] = Unit {0}
+Parts (x ∷ xs) = Bytes x × Parts xs
+
+split_bytes : (x y : List ℕ) → Bytes (x ++ y) → Bytes x × Bytes y
+split_bytes [] y ok = (tt, ok)
+split_bytes (a ∷ x) y (small, ok) = let (l, r) = split_bytes x y ok in ((small, l), r)
+
+field_parts : (ss : List Slot) (xs : List (List ℕ)) (p : ℕ) → Fits ss xs p →
+    Bytes (header ss xs p) → Bytes (payload (variables ss xs)) → Parts xs
+field_parts [] [] p _ _ _ = tt
+field_parts (inline_bytes n ∷ ss) (x ∷ xs) p (_, fit) h b =
+    let (valid, rest) = split_bytes x (header ss xs p) h in (valid, field_parts ss xs p fit rest b)
+field_parts (pointer ∷ ss) (x ∷ xs) p (_, fit) h b =
+    let q = p + length x in
+    let (valid, rest) = split_bytes x (payload (variables ss xs)) b in
+    (valid, field_parts ss xs q fit (split_bytes (little_endian 4 p) (header ss xs q) h).1 rest)
+field_parts _ _ _ impossible _ _ = absurd impossible
+
+abbrev pub ReadTyped : Schema → Type 0
+ReadTyped s = (b : List ℕ) → Bytes b → NativeSchema s → (read_value s b).0 →
+    NativeValue (read_value s b).1 × ValueBytes (read_value s b).1
+
+abbrev SmallerTyped : Schema → Type 0
+SmallerTyped p = (s : Schema) → schema_size s < schema_size p → ReadTyped s
+
+parts_typed : (p : Schema) → SmallerTyped p → NativeSchema p → (i : ℕ) (xs : List (List ℕ)) → Parts xs →
+    let r = read_parts (smaller_reads p) p i xs in r.0 → NativeValue (values r.1) × ValueBytes (values r.1)
+parts_typed p ih np i [] _ _ = (tt, tt)
+parts_typed p ih np i (x ∷ xs) (valid, more) ok =
+    let found : (s : Schema) × (child p i ≡ some s) = grind in
+    let s = found.0 in
+    let lt = child_smaller p i s found.1 in
+    let read = read_child p s lt in
+    let head = ih s lt x valid (native_child p i s np found.1).1 grind in
+    let tail = parts_typed p ih np (suc i) xs more grind in
+    grind
+
+sequence_typed : (p : Schema) → SmallerTyped p → NativeSchema p → (n : ℕ) (b : List ℕ) → Bytes b →
+    let r = read_sequence (smaller_reads p) p b n in r.0 → NativeValue r.1 × ValueBytes r.1
+sequence_typed p ih np n b valid (bound, children, accepted, ok) =
+    let ss = widths (field_widths p n) in
+    let xs = parse_fields ss b in
+    let (fit, equal) = accepted_fields ss b valid accepted in
+    let (h, rest) = split_bytes (header ss xs (head_size ss)) (payload (variables ss xs)) (rw (equal) valid) in
+    parts_typed p ih np 0 xs (field_parts ss xs (head_size ss) fit h rest) ok
+
+typed_step : (s : Schema) → SmallerTyped s → ReadTyped s
+typed_step (container ss) ih b valid np (small, schema, size, ok) = sequence_typed (container ss) ih np (field_count ss) b valid ok
+typed_step (vector_of s n) ih b valid np (small, schema, size, ok) = sequence_typed (vector_of s n) ih np n b valid ok
+typed_step (list_of s n) ih b valid np (small, schema, size, (count, ok)) =
+    sequence_typed (list_of s n) ih np (list_count (fixed s) b) b valid ok
+typed_step (progressive_of s mask) ih b valid np (small, schema, size, ok) =
+    let read = read_child (progressive_of s mask) s omega in
+    grind (ih s omega b valid np grind)
+typed_step (union_of ss) ih [] valid np ok = absurd ok.3
+typed_step (union_of ss) ih (tag ∷ b) (_, valid) np (small, schema, size, ok) =
+    let p = union_of ss in
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in
+    let s = found.0 in
+    let lt : schema_size s < schema_size p = omega only (selected_smaller ss tag s found.1) in
+    let read = read_child p s lt in
+    grind (ih s lt b valid (native_option ss tag s np found.1) grind)
+typed_step (unsigned n) ih b valid np (small, schema, size, ok) =
+    let split : (n ≡ 32) ⊎ (n ≢ 32) = omega in
+    elim split
+      [ inl wide ↦ grind
+      | inr narrow ↦ grind (decoded_bound b valid) ]
+typed_step s ih b valid np (small, schema, size, ok) = grind
+
+typed_below : (n : ℕ) (s : Schema) → schema_size s < n → ReadTyped s
+typed_below zero s bad = absurd omega
+typed_below (suc n) s lt = typed_step s (λ t smaller. typed_below n t omega)
+
+pub read_typed : (s : Schema) → ReadTyped s
+read_typed s = typed_below (suc (schema_size s)) s omega
+
+-- 5e. Our reader reads back exactly what our encoder writes. From EthLib's `roundTrip_of_encoding`
+-- (Proofs/Ssz/Codec/RoundTrip): EthLib's `deserialize` returns the embedded value from our wire; G's `accepts_all`
+-- makes our reader accept that wire with a value of the same image; that value is encodable (`read_typed`, specs
+-- `typed_canonical`), so `embed_injective` makes it the value written.
+pub round_trip_ethlib : (ν : E.Naming) (s : Schema) → WellFormedAt ν s → C.Shared s → Valid s → NativeSchema s → (v : Value) →
+    NativeValue v → ValueBytes v → (write_value s v).0 → length (write_value s v).1 < 2 ^ 32 →
+    (read_value s (write_value s v).1).0 × ((read_value s (write_value s v).1).1 ≡ v)
+round_trip_ethlib ν s wf shared valid native v nv bv ok short =
+    let w = (write_value s v).1 in
+    let r = read_value s w in
+    let yw = write_value_bytes s v bv ok in
+    let theirs = round_trip_of_encoding (E.desc ν s) (E.embed v) (E.bytes w) wf (C.writes_all ν s shared v nv bv ok) in
+    let acc = Dec.accepts_all ν s shared valid native w yw short (E.embed v) theirs in
+    let typed = read_typed s w yw native acc.0 in
+    let back = typed_canonical s w yw acc.0 in
+    (acc.0, embed_injective ν s shared native r.1 v typed.0 typed.1 back.0 nv bv ok acc.1)
+
+-- ---- 5. Summaries: a composite value's root is the root of its children's roots
+
+-- The roots of a sequence's children, in order: the nodes our builder joins.
+abbrev pub child_roots : Schema → Value → P.List {0} ByteArray
+child_roots p vs = M.chunks (M.roots (child_nodes (smaller_trees p) p 0 vs))
+
+-- 5g. A list of composite elements has the root of the list of its elements' roots, each a 32-byte vector, under the
+-- same limit: EthLib's root of that summary is our root of the list. From EthLib's `hashTreeRoot_list_summary`
+-- (Proofs/Ssz/Codec/Summary), with the element roots from B's `each_roots` and the whole root from `roots_all`.
+pub list_summary : (ν : E.Naming) (e : Schema) (n : ℕ) (vs : Value) → C.Shared e → Valid e → NativeSchema (list_of e n) →
+    M.Widths e → basic e ≡ false → NativeValue vs → ValueBytes vs → (write_value (list_of e n) (sequence vs)).0 →
+    hash_tree_root (Desc-list (Desc-byte_vector 32) n) (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes (child_roots (list_of e n) vs)))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (list_of e n) (sequence vs) false [])))
+list_summary ν e n vs shared valid native wd composite nv vb ok =
+    let p = list_of e n in
+    let (vp, ((arity, children, good, fit), small)) = ok in
+    let all : (j : ℕ) → j < 0 + value_count vs → child p j ≡ some e = λ j below. grind only (below, arity) in
+    let re = M.roots_all B.pair_is_sha ν e shared native.1 wd in
+    let each = M.each_roots B.pair_is_sha ν p e omega re shared 0 vs all nv vb good P.List-nil-con in
+    hash_tree_root-list_summary (E.desc ν e) n (E.embeds vs) (child_roots p vs) (M.composite_desc ν e shared valid composite) each
+    ∙ M.roots_all B.pair_is_sha ν p shared native wd shared (sequence vs) nv vb ok
+
+-- The roots of each field, from the domain premises of a chain of fields.
+field_roots_from : (ν : E.Naming) (ss : Schema) → C.Shape true ss → NativeSchema ss → D.widths_ok ss ≡ true → M.FieldRoots ν ss
+field_roots_from ν (field _ s rest) sh native wd =
+    let l : D.widths_ok s ≡ true = grind only (wd) in
+    let r : D.widths_ok rest ≡ true = grind only (wd) in
+    (M.roots_all B.pair_is_sha ν s sh.0 native.1 l, field_roots_from ν rest sh.1 native.2 r)
+field_roots_from ν no_fields _ _ _ = tt
+field_roots_from ν SP.boolean sh _ _ = absurd sh
+field_roots_from ν (SP.unsigned _) sh _ _ = absurd sh
+field_roots_from ν (SP.byte_vector _) sh _ _ = absurd sh
+field_roots_from ν (SP.byte_list _) sh _ _ = absurd sh
+field_roots_from ν (SP.bit_vector _) sh _ _ = absurd sh
+field_roots_from ν (SP.bit_list _) sh _ _ = absurd sh
+field_roots_from ν (SP.vector_of _ _) sh _ _ = absurd sh
+field_roots_from ν (SP.list_of _ _) sh _ _ = absurd sh
+field_roots_from ν (SP.container _) sh _ _ = absurd sh
+field_roots_from ν (SP.progressive_of _ _) sh _ _ = absurd sh
+field_roots_from ν (SP.union_of _) sh _ _ = absurd sh
+field_roots_from ν SP.none_option sh _ _ = elim sh [ ]
+
+descs_count : (ν : E.Naming) (ss : Schema) → C.Shape true ss →
+    P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} (E.descs ν ss) ≡ field_count ss
+descs_count ν no_fields _ = refl
+descs_count ν (field _ s rest) sh = ap suc (descs_count ν rest sh.1)
+descs_count ν SP.boolean sh = absurd sh
+descs_count ν (SP.unsigned _) sh = absurd sh
+descs_count ν (SP.byte_vector _) sh = absurd sh
+descs_count ν (SP.byte_list _) sh = absurd sh
+descs_count ν (SP.bit_vector _) sh = absurd sh
+descs_count ν (SP.bit_list _) sh = absurd sh
+descs_count ν (SP.vector_of _ _) sh = absurd sh
+descs_count ν (SP.list_of _ _) sh = absurd sh
+descs_count ν (SP.container _) sh = absurd sh
+descs_count ν (SP.progressive_of _ _) sh = absurd sh
+descs_count ν (SP.union_of _) sh = absurd sh
+descs_count ν SP.none_option sh = elim sh [ ]
+
+-- 5h. A container has the root of the container of its field roots, each declared a 32-byte vector: EthLib's root of
+-- that summary is our root of the container. From EthLib's `hashTreeRoot_container_roots` (Summary), with the field
+-- roots from B's `fields_roots_at` and the whole root from `roots_all`.
+pub container_summary : (ν : E.Naming) (ss : Schema) (vs : Value) → C.Shared (container ss) → NativeSchema (container ss) →
+    M.Widths (container ss) → NativeValue vs → ValueBytes vs → (write_value (container ss) (sequence vs)).0 →
+    let rs = child_roots (container ss) vs in
+    hash_tree_root (Desc-container (ν (field_count ss)) (P.List-map {0, 0} {α = ByteArray} {β = EthLib-Serialization-Ssz-Desc} ⦃cβ = EthLib-Serialization-Ssz-Desc-coded⦄ (λ _. Desc-byte_vector 32) rs))
+        (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes rs))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (container ss) (sequence vs) false [])))
+container_summary ν ss vs shared native wd nv vb ok =
+    let p = container ss in
+    let (vp, ((arity, children, good, fit), small)) = ok in
+    let link : (j : ℕ) → child p (0 + j) ≡ SP.member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (child p) e in
+    let fr = field_roots_from ν ss shared native.1 wd in
+    let fields = M.fields_roots_at B.pair_is_sha ν p ss fr shared 0 vs link nv vb arity good P.List-nil-con in
+    let paired = descs_count ν ss shared ∙ sym arity ∙ sym (C.embeds_length vs) in
+    hash_tree_root-container_roots (ν (field_count ss)) (E.descs ν ss) (E.embeds vs) (child_roots p vs) paired fields
+    ∙ M.roots_all B.pair_is_sha ν p shared native wd shared (sequence vs) nv vb ok
+
+-- Instances under G's naming `canon`, at schemas we ship.
+-- The Deneb validator registry, List[Validator, 2^40]: its root is EthLib's root of the list of validator roots.
+abbrev registry : Bool → Schema
+registry minimal = list_of (deneb_Validator minimal) 1099511627776
+
+pub registry_summary : (minimal : Bool) (vs : Value) → NativeValue vs → ValueBytes vs → (write_value (registry minimal) (sequence vs)).0 →
+    hash_tree_root (Desc-list (Desc-byte_vector 32) 1099511627776)
+        (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes (child_roots (registry minimal) vs)))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (registry minimal) (sequence vs) false [])))
+registry_summary true vs = list_summary canon (deneb_Validator true) 1099511627776 vs
+    (D.shape_sound false (deneb_Validator true) refl) (W.valid_sound (deneb_Validator true) refl) (D.native_sound (registry true) refl) refl refl
+registry_summary false vs = list_summary canon (deneb_Validator false) 1099511627776 vs
+    (D.shape_sound false (deneb_Validator false) refl) (W.valid_sound (deneb_Validator false) refl) (D.native_sound (registry false) refl) refl refl
+
+-- The Deneb beacon state: its root is EthLib's root of the container of its 28 field roots.
+pub deneb_state_summary : (minimal : Bool) (vs : Value) → NativeValue vs → ValueBytes vs →
+    (write_value (deneb_BeaconState minimal) (sequence vs)).0 →
+    let rs = child_roots (deneb_BeaconState minimal) vs in
+    hash_tree_root (Desc-container (canon 28) (P.List-map {0, 0} {α = ByteArray} {β = EthLib-Serialization-Ssz-Desc} ⦃cβ = EthLib-Serialization-Ssz-Desc-coded⦄ (λ _. Desc-byte_vector 32) rs))
+        (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes rs))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (deneb_BeaconState minimal) (sequence vs) false [])))
+deneb_state_summary minimal vs = container_summary canon _ vs (D.deneb_shared minimal).2 (D.deneb_native minimal).2 (D.deneb_widths minimal).2

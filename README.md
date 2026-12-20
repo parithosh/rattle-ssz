@@ -251,7 +251,7 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   own zero nodes in `src/packed/hash.rt` are still hashed.
 - Encoded size: `encoded_representable`, `uint_size` and `representable_size`
   tie our output length to EthLib's `Representable`. `representable_size`
-  still takes EthLib's `Fits` premise.
+  derives EthLib's `Fits` from well-formedness.
 - Well-formedness: `well_formed_ok` shows our descriptors pass EthLib's
   `Desc.wellFormed` given integer widths in {1,2,4,8,16,32} and distinct
   field names; `width_needed` and `names_needed` show both premises are
@@ -259,12 +259,21 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   discharge it for every shipped schema.
 - Headline: `hash_tree_root_binding` (refine/Statement.antt), stated with
   only our model and EthLib's SHA-256: two encodable values with one root are
-  equal or yield two different 64-byte messages with one digest. The proof
-  goes through EthLib's `hash_tree_root_binding`; an independent proof from
+  equal or yield two different 64-byte messages with one digest. Its premises
+  are our own (`Shared`, `Valid`, `NativeSchema`, `Widths`); the proof goes
+  through EthLib's `hash_tree_root_binding` under the canonical naming, and
+  the Deneb, Electra, Fulu and Gloas state instances have no premise; an independent proof from
   our own `root_binding` is kept as `hash_tree_root_binding_native`.
 - Round trip and canonicality through EthLib: `read_canonical` (EthLib's
   `deserialize_injective`), `read_is_written` (`serialize_of_deserialize`),
-  `round_trip_ethlib` (`round_trip_of_encoding`, up to `embed`).
+  `round_trip_ethlib` (`round_trip_of_encoding`) and `encoding_injective`
+  (`serialize_injective_of_encoding`). Turning EthLib's equal embedded
+  values back into equal values (`embed_injective`) uses our model's own
+  encoder injectivity.
+- Summaries: `list_summary` and `container_summary` (EthLib's
+  `hash_tree_root-list_summary` and `-container_roots`) show EthLib's root
+  of the summary value is our root of the full value; `registry_summary`
+  and `deneb_state_summary` instantiate them.
 - JSON: `Schema::to_json` in [src/json.rt](src/json.rt) produces the model's
   document; `maps` ties that document to EthLib's `jsonOf`, and
   `round_trip` reads it back with EthLib's `valueOf`. There is no JSON
