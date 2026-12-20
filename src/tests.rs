@@ -425,6 +425,21 @@ fn packed_uniform_chunks_and_padding() {
 }
 
 #[test]
+fn packed_wide_groups_match_the_tree() {
+    // Every group size of a level: one pair, the eight lanes, part of the sixteen, and sixteen with a rest.
+    // A short group leaves lanes that still hold the group before it.
+    for chunks in 1..=70 {
+        let input: Vec<u8> = (0..chunks * 32 - 5).map(|i| (i * 131 + i / 7) as u8).collect();
+        let schema = Schema::ByteList(4096);
+        assert_eq!(
+            schema.unpack(&input).unwrap().hash_tree_root(),
+            schema.hash_tree_root(&Value::Bytes(input.clone())).unwrap(),
+            "{chunks} chunks"
+        );
+    }
+}
+
+#[test]
 fn legacy_union_none_option() {
     let schema = Schema::Union(vec![
         (0, Schema::None),

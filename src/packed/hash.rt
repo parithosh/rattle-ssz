@@ -5,6 +5,7 @@ ghost { from std.Bool use cond };
 ghost { use Rattle.ssz.specs.Progressive };
 ghost { from Prim.Native.Nat use log2 };
 ghost { from native.List use take };
+ghost { use Rattle.ssz.specs.Wide };
 
 use super::Packed;
 use crate::{
@@ -562,17 +563,54 @@ fn batch(values: &[Vec<Root>], group: &[(Ref, Ref)], pad: &[core::simd::u32x8; 6
     }
 }
 
+// The lanes of a group of up to sixteen pairs. Lanes past a short group keep what they held; their digests are dropped.
 #[total]
-fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64]) -> Vec<Root>
-    requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) }
+fn fill(values: &[Vec<Root>], group: &[(Ref, Ref)], sched: &mut [u32; 1024])
+    requires { (length group.now ≤ 16) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) }
+    ensures { (j : ℕ) → j < length group.now → let ab = specs.job (map (λ x. (x.0, x.1)) group.now) j in (i : ℕ) → i < 16 → specs.at sched.new (16 * i + j) ≡ specs.at (specs.message (specs.fetch values.now ab.0) (specs.fetch values.now ab.1) 8) i }
+{
+    let mut j = 0;
+    while j < group.len() {
+        let (a, b) = group[j];
+        sha256::place(sched, j, &fetch(values, a), &fetch(values, b));
+        j += 1;
+    }
+}
+
+// Sixteen pairs at once, through the wide kernels: the schedule, the pair's block and the padding block.
+#[total]
+fn wide(values: &[Vec<Root>], group: &[(Ref, Ref)], start: &[u32; 128], pad: &[u32; 1024], sched: &mut [u32; 1024], out: &mut Vec<Root>)
+    requires { (length group.now ≤ 16) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane pad.now j 64 ≡ specs.expand specs.pad_block 48) }
+    ensures { out.new ≡ out.old ++ specs.results values.now (map (λ x. (x.0, x.1)) group.now) }
+{
+    fill(values, group, sched);
+    sha256::expand16(sched);
+    let mut state = *start;
+    sha256::compress16(&mut state, sched, &sha256::K);
+    sha256::compress16(&mut state, pad, &sha256::K);
+    let mut j = 0;
+    while j < group.len() {
+        out.push(sha256::root16(&state, j));
+        j += 1;
+    }
+}
+
+#[total]
+fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], start: &[u32; 128], wide_pad: &[u32; 1024], sched: &mut [u32; 1024]) -> Vec<Root>
+    requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane wide_pad.now j 64 ≡ specs.expand specs.pad_block 48) }
     ensures { result ≡ specs.results values.now (map (λ x. (x.0, x.1)) jobs.now) }
 {
     let mut out = Vec::with_capacity(jobs.len());
     while !jobs.is_empty() {
-        if jobs.len() >= 2 {
-            // Even a short group is cheaper in the lanes than its pairs one at a time.
-            let n = if jobs.len() >= 8 { 8 } else { jobs.len() };
+        if jobs.len() > 8 {
+            // Nine or more pairs fill the wide kernels better than two groups of eight lanes.
+            let n = if jobs.len() >= 16 { 16 } else { jobs.len() };
             let (group, more) = jobs.split_at(n);
+            wide(values, group, start, wide_pad, sched, &mut out);
+            jobs = more;
+        } else if jobs.len() >= 2 {
+            // Even a short group is cheaper in the lanes than its pairs one at a time.
+            let (group, more) = jobs.split_at(jobs.len());
             batch(values, group, pad, &mut out);
             jobs = more;
         } else {
@@ -608,12 +646,15 @@ fn execute(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) -> Op
     ensures { let r = specs.execute (leaves ∷ []) (map (λ js. map (λ x. (x.0, x.1)) js) levels.now) answer in elim result [ Some h ↦ r.0 × (h ≡ r.1) | None ↦ (r.0 → ⊥) ] }
 {
     let pad = sha256::padding();
+    let start = sha256::start16();
+    let wide_pad = sha256::padding16();
+    let mut sched = [0; 1024];
     let mut values = Vec::new();
     values.push(leaves);
     while !levels.is_empty() {
         let (level, more) = levels.split_first().unwrap();
         if !runnable(&values, level) { return None; }
-        let out = evaluate(&values, level, &pad);
+        let out = evaluate(&values, level, &pad, &start, &wide_pad, &mut sched);
         values.push(out);
         levels = more;
     }

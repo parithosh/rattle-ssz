@@ -2,6 +2,10 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.ssz.crate.given use packed-repeat_width-given
 from Rattle.ssz.crate.given use json-parse_decimal-given
+from Rattle.ssz.crate.given use sha256-expand16-given, sha256-compress8-given, sha256-place-given, sha256-spread-given
+from Rattle.ssz.specs.Wide use scheduled, lane
+from std.Logic use ◌⊎◌
+from Prim.Native.Nat use ◌%◌
 from Rattle.ssz.crate.given use json-parse_wide-given, json-unhex-given, json-impl-Schema-read_items-given, json-read_fields-given
 from Rattle.ssz.crate.given use json-hex-given, json-impl-Schema-json_items-given, json-json_fields-given
 use Rattle.ssz.specs.Json as J
@@ -16,6 +20,7 @@ from Rattle.ssz.crate.given use packed-bools_at-given, packed-rows_bools-given, 
 from RattleGenerated.Prelude use ⊤
 from std.Option use Option
 from Rattle.ssz.crate.given use packed-hash-gather-given, packed-hash-batch-given, packed-hash-evaluate-given
+from Rattle.ssz.crate.given use packed-hash-fill-given, packed-hash-wide-given
 from Rattle.ssz.crate.given use packed-hash-runnable-given, packed-hash-execute-given
 from Rattle.ssz.crate.given use packed-hash-impl-Plan-leaves-given, packed-hash-start-given
 from Rattle.ssz.crate.given use packed-hash-impl-Plan-above-given
@@ -888,4 +893,64 @@ abbrev pub packed-repeat_width {𝓁} : packed-repeat_width-given {𝓁, _}
 packed-repeat_width = record {
   loop-out = λ now. (length now.out ≤ now.args.count) × (now.out ≡ replicate (length now.out) now.args.width);
   loop-out-measure = λ now. now.args.count - length now.out;
+}
+
+-- The rows before i + 16 are expanded, and the rest are as they were.
+abbrev pub sha256-expand16 {𝓁} : sha256-expand16-given {𝓁, _}
+sha256-expand16 = record {
+  loop-i = λ now. (now.i ≤ 48) × (length now.sched.old ≡ 1024)
+      × ((p : ℕ) → p < 16 * (now.i + 16) → specs.at now.sched.old p ≡ scheduled now.args.sched.old p)
+      × ((p : ℕ) → 16 * (now.i + 16) ≤ p → specs.at now.sched.old p ≡ specs.at now.args.sched.old p);
+  loop-i-measure = λ now. 48 - now.i;
+}
+
+-- The rounds so far on each of the eight lanes, and then the rows stored.
+abbrev pub sha256-compress8 {𝓁} : sha256-compress8-given {𝓁, _}
+sha256-compress8 = record {
+  loop-i = λ now. (now.i ≤ 64)
+      × ((j : ℕ) → j < 8 → specs.column now.v j
+          ≡ rounds (specs.column now.start j) now.args.k.now (lane now.args.sched.now (now.args.half + j) 64) now.i);
+  loop-i-measure = λ now. 64 - now.i;
+  loop-r = λ now. (now.r ≤ 8) × (length now.state.old ≡ 128)
+      × ((r j : ℕ) → r < now.r → j < 8
+          → specs.at now.state.old (16 * r + (now.args.half + j)) ≡ specs.at (specs.column now.sum j) r)
+      × ((p : ℕ) → p < 128 → (now.r ≤ p / 16) ⊎ (p % 16 < now.args.half) ⊎ (now.args.half + 8 ≤ p % 16)
+          → specs.at now.state.old p ≡ specs.at now.args.state.old p);
+  loop-r-measure = λ now. 8 - now.r;
+}
+
+-- The words of the lane's two nodes so far; the other lanes are as they were.
+abbrev pub sha256-place {𝓁} : sha256-place-given {𝓁, _}
+sha256-place = record {
+  loop-i = λ now. (now.i ≤ 8) × (length now.sched.old ≡ 1024)
+      × ((q : ℕ) → q < now.i
+          → (specs.at now.sched.old (16 * q + now.args.lane) ≡ specs.read32 now.args.left.now (4 * q))
+            × (specs.at now.sched.old (16 * (q + 8) + now.args.lane) ≡ specs.read32 now.args.right.now (4 * q)))
+      × ((q l : ℕ) → l < 16 → (l ≡ now.args.lane → ⊥)
+          → specs.at now.sched.old (16 * q + l) ≡ specs.at now.args.sched.old (16 * q + l));
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub sha256-spread {𝓁} : sha256-spread-given {𝓁, _}
+sha256-spread = record {
+  loop-p = λ now. (now.p ≤ length now.out.old) × (length now.out.old ≡ length now.args.out.old)
+      × ((q : ℕ) → q < now.p → specs.at now.out.old q ≡ specs.at now.args.from.now (q / 16));
+  loop-p-measure = λ now. length now.out - now.p;
+}
+
+-- The lanes of the pairs so far hold their messages.
+abbrev pub packed-hash-fill {𝓁} : packed-hash-fill-given {𝓁, _}
+packed-hash-fill = record {
+  loop-j = λ now. (now.j ≤ length now.args.group.now) × ((q : ℕ) → q < now.j →
+    let ab = specs.job (map (λ x. (x.0, x.1)) now.args.group.now) q in
+    (i : ℕ) → i < 16 → specs.at now.sched.old (16 * i + q)
+      ≡ specs.at (specs.message (specs.fetch now.args.values.now ab.0) (specs.fetch now.args.values.now ab.1) 8) i);
+  loop-j-measure = λ now. length now.args.group - now.j;
+}
+
+abbrev pub packed-hash-wide {𝓁} : packed-hash-wide-given {𝓁, _}
+packed-hash-wide = record {
+  loop-j = λ now. (now.j ≤ length now.args.group.now) × (now.out.old ≡ now.args.out.old ++
+    specs.results now.args.values.now (take now.j (map (λ x. (x.0, x.1)) now.args.group.now)));
+  loop-j-measure = λ now. length now.args.group - now.j;
 }
