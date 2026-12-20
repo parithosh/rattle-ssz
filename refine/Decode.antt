@@ -37,8 +37,8 @@ from Rattle.ssz.specs use Schema, ErrKind, err_type, err_length, err_offset, err
 from Rattle.ssz.specs use boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of, container, progressive_of,
     union_of, compatible_union, no_fields, field, none_option, Valid, NativeSchema, fixed, schema_size, child, field_count, select
 from Rattle.ssz.specs use Slot, inline_bytes, pointer, widths, field_widths, parse_fields, head_size, list_count
-from Rattle.ssz.specs use inline_kind, slots_kind, table_kind, sized_kind, has_offsets, kind_body, kind_step, smaller_kind, decode_kind, kind_child
-from Rattle.ssz.specs use ErrReader, leaf_decode_err, list_count_err, countable_ok, accept_fields_ok, decode_parts_err, interpret, stable
+from Rattle.ssz.specs use inline_kind, slots_kind, table_kind, sized_kind, has_offsets, smaller_kind, decode_kind, kind_child
+from Rattle.ssz.specs use ErrReader, list_count_err, decode_parts_err
 from Rattle.ssz.specs use read_value, Bytes, at, leaf_value, wide, number
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
 from native.Bool use eqb, ltb
@@ -52,6 +52,19 @@ from ml.EthLib.Serialization.Ssz.Codec.Deserialize use read_uint
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Canonical use uint_bytes-read_uint
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.DecodeFits use read_uint-lt
 from Rattle.ssz.specs use inverse, bytes_little_endian
+from Rattle.ssz.specs use selected_smaller, Tags, PositiveTags, native_option
+from native.List use set, replicate
+from ml.EthLib.Serialization.Ssz.Error use Err-unknown_selector-con, Err-no_selector-con
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-union
+from ml.EthLib.Serialization.Ssz.Type'.Desc use min_selector, max_selector
+from ml.EthLib.Serialization.Ssz.Codec.Deserialize use deserialize_option
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use check_selector
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Fits use check_selector_of_range
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Aliases use deserialize-eq_13
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.RoundTripComposite use deserialize_option-eq_1, deserialize_option-eq_2
+from ml.Init.Control.Except use Except-pure
+from Refine.Embed use chain_selectors
+from Refine.Codec use chain_shape_at, beq_self
 from Rattle.ssz.specs use LeafBytes, unpack_bits, pack_bits, bit_count, bits_value, unpack_length, bit_wire_back, leaf_forward,
     leaf_wire_bytes
 from Refine.Embed use ml_bools, bit_array, placed_names
@@ -447,7 +460,7 @@ bit_vector_accepted n b w valid small short p =
 
 -- ---- a verdict from the three directions
 
--- Our model's own dichotomy, EthLib's acceptance of what we read, the kind of each of its refusals,
+-- Our model's own dichotomy, EthLib's acceptance of what we read, the kind of each of its refusals
 -- and our acceptance of what it reads, make a verdict.
 pub assemble : (d : EthLib-Serialization-Ssz-Desc) (s : Schema) (b : List ℕ) (k : ErrKind)
     → ((decode_kind s b ≡ none) × (read_value s b).0) ⊎ ((decode_kind s b ≡ some k) × ((read_value s b).0 → ⊥))
@@ -2247,6 +2260,123 @@ verdict_progressive t s mask b valid short inner =
             v.2 ∙ ap (λ f. good (embed (f b).1)) (sym same))
     | inr v ↦ inr (v.0, model ∙ v.1, (λ r. v.2 (subst (λ f. (f b).0) same r.3)), v.3) ]
 
+-- ---- a compatible union: the selector byte, the option it names, then that option on the rest
+
+beq_differ : (a b : ℕ) → (a ≡ b → ⊥) → Nat-beq a b ≡ false
+beq_differ zero zero d = absurd (d refl)
+beq_differ zero (suc b) d = refl
+beq_differ (suc a) zero d = refl
+beq_differ (suc a) (suc b) d = beq_differ a b (λ e. d (ap suc e))
+
+valid_selected : (ss : Schema) (tag : ℕ) (s : Schema) → Valid ss → select ss tag ≡ some s → Valid s
+valid_selected (field t x rest) tag s valid hit =
+    let cases : ((t ≡ tag) × (x ≡ s)) ⊎ ((t ≡ tag → ⊥) × (select rest tag ≡ some s)) = grind (hit) in
+    elim cases [ inl same ↦ subst Valid same.1 valid.0 | inr later ↦ valid_selected rest tag s valid.1 later.1 ]
+valid_selected no_fields tag s valid hit = absurd (grind (hit))
+valid_selected boolean tag s valid hit = absurd (grind (hit))
+valid_selected (unsigned _) tag s valid hit = absurd (grind (hit))
+valid_selected (byte_vector _) tag s valid hit = absurd (grind (hit))
+valid_selected (byte_list _) tag s valid hit = absurd (grind (hit))
+valid_selected (bit_vector _) tag s valid hit = absurd (grind (hit))
+valid_selected (bit_list _) tag s valid hit = absurd (grind (hit))
+valid_selected (vector_of _ _) tag s valid hit = absurd (grind (hit))
+valid_selected (list_of _ _) tag s valid hit = absurd (grind (hit))
+valid_selected (container _) tag s valid hit = absurd (grind (hit))
+valid_selected (progressive_of _ _) tag s valid hit = absurd (grind (hit))
+valid_selected (union_of _) tag s valid hit = absurd (grind (hit))
+valid_selected (compatible_union _) tag s valid hit = absurd (grind (hit))
+valid_selected none_option tag s valid hit = absurd (grind (hit))
+
+-- EthLib's reading of the option a selector names, in our terms
+abbrev option_read : Naming → Option Schema → ℕ → ByteArray → Res
+option_read ν none tag d = fail (Err-unknown_selector-con tag)
+option_read ν (some s) tag d = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = V.Value} {β = V.Value}
+    (deserialize (desc ν s) d) (λ x. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = V.Value} (Value-union tag x))
+
+-- EthLib walks the selectors as `select` walks the options, and a selector it finds is in range.
+option_walk : (ν : Naming) (ss : Schema) (seen : List Bool) → Shape true ss → Tags ss seen → PositiveTags ss → (tag : ℕ) (d : ByteArray)
+    → deserialize_option (chain_selectors ss) (descs ν ss) tag d ≡ option_read ν (select ss tag) tag d
+option_walk ν no_fields seen sh tags pos tag d = deserialize_option-eq_1 tag d
+option_walk ν (field t s rest) seen sh tags pos tag d =
+    let cases : (t ≡ tag) ⊎ (t ≡ tag → ⊥) = omega in
+    elim cases [
+      inl same ↦
+        let hit : select (field t s rest) tag ≡ some s = grind (same) in
+        let check = check_selector_of_range tag
+            (record { out = le_in min_selector tag (omega only (pos.0, same)) }, record { out = le_in tag max_selector (omega only (tags.0, same)) }) in
+        deserialize_option-eq_2 tag d t (chain_selectors rest) (desc ν s) (descs ν rest)
+        ∙ if_true (P.inst_decidable_eq_bool (Nat-beq t tag) true) (ap (λ k. Nat-beq k tag) same ∙ beq_self tag)
+        ∙ bind_ok (check_selector tag) Unit-unit check
+        ∙ ap (λ o. option_read ν o tag d) (sym hit)
+    | inr other ↦
+        let miss : select (field t s rest) tag ≡ select rest tag = grind (other) in
+        deserialize_option-eq_2 tag d t (chain_selectors rest) (desc ν s) (descs ν rest)
+        ∙ if_false (P.inst_decidable_eq_bool (Nat-beq t tag) true) (beq_differ t tag other)
+        ∙ option_walk ν rest (set (set seen 0 true) t true) sh.1 tags.4 pos.1 tag d
+        ∙ ap (λ o. option_read ν o tag d) (sym miss) ]
+option_walk ν boolean seen sh tags pos tag d = absurd sh
+option_walk ν (unsigned _) seen sh tags pos tag d = absurd sh
+option_walk ν (byte_vector _) seen sh tags pos tag d = absurd sh
+option_walk ν (byte_list _) seen sh tags pos tag d = absurd sh
+option_walk ν (bit_vector _) seen sh tags pos tag d = absurd sh
+option_walk ν (bit_list _) seen sh tags pos tag d = absurd sh
+option_walk ν (vector_of _ _) seen sh tags pos tag d = absurd sh
+option_walk ν (list_of _ _) seen sh tags pos tag d = absurd sh
+option_walk ν (container _) seen sh tags pos tag d = absurd sh
+option_walk ν (progressive_of _ _) seen sh tags pos tag d = absurd sh
+option_walk ν (union_of _) seen sh tags pos tag d = absurd sh
+option_walk ν (compatible_union _) seen sh tags pos tag d = absurd sh
+option_walk ν none_option seen sh tags pos tag d = absurd sh
+
+-- the verdict at the selected option, or at none
+selected_verdict : (ν : Naming) (ss : Schema) → Members ν (compatible_union ss) → Shape true ss → Valid (compatible_union ss)
+    → NativeSchema (compatible_union ss) → (tag : ℕ) (tail : List ℕ) → tag < 256 → Bytes tail → length (tag ∷ tail) < 2 ^ 32
+    → (o : Option Schema) → select ss tag ≡ o
+    → deserialize (desc ν (compatible_union ss)) (bytes (tag ∷ tail)) ≡ option_read ν o tag (bytes tail)
+    → Verdict ν (compatible_union ss) (tag ∷ tail)
+selected_verdict ν ss ih sh valid native tag tail byte small short none miss opened =
+    let p = compatible_union ss in
+    let model : decode_kind p (tag ∷ tail) ≡ some err_type = grind (miss, short) in
+    inr (Err-unknown_selector-con tag, model, (λ r. absurd (grind (r.3, miss))), opened)
+selected_verdict ν ss ih sh valid native tag tail byte small short (some s) hit opened =
+    let p = compatible_union ss in
+    let lt : schema_size s < schema_size p = omega only (selected_smaller ss tag s hit) in
+    let same = read_child p s lt in
+    let kinds = kind_child p s lt in
+    let model : decode_kind p (tag ∷ tail) ≡ decode_kind s tail = grind (kinds, hit, short) in
+    let value : (read_value p (tag ∷ tail)).1 ≡ S.compat_selected tag (read_value s tail).1 = grind (same, hit) in
+    let inner = ih s lt (chain_shape_at ss sh tag s hit) (valid_selected ss tag s valid.1 hit) (native_option ss tag s native hit)
+        tail small (omega only short) in
+    elim inner [
+      inl v ↦ inl (model ∙ v.0, (short, valid, tt, grind (same, hit, v.1)),
+            opened ∙ bind_ok (deserialize (desc ν s) (bytes tail)) (embed (read_value s tail).1) v.2
+            ∙ ap (λ x. good (embed x)) (sym value))
+    | inr v ↦ inr (v.0, model ∙ v.1, (λ r. v.2 (grind (same, hit, r.3))),
+            opened ∙ bind_error (deserialize (desc ν s) (bytes tail)) v.0 v.3) ]
+
+pub verdict_compatible_union : (ν : Naming) (ss : Schema) → Members ν (compatible_union ss) → Shape true ss
+    → Valid (compatible_union ss) → NativeSchema (compatible_union ss) → (b : List ℕ) → Bytes b → length b < 2 ^ 32
+    → Verdict ν (compatible_union ss) b
+verdict_compatible_union ν ss ih sh valid native [] small short =
+    let p = compatible_union ss in
+    let model : decode_kind p [] ≡ some err_length = grind in
+    inr (Err-no_selector-con, model, (λ r. absurd r.3),
+        deserialize-eq_13 (bytes []) (chain_selectors ss) (descs ν ss))
+verdict_compatible_union ν ss ih sh valid native (tag ∷ tail) small short =
+    let d = bytes (tag ∷ tail) in
+    let size = ByteArray-size d in
+    let first : UInt8-to_nat (UInt8-of_nat tag) ≡ tag = val8_of_nat tag ∙ mod-eq_of_lt small.0 in
+    let rest : ByteArray-extract d 1 size ≡ bytes tail =
+        extract_bytes (tag ∷ tail) 1 size
+        ∙ ap (λ k. bytes (take (k - 1) tail)) (bytes_size (tag ∷ tail))
+        ∙ ap bytes (take_of_length-le tail {i = length (tag ∷ tail) - 1} omega) in
+    let opened : deserialize (desc ν (compatible_union ss)) d ≡ option_read ν (select ss tag) tag (bytes tail) =
+        deserialize-eq_13 d (chain_selectors ss) (descs ν ss)
+        ∙ ap (λ k. deserialize_option (chain_selectors ss) (descs ν ss) k (ByteArray-extract d 1 size)) first
+        ∙ ap (λ x. deserialize_option (chain_selectors ss) (descs ν ss) tag x) rest
+        ∙ option_walk ν ss (replicate 128 false) sh valid.2 valid.3 tag (bytes tail) in
+    selected_verdict ν ss ih sh valid native tag tail small.0 small.1 short (select ss tag) refl opened
+
 -- ---- every shared schema
 
 abbrev pub Agrees : Naming → Schema → Type 0
@@ -2288,7 +2418,8 @@ verdict_step ν (progressive_of no_fields mask) ih sh valid native b small short
 verdict_step ν (progressive_of (field _ _ _) mask) ih sh valid native b small short = absurd valid.0
 verdict_step ν (progressive_of none_option mask) ih sh valid native b small short = absurd valid.0
 verdict_step ν (union_of _) ih sh valid native b small short = absurd sh
-verdict_step ν (compatible_union _) ih sh valid native b small short = absurd sh
+verdict_step ν (compatible_union ss) ih sh valid native b small short =
+    verdict_compatible_union ν ss (λ t lt. ih t lt) sh valid native b small short
 verdict_step ν no_fields ih sh valid native b small short = absurd sh
 verdict_step ν (field _ _ _) ih sh valid native b small short = absurd sh
 verdict_step ν none_option ih sh valid native b small short = absurd sh
@@ -2387,3 +2518,44 @@ refusals_smoke ν =
     elim (verdict_all ν order_schema (tt, (tt, tt)) order_valid order_native order_wire grind grind) [
       inl v ↦ absurd (true_ne_false (ap (λ q. elim q [ none ↦ true | some _ ↦ false ]) (sym v.0 ∙ order_kind)))
     | inr v ↦ (v.0, v.3, ap (some_or err_type) (sym v.1 ∙ order_kind)) ]
+
+-- a compatible union of two uint16 options, under selectors 1 and 2
+abbrev union_schema : Schema
+union_schema = compatible_union (field 1 (unsigned 2) (field 2 (unsigned 2) no_fields))
+
+union_valid : Valid union_schema
+unfolding native.List.replicate
+union_valid = grind
+
+union_native : NativeSchema union_schema
+union_native = grind
+
+abbrev union_wire : List ℕ
+union_wire = 2 ∷ 2 ∷ 1 ∷ []
+
+union_reads : (read_value union_schema union_wire).0
+unfolding native.List.replicate
+union_reads = grind
+
+union_value : (read_value union_schema union_wire).1 ≡ S.compat_selected 2 (number 2 258)
+union_value = grind
+
+-- D(a) at a compatible union: selector 2, then 258 as a uint16
+pub reads_union_smoke : (ν : Naming) → deserialize (desc ν union_schema) (bytes union_wire)
+    ≡ Except-ok-con (Value-union 2 (Value-uint 258))
+reads_union_smoke ν = reads_all ν union_schema (tt, (tt, tt)) union_native union_wire grind union_reads
+    ∙ ap (λ v. Except-ok-con (embed v)) union_value
+
+-- a selector the union does not declare: EthLib refuses, and for the type, as the model says
+abbrev stray_wire : List ℕ
+stray_wire = 3 ∷ 2 ∷ 1 ∷ []
+
+stray_kind : decode_kind union_schema stray_wire ≡ some err_type
+stray_kind = grind
+
+pub refusals_union_smoke : (ν : Naming) → (e : EthLib-Serialization-Ssz-Err)
+    × (deserialize (desc ν union_schema) (bytes stray_wire) ≡ Except-error-con e) × (kind e ≡ err_type)
+refusals_union_smoke ν =
+    elim (verdict_all ν union_schema (tt, (tt, tt)) union_valid union_native stray_wire grind grind) [
+      inl v ↦ absurd (true_ne_false (ap (λ q. elim q [ none ↦ true | some _ ↦ false ]) (sym v.0 ∙ stray_kind)))
+    | inr v ↦ (v.0, v.3, ap (some_or err_length) (sym v.1 ∙ stray_kind)) ]
