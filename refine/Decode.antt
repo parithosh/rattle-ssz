@@ -37,6 +37,7 @@ from Rattle.ssz.specs use Schema, ErrKind, err_type, err_length, err_offset, err
 from Rattle.ssz.specs use boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of, container, progressive_of,
     union_of, no_fields, field, none_option, Valid, NativeSchema, fixed, schema_size, child, field_count, select
 from Rattle.ssz.specs use Slot, inline_bytes, pointer, widths, field_widths, parse_fields, head_size, list_count
+from Rattle.ssz.specs use inline_kind, slots_kind, table_kind, sized_kind, has_offsets, kind_body, kind_step, smaller_kind, decode_kind, kind_child
 from Rattle.ssz.specs use ErrReader, leaf_decode_err, list_count_err, countable_ok, accept_fields_ok, decode_parts_err, interpret, stable
 from Rattle.ssz.specs use read_value, Bytes, at, leaf_value, wide, number
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
@@ -176,61 +177,8 @@ bool_other x low high =
 
 -- ---- the kind of refusal our decoder reports
 
--- The model of `Schema::decode`'s error at a valid schema, in the order EthLib meets the faults:
--- the 2 ^ 32 bound, the exact width, the fixed part, the fields written in place (a struct with offsets only),
--- the offset table, then each part in turn.
-
--- the fields written in place, before any offset is trusted
-abbrev pub inline_kind : ErrReader → Schema → ℕ → List Slot → List (List ℕ) → Option ErrKind
-inline_kind er p i (inline_bytes _ ∷ ss) (x ∷ xs) =
-    elim (child p i) [ none ↦ some err_length | some s ↦ elim (er s x) [ some e ↦ some e | none ↦ inline_kind er p (suc i) ss xs ] ]
-inline_kind er p i (pointer ∷ ss) (_ ∷ xs) = inline_kind er p (suc i) ss xs
-inline_kind _ _ _ _ _ = none
-
--- parts in the slots ss: the room for the fixed part, the fields in place (where `early`), the table, the parts
-abbrev pub slots_kind : ErrReader → Schema → List ℕ → List Slot → Bool → Option ErrKind
-slots_kind er p bs ss early =
-    let xs = parse_fields ss bs in
-    cond (ltb (length bs) (head_size ss)) (some err_length)
-        (elim (cond early (inline_kind er p 0 ss xs) none) [ some e ↦ some e | none ↦
-            cond (accept_fields_ok ss bs) (decode_parts_err er p 0 xs) (some err_offset) ])
-
--- a sequence of n parts
-abbrev pub table_kind : ErrReader → Schema → List ℕ → ℕ → Bool → Option ErrKind
-table_kind er p bs n early = slots_kind er p bs (widths (field_widths p n)) early
-
--- the exact width first, where the schema has one
-abbrev pub sized_kind : ErrReader → Schema → List ℕ → ℕ → Bool → Option ErrKind
-sized_kind er p bs n early =
-    elim (fixed p) [ some w ↦ cond (eqb (length bs) w) (table_kind er p bs n early) (some err_length) | none ↦ table_kind er p bs n early ]
-
-abbrev pub has_offsets : Schema → Bool
-has_offsets ss = elim (fixed ss) [ some _ ↦ false | none ↦ true ]
-
--- The union clause is rattle-ssz's own (its legacy union is not EthLib's compatible union): no theorem here speaks of it.
-abbrev pub kind_body : ErrReader → ErrReader
-kind_body er (progressive_of s _) bs = er s bs
-kind_body er (container ss) bs = sized_kind er (container ss) bs (field_count ss) (has_offsets ss)
-kind_body er (vector_of e n) bs = sized_kind er (vector_of e n) bs n false
-kind_body er (list_of e n) bs =
-    cond (countable_ok (fixed e) n bs) (table_kind er (list_of e n) bs (list_count (fixed e) bs) false)
-        (some (list_count_err (fixed e) n bs))
-kind_body er (union_of ss) [] = some err_length
-kind_body er (union_of ss) (tag ∷ tail) = elim (select ss tag) [ none ↦ some err_type | some opt ↦ er opt tail ]
-kind_body _ s bs = leaf_decode_err s bs
-
-abbrev pub kind_step : ErrReader → ErrReader
-kind_step er s bs = cond (ltb (length bs) (2 ^ 32)) (kind_body er s bs) (some err_overflow)
-
-abbrev pub smaller_kind : Schema → ErrReader
-smaller_kind s = interpret kind_step (λ _. some err_type) (schema_size s)
-
-abbrev pub decode_kind : ErrReader
-decode_kind s = kind_step (smaller_kind s) s
-
-pub kind_child : (p s : Schema) → schema_size s < schema_size p → smaller_kind p s ≡ decode_kind s
-kind_child p s less = stable kind_step (λ _. some err_type) (schema_size p) s less
-
+-- `decode_kind`, the model of `Schema::decode`'s error at a valid schema, is in specs/Lib.antt, where the
+-- Rust contracts can name it.
 -- ---- the verdict on one input
 
 abbrev pub fail : EthLib-Serialization-Ssz-Err → Res

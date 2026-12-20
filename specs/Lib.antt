@@ -5024,11 +5024,9 @@ encode_err s = encode_err_step (smaller_encode_err s) s
 pub encode_err_child : (p s : Schema) → schema_size s < schema_size p → smaller_encode_err p s ≡ encode_err s
 encode_err_child p s less = stable encode_err_step (λ _. some err_type) (schema_size p) s less
 
+-- What `parse_fields` reports where it refuses: a header cut short, or else an offset out of place.
 abbrev pub table_err : List Slot → List ℕ → ErrKind
-table_err ss bs =
-    cond (ltb (head_size ss) (2 ^ 32))
-        (cond (ltb (length bs) (head_size ss)) err_length err_offset)
-        err_overflow
+table_err ss bs = cond (ltb (length bs) (head_size ss)) err_length err_offset
 
 abbrev pub list_count_err : Option ℕ → ℕ → List ℕ → ErrKind
 list_count_err (some _) _ _ = err_length
@@ -5099,33 +5097,11 @@ leaf_decode_err _ _ = some err_type
 abbrev pub ErrReader : Type 0
 ErrReader = Schema → List ℕ → Option ErrKind
 
-abbrev pub inline_decode_err : ErrReader → Schema → ℕ → List (Option ℕ) → List ℕ → Option ErrKind
-inline_decode_err _ _ _ [] _ = none
-inline_decode_err er p i (none ∷ ws) bs = inline_decode_err er p (suc i) ws (drop 4 bs)
-inline_decode_err er p i (some w ∷ ws) bs =
-    elim (child p i) [ none ↦ some err_length | some s ↦
-        elim (er s (take w bs)) [ some e ↦ some e | none ↦ inline_decode_err er p (suc i) ws (drop w bs) ] ]
-
 abbrev pub decode_parts_err : ErrReader → Schema → ℕ → List (List ℕ) → Option ErrKind
 decode_parts_err _ _ _ [] = none
 decode_parts_err er p i (b ∷ bs) =
     elim (child p i) [ none ↦ some err_length | some s ↦
         elim (er s b) [ some e ↦ some e | none ↦ decode_parts_err er p (suc i) bs ] ]
-
-abbrev pub decode_seq_err : ErrReader → Schema → List ℕ → ℕ → Option ErrKind
-decode_seq_err er p bs n =
-    let ws = field_widths p n in
-    let ss = widths ws in
-    let inline_res : Option ErrKind = elim (fixed p) [ some _ ↦ none | none ↦ inline_decode_err er p 0 ws bs ] in
-    cond (ltb (head_size ss) (2 ^ 32))
-        (cond (ltb (length bs) (head_size ss)) (some err_length)
-            (elim inline_res [
-                some e ↦ some e
-              | none ↦ cond (accept_fields_ok ss bs)
-                    (decode_parts_err er p 0 (parse_fields ss bs))
-                    (some err_offset)
-            ]))
-        (some err_overflow)
 
 abbrev pub countable_ok : Option ℕ → ℕ → List ℕ → Bool
 countable_ok (some w) limit bs =
@@ -5143,51 +5119,128 @@ pub countable_ok_iff : (w : Option ℕ) (limit : ℕ) (bs : List ℕ) →
 countable_ok_iff (some w) limit bs = grind
 countable_ok_iff none limit bs = grind (length-eq-zero_iff bs)
 
-abbrev pub decode_err_body : ErrReader → Schema → List ℕ → Option ErrKind
-decode_err_body er (progressive_of inner _) bs = er inner bs
-decode_err_body _ boolean bs = leaf_decode_err boolean bs
-decode_err_body _ (unsigned w) bs = leaf_decode_err (unsigned w) bs
-decode_err_body _ (bit_vector n) bs = leaf_decode_err (bit_vector n) bs
-decode_err_body _ (bit_list n) bs = leaf_decode_err (bit_list n) bs
-decode_err_body er (union_of ss) bs =
-    cond (ltb (length bs) (2 ^ 32))
-        (elim bs [
-            [] ↦ some err_length
-          | tag ∷ tail ↦ elim (select ss tag) [ none ↦ some err_type | some opt ↦ er opt tail ]
-        ])
-        (some err_overflow)
-decode_err_body er (container ss) bs =
-    cond (ltb (length bs) (2 ^ 32))
-        (elim (fixed (container ss)) [
-            some w ↦ cond (eqb (length bs) w) (decode_seq_err er (container ss) bs (field_count ss)) (some err_length)
-          | none ↦ decode_seq_err er (container ss) bs (field_count ss)
-        ])
-        (some err_overflow)
-decode_err_body er (vector_of elem n) bs =
-    cond (ltb (length bs) (2 ^ 32))
-        (elim (fixed (vector_of elem n)) [
-            some w ↦ cond (eqb (length bs) w) (decode_seq_err er (vector_of elem n) bs n) (some err_length)
-          | none ↦ decode_seq_err er (vector_of elem n) bs n
-        ])
-        (some err_overflow)
-decode_err_body er (list_of elem max) bs =
-    cond (ltb (length bs) (2 ^ 32))
-        (cond (countable_ok (fixed elem) max bs)
-            (decode_seq_err er (list_of elem max) bs (list_count (fixed elem) bs))
-            (some (list_count_err (fixed elem) max bs)))
-        (some err_overflow)
-decode_err_body _ s bs =
-    cond (ltb (length bs) (2 ^ 32)) (leaf_decode_err s bs) (some err_overflow)
+-- The model of `Schema::decode`'s error at a valid schema, in the order EthLib meets the faults:
+-- the 2 ^ 32 bound, the exact width, the fixed part, the fields written in place (a struct with offsets only),
+-- the offset table, then each part in turn.
 
-abbrev pub decode_err_step : ErrReader → ErrReader
-decode_err_step er s bs =
-    elim (fixed_err s) [ some e ↦ some e | none ↦ decode_err_body er s bs ]
+-- the fields written in place, before any offset is trusted
+abbrev pub inline_kind : ErrReader → Schema → ℕ → List Slot → List (List ℕ) → Option ErrKind
+inline_kind er p i (inline_bytes _ ∷ ss) (x ∷ xs) =
+    elim (child p i) [ none ↦ some err_length | some s ↦ elim (er s x) [ some e ↦ some e | none ↦ inline_kind er p (suc i) ss xs ] ]
+inline_kind er p i (pointer ∷ ss) (_ ∷ xs) = inline_kind er p (suc i) ss xs
+inline_kind _ _ _ _ _ = none
 
-abbrev pub smaller_decode_err : Schema → ErrReader
-smaller_decode_err s = interpret decode_err_step (λ _. some err_type) (schema_size s)
+-- parts in the slots ss: the room for the fixed part, the fields in place (where `early`), the table, the parts
+abbrev pub slots_kind : ErrReader → Schema → List ℕ → List Slot → Bool → Option ErrKind
+slots_kind er p bs ss early =
+    let xs = parse_fields ss bs in
+    cond (ltb (length bs) (head_size ss)) (some err_length)
+        (elim (cond early (inline_kind er p 0 ss xs) none) [ some e ↦ some e | none ↦
+            cond (accept_fields_ok ss bs) (decode_parts_err er p 0 xs) (some err_offset) ])
 
-abbrev pub decode_err : ErrReader
-decode_err s = decode_err_step (smaller_decode_err s) s
+-- a sequence of n parts
+abbrev pub table_kind : ErrReader → Schema → List ℕ → ℕ → Bool → Option ErrKind
+table_kind er p bs n early = slots_kind er p bs (widths (field_widths p n)) early
 
-pub decode_err_child : (p s : Schema) → schema_size s < schema_size p → smaller_decode_err p s ≡ decode_err s
-decode_err_child p s less = stable decode_err_step (λ _. some err_type) (schema_size p) s less
+-- the exact width first, where the schema has one
+abbrev pub sized_kind : ErrReader → Schema → List ℕ → ℕ → Bool → Option ErrKind
+sized_kind er p bs n early =
+    elim (fixed p) [ some w ↦ cond (eqb (length bs) w) (table_kind er p bs n early) (some err_length) | none ↦ table_kind er p bs n early ]
+
+abbrev pub has_offsets : Schema → Bool
+has_offsets ss = elim (fixed ss) [ some _ ↦ false | none ↦ true ]
+
+-- The union clause is rattle-ssz's own (its legacy union is not EthLib's compatible union): no theorem here speaks of it.
+abbrev pub kind_body : ErrReader → ErrReader
+kind_body er (progressive_of s _) bs = er s bs
+kind_body er (container ss) bs = sized_kind er (container ss) bs (field_count ss) (has_offsets ss)
+kind_body er (vector_of e n) bs = sized_kind er (vector_of e n) bs n false
+kind_body er (list_of e n) bs =
+    cond (countable_ok (fixed e) n bs) (table_kind er (list_of e n) bs (list_count (fixed e) bs) false)
+        (some (list_count_err (fixed e) n bs))
+kind_body er (union_of ss) [] = some err_length
+kind_body er (union_of ss) (tag ∷ tail) = elim (select ss tag) [ none ↦ some err_type | some opt ↦ er opt tail ]
+kind_body _ s bs = leaf_decode_err s bs
+
+abbrev pub kind_step : ErrReader → ErrReader
+kind_step er s bs = cond (ltb (length bs) (2 ^ 32)) (kind_body er s bs) (some err_overflow)
+
+abbrev pub smaller_kind : Schema → ErrReader
+smaller_kind s = interpret kind_step (λ _. some err_type) (schema_size s)
+
+abbrev pub decode_kind : ErrReader
+decode_kind s = kind_step (smaller_kind s) s
+
+pub kind_child : (p s : Schema) → schema_size s < schema_size p → smaller_kind p s ≡ decode_kind s
+kind_child p s less = stable kind_step (λ _. some err_type) (schema_size p) s less
+
+-- The fields written in place, walked over the header's bytes as `read_sequence` walks them, before the offsets
+-- are trusted: the refusal, and the acceptance. They are those of the parsed parts, whatever the offsets say.
+abbrev pub inline_raw : ErrReader → Schema → ℕ → List Slot → List ℕ → Option ErrKind
+inline_raw er p i (inline_bytes n ∷ ss) h =
+    elim (child p i) [ none ↦ some err_length | some s ↦
+        elim (er s (take n h)) [ some e ↦ some e | none ↦ inline_raw er p (suc i) ss (drop n h) ] ]
+inline_raw er p i (pointer ∷ ss) h = inline_raw er p (suc i) ss (drop 4 h)
+inline_raw _ _ _ [] _ = none
+
+abbrev pub InlineReads : Reader → Schema → ℕ → List Slot → List ℕ → Type 0
+InlineReads read p i (inline_bytes n ∷ ss) h =
+    elim (child p i) [ none ↦ ⊥ | some s ↦ (read s (take n h)).0 × InlineReads read p (suc i) ss (drop n h) ]
+InlineReads read p i (pointer ∷ ss) h = InlineReads read p (suc i) ss (drop 4 h)
+InlineReads _ _ _ [] _ = Unit {0}
+
+split_count : (p : ℕ) (qs b : List ℕ) → length (split p qs b) ≡ length qs
+split_count p [] b = refl
+split_count p (q ∷ qs) b = ap suc (split_count q qs (drop (q - p) b))
+
+parsed_count : (ss : List Slot) (bs : List ℕ) →
+    let p = head_size ss in
+    variable_slots ss < suc (length (split p (drop 1 (starts ss (take p bs) ++ [ length bs ])) (drop p bs)))
+parsed_count ss bs =
+    let p = head_size ss in let table = starts ss (take p bs) in
+    grind (split_count p (drop 1 (table ++ [ length bs ])) (drop p bs), starts_length ss (take p bs),
+        length-append table [ length bs ], length-drop 1 (table ++ [ length bs ]))
+
+inline_parts : (er : ErrReader) (p : Schema) (i : ℕ) (ss : List Slot) (h : List ℕ) (vs : List (List ℕ)) →
+    variable_slots ss < suc (length vs) → inline_kind er p i ss (interleave ss h vs) ≡ inline_raw er p i ss h
+inline_parts er p i [] h vs enough = refl
+inline_parts er p i (inline_bytes n ∷ ss) h vs enough = grind (inline_parts er p (suc i) ss (drop n h) vs enough)
+inline_parts er p i (pointer ∷ ss) h [] enough = absurd (omega only enough)
+inline_parts er p i (pointer ∷ ss) h (v ∷ vs) enough = inline_parts er p (suc i) ss (drop 4 h) vs (omega only enough)
+
+inline_prefix : (er : ErrReader) (p : Schema) (i : ℕ) (ss : List Slot) (wire : List ℕ) (k : ℕ) → head_size ss < suc k →
+    inline_raw er p i ss (take k wire) ≡ inline_raw er p i ss wire
+inline_prefix er p i [] wire k le = refl
+inline_prefix er p i (inline_bytes n ∷ ss) wire k le =
+    grind (drop-take n k wire, take-take n k wire, inline_prefix er p (suc i) ss (drop n wire) (k - n) (omega only le))
+inline_prefix er p i (pointer ∷ ss) wire k le =
+    grind (drop-take 4 k wire, inline_prefix er p (suc i) ss (drop 4 wire) (k - 4) (omega only le))
+
+pub inline_kind_raw : (er : ErrReader) (p : Schema) (ss : List Slot) (bs : List ℕ) →
+    inline_kind er p 0 ss (parse_fields ss bs) ≡ inline_raw er p 0 ss bs
+inline_kind_raw er p ss bs =
+    let hp = head_size ss in
+    let vs = split hp (drop 1 (starts ss (take hp bs) ++ [ length bs ])) (drop hp bs) in
+    inline_parts er p 0 ss (take hp bs) vs (parsed_count ss bs) ∙ inline_prefix er p 0 ss bs hp omega
+
+reads_parts : (read : Reader) (p : Schema) (i : ℕ) (ss : List Slot) (h : List ℕ) (vs : List (List ℕ)) →
+    variable_slots ss < suc (length vs) → (read_parts read p i (interleave ss h vs)).0 → InlineReads read p i ss h
+reads_parts read p i [] h vs enough ok = tt
+reads_parts read p i (inline_bytes n ∷ ss) h vs enough ok = grind (reads_parts read p (suc i) ss (drop n h) vs enough)
+reads_parts read p i (pointer ∷ ss) h [] enough ok = absurd (omega only enough)
+reads_parts read p i (pointer ∷ ss) h (v ∷ vs) enough ok = grind (reads_parts read p (suc i) ss (drop 4 h) vs (omega only enough))
+
+reads_prefix : (read : Reader) (p : Schema) (i : ℕ) (ss : List Slot) (wire : List ℕ) (k : ℕ) → head_size ss < suc k →
+    InlineReads read p i ss (take k wire) → InlineReads read p i ss wire
+reads_prefix read p i [] wire k le ok = tt
+reads_prefix read p i (inline_bytes n ∷ ss) wire k le ok =
+    grind (drop-take n k wire, take-take n k wire, reads_prefix read p (suc i) ss (drop n wire) (k - n) (omega only le))
+reads_prefix read p i (pointer ∷ ss) wire k le ok =
+    grind (drop-take 4 k wire, reads_prefix read p (suc i) ss (drop 4 wire) (k - 4) (omega only le))
+
+pub parts_inline_reads : (read : Reader) (p : Schema) (ss : List Slot) (bs : List ℕ) →
+    (read_parts read p 0 (parse_fields ss bs)).0 → InlineReads read p 0 ss bs
+parts_inline_reads read p ss bs ok =
+    let hp = head_size ss in
+    let vs = split hp (drop 1 (starts ss (take hp bs) ++ [ length bs ])) (drop hp bs) in
+    reads_prefix read p 0 ss bs hp omega (reads_parts read p 0 ss (take hp bs) vs (parsed_count ss bs) ok)

@@ -109,10 +109,12 @@ fn valid_mask(mut mask: &[bool], fields: usize) -> bool
 
 #[total]
 pub(crate) fn list_count(width: Option<usize>, max: usize, bytes: &[u8]) -> Result<usize, Error>
-    ensures { elim result [ Ok n ↦ specs.Countable width max bytes.now × (n ≡ specs.list_count width bytes.now) | Err e ↦ (specs.Countable width max bytes.now → ⊥) ] }
+    ensures { elim result [ Ok n ↦ specs.Countable width max bytes.now × (n ≡ specs.list_count width bytes.now) | Err e ↦ (specs.Countable width max bytes.now → ⊥) × (specs.list_count_err width max bytes.now ≡ (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
 {
     if let Some(w) = width { return fixed_count(bytes.len(), w, max); }
     if bytes.is_empty() { return Ok(0); }
+    // Too short for one offset: a length, as EthLib reports it, before any offset is read.
+    if bytes.len() < 4 { return Err(Error::Length); }
     let first = match offset(bytes, 0) { Ok(k) => k, Err(e) => return Err(e) };
     let count = match variable_count(first, bytes.len()) { Ok(n) => n, Err(e) => return Err(e) };
     if count > max { return Err(Error::Length); }
@@ -121,7 +123,7 @@ pub(crate) fn list_count(width: Option<usize>, max: usize, bytes: &[u8]) -> Resu
 
 #[total]
 fn decode_bits(list: bool, n: usize, bytes: &[u8]) -> Result<Value, Error>
-    ensures { elim result [ Ok v ↦ specs.BitPayload list n bytes.now × (v ≡ specs.bits_value (specs.unpack_bits bytes.now (specs.bits_length list n bytes.now))) | Err e ↦ (specs.BitPayload list n bytes.now → ⊥) ] }
+    ensures { elim result [ Ok v ↦ specs.BitPayload list n bytes.now × (v ≡ specs.bits_value (specs.unpack_bits bytes.now (specs.bits_length list n bytes.now))) | Err e ↦ (e ≡ Error.Length) × (specs.BitPayload list n bytes.now → ⊥) ] }
 {
     if bytes.is_empty() { return Err(Error::Length); }
     let last = bytes[bytes.len() - 1];
@@ -341,7 +343,7 @@ impl Schema {
 
     #[total]
     pub(crate) fn decode_leaf(&self, bytes: &[u8]) -> Result<Value, Error>
-        ensures { elim result [ Ok v ↦ specs.LeafBytes self.now bytes.now × (v ≡ specs.leaf_value self.now bytes.now) | Err e ↦ (specs.LeafBytes self.now bytes.now → ⊥) ] }
+        ensures { let refusal = specs.leaf_decode_err self.now bytes.now in elim result [ Ok v ↦ specs.LeafBytes self.now bytes.now × (v ≡ specs.leaf_value self.now bytes.now) × (length bytes.now < 2 ^ 32 → refusal ≡ None) | Err e ↦ (specs.LeafBytes self.now bytes.now → ⊥) × (length bytes.now < 2 ^ 32 → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         match self {
             Self::Bool => match decode_bool(bytes) { Ok(b) => Ok(Value::Bool(b)), Err(e) => Err(e) },
@@ -373,11 +375,13 @@ impl Schema {
 
     #[total]
     pub fn decode(&self, bytes: &[u8]) -> Result<Value, Error>
-        ensures { let r = specs.read_value self.now bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) × (specs.value_size v < 3 + 3 * ((specs.schema_size self.now + 1) * length bytes.now)) | Err e ↦ (r.0 → ⊥) ] }
+        ensures { let r = specs.read_value self.now bytes.now in let refusal = specs.decode_kind self.now bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) × (specs.value_size v < 3 + 3 * ((specs.schema_size self.now + 1) * length bytes.now)) × (refusal ≡ None) | Err e ↦ (r.0 → ⊥) × (specs.Valid self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         if let Err(e) = add(0, bytes.len()) { return Err(e); }
         let width = match self.fixed() { Ok(w) => w, Err(e) => return Err(e) };
-        if let Some(w) = width {
+        // A container or a vector of a fixed size has exactly that size; a leaf checks its own.
+        let sized = match self { Self::Container(_) | Self::Vector(_, _) => width, _ => None };
+        if let Some(w) = sized {
             if bytes.len() != w { return Err(Error::Length); }
         }
         match self {
@@ -390,12 +394,12 @@ impl Schema {
                     Err(e) => Err(e),
                 }
             }
-            Self::Container(fields) => self.read_sequence(bytes, fields.len()),
-            Self::Vector(_, n) => self.read_sequence(bytes, *n),
+            Self::Container(fields) => self.read_sequence(bytes, fields.len(), width.is_none()),
+            Self::Vector(_, n) => self.read_sequence(bytes, *n, false),
             Self::List(item, max) => {
                 let w = match item.fixed() { Ok(w) => w, Err(e) => return Err(e) };
                 let count = match list_count(w, *max, bytes) { Ok(n) => n, Err(e) => return Err(e) };
-                self.read_sequence(bytes, count)
+                self.read_sequence(bytes, count, false)
             }
             _ => self.decode_leaf(bytes),
         }
@@ -416,18 +420,40 @@ impl Schema {
     }
 
     #[total]
-    fn read_sequence(&self, bytes: &[u8], count: usize) -> Result<Value, Error>
-        ensures { let r = specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    fn read_sequence(&self, bytes: &[u8], count: usize, early: bool) -> Result<Value, Error>
+        ensures { let r = specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count in let refusal = specs.table_kind (specs.smaller_kind self.now) self.now bytes.now count early in elim result [ Ok v ↦ r.0 × (v ≡ r.1) × (refusal ≡ None) | Err e ↦ (r.0 → ⊥) × (specs.Valid self.now → specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         // Every supported field occupies at least one header byte.
         if count > bytes.len() { return Err(Error::Length); }
         let widths = match self.field_widths(count) { Ok(ws) => ws, Err(e) => return Err(e) };
+        if !crate::header_fits(&widths, bytes.len()) { return Err(Error::Length); }
+        if early {
+            // A container with an offset: EthLib decodes the fields written in place, in order, before it
+            // trusts an offset (checkInline before structBodies), so their refusals come before the table's.
+            let mut slots = widths.as_slice();
+            let mut head = bytes;
+            let mut index = 0;
+            while !slots.is_empty() {
+                let (slot, next) = slots.split_first().unwrap();
+                match *slot {
+                    Some(n) => {
+                        let (part, after) = head.split_at(n);
+                        let field = match self.child(index) { Ok(s) => s, Err(_) => return Err(Error::Length) };
+                        if let Err(e) = field.decode(part) { return Err(e); }
+                        head = after;
+                    }
+                    None => { head = head.split_at(4).1; }
+                }
+                index += 1;
+                slots = next;
+            }
+        }
         let parts = match crate::parse_fields(&widths, bytes) { Ok(ps) => ps, Err(e) => return Err(e) };
         let mut rest = parts.as_slice();
         let mut result = Vec::new();
         while !rest.is_empty() {
             let (part, more) = rest.split_first().unwrap();
-            let field = match self.child(result.len()) { Ok(s) => s, Err(e) => return Err(e) };
+            let field = match self.child(result.len()) { Ok(s) => s, Err(_) => return Err(Error::Length) };
             match field.decode(*part) { Ok(v) => result.push(v), Err(e) => return Err(e) }
             rest = more;
         }

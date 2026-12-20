@@ -58,8 +58,9 @@ fn preset_bounds_and_nested_relative_offsets() {
 fn reject_bad_offsets() {
     let schema = Schema::List(Box::new(Schema::ByteList(10)), 3);
     assert_eq!(schema.decode(&[]), Ok(Value::Sequence(vec![])));
+    assert_eq!(schema.decode(&[1]), Err(Error::Length));
+    assert!(schema.unpack(&[1]).is_err());
     for bytes in [
-        vec![1],
         vec![0; 4],
         vec![5, 0, 0, 0, 0],
         vec![8, 0, 0, 0],
@@ -90,6 +91,40 @@ fn container_refusals_in_ethlib_order() {
     let list = Schema::List(Box::new(Schema::Uint16), 1);
     assert_eq!(list.encode(&Value::Sequence(vec![Value::Bool(true), Value::Bool(true)])), Err(Error::Length));
     assert_eq!(list.encode(&Value::Sequence(vec![Value::Bool(true)])), Err(Error::Type));
+}
+
+// EthLib's deserialize order (refine/Decode.antt, decode_kind): a header cut short is a length before any offset is
+// read; a container with an offset has its fields written in place refused before its table; a list of
+// variable-size elements shorter than one offset is a length.
+#[test]
+fn decode_refusals_in_ethlib_order() {
+    let schema = Schema::Container(vec![Schema::Uint16, Schema::ByteList(4)]);
+    assert_eq!(schema.decode(&[2, 1, 6, 0, 0, 0, 7, 9]), Ok(Value::Sequence(vec![Value::Uint16(258), Value::Bytes(vec![7, 9])])));
+    // the header needs six bytes; the cut falls inside the offset
+    assert_eq!(schema.decode(&[2, 1, 6, 0]), Err(Error::Length));
+    assert_eq!(schema.decode(&[2, 1]), Err(Error::Length));
+    assert!(schema.unpack(&[2, 1, 6, 0]).is_err());
+    // a bad boolean in place and a bad offset: the boolean first
+    let flagged = Schema::Container(vec![Schema::Bool, Schema::ByteList(4)]);
+    assert_eq!(flagged.decode(&[2, 9, 0, 0, 0]), Err(Error::Boolean));
+    assert_eq!(flagged.decode(&[1, 9, 0, 0, 0]), Err(Error::Offset));
+    assert_eq!(flagged.decode(&[2, 5, 0, 0]), Err(Error::Length));
+    // a list too long before a bad boolean in place: the boolean still first
+    let late = Schema::Container(vec![Schema::ByteList(1), Schema::Bool]);
+    assert_eq!(late.decode(&[5, 0, 0, 0, 2, 1, 2]), Err(Error::Boolean));
+    assert_eq!(late.decode(&[5, 0, 0, 0, 1, 1, 2]), Err(Error::Length));
+    assert_eq!(late.decode(&[5, 0, 0, 0, 1, 1]), Ok(Value::Sequence(vec![Value::Bytes(vec![1]), Value::Bool(true)])));
+    // a container without an offset reads its fields in order
+    let fixed = Schema::Container(vec![Schema::Bool, Schema::Bool]);
+    assert_eq!(fixed.decode(&[2, 3]), Err(Error::Boolean));
+    assert_eq!(fixed.decode(&[2]), Err(Error::Length));
+    // a list of variable-size elements, non-empty and shorter than one offset
+    let list = Schema::List(Box::new(Schema::ByteList(4)), 4);
+    for short in [vec![4], vec![4, 0], vec![4, 0, 0]] {
+        assert_eq!(list.decode(&short), Err(Error::Length));
+    }
+    assert_eq!(list.decode(&[4, 0, 0, 0]), Ok(Value::Sequence(vec![Value::Bytes(vec![])])));
+    assert_eq!(list.decode(&[5, 0, 0, 0, 0]), Err(Error::Offset));
 }
 
 #[test]

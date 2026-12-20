@@ -45,8 +45,10 @@ the loops to the mathematical recurrences.
   valid schema, its error is the kind the model's `encode_err` names, which
   `refuses_or_outside` (refine/Codec.antt) ties to EthLib's refusal. The one
   exception is written into that statement: an integer variant of the wrong
-  width, or a bit list of 2^32 packed bytes or more. Matching `decode`'s
-  error kinds is in progress.
+  width, or a bit list of 2^32 packed bytes or more. When `decode` refuses
+  a valid schema, its error is the kind the model's `decode_kind` names, and
+  `refusals_all` ties `decode_kind` to EthLib's refusal for inputs under
+  4 GiB.
 - The [packed codec](src/packed.rt) accepts exactly the same bytes as `decode`
   for `Packable` schemas (no unions; progressive types included). Every successful
   `unpack` preserves the schema and input bytes. `encode` rebuilds those bytes,
@@ -269,8 +271,7 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 
 Excluded from the translation, by name: EthLib's random-oracle proofs (the
 collision-extraction theorems above cover the same ground) and its typed
-layer. Its JSON codec is translated. In progress: `Schema::decode`'s error kinds (three paths still report
-`Offset` where EthLib reports a length error), compatible unions, and a JSON decoder.
+layer. Its JSON codec is translated. In progress: compatible unions, and a JSON decoder.
 
 These proofs establish functional correctness against the local model.
 They do not verify its transcription from Ethereum's specifications, the
