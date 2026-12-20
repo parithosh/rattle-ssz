@@ -24,7 +24,7 @@ cp "$kit/rattle-build/cargo-release/antt" "$HOME/rattle/rattle/build/cargo/relea
 # 3. Toolchains: the nightly Rust the host checks use, Bazelisk as bazel.
 command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
 source "$HOME/.cargo/env"
-rustup toolchain install -q nightly-2026-08-15 --profile minimal && rustup default nightly-2026-08-15
+rustup -q toolchain install nightly-2026-08-15 --profile minimal && rustup default nightly-2026-08-15
 [ -x "$HOME/.cargo/bin/bazel" ] || { curl -fsSL -o "$HOME/.cargo/bin/bazel" https://github.com/bazelbuild/bazelisk/releases/download/v1.25.0/bazelisk-linux-amd64; chmod +x "$HOME/.cargo/bin/bazel"; }
 
 # 4. The climb layout the evaluator expects (same paths as the hub).
