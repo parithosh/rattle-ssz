@@ -55,10 +55,11 @@ use Refine.Codec as C
 from Rattle.ssz.specs use Schema, Value, unsigned, number, write_value, NativeValue, ValueBytes
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Size use Representable, representable_of_serialize, Representable-serialize,
     size_of_representable_uint
-from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
 from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
 from ml.EthLib.Serialization.Ssz.Type'.Valid use Desc-well_formed
-from ml.EthLib.Serialization.Ssz.Type'.Value use Value-coded
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-coded, Value-bool-inj, Value-uint-inj, Value-bytes-inj, Value-bits-inj, Value-seq-inj
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.ssz.specs use truth, wide, octets, bits_value, selected, empty_values, more_values, none_value, boolean, bit_vector, bit_list, byte_list
 from ml.Init.Prelude use Unit-unit
 from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Admits use fits_of_serialize
@@ -67,7 +68,7 @@ from ml.EthLib.Serialization.Proofs.Ssz.Codec.BindingTrace use value_tree
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Binding use hash_tree_root_binding
 from ml.EthLib.Serialization.Proofs.Ssz.Merkle.CommitmentTree use CommitmentTree, CommitmentTree-messages, find_message_collision,
     find_message_collision_valid
-from Rattle.ssz.specs use NativeSchema, build_tree, wire_injective, write_value_bytes
+from Rattle.ssz.specs use NativeSchema, build_tree, write_value_bytes
 use ml.EthLib.Serialization.Ssz.Type'.Value as V
 use Refine.Decode as Dec
 use Rattle.ssz.specs as SP
@@ -81,11 +82,15 @@ from Rattle.ssz.specs use read_value, typed_round_trip, Valid, list_of, Slot, in
     variables, parse_fields, typed_canonical, accepted_fields, widths, field_widths, read_parts, read_sequence, smaller_reads,
     child, child_smaller, read_child, native_child, native_option, select, selected_smaller, values, decoded_bound,
     container, vector_of, progressive_of, union_of, schema_size, list_count, fixed, little_endian, field_count, head_size
-from std.Option use some
-from ml.EthLib.Serialization.Proofs.Ssz.Codec.Summary use hash_tree_root-list_summary, hash_tree_root-container_roots
+from std.Option use Option, some, none
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Summary use hash_tree_root-list_summary, hash_tree_root-container_roots,
+    hash_tree_root-vector_summary, hash_tree_root-progressive_list_summary, hash_tree_root-progressive_container_roots, hash_tree_root_summary
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-vector, Desc-progressive_list, Desc-progressive_container
+from ml.Init.GetElem use List-get?internal
+from ml.Init.Prelude use List-set
 from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-list, Desc-byte_vector, Desc-container
 from ml.EthLib.Serialization.Ssz.Type'.Value use Value-seq, Value-bytes
-from Rattle.ssz.specs use child_nodes, smaller_trees, basic, byte_vector, deneb_Validator, sequence, field, no_fields, value_count, deneb_BeaconState
+from Rattle.ssz.specs use child_nodes, smaller_trees, basic, byte_vector, deneb_Validator, sequence, field, no_fields, value_count, deneb_BeaconState, deneb_Checkpoint
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.RoundTrip use round_trip_of_encoding, serialize_injective_of_encoding
 
 -- ---- Collisions: EthLib's form and ours are the same thing
@@ -649,18 +654,318 @@ representable_size_canon s v k shared valid wd =
 
 -- ---- 5. Root binding through EthLib
 
--- `embed` loses nothing on what our encoder accepts at one schema: equal images serialize to one wire (`writes_all`),
--- and our wire determines the value (specs `wire_injective`).
+-- ---- `embed` is injective on what our encoder accepts, by induction on the schema
+
+-- What `write_value` accepts at each kind of schema: one constructor (two for integers).
+form_bool : (v : Value) → (write_value boolean v).0 → (b : Bool) × (v ≡ truth b)
+form_bool (truth b) w = (b, refl)
+form_bool  (number _ _) w = absurd w.1.0
+form_bool  (wide _) w = absurd w.1.0
+form_bool  (octets _) w = absurd w.1.0
+form_bool  (bits_value _) w = absurd w.1.0
+form_bool  (sequence _) w = absurd w.1.0.0
+form_bool  (selected _ _) w = absurd w.1.0
+form_bool  empty_values w = absurd w.1.0
+form_bool  (more_values _ _) w = absurd w.1.0
+form_bool  none_value w = absurd w.1.0
+
+form_uint : (n : ℕ) (v : Value) → NativeValue v → ValueBytes v → (write_value (unsigned n) v).0 →
+    ((x : ℕ) × (v ≡ number n x) × (n ≢ 32)) ⊎ ((bs : List ℕ) × (v ≡ wide bs) × (n ≡ 32) × (length bs ≡ 32) × Bytes bs)
+form_uint n (number k x) nv bv w = inl (x, ap (λ j. number j x) (sym w.1.0), (λ h. nv.0 (sym w.1.0 ∙ h)))
+form_uint n (wide bs) nv bv w = inr (bs, refl, w.1.0, nv, bv)
+form_uint n (truth _) nv bv w = absurd w.1.0
+form_uint n (octets _) nv bv w = absurd w.1.0
+form_uint n (bits_value _) nv bv w = absurd w.1.0
+form_uint n (sequence _) nv bv w = absurd w.1.0.0
+form_uint n (selected _ _) nv bv w = absurd w.1.0
+form_uint n empty_values nv bv w = absurd w.1.0
+form_uint n (more_values _ _) nv bv w = absurd w.1.0
+form_uint n none_value nv bv w = absurd w.1.0
+
+form_byte_vector : (n : ℕ) (v : Value) → ValueBytes v → (write_value (byte_vector n) v).0 → (bs : List ℕ) × (v ≡ octets bs) × Bytes bs
+form_byte_vector n (octets bs) bv w = (bs, refl, bv)
+form_byte_vector n (truth _) bv w = absurd w.1.0
+form_byte_vector n (number _ _) bv w = absurd w.1.0
+form_byte_vector n (wide _) bv w = absurd w.1.0
+form_byte_vector n (bits_value _) bv w = absurd w.1.0
+form_byte_vector n (sequence _) bv w = absurd w.1.0.0
+form_byte_vector n (selected _ _) bv w = absurd w.1.0
+form_byte_vector n empty_values bv w = absurd w.1.0
+form_byte_vector n (more_values _ _) bv w = absurd w.1.0
+form_byte_vector n none_value bv w = absurd w.1.0
+
+form_byte_list : (n : ℕ) (v : Value) → ValueBytes v → (write_value (byte_list n) v).0 → (bs : List ℕ) × (v ≡ octets bs) × Bytes bs
+form_byte_list n (octets bs) bv w = (bs, refl, bv)
+form_byte_list n (truth _) bv w = absurd w.1.0
+form_byte_list n (number _ _) bv w = absurd w.1.0
+form_byte_list n (wide _) bv w = absurd w.1.0
+form_byte_list n (bits_value _) bv w = absurd w.1.0
+form_byte_list n (sequence _) bv w = absurd w.1.0.0
+form_byte_list n (selected _ _) bv w = absurd w.1.0
+form_byte_list n empty_values bv w = absurd w.1.0
+form_byte_list n (more_values _ _) bv w = absurd w.1.0
+form_byte_list n none_value bv w = absurd w.1.0
+
+form_bit_vector : (n : ℕ) (v : Value) → (write_value (bit_vector n) v).0 → (bs : List Bool) × (v ≡ bits_value bs)
+form_bit_vector n (bits_value bs) w = (bs, refl)
+form_bit_vector n (truth _) w = absurd w.1.0
+form_bit_vector n (number _ _) w = absurd w.1.0
+form_bit_vector n (wide _) w = absurd w.1.0
+form_bit_vector n (octets _) w = absurd w.1.0
+form_bit_vector n (sequence _) w = absurd w.1.0.0
+form_bit_vector n (selected _ _) w = absurd w.1.0
+form_bit_vector n empty_values w = absurd w.1.0
+form_bit_vector n (more_values _ _) w = absurd w.1.0
+form_bit_vector n none_value w = absurd w.1.0
+
+form_bit_list : (n : ℕ) (v : Value) → (write_value (bit_list n) v).0 → (bs : List Bool) × (v ≡ bits_value bs)
+form_bit_list n (bits_value bs) w = (bs, refl)
+form_bit_list n (truth _) w = absurd w.1.0
+form_bit_list n (number _ _) w = absurd w.1.0
+form_bit_list n (wide _) w = absurd w.1.0
+form_bit_list n (octets _) w = absurd w.1.0
+form_bit_list n (sequence _) w = absurd w.1.0.0
+form_bit_list n (selected _ _) w = absurd w.1.0
+form_bit_list n empty_values w = absurd w.1.0
+form_bit_list n (more_values _ _) w = absurd w.1.0
+form_bit_list n none_value w = absurd w.1.0
+
+form_vector : (e : Schema) (n : ℕ) (v : Value) → (write_value (vector_of e n) v).0 → (vs : Value) × (v ≡ sequence vs)
+form_vector e n (sequence vs) w = (vs, refl)
+form_vector e n (truth _) w = absurd w.1.0
+form_vector e n (number _ _) w = absurd w.1.0
+form_vector e n (wide _) w = absurd w.1.0
+form_vector e n (octets _) w = absurd w.1.0
+form_vector e n (bits_value _) w = absurd w.1.0
+form_vector e n (selected _ _) w = absurd w.1.0
+form_vector e n empty_values w = absurd w.1.0
+form_vector e n (more_values _ _) w = absurd w.1.0
+form_vector e n none_value w = absurd w.1.0
+
+form_list : (e : Schema) (n : ℕ) (v : Value) → (write_value (list_of e n) v).0 → (vs : Value) × (v ≡ sequence vs)
+form_list e n (sequence vs) w = (vs, refl)
+form_list e n (truth _) w = absurd w.1.0
+form_list e n (number _ _) w = absurd w.1.0
+form_list e n (wide _) w = absurd w.1.0
+form_list e n (octets _) w = absurd w.1.0
+form_list e n (bits_value _) w = absurd w.1.0
+form_list e n (selected _ _) w = absurd w.1.0
+form_list e n empty_values w = absurd w.1.0
+form_list e n (more_values _ _) w = absurd w.1.0
+form_list e n none_value w = absurd w.1.0
+
+form_container : (ss : Schema) (v : Value) → (write_value (container ss) v).0 → (vs : Value) × (v ≡ sequence vs)
+form_container ss (sequence vs) w = (vs, refl)
+form_container ss (truth _) w = absurd w.1.0
+form_container ss (number _ _) w = absurd w.1.0
+form_container ss (wide _) w = absurd w.1.0
+form_container ss (octets _) w = absurd w.1.0
+form_container ss (bits_value _) w = absurd w.1.0
+form_container ss (selected _ _) w = absurd w.1.0
+form_container ss empty_values w = absurd w.1.0
+form_container ss (more_values _ _) w = absurd w.1.0
+form_container ss none_value w = absurd w.1.0
+
+some_inj : (a b : Schema) → some a ≡ some b → a ≡ b
+some_inj a b e = ap (λ o. elim o as (λ _. Schema) [ none ↦ a | some x ↦ x ]) e
+
+none_ne_some : (b : Schema) → ◌≡◌ {A = Option Schema} none (some b) → ⊥
+none_ne_some b e = subst (λ o. elim o as (λ _. Type 0) [ none ↦ Unit {0} | some _ ↦ ⊥ ]) e tt
+
+cond_some : (c : Bool) (e s : Schema) → cond c (some e) none ≡ some s → e ≡ s
+cond_some true e s hit = some_inj e s hit
+cond_some false e s hit = absurd (none_ne_some s hit)
+
+prog_shape : (s : Schema) (m : List Bool) → C.Shared (progressive_of s m) → C.Shared s
+prog_shape SP.boolean m sh = sh
+prog_shape (SP.unsigned _) m sh = sh
+prog_shape (SP.byte_vector _) m sh = sh
+prog_shape (SP.bit_vector _) m sh = sh
+prog_shape (SP.bit_list _) m sh = sh
+prog_shape (SP.vector_of _ _) m sh = sh
+prog_shape (SP.list_of _ _) m sh = sh
+prog_shape (SP.container _) m sh = sh
+prog_shape (SP.progressive_of _ _) m sh = sh
+prog_shape (SP.union_of _) m sh = sh
+prog_shape SP.no_fields m sh = sh
+prog_shape (SP.field _ _ _) m sh = sh
+prog_shape SP.none_option m sh = sh
+prog_shape (SP.byte_list _) m sh = absurd sh
+
+member_shape : (ss : Schema) (i : ℕ) (s : Schema) → C.Shape true ss → SP.member_at ss i ≡ some s → C.Shared s
+member_shape (SP.field _ t rest) zero s sh hit = subst C.Shared (some_inj t s hit) sh.0
+member_shape (SP.field _ t rest) (suc i) s sh hit = member_shape rest i s sh.1 hit
+member_shape SP.no_fields i s sh hit = absurd (none_ne_some s hit)
+member_shape SP.boolean i s sh hit = absurd sh
+member_shape (SP.unsigned _) i s sh hit = absurd sh
+member_shape (SP.byte_vector _) i s sh hit = absurd sh
+member_shape (SP.byte_list _) i s sh hit = absurd sh
+member_shape (SP.bit_vector _) i s sh hit = absurd sh
+member_shape (SP.bit_list _) i s sh hit = absurd sh
+member_shape (SP.vector_of _ _) i s sh hit = absurd sh
+member_shape (SP.list_of _ _) i s sh hit = absurd sh
+member_shape (SP.container _) i s sh hit = absurd sh
+member_shape (SP.progressive_of _ _) i s sh hit = absurd sh
+member_shape (SP.union_of _) i s sh hit = absurd sh
+member_shape SP.none_option i s sh hit = elim sh [ ]
+
+bools_ml : (bs : List Bool) → Dec.bools (E.ml_bools bs) ≡ bs
+bools_ml [] = refl
+bools_ml (b ∷ bs) = ap (λ t. b ∷ t) (bools_ml bs)
+
+abbrev pub EmbedInj : Schema → Type 0
+EmbedInj s = C.Shared s → (v1 v2 : Value) → NativeValue v1 → ValueBytes v1 → (write_value s v1).0 →
+    NativeValue v2 → ValueBytes v2 → (write_value s v2).0 → E.embed v1 ≡ E.embed v2 → v1 ≡ v2
+
+abbrev VList : Type 0
+VList = P.List {0} V.Value
+
+vhead : V.Value → VList → V.Value
+vhead d P.List-nil-con = d
+vhead d (P.List-cons-con h _) = h
+
+vtail : VList → VList
+vtail P.List-nil-con = P.List-nil-con
+vtail (P.List-cons-con _ t) = t
+
+vnil_cons : (h : V.Value) (t : VList) → P.List-nil-con ≡ P.List-cons-con h t → ⊥
+vnil_cons h t e = subst (λ l. elim l as (λ _. Type 0) [ P.List-nil-con ↦ Unit {0} | P.List-cons-con _ _ ↦ ⊥ ]) e tt
+
+-- The children of a sequence, value by value: equal images, accepted at one parent, are equal chains.
+chain_inj : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → EmbedInj s) →
+    ((i : ℕ) (s : Schema) → child p i ≡ some s → C.Shared s) → (i : ℕ) (vs1 vs2 : Value) →
+    (SP.write_parts (SP.smaller_writes p) p i vs1).0 → NativeValue vs1 → ValueBytes vs1 →
+    (SP.write_parts (SP.smaller_writes p) p i vs2).0 → NativeValue vs2 → ValueBytes vs2 →
+    E.embeds vs1 ≡ E.embeds vs2 → vs1 ≡ vs2
+unfolding vhead vtail
+chain_inj p ih sh i SP.empty_values SP.empty_values w1 n1 b1 w2 n2 b2 e = refl
+chain_inj p ih sh i SP.empty_values (SP.more_values v vs) w1 n1 b1 w2 n2 b2 e = absurd (vnil_cons _ _ e)
+chain_inj p ih sh i (SP.more_values v vs) SP.empty_values w1 n1 b1 w2 n2 b2 e = absurd (vnil_cons _ _ (sym e))
+chain_inj p ih sh i (SP.more_values v1 vs1) (SP.more_values v2 vs2) w1 n1 b1 w2 n2 b2 e =
+    let found : (s : Schema) × (child p i ≡ some s) = grind in
+    let s = found.0 in
+    let lt = child_smaller p i s found.1 in
+    let same : SP.smaller_writes p s ≡ write_value s = SP.write_child p s lt in
+    let x1 = C.parts_head (SP.smaller_writes p) p s i v1 vs1 found.1 w1 in
+    let x2 = C.parts_head (SP.smaller_writes p) p s i v2 vs2 found.1 w2 in
+    let h1 : (write_value s v1).0 = subst (λ f. (f v1).0) same x1.0 in
+    let h2 : (write_value s v2).0 = subst (λ f. (f v2).0) same x2.0 in
+    let heads = ih s lt (sh i s found.1) v1 v2 n1.0 b1.0 h1 n2.0 b2.0 h2 (ap (vhead (E.embed v1)) e) in
+    let tails = chain_inj p ih sh (suc i) vs1 vs2 x1.1 n1.1 b1.1 x2.1 n2.1 b2.1 (ap vtail e) in
+    ap₂ SP.more_values heads tails
+chain_inj p ih sh i (SP.truth _) vs2 w1 n1 b1 w2 n2 b2 e = absurd w1
+chain_inj p ih sh i (number _ _) vs2 w1 n1 b1 w2 n2 b2 e = absurd w1
+chain_inj p ih sh i (wide _) vs2 w1 n1 b1 w2 n2 b2 e = absurd w1
+chain_inj p ih sh i (octets _) vs2 w1 n1 b1 w2 n2 b2 e = absurd w1
+chain_inj p ih sh i (bits_value _) vs2 w1 n1 b1 w2 n2 b2 e = absurd w1
+chain_inj p ih sh i (sequence _) vs2 w1 n1 b1 w2 n2 b2 e = absurd w1
+chain_inj p ih sh i (selected _ _) vs2 w1 n1 b1 w2 n2 b2 e = absurd w1
+chain_inj p ih sh i none_value vs2 w1 n1 b1 w2 n2 b2 e = absurd w1
+chain_inj p ih sh i empty_values (truth _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i empty_values (number _ _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i empty_values (wide _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i empty_values (octets _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i empty_values (bits_value _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i empty_values (sequence _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i empty_values (selected _ _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i empty_values none_value w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i (more_values _ _) (truth _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i (more_values _ _) (number _ _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i (more_values _ _) (wide _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i (more_values _ _) (octets _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i (more_values _ _) (bits_value _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i (more_values _ _) (sequence _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i (more_values _ _) (selected _ _) w1 n1 b1 w2 n2 b2 e = absurd w2
+chain_inj p ih sh i (more_values _ _) none_value w1 n1 b1 w2 n2 b2 e = absurd w2
+
+inj_step : (s : Schema) → ((t : Schema) → schema_size t < schema_size s → EmbedInj t) → EmbedInj s
+inj_step SP.boolean ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    let (a, h1) = form_bool v1 w1 in
+    let (b, h2) = form_bool v2 w2 in
+    h1 ∙ ap SP.truth (Value-bool-inj a b (sym (ap E.embed h1) ∙ eq ∙ ap E.embed h2)) ∙ sym h2
+inj_step (SP.unsigned n) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    elim (form_uint n v1 n1 b1 w1)
+      [ inl f1 ↦ elim (form_uint n v2 n2 b2 w2)
+          [ inl f2 ↦ f1.1 ∙ ap (SP.number n) (Value-uint-inj f1.0 f2.0 (sym (ap E.embed f1.1) ∙ eq ∙ ap E.embed f2.1)) ∙ sym f2.1
+          | inr f2 ↦ absurd (f1.2 f2.2) ]
+      | inr f1 ↦ elim (form_uint n v2 n2 b2 w2)
+          [ inl f2 ↦ absurd (f2.2 f1.2)
+          | inr f2 ↦
+              let nums = Value-uint-inj (of_little_endian f1.0) (of_little_endian f2.0) (sym (ap E.embed f1.1) ∙ eq ∙ ap E.embed f2.1) in
+              let bs = sym (SP.canonical f1.0 f1.4) ∙ ap (λ l. little_endian l (of_little_endian f1.0)) (f1.3 ∙ sym f2.3)
+                  ∙ ap (little_endian (length f2.0)) nums ∙ SP.canonical f2.0 f2.4 in
+              f1.1 ∙ ap SP.wide bs ∙ sym f2.1 ] ]
+inj_step (SP.byte_vector n) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    let (bs1, h1, y1) = form_byte_vector n v1 b1 w1 in
+    let (bs2, h2, y2) = form_byte_vector n v2 b2 w2 in
+    h1 ∙ ap SP.octets (Dec.bytes_inj bs1 bs2 y1 y2 (Value-bytes-inj (E.bytes bs1) (E.bytes bs2) (sym (ap E.embed h1) ∙ eq ∙ ap E.embed h2))) ∙ sym h2
+inj_step (SP.byte_list n) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    let (bs1, h1, y1) = form_byte_list n v1 b1 w1 in
+    let (bs2, h2, y2) = form_byte_list n v2 b2 w2 in
+    h1 ∙ ap SP.octets (Dec.bytes_inj bs1 bs2 y1 y2 (Value-bytes-inj (E.bytes bs1) (E.bytes bs2) (sym (ap E.embed h1) ∙ eq ∙ ap E.embed h2))) ∙ sym h2
+inj_step (SP.bit_vector n) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    let (bs1, h1) = form_bit_vector n v1 w1 in
+    let (bs2, h2) = form_bit_vector n v2 w2 in
+    let arrays = Value-bits-inj (E.bit_array bs1) (E.bit_array bs2) (sym (ap E.embed h1) ∙ eq ∙ ap E.embed h2) in
+    h1 ∙ ap SP.bits_value (sym (bools_ml bs1) ∙ ap (λ a. Dec.bools a.to_list) arrays ∙ bools_ml bs2) ∙ sym h2
+inj_step (SP.bit_list n) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    let (bs1, h1) = form_bit_list n v1 w1 in
+    let (bs2, h2) = form_bit_list n v2 w2 in
+    let arrays = Value-bits-inj (E.bit_array bs1) (E.bit_array bs2) (sym (ap E.embed h1) ∙ eq ∙ ap E.embed h2) in
+    h1 ∙ ap SP.bits_value (sym (bools_ml bs1) ∙ ap (λ a. Dec.bools a.to_list) arrays ∙ bools_ml bs2) ∙ sym h2
+inj_step (SP.vector_of e n) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    let p = vector_of e n in
+    let (vs1, h1) = form_vector e n v1 w1 in
+    let (vs2, h2) = form_vector e n v2 w2 in
+    let a1 : (write_value p (sequence vs1)).0 = subst (λ u. (write_value p u).0) h1 w1 in
+    let a2 : (write_value p (sequence vs2)).0 = subst (λ u. (write_value p u).0) h2 w2 in
+    let kids : (i : ℕ) (s : Schema) → child p i ≡ some s → C.Shared s = λ i s hit. subst C.Shared (cond_some _ e s hit) sh in
+    let chain = chain_inj p ih kids 0 vs1 vs2 a1.1.0.2 (subst NativeValue h1 n1) (subst ValueBytes h1 b1)
+        a2.1.0.2 (subst NativeValue h2 n2) (subst ValueBytes h2 b2) (Value-seq-inj _ _ (sym (ap E.embed h1) ∙ eq ∙ ap E.embed h2)) in
+    h1 ∙ ap sequence chain ∙ sym h2
+inj_step (SP.list_of e n) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    let p = list_of e n in
+    let (vs1, h1) = form_list e n v1 w1 in
+    let (vs2, h2) = form_list e n v2 w2 in
+    let a1 : (write_value p (sequence vs1)).0 = subst (λ u. (write_value p u).0) h1 w1 in
+    let a2 : (write_value p (sequence vs2)).0 = subst (λ u. (write_value p u).0) h2 w2 in
+    let kids : (i : ℕ) (s : Schema) → child p i ≡ some s → C.Shared s = λ i s hit. subst C.Shared (cond_some _ e s hit) sh in
+    let chain = chain_inj p ih kids 0 vs1 vs2 a1.1.0.2 (subst NativeValue h1 n1) (subst ValueBytes h1 b1)
+        a2.1.0.2 (subst NativeValue h2 n2) (subst ValueBytes h2 b2) (Value-seq-inj _ _ (sym (ap E.embed h1) ∙ eq ∙ ap E.embed h2)) in
+    h1 ∙ ap sequence chain ∙ sym h2
+inj_step (SP.container ss) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    let p = container ss in
+    let (vs1, h1) = form_container ss v1 w1 in
+    let (vs2, h2) = form_container ss v2 w2 in
+    let a1 : (write_value p (sequence vs1)).0 = subst (λ u. (write_value p u).0) h1 w1 in
+    let a2 : (write_value p (sequence vs2)).0 = subst (λ u. (write_value p u).0) h2 w2 in
+    let kids : (i : ℕ) (s : Schema) → child p i ≡ some s → C.Shared s = λ i s hit. member_shape ss i s sh hit in
+    let chain = chain_inj p ih kids 0 vs1 vs2 a1.1.0.2 (subst NativeValue h1 n1) (subst ValueBytes h1 b1)
+        a2.1.0.2 (subst NativeValue h2 n2) (subst ValueBytes h2 b2) (Value-seq-inj _ _ (sym (ap E.embed h1) ∙ eq ∙ ap E.embed h2)) in
+    h1 ∙ ap sequence chain ∙ sym h2
+inj_step (SP.progressive_of s m) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq =
+    let same = SP.write_child (progressive_of s m) s omega in
+    ih s omega (prog_shape s m sh) v1 v2 n1 b1 (subst (λ f. (f v1).0) same w1.1) n2 b2 (subst (λ f. (f v2).0) same w2.1) eq
+inj_step (SP.union_of _) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq = absurd sh
+inj_step SP.no_fields ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq = absurd sh
+inj_step (SP.field _ _ _) ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq = absurd sh
+inj_step SP.none_option ih sh v1 v2 n1 b1 w1 n2 b2 w2 eq = absurd sh
+
+inj_below : (k : ℕ) (s : Schema) → schema_size s < k → EmbedInj s
+inj_below zero s bad = absurd omega
+inj_below (suc k) s lt = inj_step s (λ t smaller. inj_below k t omega)
+
+-- `embed` is injective on what our encoder accepts at a schema in the shared domain, by induction on the schema:
+-- `write_value` accepts one constructor per kind of schema (an integer is `number n` below 32 bytes and `wide` at 32),
+-- and on each `embed` keeps the payload (EthLib's constructors are injective, our byte maps too).
+pub embed_inj : (s : Schema) → EmbedInj s
+embed_inj s = inj_below (suc (schema_size s)) s omega
+
+-- `embed` loses nothing on what our encoder accepts at one schema (`embed_inj`, by the structure of the schema).
 pub embed_injective : (ν : E.Naming) (s : Schema) → C.Shared s → NativeSchema s → (v1 v2 : Value) →
     NativeValue v1 → ValueBytes v1 → (write_value s v1).0 → NativeValue v2 → ValueBytes v2 → (write_value s v2).0 →
     E.embed v1 ≡ E.embed v2 → v1 ≡ v2
-embed_injective ν s shared native v1 v2 n1 b1 w1 n2 b2 w2 same =
-    let s1 = C.writes_all ν s shared v1 n1 b1 w1 in
-    let s2 = C.writes_all ν s shared v2 n2 b2 w2 in
-    let wires : E.bytes (write_value s v1).1 ≡ E.bytes (write_value s v2).1 =
-        ok_same _ _ (sym s1 ∙ ap (serialize (E.desc ν s)) same ∙ s2) in
-    wire_injective s native v1 v2 n1 n2 w1 w2
-        (Dec.bytes_inj _ _ (write_value_bytes s v1 b1 w1) (write_value_bytes s v2 b2 w2) wires)
+embed_injective ν s shared native v1 v2 n1 b1 w1 n2 b2 w2 same = embed_inj s shared v1 v2 n1 b1 w1 n2 b2 w2 same
 
 
 abbrev Trees : Type 0
@@ -762,7 +1067,7 @@ uint64_list_canonical = read_canonical (λ _. P.List-nil-con) (list_of (unsigned
 
 -- 5f. Our encoder is injective at a schema: one wire is written by one value. From EthLib's
 -- `serialize_injective_of_encoding` (Proofs/Ssz/Codec/RoundTrip) under `canon`, then `embed_injective`.
--- (specs `wire_injective` states the same of our model; `embed_injective` uses it to read EthLib's value equality back.)
+-- `embed_injective` is structural (`embed_inj`), so neither specs `wire_injective` nor our round trip enters.
 pub encoding_injective : (s : Schema) → C.Shared s → Valid s → NativeSchema s → D.widths_ok s ≡ true → (v1 v2 : Value) →
     NativeValue v1 → ValueBytes v1 → (write_value s v1).0 → NativeValue v2 → ValueBytes v2 → (write_value s v2).0 →
     (write_value s v1).1 ≡ (write_value s v2).1 → v1 ≡ v2
@@ -844,7 +1149,7 @@ typed_step (union_of ss) ih (tag ∷ b) (_, valid) np (small, schema, size, ok) 
 typed_step (unsigned n) ih b valid np (small, schema, size, ok) =
     let split : (n ≡ 32) ⊎ (n ≢ 32) = omega in
     elim split
-      [ inl wide ↦ grind
+      [ inl at32 ↦ grind
       | inr narrow ↦ grind (decoded_bound b valid) ]
 typed_step s ih b valid np (small, schema, size, ok) = grind
 
@@ -972,3 +1277,213 @@ pub deneb_state_summary : (minimal : Bool) (vs : Value) → NativeValue vs → V
         (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes rs))
     ≡ P.Except-ok-con (M.bytes (root (build_tree (deneb_BeaconState minimal) (sequence vs) false [])))
 deneb_state_summary minimal vs = container_summary canon _ vs (D.deneb_shared minimal).2 (D.deneb_native minimal).2 (D.deneb_widths minimal).2
+
+-- 5i. A vector of composite elements has the root of the vector of its elements' roots (Summary
+-- `hashTreeRoot_vector_summary`), with the element roots from `each_roots` and the whole root from `roots_all`.
+pub vector_summary : (ν : E.Naming) (e : Schema) (n : ℕ) (vs : Value) → C.Shared e → Valid e → NativeSchema (vector_of e n) →
+    M.Widths e → basic e ≡ false → NativeValue vs → ValueBytes vs → (write_value (vector_of e n) (sequence vs)).0 →
+    hash_tree_root (Desc-vector (Desc-byte_vector 32) n) (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes (child_roots (vector_of e n) vs)))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (vector_of e n) (sequence vs) false [])))
+vector_summary ν e n vs shared valid native wd composite nv vb ok =
+    let p = vector_of e n in
+    let (vp, ((arity, children, good, fit), small)) = ok in
+    let all : (j : ℕ) → j < 0 + value_count vs → child p j ≡ some e = λ j below. grind only (below, arity) in
+    let re = M.roots_all B.pair_is_sha ν e shared native.1 wd in
+    let each = M.each_roots B.pair_is_sha ν p e omega re shared 0 vs all nv vb good P.List-nil-con in
+    hash_tree_root-vector_summary (E.desc ν e) n (E.embeds vs) (child_roots p vs) (M.composite_desc ν e shared valid composite) each
+    ∙ M.roots_all B.pair_is_sha ν p shared native wd shared (sequence vs) nv vb ok
+
+-- 5j. The same for a progressive list (EIP-7916; Summary `hashTreeRoot_progressiveList_summary`). Its elements are
+-- those of the list it wraps, so their roots are `child_roots (list_of e n)`.
+pub progressive_list_summary : (ν : E.Naming) (e : Schema) (n : ℕ) (m : List Bool) (vs : Value) → C.Shared e → Valid e →
+    NativeSchema (list_of e n) → M.Widths e → basic e ≡ false → NativeValue vs → ValueBytes vs →
+    (write_value (progressive_of (list_of e n) m) (sequence vs)).0 →
+    hash_tree_root (Desc-progressive_list (Desc-byte_vector 32) (P.Option-some-con n))
+        (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes (child_roots (list_of e n) vs)))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (progressive_of (list_of e n) m) (sequence vs) false [])))
+progressive_list_summary ν e n m vs shared valid native wd composite nv vb ok =
+    let q = list_of e n in
+    let inner : (write_value q (sequence vs)).0 = subst (λ f. (f (sequence vs)).0) (SP.write_child (progressive_of q m) q omega) ok.1 in
+    let (vq, ((arity, children, good, fit), small)) = inner in
+    let all : (j : ℕ) → j < 0 + value_count vs → child q j ≡ some e = λ j below. grind only (below, arity) in
+    let re = M.roots_all B.pair_is_sha ν e shared native.1 wd in
+    let each = M.each_roots B.pair_is_sha ν q e omega re shared 0 vs all nv vb good P.List-nil-con in
+    hash_tree_root-progressive_list_summary (E.desc ν e) (P.Option-some-con n) (E.embeds vs) (child_roots q vs)
+        (M.composite_desc ν e shared valid composite) each
+    ∙ M.roots_all B.pair_is_sha ν (progressive_of q m) shared native wd shared (sequence vs) nv vb ok
+
+-- 5k. A progressive container (EIP-7495) has the root of the progressive container, under the same layout, of its
+-- field roots (Summary `hashTreeRoot_progressiveContainer_roots`).
+pub progressive_container_summary : (ν : E.Naming) (ss : Schema) (m : List Bool) (vs : Value) → C.Shared (container ss) →
+    NativeSchema (container ss) → M.Widths (container ss) → NativeValue vs → ValueBytes vs →
+    (write_value (progressive_of (container ss) m) (sequence vs)).0 →
+    let rs = child_roots (container ss) vs in
+    hash_tree_root (Desc-progressive_container (E.ml_bools m) (ν (field_count ss))
+            (P.List-map {0, 0} {α = ByteArray} {β = EthLib-Serialization-Ssz-Desc} ⦃cβ = EthLib-Serialization-Ssz-Desc-coded⦄ (λ _. Desc-byte_vector 32) rs))
+        (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes rs))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (progressive_of (container ss) m) (sequence vs) false [])))
+progressive_container_summary ν ss m vs shared native wd nv vb ok =
+    let q = container ss in
+    let inner : (write_value q (sequence vs)).0 = subst (λ f. (f (sequence vs)).0) (SP.write_child (progressive_of q m) q omega) ok.1 in
+    let (vq, ((arity, children, good, fit), small)) = inner in
+    let link : (j : ℕ) → child q (0 + j) ≡ SP.member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (child q) e in
+    let fr = field_roots_from ν ss shared native.1 wd in
+    let fields = M.fields_roots_at B.pair_is_sha ν q ss fr shared 0 vs link nv vb arity good P.List-nil-con in
+    let paired = descs_count ν ss shared ∙ sym arity ∙ sym (C.embeds_length vs) in
+    hash_tree_root-progressive_container_roots (E.ml_bools m) (ν (field_count ss)) (E.descs ν ss) (E.embeds vs) (child_roots q vs) paired fields
+    ∙ M.roots_all B.pair_is_sha ν (progressive_of q m) shared native wd shared (sequence vs) nv vb ok
+
+-- ---- one field replaced by its root
+
+-- The value at position `i` of a chain of values.
+abbrev pub value_at : Value → ℕ → Option Value
+value_at (SP.more_values v _) zero = some v
+value_at (SP.more_values _ vs) (suc i) = value_at vs i
+value_at _ _ = none
+
+vsome_inj : (a b : Value) → some a ≡ some b → a ≡ b
+vsome_inj a b e = ap (λ o. elim o as (λ _. Value) [ none ↦ a | some x ↦ x ]) e
+
+vnone_some : (b : Value) → ◌≡◌ {A = Option Value} none (some b) → ⊥
+vnone_some b e = subst (λ o. elim o as (λ _. Type 0) [ none ↦ Unit {0} | some _ ↦ ⊥ ]) e tt
+
+descs_at : (ν : E.Naming) (ss : Schema) (i : ℕ) (s : Schema) → SP.member_at ss i ≡ some s →
+    List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (E.descs ν ss) i ≡ P.Option-some-con (E.desc ν s)
+descs_at ν (SP.field _ t rest) zero s hit = ap (λ x. P.Option-some-con (E.desc ν x)) (some_inj t s hit)
+descs_at ν (SP.field _ t rest) (suc i) s hit = descs_at ν rest i s hit
+descs_at ν SP.boolean i s hit = absurd (none_ne_some s hit)
+descs_at ν (SP.unsigned _) i s hit = absurd (none_ne_some s hit)
+descs_at ν (SP.byte_vector _) i s hit = absurd (none_ne_some s hit)
+descs_at ν (SP.byte_list _) i s hit = absurd (none_ne_some s hit)
+descs_at ν (SP.bit_vector _) i s hit = absurd (none_ne_some s hit)
+descs_at ν (SP.bit_list _) i s hit = absurd (none_ne_some s hit)
+descs_at ν (SP.vector_of _ _) i s hit = absurd (none_ne_some s hit)
+descs_at ν (SP.list_of _ _) i s hit = absurd (none_ne_some s hit)
+descs_at ν (SP.container _) i s hit = absurd (none_ne_some s hit)
+descs_at ν (SP.progressive_of _ _) i s hit = absurd (none_ne_some s hit)
+descs_at ν (SP.union_of _) i s hit = absurd (none_ne_some s hit)
+descs_at ν SP.none_option i s hit = absurd (none_ne_some s hit)
+descs_at ν SP.no_fields i s hit = absurd (none_ne_some s hit)
+
+embeds_at : (vs : Value) (i : ℕ) (v : Value) → value_at vs i ≡ some v →
+    List-get?internal {0} {α = V.Value} ⦃cα = Value-coded⦄ (E.embeds vs) i ≡ P.Option-some-con (E.embed v)
+embeds_at (SP.more_values u rest) zero v hit = ap (λ x. P.Option-some-con (E.embed x)) (vsome_inj u v hit)
+embeds_at (SP.more_values u rest) (suc i) v hit = embeds_at rest i v hit
+embeds_at (SP.truth _) i v hit = absurd (vnone_some v hit)
+embeds_at (SP.number _ _) i v hit = absurd (vnone_some v hit)
+embeds_at (SP.wide _) i v hit = absurd (vnone_some v hit)
+embeds_at (SP.octets _) i v hit = absurd (vnone_some v hit)
+embeds_at (SP.bits_value _) i v hit = absurd (vnone_some v hit)
+embeds_at (SP.sequence _) i v hit = absurd (vnone_some v hit)
+embeds_at (SP.selected _ _) i v hit = absurd (vnone_some v hit)
+embeds_at SP.empty_values i v hit = absurd (vnone_some v hit)
+embeds_at SP.none_value i v hit = absurd (vnone_some v hit)
+
+member_widths : (ss : Schema) (i : ℕ) (s : Schema) → D.widths_ok ss ≡ true → SP.member_at ss i ≡ some s → D.widths_ok s ≡ true
+member_widths (SP.field _ t rest) zero s wd hit = subst (λ x. D.widths_ok x ≡ true) (some_inj t s hit) (grind only (wd))
+member_widths (SP.field _ t rest) (suc i) s wd hit = member_widths rest i s (grind only (wd)) hit
+member_widths SP.boolean i s wd hit = absurd (none_ne_some s hit)
+member_widths (SP.unsigned _) i s wd hit = absurd (none_ne_some s hit)
+member_widths (SP.byte_vector _) i s wd hit = absurd (none_ne_some s hit)
+member_widths (SP.byte_list _) i s wd hit = absurd (none_ne_some s hit)
+member_widths (SP.bit_vector _) i s wd hit = absurd (none_ne_some s hit)
+member_widths (SP.bit_list _) i s wd hit = absurd (none_ne_some s hit)
+member_widths (SP.vector_of _ _) i s wd hit = absurd (none_ne_some s hit)
+member_widths (SP.list_of _ _) i s wd hit = absurd (none_ne_some s hit)
+member_widths (SP.container _) i s wd hit = absurd (none_ne_some s hit)
+member_widths (SP.progressive_of _ _) i s wd hit = absurd (none_ne_some s hit)
+member_widths (SP.union_of _) i s wd hit = absurd (none_ne_some s hit)
+member_widths SP.none_option i s wd hit = absurd (none_ne_some s hit)
+member_widths SP.no_fields i s wd hit = absurd (none_ne_some s hit)
+
+-- What the parts of an accepted chain say of the value at position `j`: the writer accepts it at the child's schema.
+part_at : (p : Schema) (i : ℕ) (vs : Value) (j : ℕ) (s : Schema) (v : Value) →
+    (SP.write_parts (SP.smaller_writes p) p i vs).0 → NativeValue vs → ValueBytes vs → value_at vs j ≡ some v → child p (i + j) ≡ some s →
+    (SP.smaller_writes p s v).0 × NativeValue v × ValueBytes v
+part_at p i (SP.more_values u rest) zero s v w nv vb hv hc =
+    let same = vsome_inj u v hv in
+    let hc0 : child p i ≡ some s = ap (child p) (let e : i ≡ i + 0 = omega in e) ∙ hc in
+    let x = C.parts_head (SP.smaller_writes p) p s i u rest hc0 w in
+    subst (λ y. (SP.smaller_writes p s y).0 × NativeValue y × ValueBytes y) same (x.0, nv.0, vb.0)
+part_at p i (SP.more_values u rest) (suc j) s v w nv vb hv hc =
+    let found : (t : Schema) × (child p i ≡ some t) = grind in
+    let x = C.parts_head (SP.smaller_writes p) p found.0 i u rest found.1 w in
+    part_at p (suc i) rest j s v x.1 nv.1 vb.1 hv (ap (child p) (let e : suc i + j ≡ i + suc j = omega in e) ∙ hc)
+part_at p i (SP.truth _) j s v w nv vb hv hc = absurd (vnone_some v hv)
+part_at p i (SP.number _ _) j s v w nv vb hv hc = absurd (vnone_some v hv)
+part_at p i (SP.wide _) j s v w nv vb hv hc = absurd (vnone_some v hv)
+part_at p i (SP.octets _) j s v w nv vb hv hc = absurd (vnone_some v hv)
+part_at p i (SP.bits_value _) j s v w nv vb hv hc = absurd (vnone_some v hv)
+part_at p i (SP.sequence _) j s v w nv vb hv hc = absurd (vnone_some v hv)
+part_at p i (SP.selected _ _) j s v w nv vb hv hc = absurd (vnone_some v hv)
+part_at p i SP.empty_values j s v w nv vb hv hc = absurd (vnone_some v hv)
+part_at p i SP.none_value j s v w nv vb hv hc = absurd (vnone_some v hv)
+
+-- 5l. A container keeps its root when one field is replaced by that field's root, declared a 32-byte vector
+-- (Summary `hashTreeRoot_summary`): a party that holds only the root of a field computes the same container root.
+pub field_summary : (ν : E.Naming) (ss : Schema) (vs : Value) (i : ℕ) (s : Schema) (v : Value) →
+    C.Shared (container ss) → NativeSchema (container ss) → M.Widths (container ss) →
+    NativeValue vs → ValueBytes vs → (write_value (container ss) (sequence vs)).0 →
+    SP.member_at ss i ≡ some s → value_at vs i ≡ some v →
+    hash_tree_root (Desc-container (ν (field_count ss)) (List-set {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (E.descs ν ss) i (Desc-byte_vector 32)))
+        (Value-seq (List-set {0} {α = V.Value} ⦃cα = Value-coded⦄ (E.embeds vs) i (Value-bytes (M.bytes (root (build_tree s v false []))))))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (container ss) (sequence vs) false [])))
+field_summary ν ss vs i s v shared native wd nv vb ok hs hv =
+    let p = container ss in
+    let (vp, ((arity, children, good, fit), small)) = ok in
+    let hc : child p (0 + i) ≡ some s = ap (child p) (let e : 0 + i ≡ i = omega in e) ∙ hs in
+    let part = part_at p 0 vs i s v good nv vb hv hc in
+    let lt = child_smaller p i s hs in
+    let wv : (write_value s v).0 = subst (λ f. (f v).0) (SP.write_child p s lt) part.0 in
+    let field_root = M.roots_all B.pair_is_sha ν s (member_shape ss i s shared hs) (SP.native_member ss i s native.1 hs).1
+        (member_widths ss i s wd hs) (member_shape ss i s shared hs) v part.1 part.2 wv in
+    let paired = descs_count ν ss shared ∙ sym arity ∙ sym (C.embeds_length vs) in
+    hash_tree_root_summary (ν (field_count ss)) (E.descs ν ss) (E.embeds vs) i (E.desc ν s) (E.embed v) (M.bytes (root (build_tree s v false [])))
+        paired (descs_at ν ss i s hs) (embeds_at vs i v hv) field_root
+    ∙ M.roots_all B.pair_is_sha ν p shared native wd shared (sequence vs) nv vb ok
+
+-- Instances under `canon`.
+-- The type of the Deneb beacon state's `block_roots` on mainnet, Vector[Root, 8192].
+pub block_roots_summary : (vs : Value) → NativeValue vs → ValueBytes vs → (write_value (vector_of (byte_vector 32) 8192) (sequence vs)).0 →
+    hash_tree_root (Desc-vector (Desc-byte_vector 32) 8192)
+        (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes (child_roots (vector_of (byte_vector 32) 8192) vs)))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (vector_of (byte_vector 32) 8192) (sequence vs) false [])))
+block_roots_summary vs = vector_summary canon (byte_vector 32) 8192 vs tt (omega, omega) (D.native_sound (vector_of (byte_vector 32) 8192) refl) refl refl
+
+-- No schema we ship is progressive, so these instances take shipped element types:
+-- ProgressiveList[Validator] (EIP-7916) and a progressive Checkpoint with both fields active (EIP-7495).
+pub progressive_registry_summary : (minimal : Bool) (vs : Value) → NativeValue vs → ValueBytes vs →
+    (write_value (progressive_of (registry minimal) []) (sequence vs)).0 →
+    hash_tree_root (Desc-progressive_list (Desc-byte_vector 32) (P.Option-some-con 1099511627776))
+        (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes (child_roots (registry minimal) vs)))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (progressive_of (registry minimal) []) (sequence vs) false [])))
+progressive_registry_summary true vs = progressive_list_summary canon (deneb_Validator true) 1099511627776 [] vs
+    (D.shape_sound false (deneb_Validator true) refl) (W.valid_sound (deneb_Validator true) refl) (D.native_sound (registry true) refl) refl refl
+progressive_registry_summary false vs = progressive_list_summary canon (deneb_Validator false) 1099511627776 [] vs
+    (D.shape_sound false (deneb_Validator false) refl) (W.valid_sound (deneb_Validator false) refl) (D.native_sound (registry false) refl) refl refl
+
+pub progressive_checkpoint_summary : (minimal : Bool) (vs : Value) → NativeValue vs → ValueBytes vs →
+    (write_value (progressive_of (deneb_Checkpoint minimal) (true ∷ true ∷ [])) (sequence vs)).0 →
+    let rs = child_roots (deneb_Checkpoint minimal) vs in
+    hash_tree_root (Desc-progressive_container (E.ml_bools (true ∷ true ∷ [])) (canon 2)
+            (P.List-map {0, 0} {α = ByteArray} {β = EthLib-Serialization-Ssz-Desc} ⦃cβ = EthLib-Serialization-Ssz-Desc-coded⦄ (λ _. Desc-byte_vector 32) rs))
+        (Value-seq (P.List-map {0, 0} {α = ByteArray} {β = V.Value} ⦃cβ = Value-coded⦄ Value-bytes rs))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (progressive_of (deneb_Checkpoint minimal) (true ∷ true ∷ [])) (sequence vs) false [])))
+progressive_checkpoint_summary true vs = progressive_container_summary canon _ (true ∷ true ∷ []) vs
+    (D.shape_sound false (deneb_Checkpoint true) refl) (D.native_sound (deneb_Checkpoint true) refl) refl
+progressive_checkpoint_summary false vs = progressive_container_summary canon _ (true ∷ true ∷ []) vs
+    (D.shape_sound false (deneb_Checkpoint false) refl) (D.native_sound (deneb_Checkpoint false) refl) refl
+
+-- The field chain of the Deneb beacon state.
+abbrev deneb_fields : Bool → Schema
+deneb_fields minimal = elim (deneb_BeaconState minimal) [ SP.container ss ↦ ss | _ ↦ SP.no_fields ]
+
+-- The Deneb beacon state with its first field, `genesis_time` (a uint64), replaced by that field's root.
+pub genesis_time_summary : (minimal : Bool) (vs : Value) (v : Value) → NativeValue vs → ValueBytes vs →
+    (write_value (deneb_BeaconState minimal) (sequence vs)).0 → value_at vs 0 ≡ some v →
+    hash_tree_root (Desc-container (canon 28) (List-set {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (E.descs canon (deneb_fields minimal)) 0 (Desc-byte_vector 32)))
+        (Value-seq (List-set {0} {α = V.Value} ⦃cα = Value-coded⦄ (E.embeds vs) 0 (Value-bytes (M.bytes (root (build_tree (unsigned 8) v false []))))))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (deneb_BeaconState minimal) (sequence vs) false [])))
+genesis_time_summary minimal vs v nv vb ok hv =
+    field_summary canon (deneb_fields minimal) vs 0 (unsigned 8) v (D.deneb_shared minimal).2 (D.deneb_native minimal).2 (D.deneb_widths minimal).2
+        nv vb ok refl hv

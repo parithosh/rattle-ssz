@@ -267,13 +267,15 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 - Round trip and canonicality through EthLib: `read_canonical` (EthLib's
   `deserialize_injective`), `read_is_written` (`serialize_of_deserialize`),
   `round_trip_ethlib` (`round_trip_of_encoding`) and `encoding_injective`
-  (`serialize_injective_of_encoding`). Turning EthLib's equal embedded
-  values back into equal values (`embed_injective`) uses our model's own
-  encoder injectivity.
+  (`serialize_injective_of_encoding`). `embed_inj` shows by induction on the
+  schema that `embed` is injective on encodable values, without our own
+  round trip.
 - Summaries: `list_summary` and `container_summary` (EthLib's
   `hash_tree_root-list_summary` and `-container_roots`) show EthLib's root
-  of the summary value is our root of the full value; `registry_summary`
-  and `deneb_state_summary` instantiate them.
+  of the summary value is our root of the full value, as do
+  `vector_summary`, `progressive_list_summary`,
+  `progressive_container_summary` and `field_summary` (one field replaced by
+  its root), each with an instance at a shipped type.
 - JSON: `Schema::to_json` in [src/json.rt](src/json.rt) produces the model's
   document; `maps` ties that document to EthLib's `jsonOf`, and
   `round_trip` reads it back with EthLib's `valueOf`. `Schema::from_json`
