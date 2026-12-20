@@ -440,6 +440,19 @@ fn packed_wide_groups_match_the_tree() {
 }
 
 #[test]
+fn packed_roots_agree_through_the_wide_kernel_and_the_eight_lanes() {
+    // Every build has both ways, and picks one. Here each runs, whichever the build picks.
+    for chunks in 1..=70 {
+        let input: Vec<u8> = (0..chunks * 32 - 5).map(|i| (i * 197 + i / 5) as u8).collect();
+        let schema = Schema::ByteList(4096);
+        let packed = schema.unpack(&input).unwrap();
+        let root = schema.hash_tree_root(&Value::Bytes(input.clone())).unwrap();
+        assert_eq!(packed.root_with(true), root, "{chunks} chunks, wide");
+        assert_eq!(packed.root_with(false), root, "{chunks} chunks, eight lanes");
+    }
+}
+
+#[test]
 fn legacy_union_none_option() {
     let schema = Schema::Union(vec![
         (0, Schema::None),

@@ -8,6 +8,7 @@ from std.Logic use ◌⊎◌, inl, inr
 from package.Rattle.ssz.specs use at, expand, expand_one, schedule_word, rounds, feed, step
 from package.Rattle.ssz.specs use message, read32, iv, constants, pad_block, digest, pair
 from native.List use length-replicate
+from Rattle.core.specs.Numbers.Bits use of_big_endian
 
 -- The list of f 0 to f (count - 1).
 unfoldable pub tab : (count : ℕ) → (ℕ → ℕ) → List ℕ
@@ -354,8 +355,70 @@ digests_root st l root lt len same =
     tab_only 32 (at d) root len (λ t is. same t is ∙ tab_at 512 (digest_byte st) (32 * slot l + t) omega ∙ rw (back t is, spot t is))
     ∙ sym (tab_only 32 (at d) d (digest_length (lane st l 8) 8) λ t is. refl)
 
--- What `digests16`'s machine code reads in place of the padding block's rows.
+-- What `digests16`'s machine code reads in place of the padding block's rows: each round's constant and word, added,
+-- then the order of a word's bytes, and then the constants alone.
 abbrev pub Tail : (k pad tail : List ℕ) → Type 0
 Tail k pad tail =
     ((i j : ℕ) → i < 64 → j < 16 → at tail i ≡ (at k i + at pad (16 * i + j)) % 2 ^ 32)
     × ((i : ℕ) → i < 16 → at tail (64 + i) ≡ 0x00010203 + 0x04040404 * (i % 4))
+    × ((i : ℕ) → i < 64 → at tail (80 + i) ≡ at k i)
+
+-- ## Sixteen messages as bytes
+
+-- Number p of the rows that sixteen messages of 64 bytes, one after another, fill: word p / 16 of message p % 16.
+abbrev pub placed_at : List ℕ → ℕ → ℕ
+placed_at rows p = read32 rows (64 * (p % 16) + 4 * (p / 16))
+
+abbrev pub placed : List ℕ → List ℕ
+placed rows = tab 256 (placed_at rows)
+
+pub placed_word : (rows : List ℕ) (i n : ℕ) → i < 16 → n < 16 →
+    scheduled (placed rows) (16 * i + n) ≡ read32 rows (64 * n + 4 * i)
+placed_word rows i n lt is =
+    let spot : 64 * ((16 * i + n) % 16) + 4 * ((16 * i + n) / 16) ≡ 64 * n + 4 * i = omega in
+    scheduled_start (placed rows) (16 * i + n) omega ∙ tab_at 256 (placed_at rows) (16 * i + n) omega
+    ∙ ap (read32 rows) spot
+
+pub placed_small : (rows : List ℕ) → ((q : ℕ) → q < 1024 → at rows q < 256) → (p : ℕ) → p < 256 →
+    at (placed rows) p < 2 ^ 32
+placed_small rows small p lt =
+    let j = 64 * (p % 16) + 4 * (p / 16) in
+    rw (tab_at 256 (placed_at rows) p lt)
+      (omega (small j omega, small (j + 1) omega, small (j + 2) omega, small (j + 3) omega))
+
+-- A schedule rests on its first sixteen rows alone.
+pub schedules_placed : (m rows : List ℕ) → ((q : ℕ) → q < 256 → at m q ≡ placed_at rows q) →
+    schedules m ≡ schedules (placed rows)
+schedules_placed m rows same =
+    tab_same 1024 (scheduled m) (scheduled (placed rows)) λ p lt.
+      let j = p % 16 in
+      let u = lane m j 64 in let w = lane (placed rows) j 64 in
+      expand_agree u w (tab_length 64 _) (tab_length 64 _)
+        (λ i small. tab_at 64 (λ i. at m (16 * i + j)) i omega ∙ same (16 * i + j) omega
+          ∙ sym (tab_at 64 (λ i. at (placed rows) (16 * i + j)) i omega ∙ tab_at 256 (placed_at rows) (16 * i + j) omega))
+        48 omega (p / 16) omega
+
+-- A lane whose 64 bytes are a pair of nodes holds their message.
+pub placed_message : (rows l r : List ℕ) (j : ℕ) → j < 16 →
+    ((t : ℕ) → t < 32 → at rows (64 * j + t) ≡ at l t) → ((t : ℕ) → t < 32 → at rows (64 * j + 32 + t) ≡ at r t) →
+    (i : ℕ) → i < 16 → at (placed rows) (16 * i + j) ≡ at (message l r 8) i
+placed_message rows l r j lt left right i is =
+    let spot : 64 * ((16 * i + j) % 16) + 4 * ((16 * i + j) / 16) ≡ 64 * j + 4 * i = omega in
+    let here = tab_at 256 (placed_at rows) (16 * i + j) omega ∙ ap (read32 rows) spot in
+    let cases : (i < 8) ⊎ (8 ≤ i) = omega in
+    elim cases [
+      | inl early ↦
+          let b : (u : ℕ) → u < 4 → at rows (64 * j + 4 * i + u) ≡ at l (4 * i + u) = λ u small.
+            ap (at rows) omega ∙ left (4 * i + u) omega in
+          let b0 : at rows (64 * j + 4 * i) ≡ at l (4 * i) = ap (at rows) omega ∙ left (4 * i) omega in
+          here ∙ (λ t. of_big_endian [ b0 t, b 1 omega t, b 2 omega t, b 3 omega t ])
+          ∙ sym (message_at l r 8 i early omega).0
+      | inr late ↦
+          let i' = i - 8 in
+          let back : i' + 8 ≡ i = omega in
+          let b : (u : ℕ) → u < 4 → at rows (64 * j + 4 * i + u) ≡ at r (4 * i' + u) = λ u small.
+            ap (at rows) omega ∙ right (4 * i' + u) omega in
+          let b0 : at rows (64 * j + 4 * i) ≡ at r (4 * i') = ap (at rows) omega ∙ right (4 * i') omega in
+          here ∙ (λ t. of_big_endian [ b0 t, b 1 omega t, b 2 omega t, b 3 omega t ])
+          ∙ sym (rw back at (message_at l r 8 i' omega omega).1)
+    ]

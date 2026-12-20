@@ -9,3 +9,9 @@ PROCESSOR = select({
     "//:avx512": "x86-64-v4+vbmi2+vnni+vpopcntdq",
     "//conditions:default": "",
 })
+
+# What `cfg(feature = ...)` finds: with "avx512", trees with a full level hash through the wide kernel.
+FEATURES = select({
+    "//:avx512": ["avx512"],
+    "//conditions:default": [],
+})

@@ -549,6 +549,7 @@ fn gather(values: &[Vec<Root>], group: &[(Ref, Ref)], right: bool) -> [Root; 8]
     rows
 }
 
+#[inline(always)]
 #[total]
 fn batch(values: &[Vec<Root>], group: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], out: &mut Vec<Root>)
     requires { (0 < length group.now) × (length group.now ≤ 8) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) }
@@ -563,28 +564,30 @@ fn batch(values: &[Vec<Root>], group: &[(Ref, Ref)], pad: &[core::simd::u32x8; 6
     }
 }
 
-// The lanes of a group of up to sixteen pairs. Lanes past a short group keep what they held; their digests are dropped.
+// The messages of a group of up to sixteen pairs: a pair's two nodes, one after the other. Messages past a short
+// group keep what they held; their digests are dropped.
 #[total]
-fn fill(values: &[Vec<Root>], group: &[(Ref, Ref)], sched: &mut [u32; 1024])
+fn fill(values: &[Vec<Root>], group: &[(Ref, Ref)], rows: &mut [u8; 1024])
     requires { (length group.now ≤ 16) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) }
-    ensures { (j : ℕ) → j < length group.now → let ab = specs.job (map (λ x. (x.0, x.1)) group.now) j in (i : ℕ) → i < 16 → specs.at sched.new (16 * i + j) ≡ specs.at (specs.message (specs.fetch values.now ab.0) (specs.fetch values.now ab.1) 8) i }
+    ensures { (j : ℕ) → j < length group.now → let ab = specs.job (map (λ x. (x.0, x.1)) group.now) j in (i : ℕ) → i < 16 → specs.at (Wide.placed rows.new) (16 * i + j) ≡ specs.at (specs.message (specs.fetch values.now ab.0) (specs.fetch values.now ab.1) 8) i }
 {
     let mut j = 0;
     while j < group.len() {
         let (a, b) = group[j];
-        sha256::place(sched, j, &fetch(values, a), &fetch(values, b));
+        sha256::put_root(rows, 64 * j, &fetch(values, a));
+        sha256::put_root(rows, 64 * j + 32, &fetch(values, b));
         j += 1;
     }
 }
 
 // Sixteen pairs at once, through the wide kernel: the schedule, the pair's block, the padding block and the digests.
 #[total]
-fn wide(values: &[Vec<Root>], group: &[(Ref, Ref)], start: &[u32; 128], pad: &[u32; 1024], tail: &[u32; 80], sched: &mut [u32; 1024], digests: &mut [u8; 512], out: &mut Vec<Root>)
+fn wide(values: &[Vec<Root>], group: &[(Ref, Ref)], start: &[u32; 128], pad: &[u32; 1024], tail: &[u32; 144], rows: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512], out: &mut Vec<Root>)
     requires { (length group.now ≤ 16) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane pad.now j 64 ≡ specs.expand specs.pad_block 48) × Wide.Tail specs.constants pad.now tail.now }
     ensures { out.new ≡ out.old ++ specs.results values.now (map (λ x. (x.0, x.1)) group.now) }
 {
-    fill(values, group, sched);
-    sha256::digests16(sched, start, pad, &sha256::K, tail, digests);
+    fill(values, group, rows);
+    sha256::digests16(rows, sched, start, pad, tail, digests);
     let mut j = 0;
     while j < group.len() {
         out.push(sha256::slot_root(digests, j));
@@ -615,7 +618,7 @@ fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u3
 }
 
 #[total]
-fn evaluate_wide(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], start: &[u32; 128], wide_pad: &[u32; 1024], tail: &[u32; 80], sched: &mut [u32; 1024], digests: &mut [u8; 512]) -> Vec<Root>
+fn evaluate_wide(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], start: &[u32; 128], wide_pad: &[u32; 1024], tail: &[u32; 144], rows: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512]) -> Vec<Root>
     requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane wide_pad.now j 64 ≡ specs.expand specs.pad_block 48) × Wide.Tail specs.constants wide_pad.now tail.now }
     ensures { result ≡ specs.results values.now (map (λ x. (x.0, x.1)) jobs.now) }
 {
@@ -625,7 +628,7 @@ fn evaluate_wide(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::sim
             // Nine or more pairs fill the wide kernels better than two groups of eight lanes.
             let n = if jobs.len() >= 16 { 16 } else { jobs.len() };
             let (group, more) = jobs.split_at(n);
-            wide(values, group, start, wide_pad, tail, sched, digests, &mut out);
+            wide(values, group, start, wide_pad, tail, rows, sched, digests, &mut out);
             jobs = more;
         } else if jobs.len() >= 2 {
             // Even a short group is cheaper in the lanes than its pairs one at a time.
@@ -686,6 +689,7 @@ fn execute_wide(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) 
     let start = sha256::start16();
     let wide_pad = sha256::padding16();
     let tail = sha256::tail16(&wide_pad);
+    let mut rows = [0; 1024];
     let mut sched = [0; 1024];
     let mut digests = [0; 512];
     let mut values = Vec::new();
@@ -693,7 +697,7 @@ fn execute_wide(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) 
     while !levels.is_empty() {
         let (level, more) = levels.split_first().unwrap();
         if !runnable(&values, level) { return None; }
-        let out = evaluate_wide(&values, level, &pad, &start, &wide_pad, &tail, &mut sched, &mut digests);
+        let out = evaluate_wide(&values, level, &pad, &start, &wide_pad, &tail, &mut rows, &mut sched, &mut digests);
         values.push(out);
         levels = more;
     }
@@ -734,12 +738,12 @@ fn start(size: usize) -> Plan
     plan
 }
 
-fn finish(plan: Plan, answer: Ref) -> Root
+fn finish(plan: Plan, answer: Ref, wide: bool) -> Root
     total_if { ⊤ }
     panics_only_if { specs.Sound plan → specs.Ready (specs.table plan) answer → ⊥ }
     ensures { specs.Sound plan → specs.Ready (specs.table plan) answer → result ≡ specs.fetch (specs.table plan) answer }
 {
-    let root = if crowded(&plan.levels) {
+    let root = if wide && crowded(&plan.levels) {
         execute_wide(plan.leaves, &plan.levels, answer)
     } else {
         execute(plan.leaves, &plan.levels, answer)
@@ -752,8 +756,16 @@ impl Packed<'_> {
     pub fn hash_tree_root(&self) -> Root
         ensures { let s = self.now.kind in let b = self.now.wire in let r = specs.read_value s b in let w = specs.write_value s r.1 in r.0 × w.0 × (w.1 ≡ b) × (result ≡ specs.root (specs.build_tree s r.1 false [])) }
     {
+        self.root_with(crate::lanes::WIDE)
+    }
+
+    /// The root through the wide kernel, for a tree with a level that fills it, or through the eight lanes alone.
+    #[total]
+    pub(crate) fn root_with(&self, wide: bool) -> Root
+        ensures { let s = self.now.kind in let b = self.now.wire in let r = specs.read_value s b in let w = specs.write_value s r.1 in r.0 × w.0 × (w.1 ≡ b) × (result ≡ specs.root (specs.build_tree s r.1 false [])) }
+    {
         let mut plan = start(self.size);
         let answer = plan.visit(self.schema, self.fixed_bytes.as_slice(), self.fields.as_slice());
-        finish(plan, answer)
+        finish(plan, answer, wide)
     }
 }
