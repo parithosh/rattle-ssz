@@ -274,3 +274,88 @@ pub wide_root : {k : List ℕ} (m s0 s1 s2 start pad l r : List ℕ) (j : ℕ) �
     digest (lane s2 j 8) 8 ≡ pair l r
 wide_root {k = k} m s0 s1 s2 start pad l r j lt e0 e1 e2 is_k is_iv is_pad same =
     rw (e2, e1, e0) (wide_pair m start pad k l r j lt is_k is_iv is_pad same)
+
+-- ## Digests as bytes
+
+-- The slot of a lane's digest among the sixteen that `digests16` writes. A slot's lane is the same function.
+abbrev pub slot : ℕ → ℕ
+slot l = 4 * (l % 4) + l / 4
+
+abbrev pub digest_byte : List ℕ → ℕ → ℕ
+digest_byte st p = at (digest (lane st (slot (p / 32)) 8) 8) (p % 32)
+
+abbrev pub digests : List ℕ → List ℕ
+digests st = tab 512 (digest_byte st)
+
+pub digest_length : (s : List ℕ) (n : ℕ) → length (digest s n) ≡ 32
+unfolding digest
+digest_length s zero = length-replicate 32 0
+digest_length s (suc n) =
+    length-set _ (4 * n + 3) _ ∙ length-set _ (4 * n + 2) _ ∙ length-set _ (4 * n + 1) _ ∙ length-set _ (4 * n) _
+    ∙ digest_length s n
+
+-- Byte t of word i, most significant first.
+pub digest_at : (s : List ℕ) (n i t : ℕ) → i < n → n ≤ 8 → t < 4 →
+    at (digest s n) (4 * i + t) ≡ at s i / 2 ^ (8 * (3 - t)) % 256
+unfolding digest
+digest_at s zero i t lt le is = absurd omega
+digest_at s (suc n) i t lt le is =
+    let d = digest s n in let w = at s n in
+    let d0 = set d (4 * n) (w / 2 ^ 24 % 256) in
+    let d1 = set d0 (4 * n + 1) (w / 2 ^ 16 % 256) in
+    let d2 = set d1 (4 * n + 2) (w / 2 ^ 8 % 256) in
+    let l : length d ≡ 32 = digest_length s n in
+    let l0 : length d0 ≡ 32 = length-set d (4 * n) _ ∙ l in
+    let l1 : length d1 ≡ 32 = length-set d0 (4 * n + 1) _ ∙ l0 in
+    let l2 : length d2 ≡ 32 = length-set d1 (4 * n + 2) _ ∙ l1 in
+    let p = 4 * i + t in
+    let cases : (i < n) ⊎ ((i ≡ n) × (t ≡ 0)) ⊎ ((i ≡ n) × (t ≡ 1)) ⊎ ((i ≡ n) × (t ≡ 2)) ⊎ ((i ≡ n) × (t ≡ 3)) = omega in
+    elim cases [
+      | inl early ↦
+          get_or-set-ne d2 (4 * n + 3) p _ 0 omega ∙ get_or-set-ne d1 (4 * n + 2) p _ 0 omega
+          ∙ get_or-set-ne d0 (4 * n + 1) p _ 0 omega ∙ get_or-set-ne d (4 * n) p _ 0 omega
+          ∙ digest_at s n i t early omega is
+      | inr (inl here) ↦ rw (here.0, here.1)
+          (get_or-set-ne d2 (4 * n + 3) (4 * n + 0) _ 0 omega ∙ get_or-set-ne d1 (4 * n + 2) (4 * n + 0) _ 0 omega
+            ∙ get_or-set-ne d0 (4 * n + 1) (4 * n + 0) _ 0 omega ∙ grind (get_or-set_same d (4 * n) (w / 2 ^ 24 % 256) 0 omega))
+      | inr (inr (inl here)) ↦ rw (here.0, here.1)
+          (get_or-set-ne d2 (4 * n + 3) (4 * n + 1) _ 0 omega ∙ get_or-set-ne d1 (4 * n + 2) (4 * n + 1) _ 0 omega
+            ∙ grind (get_or-set_same d0 (4 * n + 1) (w / 2 ^ 16 % 256) 0 omega))
+      | inr (inr (inr (inl here))) ↦ rw (here.0, here.1)
+          (get_or-set-ne d2 (4 * n + 3) (4 * n + 2) _ 0 omega ∙ grind (get_or-set_same d1 (4 * n + 2) (w / 2 ^ 8 % 256) 0 omega))
+      | inr (inr (inr (inr here))) ↦ rw (here.0, here.1)
+          (grind (get_or-set_same d2 (4 * n + 3) (w / 2 ^ 0 % 256) 0 omega))
+    ]
+
+-- Byte base + t of the digests, where base starts a store of 64 bytes: two slots, whose lanes are four apart.
+pub digests_word : (st : List ℕ) (base t : ℕ) → base % 64 ≡ 0 → base < 512 → t < 64 →
+    digest_byte st (base + t)
+      ≡ at st (16 * (t / 4 % 8) + (base / 128 + 4 * (base / 64 % 2 * 2 + t / 32))) / 2 ^ (8 * (3 - t % 4)) % 256
+digests_word st base t whole lt is =
+    let l = base / 128 + 4 * (base / 64 % 2 * 2 + t / 32) in
+    let lane_is : slot ((base + t) / 32) ≡ l = omega in
+    let spot : (base + t) % 32 ≡ 4 * (t / 4 % 8) + t % 4 = omega in
+    rw (lane_is, spot)
+      (digest_at (lane st l 8) 8 (t / 4 % 8) (t % 4) omega omega omega
+        ∙ rw (tab_at 8 (λ i. at st (16 * i + l)) (t / 4 % 8) omega))
+
+pub digest_byte_small : (st : List ℕ) (p : ℕ) → digest_byte st p < 256
+digest_byte_small st p =
+    let spot : p % 32 ≡ 4 * (p % 32 / 4) + p % 32 % 4 = omega in
+    rw spot (rw (digest_at (lane st (slot (p / 32)) 8) 8 (p % 32 / 4) (p % 32 % 4) omega omega omega) omega)
+
+-- A lane's digest, cut from its slot.
+pub digests_root : (st : List ℕ) (l : ℕ) (root : List ℕ) → l < 16 → length root ≡ 32 →
+    ((t : ℕ) → t < 32 → at root t ≡ at (digests st) (32 * slot l + t)) → root ≡ digest (lane st l 8) 8
+digests_root st l root lt len same =
+    let d = digest (lane st l 8) 8 in
+    let back : (t : ℕ) → t < 32 → slot ((32 * slot l + t) / 32) ≡ l = λ t is. omega in
+    let spot : (t : ℕ) → t < 32 → (32 * slot l + t) % 32 ≡ t = λ t is. omega in
+    tab_only 32 (at d) root len (λ t is. same t is ∙ tab_at 512 (digest_byte st) (32 * slot l + t) omega ∙ rw (back t is, spot t is))
+    ∙ sym (tab_only 32 (at d) d (digest_length (lane st l 8) 8) λ t is. refl)
+
+-- What `digests16`'s machine code reads in place of the padding block's rows.
+abbrev pub Tail : (k pad tail : List ℕ) → Type 0
+Tail k pad tail =
+    ((i j : ℕ) → i < 64 → j < 16 → at tail i ≡ (at k i + at pad (16 * i + j)) % 2 ^ 32)
+    × ((i : ℕ) → i < 16 → at tail (64 + i) ≡ 0x00010203 + 0x04040404 * (i % 4))
