@@ -4062,6 +4062,83 @@ leaf_container fs w os b valid plan size small bytes bools =
     let c = container_rows fs b valid small rows in
     (c.0, c.1, grind (c.2))
 
+-- A fixed schema whose every byte string of its width is accepted: found once for a list, it checks no row.
+abbrev pub FreeAt : Schema → ℕ → Type 0
+FreeAt s n = (fixed s ≡ some n) × (0 < n) × (n < 2 ^ 32) × Packable s × ((x : List ℕ) → length x ≡ n → Bytes x → (read_value s x).0)
+
+abbrev pub FreeFields : List Schema → ℕ → Type 0
+FreeFields fs n = (n < 2 ^ 32) × Packable (members fs) × ((x : List ℕ) → length x ≡ n → Bytes x → FieldRows fs x)
+
+pub free_fields_nil : FreeFields [] 0
+free_fields_nil = (omega, tt, λ x size valid. grind (length-eq-zero_iff x))
+
+pub free_fields_cons : (s : Schema) (fs : List Schema) (a b : ℕ) → FreeAt s a → FreeFields fs b → a + b < 2 ^ 32 →
+    FreeFields (s ∷ fs) (a + b)
+free_fields_cons s fs a b hs hf small = (small, (hs.3, hf.1), λ x size valid.
+    let cut = bytes_cut a x valid in
+    let lt = length-take_of_le a x omega in
+    let ld = length-drop a x in
+    let ok = hs.4 (take a x) lt cut.0 in
+    let rest = hf.2 (drop a x) (omega) cut.1 in
+    grind)
+
+pub free_container : (fs : List Schema) (n : ℕ) → Valid (container (members fs)) → FreeFields fs n → 0 < n →
+    FreeAt (container (members fs)) n
+free_container fs n valid hf pos =
+    let z = replicate n 0 in
+    let lz = length-replicate {A = ℕ} n 0 in
+    let c0 = container_rows fs z valid (omega) (hf.2 z lz (bytes_replicate_zero n)) in
+    (grind (c0.2, lz), pos, hf.0, hf.1, λ x size bytes. (container_rows fs x valid (omega) (hf.2 x size bytes)).0)
+
+pub free_rows_at : (s : Schema) (w n : ℕ) (b : List ℕ) → FreeAt s w → length b ≡ n * w → Bytes b → Rows s w n b
+free_rows_at s w zero b h size valid = grind (length-eq-zero_iff b)
+free_rows_at s w (suc n) b h size valid =
+    let step = suc-mul n w in
+    let cut = bytes_cut w b valid in
+    let ld = length-drop w b in
+    let lt = length-take_of_le w b omega in
+    let ih = free_rows_at s w n (drop w b) h (omega) cut.1 in
+    let ok = h.4 (take w b) lt cut.0 in
+    grind
+
+pub free_vector : (s : Schema) (w n : ℕ) → Valid (vector_of s n) → FreeAt s w → FreeAt (vector_of s n) (w * n)
+free_vector s w n valid h =
+    let comm = mul_comm w n in
+    let small : w * n < 2 ^ 32 = grind (valid.2) in
+    let pos : 0 < w * n = let le = le-mul_of_pos_right {m = n} w valid.0 in let hw = h.1 in omega in
+    let z = replicate (w * n) 0 in
+    let lz = length-replicate {A = ℕ} (w * n) 0 in
+    let r0 = vector_read s w n z valid h.0 h.1 (omega) (omega) (free_rows_at s w n z h (omega) (bytes_replicate_zero (w * n))) in
+    (grind (r0.1), pos, small, h.3, λ x size bytes. (vector_read s w n x valid h.0 h.1 (omega) (omega) (free_rows_at s w n x h (omega) bytes)).0)
+
+-- What a list reads once of its items that are containers: their field widths, and the widths of the fields
+-- that accept any bytes of that width.
+abbrev pub Frees : Schema → List (Option ℕ) → Type 0
+Frees p fr = (j w : ℕ) → get_elem? fr j ≡ some (some w) → elim (child p j) [ none ↦ ⊥ | some s ↦ FreeAt s w ]
+
+abbrev pub HintFor : Schema → List (Option ℕ) → List (Option ℕ) → Type 0
+HintFor (container ss) ws fr = Children (container ss) (field_count ss) × (ws ≡ field_widths (container ss) (field_count ss)) × Frees (container ss) fr
+HintFor _ _ _ = ⊥
+
+pub hint_container : (fs : List Schema) (n : ℕ) (ws fr : List (Option ℕ)) → HintFor (container (members fs)) ws fr →
+    n ≡ length fs → Children (container (members fs)) n × (ws ≡ field_widths (container (members fs)) n) ×
+    Frees (container (members fs)) fr
+hint_container fs n ws fr h same = let c = members_length fs in grind
+
+pub hint_of_fields : (fs : List Schema) (ws fr : List (Option ℕ)) → Children (container (members fs)) (length fs) →
+    ws ≡ field_widths (container (members fs)) (length fs) →
+    ((j w : ℕ) → get_elem? fr j ≡ some (some w) → elim (get_elem? fs j) [ none ↦ ⊥ | some s ↦ FreeAt s w ]) →
+    HintFor (container (members fs)) ws fr
+hint_of_fields fs ws fr kids same frees =
+    let c = members_length fs in
+    (grind, grind, λ j w hit. let at = members_at fs j in grind (frees j w hit))
+
+pub free_pick : (p s : Schema) (i : ℕ) (r : Option ℕ) → child p i ≡ some s →
+    elim r [ none ↦ Unit {0} | some w ↦ elim (child p i) [ none ↦ ⊥ | some t ↦ FreeAt t w ] ] →
+    elim r [ none ↦ Unit {0} | some w ↦ FreeAt s w ]
+free_pick p s i none hit h = tt
+free_pick p s i (some w) hit h = grind
+
 abbrev pub sequence_layout : Schema → List ℕ → ℕ → List ℕ × Inserts
 sequence_layout p b n = let ss = widths (field_widths p n) in compact p 0 ss (parse_fields ss b) 0
 

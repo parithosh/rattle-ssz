@@ -3,6 +3,7 @@
 ghost { from std.List use map };
 ghost { from Rattle.ssz.types use Error };
 ghost { use Rattle.ssz.specs.Refusal };
+ghost { from native.List use get_elem?, replicate };
 
 use crate::{Error, Schema, Value, bitlist_length, codec::list_count};
 mod hash;
@@ -43,13 +44,13 @@ impl Schema {
     {
         if let Err(e) = crate::add(0, bytes.len()) { return Err(e); }
         if let Err(e) = self.fixed() { return Err(e); }
-        self.unpack_valid(bytes)
+        self.unpack_valid(bytes, None)
     }
 
     /// `unpack` for a schema that `fixed` has checked: a child of a checked schema needs no check of its own.
     #[total]
-    fn unpack_valid(&self, bytes: &[u8]) -> Result<Packed<'_>, Error>
-        requires { specs.Valid self.now × specs.NativeSchema self.now × specs.Positive (specs.fixed self.now) × (specs.fixed_err self.now ≡ None) }
+    fn unpack_valid(&self, bytes: &[u8], hint: Option<(&[Option<usize>], &[Option<usize>])>) -> Result<Packed<'_>, Error>
+        requires { specs.Valid self.now × specs.NativeSchema self.now × specs.Positive (specs.fixed self.now) × (specs.fixed_err self.now ≡ None) × elim hint [ None ↦ ⊤ | Some h ↦ specs.HintFor self.now h.0.now h.1.now ] }
         ensures { let ok = (specs.read_value self.now bytes.now).0 in let refusal = specs.pack_kind self.now bytes.now in let total = Refusal.pack_refusal self.now bytes.now in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) × (refusal ≡ None) × (total ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.Valid self.now → specs.Packable self.now → specs.decode_kind self.now bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (specs.Valid self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (total ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         let size = bytes.len();
@@ -83,7 +84,8 @@ impl Schema {
             _ => None,
         };
         let (fixed_bytes, fields) = if let Some(n) = count {
-            match kind.pack_sequence(bytes, n, early) { Ok(layout) => layout, Err(e) => return Err(e) }
+            let sub = container_hint(kind, n, hint);
+            match kind.pack_sequence(bytes, n, early, sub) { Ok(layout) => layout, Err(e) => return Err(e) }
         } else {
             if let Err(e) = kind.check_leaf(bytes) { return Err(e); }
             let mut bs = Vec::new();
@@ -93,12 +95,33 @@ impl Schema {
         Ok(Packed { schema: self, fixed_bytes, fields, size })
     }
 
+    /// Lay out common variable leaves directly while decoding a parent's offsets.
+    #[inline(always)]
+    #[total]
+    fn packed_leaf(&self, bytes: &[u8]) -> Option<Packed<'_>>
+        ensures { elim result [ None ↦ ⊤ | Some r ↦ (specs.read_value self.now bytes.now).0 × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × (specs.fixed self.now ≡ None) × (specs.pack_kind self.now bytes.now ≡ None) ] }
+    {
+        let size = bytes.len();
+        if size > u32::MAX as usize { return None; }
+        match self {
+            Self::ByteList(limit) => if size > *limit { return None; },
+            Self::BitList(_) => if self.check_leaf(bytes).is_err() { return None; },
+            _ => return None,
+        }
+        let mut bs = Vec::with_capacity(size);
+        crate::append_bytes(&mut bs, bytes);
+        Some(Packed { schema: self, fixed_bytes: bs, fields: Vec::new(), size })
+    }
+
     /// `field_widths` for a schema already checked: its children need no check of their own.
     #[total]
     fn valid_widths(&self, count: usize) -> Result<Vec<Option<usize>>, Error>
         requires { specs.Valid self.now × specs.NativeSchema self.now }
         ensures { elim result [ Ok ws ↦ specs.Children self.now count × (ws ≡ specs.field_widths self.now count) | Err e ↦ (specs.Children self.now count → ⊥) ] }
     {
+        if let Self::List(item, max) | Self::Vector(item, max) = self {
+            if count <= *max { return Ok(repeat_width(item.width_of(), count)); }
+        }
         let mut widths = Vec::with_capacity(count);
         let mut i = 0;
         while i < count {
@@ -188,8 +211,8 @@ impl Schema {
     }
 
     #[total]
-    fn pack_sequence(&self, bytes: &[u8], count: usize, early: bool) -> Result<(Vec<u8>, Vec<(usize, Packed<'_>)>), Error>
-        requires { specs.Valid self.now × specs.NativeSchema self.now × (length bytes.now < 2 ^ 32) × specs.Sized self.now bytes.now × specs.SequenceInput self.now count bytes.now }
+    fn pack_sequence(&self, bytes: &[u8], count: usize, early: bool, hint: Option<(&[Option<usize>], &[Option<usize>])>) -> Result<(Vec<u8>, Vec<(usize, Packed<'_>)>), Error>
+        requires { specs.Valid self.now × specs.NativeSchema self.now × (length bytes.now < 2 ^ 32) × specs.Sized self.now bytes.now × specs.SequenceInput self.now count bytes.now × elim hint [ None ↦ ⊤ | Some h ↦ specs.Children self.now count × (h.0.now ≡ specs.field_widths self.now count) × specs.Frees self.now h.1.now ] }
         ensures { let ok = (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 in let refusal = specs.table_kind (specs.smaller_pack self.now) self.now bytes.now count early in elim result [ Ok r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in ok × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         if let Self::List(item, _) | Self::Vector(item, _) = self {
@@ -209,22 +232,36 @@ impl Schema {
             }
         }
         if count > bytes.len() { return Err(Error::Length); }
-        let widths = match self.valid_widths(count) { Ok(ws) => ws, Err(e) => return Err(e) };
-        let parts = match crate::parse_fields(&widths, bytes) {
-            Ok(ps) => ps,
-            Err(e) => {
-                // A short header is a length. A bad offset comes after the fields written in place, as in EthLib
-                // (checkInline before structBodies); they are read only here, where something is refused already.
-                if early && matches!(e, Error::Offset) {
-                    if let Err(first) = self.inline_refusal(&widths, bytes) { return Err(first); }
+        // A list reads its items' field widths once, and gives them to each item.
+        let computed = match hint {
+            Some(_) => Vec::new(),
+            None => match self.valid_widths(count) { Ok(ws) => ws, Err(e) => return Err(e) },
+        };
+        let widths = match hint { Some(h) => h.0, None => computed.as_slice() };
+        let small = leading_three(widths, bytes);
+        if let Some(layout) = self.pack_three(bytes, count, early, widths, small, hint) {
+            return Ok(layout);
+        }
+        let parsed = if small.is_some() { Vec::new() } else {
+            match crate::parse_fields(widths, bytes) {
+                Ok(ps) => ps,
+                Err(e) => {
+                    // A short header is a length. A bad offset comes after the fields written in place, as in EthLib
+                    // (checkInline before structBodies); they are read only here, where something is refused already.
+                    if early && matches!(e, Error::Offset) {
+                        if let Err(first) = self.inline_refusal(widths, bytes) { return Err(first); }
+                    }
+                    return Err(e);
                 }
-                return Err(e);
             }
         };
-        let mut rest = parts.as_slice();
-        let mut slots = widths.as_slice();
-        let mut bs = Vec::new();
-        let mut fields = Vec::new();
+        let parts = match &small { Some(ps) => ps.as_slice(), None => parsed.as_slice() };
+        let items = items_hint(self);
+        let item_hint = match &items { Some((a, b)) => Some((a.as_slice(), b.as_slice())), None => None };
+        let mut rest = parts;
+        let mut slots = widths;
+        let mut bs = Vec::with_capacity(fixed_total(widths));
+        let mut fields = Vec::with_capacity(count);
         let mut i = 0;
         while !rest.is_empty() {
             let (part, more) = rest.split_first().unwrap();
@@ -232,20 +269,22 @@ impl Schema {
             let field = match self.child(i) { Ok(s) => s, Err(_) => return Err(Error::Length) };
             // A fixed field that is accepted in place needs no record of its own.
             let accepted = match *width {
-                Some(_) => match field.accept_prefix(*part) { Some(k) => k == part.len(), None => false },
+                Some(_) => accepts(field, *part, free_at(self, hint, i)),
                 None => false,
             };
             if accepted {
                 crate::append_bytes(&mut bs, *part);
             } else {
-                let child = match field.unpack_valid(*part) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        // A field written in place that is refused comes first, wherever it stands.
-                        if early {
-                            if let Err(first) = self.inline_refusal(&widths, bytes) { return Err(first); }
+                let child = if let Some(record) = field.packed_leaf(*part) { record } else {
+                    match field.unpack_valid(*part, item_hint) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            // A field written in place that is refused comes first, wherever it stands.
+                            if early {
+                                if let Err(first) = self.inline_refusal(widths, bytes) { return Err(first); }
+                            }
+                            return Err(e);
                         }
-                        return Err(e);
                     }
                 };
                 if width.is_some() {
@@ -259,6 +298,26 @@ impl Schema {
             rest = more;
         }
         Ok((bs, fields))
+    }
+
+    #[total]
+    fn pack_three(&self, bytes: &[u8], count: usize, early: bool, widths: &[Option<usize>], small: Option<[&[u8]; 3]>, hint: Option<(&[Option<usize>], &[Option<usize>])>) -> Option<(Vec<u8>, Vec<(usize, Packed<'_>)>)>
+        requires { specs.Valid self.now × (count ≤ length bytes.now) × (length bytes.now < 2 ^ 32) × (widths.now ≡ specs.field_widths self.now count) × (elim hint [ None ↦ ⊤ | Some h ↦ specs.Frees self.now h.1.now ]) × elim small [ None ↦ ⊤ | Some ps ↦ specs.AcceptFields (specs.widths widths.now) bytes.now × (map (λ x. x.now) ps ≡ specs.parse_fields (specs.widths widths.now) bytes.now) ] }
+        ensures { elim result [ None ↦ ⊤ | Some r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count × (specs.table_kind (specs.smaller_pack self.now) self.now bytes.now count early ≡ None) ] }
+    {
+        if let (Some(parts), Some((_, frees)), Self::Container(schema)) = (small, hint, self) {
+            if let ([tail, _, _], [None, Some(a), Some(b)]) = (schema.as_slice(), frees) {
+                if matches!(tail, Self::ByteList(_) | Self::BitList(_)) && parts[1].len() == *a && parts[2].len() == *b {
+                    if let Some(child) = tail.packed_leaf(parts[0]) {
+                        let mut fixed = Vec::with_capacity(fixed_total(widths));
+                        crate::append_bytes(&mut fixed, parts[1]);
+                        crate::append_bytes(&mut fixed, parts[2]);
+                        return Some((fixed, vec![(0, child)]));
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// The first refusal among the fields written in place, read from the header in order.
@@ -288,6 +347,106 @@ impl Schema {
     }
 }
 
+#[total]
+fn repeat_width(width: Option<usize>, count: usize) -> Vec<Option<usize>>
+    ensures { result ≡ replicate count width }
+{
+    let mut out = Vec::with_capacity(count);
+    while out.len() < count { out.push(width); }
+    out
+}
+
+/// Parse a leading offset followed by two fixed fields without an offset table.
+#[total]
+fn leading_three<'a>(widths: &[Option<usize>], bytes: &'a [u8]) -> Option<[&'a [u8]; 3]>
+    ensures { elim result [ None ↦ ⊤ | Some parts ↦ specs.AcceptFields (specs.widths widths.now) bytes.now × (map (λ x. x.now) parts ≡ specs.parse_fields (specs.widths widths.now) bytes.now) ] }
+{
+    let [None, Some(a), Some(b)] = widths else { return None; };
+    let Ok(start) = crate::offset(bytes, 0) else { return None; };
+    if start < 4 || start > bytes.len() { return None; }
+    let (header, tail) = bytes.split_at(start);
+    let fixed = header.split_at(4).1;
+    if *a > fixed.len() { return None; }
+    let (left, right) = fixed.split_at(*a);
+    if right.len() != *b { return None; }
+    Some([tail, left, right])
+}
+
+/// The hint, for the container that it was read for.
+#[total]
+fn container_hint<'h>(kind: &Schema, n: usize, hint: Option<(&'h [Option<usize>], &'h [Option<usize>])>) -> Option<(&'h [Option<usize>], &'h [Option<usize>])>
+    requires { elim hint [ None ↦ ⊤ | Some h ↦ specs.HintFor kind.now h.0.now h.1.now ] }
+    ensures { elim result [ None ↦ ⊤ | Some h ↦ specs.Children kind.now n × (h.0.now ≡ specs.field_widths kind.now n) × specs.Frees kind.now h.1.now ] }
+{
+    let Some(h) = hint else { return None; };
+    if let Schema::Container(fields) = kind {
+        if fields.len() == n { return Some(h); }
+    }
+    None
+}
+
+/// The width of field `i` when the hint finds that it accepts any bytes of that width.
+#[total]
+fn free_at(_parent: &Schema, hint: Option<(&[Option<usize>], &[Option<usize>])>, i: usize) -> Option<usize>
+    requires { elim hint [ None ↦ ⊤ | Some h ↦ specs.Frees _parent.now h.1.now ] }
+    ensures { elim result [ None ↦ ⊤ | Some w ↦ elim (specs.child _parent.now i) [ None ↦ ⊥ | Some s ↦ specs.FreeAt s w ] ] }
+{
+    let Some((_, frees)) = hint else { return None; };
+    if i >= frees.len() { return None; }
+    frees[i]
+}
+
+/// Whether a fixed field is accepted in place: at once, when it accepts any bytes of its width.
+#[total]
+fn accepts(field: &Schema, part: &[u8], free: Option<usize>) -> bool
+    requires { specs.Valid field.now × elim free [ None ↦ ⊤ | Some w ↦ specs.FreeAt field.now w ] }
+    ensures { (result ≡ true) → (0 < length part.now) × (specs.fixed field.now ≡ Some (length part.now)) × (specs.read_value field.now part.now).0 × specs.Packable field.now }
+{
+    if let Some(w) = free {
+        if part.len() == w { return true; }
+    }
+    match field.accept_prefix(part) { Some(k) => k == part.len(), None => false }
+}
+
+/// What a list of containers of a variable size reads once for all its items: their field widths, and the
+/// widths of the fields that accept any bytes.
+#[total]
+fn items_hint(p: &Schema) -> Option<(Vec<Option<usize>>, Vec<Option<usize>>)>
+    requires { specs.Valid p.now × specs.NativeSchema p.now }
+    ensures { elim result [ None ↦ ⊤ | Some h ↦ (i : ℕ) (s : specs.Schema) → specs.child p.now i ≡ Some s → specs.HintFor s h.0 h.1 ] }
+{
+    let (Schema::List(item, _) | Schema::Vector(item, _)) = p else { return None; };
+    let Schema::Container(fields) = item.as_ref() else { return None; };
+    if item.width_of().is_some() { return None; }
+    let widths = match item.valid_widths(fields.len()) { Ok(ws) => ws, Err(_) => return None };
+    Some((widths, free_list(fields)))
+}
+
+/// The free width of each field, or none.
+#[total]
+fn free_list(fields: &[Schema]) -> Vec<Option<usize>>
+    requires { specs.Valid (specs.members fields.now) }
+    ensures { (j w : ℕ) → get_elem? result j ≡ Some (Some w) → elim (get_elem? fields.now j) [ None ↦ ⊥ | Some s ↦ specs.FreeAt s w ] }
+{
+    let Some((first, rest)) = fields.split_first() else { return Vec::new(); };
+    let mut out = free_list(rest);
+    out.insert(0, free_width(first));
+    out
+}
+
+/// The bytes that the fixed fields of these widths take, for a buffer's capacity.
+#[total]
+fn fixed_total(widths: &[Option<usize>]) -> usize {
+    let mut total = 0usize;
+    let mut rest = widths;
+    while !rest.is_empty() {
+        let (&w, more) = rest.split_first().unwrap();
+        if let Some(n) = w { total = total.saturating_add(n); }
+        rest = more;
+    }
+    total
+}
+
 /// The width of a plain leaf, whose every byte string of that width is accepted.
 #[total]
 fn plain_width(s: &Schema) -> Option<usize>
@@ -304,6 +463,39 @@ fn plain_width(s: &Schema) -> Option<usize>
         _ => {}
     }
     None
+}
+
+/// The width of a fixed schema whose every byte string of that width is accepted, such as a container of
+/// integers and byte vectors: read once for a list, it leaves no row to check.
+#[total]
+fn free_width(s: &Schema) -> Option<usize>
+    requires { specs.Valid s.now }
+    ensures { elim result [ Some n ↦ specs.FreeAt s.now n | None ↦ ⊤ ] }
+{
+    match s {
+        Schema::Container(fields) => {
+            let Some(w) = free_fields(fields) else { return None; };
+            if w == 0 { return None; }
+            Some(w)
+        }
+        Schema::Vector(item, n) => {
+            let Some(w) = free_width(item) else { return None; };
+            Some(w * *n)
+        }
+        _ => plain_width(s),
+    }
+}
+
+#[total]
+fn free_fields(fields: &[Schema]) -> Option<usize>
+    requires { specs.Valid (specs.members fields.now) }
+    ensures { elim result [ Some n ↦ specs.FreeFields fields.now n | None ↦ ⊤ ] }
+{
+    let Some((first, rest)) = fields.split_first() else { return Some(0); };
+    let Some(a) = free_width(first) else { return None; };
+    let Some(b) = free_fields(rest) else { return None; };
+    if b > u32::MAX as usize - a { return None; }
+    Some(a + b)
 }
 
 /// The width of fields that are plain leaves or booleans, laid from `base`, and the offsets of their boolean bytes.
@@ -363,6 +555,10 @@ fn rows_accepted(item: &Schema, width: usize, count: usize, bytes: &[u8]) -> boo
     requires { specs.Valid item.now × (specs.fixed item.now ≡ Some width) × (length bytes.now < 2 ^ 32) × (length bytes.now ≡ count * width) }
     ensures { (result ≡ true) → specs.Rows item.now width count bytes.now × (0 < count → specs.Packable item.now) }
 {
+    // A schema that accepts every byte string of its width needs no row checked.
+    if let Some(w) = free_width(item) {
+        if w == width { return true; }
+    }
     // A container of plain leaves needs only its boolean bytes checked, at offsets read once.
     if let Schema::Container(fields) = item {
         if let Some((w, plan)) = leaf_plan(fields, 0) {
@@ -433,17 +629,17 @@ impl Packed<'_> {
         while !slots.is_empty() {
             let ((at, child), rest) = slots.split_first().unwrap();
             let run = bs.split_at(pos).1.split_at(*at - pos).0;
-            crate::append_bytes(out, run);
+            if !run.is_empty() { crate::append_bytes(out, run); }
             crate::append_bytes(out, &crate::encode_uint32(offset as u32));
             pos = *at;
             offset += child.size;
             slots = rest;
         }
-        crate::append_bytes(out, bs.split_at(pos).1);
+        if pos < bs.len() { crate::append_bytes(out, bs.split_at(pos).1); }
         let mut children = self.fields.as_slice();
         while !children.is_empty() {
             let ((_, child), rest) = children.split_first().unwrap();
-            child.write(out);
+            if child.fields.is_empty() { crate::append_bytes(out, &child.fixed_bytes); } else { child.write(out); }
             children = rest;
         }
     }
