@@ -7,7 +7,7 @@ from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
 from std.Option use Option, some, none
 from std.Logic use ◌↔◌
 from ml.Init.Prelude use ByteArray, Except-ok-con, List-nil-con, List-cons-con
-from ml.Base.Data use Bool
+from ml.Base.Data use Bool, true
 from Rattle.ssz.specs use Schema, Value, Valid, NativeSchema, NativeValue, ValueBytes, Bytes, ByteRoot, ByteRoots, Branch, Collect,
     read_value, write_value
 from Rattle.ssz.specs.Defaults use default_of
@@ -20,7 +20,7 @@ from Rattle.ssz.specs use decode_kind, octets, sequence, byte_vector, byte_list,
 from Rattle.ssz.specs.Progressive use byte_numbers, byte_numbers_count
 from Rattle.ssz.specs use typed_canonical, build_tree, reduce_nodes, chunk_roots, chunk_count, mix_node
 from std.Bool use false
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap₂
 from ml.Init.Control.Except use Except-map
 from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err
@@ -30,6 +30,40 @@ from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-vector, Desc-list, Desc-uin
 from ml.EthLib.Serialization.Proofs.Ssz.Codec.Aliases use byte_values, serialize-byte_vector_alias, serialize-byte_list_alias,
     deserialize-byte_vector_alias, deserialize-byte_list_alias
 use ml.EthLib.Serialization.Ssz.Type'.Value as V
+use ml.Init.Prelude as P
+from Rattle.ssz.specs use Collision
+from ml.Base.Data use Prod, Prod-coded
+from ml.Base.Explicit use Eqᵖ
+from ml.Base.Nat use Nat-beq, Nat-add
+from ml.Base.NatLaws use Nat-add_native
+from native.Bool use eqb
+from std.Bool use cond
+from ml.Init.Prelude use ite, inst_decidable_eq_bool, Option-map
+from ml.Init.Data.List.Basic use List-idx_of?
+from ml.Init.Data.List.Find use List-idx_of?-cons
+from Refine.Embed use chain_selectors
+from Refine.Codec use beq_self
+from Refine.Decode use beq_ne
+from Rattle.ssz.specs use select, field, no_fields, compatible_union, compat_selected, root, bounded_wire, smaller_writes,
+    write_child, schema_size, selected_smaller, root_byte_root, build_tree_32
+from Refine.Embed use descs
+from native.List use replicate
+from ml.Init.GetElem use List-get?internal
+from ml.Init.Prelude use List-set
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, EthLib-Serialization-Ssz-Desc-coded, Desc-compatible_union,
+    Desc-byte_vector
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-union, Value-bytes
+from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Summary use hash_tree_root-chunk, hash_tree_root-union_congr
+from ml.Base.Codes use ℕ_coded, Bool-coded
+from ml.Base.Iter use Coded
+from ml.Base.Cases use path-prop
+from ml.Base.Classes use Membership-mem
+from ml.Init.Data.List.Basic use List-inst_membership, List-zip
+from ml.Init.Data.List.Lemmas use List-mem-cons
+from ml.EthLib.Serialization.Ssz.Merkle.Verify use verify_merkle_multiproof
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofBinding use find_multiproof_message_collision,
+    find_multiproof_message_collision_valid, verify_merkle_multiproof_overlap_binding
 from Rattle.ssz.specs use write_value_bytes, ErrKind
 from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
 from Rattle.ssz.specs use encode_err
@@ -310,3 +344,185 @@ pub byte_list_tree : (n : ℕ) (bs : List ℕ) → Bytes bs → (write_value (by
 byte_list_tree n bs small ok =
     let same = ((byte_list_encodes n bs small).1 ok).1 in
     ap₂ (λ x k. mix_node (reduce_nodes (chunk_roots x) (chunk_count n)) k) same (byte_numbers_count bs)
+
+-- ---- Multiproof binding across requests (Merkle/MultiproofBinding `verifyMerkleMultiproof_overlap_binding`)
+
+-- The request `is` with leaves `ls` claims the leaf `x` at the generalized index `k`.
+abbrev pub Claims : List ℕ → List (List ℕ) → ℕ → List ℕ → Type 0
+Claims (i ∷ is) (l ∷ ls) k x = ((i ≡ k) × (l ≡ x)) ⊎ Claims is ls k x
+Claims _ _ _ _ = ⊥
+
+abbrev Pair : Type 0
+Pair = Prod {0, 0} ℕ ByteArray
+
+abbrev pair_coded : Coded {0} Pair
+pair_coded = Prod-coded {0, 0} ℕ ⦃cα = ℕ_coded⦄ ByteArray ⦃cβ = P.ByteArray-coded⦄
+
+abbrev Claimed : P.List {0} ℕ → P.List {0} ByteArray → ℕ → ByteArray → Type 0
+Claimed gs ns k x = Membership-mem {0, 0} {α = Pair} {γ = P.List {0} Pair} ⦃i = List-inst_membership {0} {α = Pair}⦄
+    (List-zip {0, 0} {α = ℕ} ⦃cα = ℕ_coded⦄ {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ gs ns) (record { 0 = k; 1 = x })
+
+claimed : (is : List ℕ) (ls : List (List ℕ)) (k : ℕ) (x : List ℕ) → Claims is ls k x → Claimed (M.pack is) (M.chunks ls) k (M.bytes x)
+claimed (i ∷ is) (l ∷ ls) k x (inl (same, held)) =
+    (List-mem-cons {0} Pair pair_coded (record { 0 = i; 1 = M.bytes l })
+        (List-zip {0, 0} {α = ℕ} ⦃cα = ℕ_coded⦄ {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (M.pack is) (M.chunks ls))
+        (record { 0 = k; 1 = M.bytes x })).1
+        ∣ inl (ap₂ (λ a c. record { 0 = a; 1 = M.bytes c }) (sym same) (sym held)) ∣₁
+claimed (i ∷ is) (l ∷ ls) k x (inr later) =
+    (List-mem-cons {0} Pair pair_coded (record { 0 = i; 1 = M.bytes l })
+        (List-zip {0, 0} {α = ℕ} ⦃cα = ℕ_coded⦄ {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (M.pack is) (M.chunks ls))
+        (record { 0 = k; 1 = M.bytes x })).1
+        ∣ inr (claimed is ls k x later) ∣₁
+claimed [] ls k x c = absurd c
+claimed (i ∷ is) [] k x c = absurd c
+
+-- A claimed leaf is one of the request's 32-byte leaves.
+claimed_root : (is : List ℕ) (ls : List (List ℕ)) (k : ℕ) (x : List ℕ) → ByteRoots ls → Claims is ls k x → ByteRoot x
+claimed_root (i ∷ is) (l ∷ ls) k x (bl, _) (inl (_, held)) = subst ByteRoot held bl
+claimed_root (i ∷ is) (l ∷ ls) k x (_, bls) (inr later) = claimed_root is ls k x bls later
+claimed_root [] ls k x _ c = absurd c
+claimed_root (i ∷ is) [] k x _ c = absurd c
+
+abbrev Found : Type 0
+Found = P.Option {0} (Prod {0, 0} ByteArray ByteArray)
+
+none_some : (p : Prod {0, 0} ByteArray ByteArray) → P.Option-none-con ≡ P.Option-some-con p → ⊥
+none_some p e = subst (λ o. elim o as (λ _. Type 0) [ P.Option-none-con ↦ Unit {0} | P.Option-some-con _ ↦ ⊥ ]) e tt
+
+-- Two multiproofs `MultiProof::verify` accepts against one root, for any two requests, carry one leaf at every index
+-- both claim, or their two rebuilds hash two different 64-byte messages to one SHA-256 digest.
+pub overlap_binding : (is js : List ℕ) (ls hs ls' hs' : List (List ℕ)) (r : List ℕ) (k : ℕ) (x y : List ℕ) →
+    ByteRoots ls → ByteRoots hs → ByteRoots ls' → ByteRoots hs' →
+    Collect [] is ls hs r → Collect [] js ls' hs' r → Claims is ls k x → Claims js ls' k y →
+    (x ≡ y) ⊎ I.ShaCollision
+overlap_binding is js ls hs ls' hs' r k x y bls bhs bls' bhs' left right cx cy =
+    let br = I.collect_root is ls hs r bls bhs left in
+    let first = (M.multiproof_refines B.pair_is_sha is ls hs r bls bhs br.1).0 left in
+    let second = (M.multiproof_refines B.pair_is_sha js ls' hs' r bls' bhs' br.1).0 right in
+    decide (find_multiproof_message_collision (M.chunks ls) (M.chunks hs) (M.pack is) (M.chunks ls') (M.chunks hs') (M.pack js))
+        refl first second
+  where
+    decide : (o : Found) →
+        find_multiproof_message_collision (M.chunks ls) (M.chunks hs) (M.pack is) (M.chunks ls') (M.chunks hs') (M.pack js) ≡ o →
+        verify_merkle_multiproof (M.chunks ls) (M.chunks hs) (M.pack is) (M.bytes r) ≡ P.Except-ok-con Bool.true →
+        verify_merkle_multiproof (M.chunks ls') (M.chunks hs') (M.pack js) (M.bytes r) ≡ P.Except-ok-con Bool.true →
+        (x ≡ y) ⊎ I.ShaCollision
+    decide (P.Option-some-con p) hit first second =
+        let v = find_multiproof_message_collision_valid (M.chunks ls) (M.chunks hs) (M.chunks ls') (M.chunks hs')
+            (M.pack is) (M.pack js) (M.bytes r) (M.bytes r) p.0 p.1 first second hit in
+        inr (p.0, p.1, v.1.1)
+    decide P.Option-none-con miss first second =
+        let prop = path-prop ByteArray P.ByteArray-coded (M.bytes x) (M.bytes y) in
+        let same : M.bytes x ≡ M.bytes y =
+            ∥∥₁_elim (verify_merkle_multiproof_overlap_binding (M.chunks ls) (M.chunks hs) (M.chunks ls') (M.chunks hs')
+                (M.pack is) (M.pack js) (M.bytes r) (M.bytes x) (M.bytes y) k first second
+                (claimed is ls k x cx) (claimed js ls' k y cy)) prop
+              (λ s. elim s
+                [ inl e ↦ e
+                | inr t ↦ ∥∥₁_elim t prop (λ w. ∥∥₁_elim w.1 prop (λ v. absurd (none_some _ (sym miss ∙ v.1.0)))) ]) in
+        inl (M.bytes_injective x y (claimed_root is ls k x bls cx).1 (claimed_root js ls' k y bls' cy).1 same)
+
+-- The same, with the collision in our own terms.
+pub overlap_binding_ours : (is js : List ℕ) (ls hs ls' hs' : List (List ℕ)) (r : List ℕ) (k : ℕ) (x y : List ℕ) →
+    ByteRoots ls → ByteRoots hs → ByteRoots ls' → ByteRoots hs' →
+    Collect [] is ls hs r → Collect [] js ls' hs' r → Claims is ls k x → Claims js ls' k y →
+    (x ≡ y) ⊎ Collision
+overlap_binding_ours is js ls hs ls' hs' r k x y bls bhs bls' bhs' left right cx cy =
+    elim (overlap_binding is js ls hs ls' hs' r k x y bls bhs bls' bhs' left right cx cy)
+        [ inl e ↦ inl e | inr c ↦ inr (I.collision_of_sha c) ]
+
+-- ---- Summaries of unions (Codec/Summary `hashTreeRoot_union_congr`)
+
+-- The position of the first option of a chain with the given selector.
+abbrev pub slot_of : Schema → ℕ → ℕ
+slot_of (field t _ rest) tag = cond (eqb t tag) 0 (suc (slot_of rest tag))
+slot_of _ _ = 0
+
+abbrev Pick : Type 0
+Pick = P.Option {0} ℕ
+
+abbrev chosen : Pick → Bool → Pick → Pick
+chosen here c later = ite {0} {α = Pick} (Eqᵖ {0} Bool c true) ⦃h = inst_decidable_eq_bool c true⦄ here later
+
+abbrev later_of : Pick → Pick
+later_of o = Option-map {0, 0} {α = ℕ} {β = ℕ} (λ i. Nat-add i 1) o
+
+no_option : (b : Schema) → ◌≡◌ {A = Option Schema} none (some b) → ⊥
+no_option b e = subst (λ o. elim o as (λ _. Type 0) [ none ↦ Unit {0} | some _ ↦ ⊥ ]) e tt
+
+-- EthLib finds a selector at the position of its option in our chain.
+slot_found : (ss : Schema) (tag : ℕ) (s : Schema) → select ss tag ≡ some s →
+    List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors ss) ≡ P.Option-some-con (slot_of ss tag)
+slot_found (field t u rest) tag s hit =
+    let cons = List-idx_of?-cons ℕ P.closed-1b866a419d70 t (chain_selectors rest) tag in
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split
+      [ inl same ↦
+          let b : Nat-beq t tag ≡ true = ap (Nat-beq t) (sym same) ∙ beq_self t in
+          let first : slot_of (field t u rest) tag ≡ 0 = grind only (same) in
+          cons ∙ ap (λ c. chosen (P.Option-some-con 0) c (later_of (List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors rest)))) b
+          ∙ ap P.Option-some-con (sym first)
+      | inr other ↦
+          let b : Nat-beq t tag ≡ false = beq_ne t tag other in
+          let next : select rest tag ≡ some s = grind only (hit, other) in
+          let after : slot_of (field t u rest) tag ≡ suc (slot_of rest tag) = grind only (other) in
+          cons ∙ ap (λ c. chosen (P.Option-some-con 0) c (later_of (List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors rest)))) b
+          ∙ ap later_of (slot_found rest tag s next)
+          ∙ ap P.Option-some-con (Nat-add_native (slot_of rest tag) 1 ∙ omega only (after)) ]
+slot_found no_fields tag s hit = absurd (no_option s hit)
+slot_found _ tag s hit = absurd (no_option s hit)
+
+some_schema : (a b : Schema) → some a ≡ some b → a ≡ b
+some_schema a b e = ap (λ o. elim o as (λ _. Schema) [ none ↦ a | some x ↦ x ]) e
+
+-- EthLib's option at that position is the selected option's type.
+slot_option : (ν : Naming) (ss : Schema) (tag : ℕ) (s : Schema) → select ss tag ≡ some s →
+    List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (descs ν ss) (slot_of ss tag)
+    ≡ P.Option-some-con (desc ν s)
+slot_option ν (field t u rest) tag s hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split
+      [ inl same ↦
+          let pick : u ≡ s = some_schema u s (grind only (hit, same)) in
+          let first : slot_of (field t u rest) tag ≡ 0 = grind only (same) in
+          ap (List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (descs ν (field t u rest))) first
+          ∙ ap (λ x. P.Option-some-con (desc ν x)) pick
+      | inr other ↦
+          let next : select rest tag ≡ some s = grind only (hit, other) in
+          let after : slot_of (field t u rest) tag ≡ suc (slot_of rest tag) = grind only (other) in
+          ap (List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (descs ν (field t u rest))) after
+          ∙ slot_option ν rest tag s next ]
+slot_option ν no_fields tag s hit = absurd (no_option s hit)
+slot_option ν _ tag s hit = absurd (no_option s hit)
+
+-- What our encoder accepts at a union, it accepts at the selected option.
+option_writes : (ss : Schema) (tag : ℕ) (v : Value) (o : Option Schema) → select ss tag ≡ o →
+    (elim o as (λ _. Type 0 × List ℕ) [ none ↦ (⊥, []) | some x ↦
+        bounded_wire ((smaller_writes (compatible_union ss) x v).0, tag ∷ (smaller_writes (compatible_union ss) x v).1) ]).0 →
+    (s : Schema) → select ss tag ≡ some s → (write_value s v).0
+option_writes ss tag v none _ bad s hit = absurd bad
+option_writes ss tag v (some x) seen inner s hit =
+    let same : x ≡ s = some_schema x s (sym seen ∙ hit) in
+    let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s hit) in
+    subst (λ f. (f v).0) (write_child (compatible_union ss) s lt) (subst (λ y. (smaller_writes (compatible_union ss) y v).0) same inner.0)
+
+-- A compatible union keeps its root when its payload is replaced by the payload's root, its option declared a 32-byte
+-- vector: a party that holds only the root of the payload computes the same union root.
+pub union_summary : (ν : Naming) (ss : Schema) (tag : ℕ) (s : Schema) (v : Value) → Shared (compatible_union ss) →
+    NativeSchema (compatible_union ss) → M.Widths (compatible_union ss) → NativeValue v → ValueBytes v →
+    (write_value (compatible_union ss) (compat_selected tag v)).0 → select ss tag ≡ some s →
+    hash_tree_root (Desc-compatible_union (chain_selectors ss)
+            (List-set {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (descs ν ss) (slot_of ss tag) (Desc-byte_vector 32)))
+        (Value-union tag (Value-bytes (M.bytes (root (build_tree s v false [])))))
+    ≡ P.Except-ok-con (M.bytes (root (build_tree (compatible_union ss) (compat_selected tag v) false [])))
+union_summary ν ss tag s v shared native wd nv vb ok hit =
+    let (ne, vss, tg, pt, pw) = ok.0 in
+    let wv = option_writes ss tag v (select ss tag) refl ok.1 s hit in
+    let facts = M.select_facts ss tag s (replicate 128 false) shared native wd tg pt hit in
+    let r = root (build_tree s v false []) in
+    let br : ByteRoot r = root_byte_root (build_tree s v false []) (build_tree_32 s v false [] vb wv) in
+    let option_root = M.roots_all B.pair_is_sha ν s facts.0 facts.1 facts.2 facts.0 v nv vb wv in
+    let summary_root = hash_tree_root-chunk (M.bytes r) (M.octets_length r ∙ br.0) in
+    hash_tree_root-union_congr (chain_selectors ss) (descs ν ss) tag (slot_of ss tag) (desc ν s) (Desc-byte_vector 32)
+        (embed v) (Value-bytes (M.bytes r)) (M.bytes r) (slot_found ss tag s hit) (slot_option ν ss tag s hit) option_root summary_root
+    ∙ M.roots_all B.pair_is_sha ν (compatible_union ss) shared native wd shared (compat_selected tag v) nv vb ok
