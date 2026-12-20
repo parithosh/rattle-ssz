@@ -185,7 +185,9 @@ the loops to the mathematical recurrences.
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
   has none. `is_zero` holds exactly when a value is that default.
   `default_refines` proves the default equals EthLib's `Desc.default` of the
-  embedded schema on the whole `Shared` domain.
+  embedded schema on the whole `Shared` domain. Compatible unions have no
+  default on either side: where one is reached, `default_value` errs and
+  EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
 - Storage bounds ([specs/Alloc.antt](specs/Alloc.antt)) bound what `decode`,
   `unpack`, `tree` and `hash_tree_root` return. `decode_storage`: fewer than
   `3 + 3 × (schema_size + 1) × n` value constructors. `unpack_storage`: fixed
