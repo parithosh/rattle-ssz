@@ -212,6 +212,16 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   to our `Collision`). `helpers_exact`, `helpers_bound` and `helpers_cut`
   count a multiproof's helpers, from EthLib's helper-index theorems.
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
+- Merkleization cost: `hashes_cost` equates the number of `pair` calls in our
+  tree with EthLib's `subtree_cost`, giving `merkleize_cost` and `packed_cost`
+  (fewer than 2·chunks + depth hashes) and `hashes_full`. Zero subtrees count
+  as free, as in EthLib's table; `specs/ZeroRoots.antt` proves a precomputed
+  table equal to `zero_root` up to depth 64, but `padding` in `src/merkle.rt`
+  still recomputes them.
+- Encoded size: `encoded_representable`, `uint_size` and `representable_size`
+  tie our output length to EthLib's `Representable`. `representable_size`
+  still takes EthLib's `Fits` premise, pending a proof that our descriptors
+  are EthLib-well-formed.
 
 Excluded from the translation, by name: EthLib's random-oracle proofs (the
 collision-extraction theorems above cover the same ground) and its typed
