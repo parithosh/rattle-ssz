@@ -1,0 +1,312 @@
+-- EthLib's "Proven properties" (EthLib/Serialization/Ssz/README.md) that the other modules did not yet carry, read
+-- back as theorems about rattle-ssz's own model (Rattle.ssz.specs). docs/ethlib-coverage.csv maps each property group
+-- to the theorems that cover it.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.Option use Option, some, none
+from std.Logic use ◌↔◌
+from ml.Init.Prelude use ByteArray, Except-ok-con, List-nil-con, List-cons-con
+from ml.Base.Data use Bool
+from Rattle.ssz.specs use Schema, Value, Valid, NativeSchema, NativeValue, ValueBytes, Bytes, ByteRoot, ByteRoots, Branch, Collect,
+    read_value, write_value
+from Rattle.ssz.specs.Defaults use default_of
+from Refine.Embed use Naming, desc, embed, bytes
+from Refine.Codec use Shared, Legible, accepts_back, encode_sound, writes_all, refuses_all, kind
+from Refine.Decode use bytes_inj, ok_ne_error, error_inj, ok_inj, Ex, Verdict, verdict_all
+from Refine.Embed use embeds
+from Refine.Codec use legible_parts, smaller_legible
+from Rattle.ssz.specs use decode_kind, octets, sequence, byte_vector, byte_list, vector_of, list_of, unsigned
+from Rattle.ssz.specs.Progressive use byte_numbers, byte_numbers_count
+from Rattle.ssz.specs use typed_canonical, build_tree, reduce_nodes, chunk_roots, chunk_count, mix_node
+from std.Bool use false
+from std.Logic use inl, inr
+from std.Path use ap₂
+from ml.Init.Control.Except use Except-map
+from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err
+from ml.EthLib.Serialization.Ssz.Codec.Deserialize use deserialize
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-uint, Value-seq
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-vector, Desc-list, Desc-uint
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Aliases use byte_values, serialize-byte_vector_alias, serialize-byte_list_alias,
+    deserialize-byte_vector_alias, deserialize-byte_list_alias
+use ml.EthLib.Serialization.Ssz.Type'.Value as V
+from Rattle.ssz.specs use write_value_bytes, ErrKind
+from ml.EthLib.Serialization.Ssz.Codec.Serialize use serialize
+from Rattle.ssz.specs use encode_err
+from native.List use length
+from std.Option use Path-none_prop
+from std.Logic use ∥∥₁_elim
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Size use Representable, representable_iff_serializes
+use Refine.Inherit as I
+from Refine.Defaults use default_refines
+from Refine.Decode use reads_all
+from Refine.Progressive use desc_at, embed_at, Covered
+from Refine.DecodeCovered use reads_covered
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Fits use EthLib-Serialization-Ssz-Fits
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.DefaultLaws use default-fits
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.DecodeFits use fits_of_deserialize
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Singleton use verify_merkle_multiproof-singleton_iff
+use Refine.Merkle as M
+use Refine.Bind as B
+
+abbrev pub Fits : ml.EthLib.Serialization.Ssz.Type'.Desc.EthLib-Serialization-Ssz-Desc → ml.EthLib.Serialization.Ssz.Type'.Value.Value → Type 0
+Fits d w = EthLib-Serialization-Ssz-Fits d w
+
+-- ---- Defaults (Codec/DefaultLaws `default_fits`)
+
+-- The default of a schema in the domain fits that schema's type, through `default_refines`.
+pub default_fits : (ν : Naming) (s : Schema) → Shared s → Valid s → (v : Value) → default_of s ≡ some v →
+    Fits (desc ν s) (embed v)
+default_fits ν s shared valid v same = default-fits (desc ν s) (embed v) (default_refines ν s shared valid v same)
+
+-- ---- Admissibility (Codec/DecodeFits `fits_of_deserialize`)
+
+-- What our decoder accepts has the declared shape, through `reads_all`.
+pub read_fits : (ν : Naming) (s : Schema) → Shared s → NativeSchema s → (b : List ℕ) → Bytes b → (read_value s b).0 →
+    Fits (desc ν s) (embed (read_value s b).1)
+read_fits ν s shared native b small reads =
+    fits_of_deserialize (desc ν s) (bytes b) (embed (read_value s b).1) (reads_all ν s shared native b small reads)
+
+-- The same on the covered domain, where progressive byte lists read as progressive lists of uint8.
+pub read_fits_covered : (ν : Naming) (s : Schema) → Covered s → NativeSchema s → (b : List ℕ) → Bytes b → (read_value s b).0 →
+    Fits (desc_at ν s) (embed_at s (read_value s b).1)
+read_fits_covered ν s covered native b small reads =
+    fits_of_deserialize (desc_at ν s) (bytes b) (embed_at s (read_value s b).1) (reads_covered ν s covered native b small reads)
+
+-- ---- Single claims (Merkle/Singleton `verifyMerkleMultiproof_singleton_iff`)
+
+-- For one claim, `Proof::verify`'s contract and `MultiProof::verify`'s contract accept exactly the same inputs: the
+-- branch of one index is a multiproof of that index, its siblings the helpers in the same order.
+pub single_claim : (i : ℕ) (x : List ℕ) (ys : List (List ℕ)) (r : List ℕ) → ByteRoot x → ByteRoots ys → Bytes r →
+    ((1 < i) × Branch i x ys r) ↔ Collect [] (i ∷ []) (x ∷ []) ys r
+single_claim i x ys r bx bys br =
+    let one = M.branch_refines B.pair_is_sha i x ys r bx bys br in
+    let many = M.multiproof_refines B.pair_is_sha (i ∷ []) (x ∷ []) ys r (bx, refl) bys br in
+    let same = verify_merkle_multiproof-singleton_iff (M.bytes x) (M.bytes r) (M.chunks ys) i Bool.true in
+    ( λ branch. many.1 (same.1 (one.0 branch))
+    , λ collect. one.1 (same.0 (many.0 collect)) )
+
+-- ---- Encoding sizes (Codec/Size `representable_iff_serializes`)
+
+-- Our encoder accepts a value of the declared shape once EthLib's structural size witness exists, through
+-- `accepts_back` and `encode_sound`.
+pub sized_writes : (ν : Naming) (s : Schema) (v : Value) → Shared s → Valid s → NativeSchema s →
+    NativeValue v → ValueBytes v → Legible s v → Fits (desc ν s) (embed v) →
+    ∥ ((k : ℕ) × Representable (desc ν s) (embed v) k) ∥₁ → (write_value s v).0
+sized_writes ν s v shared valid native nv bv legible fits sized =
+    let serializes = (representable_iff_serializes (desc ν s) (embed v) fits).0 sized in
+    let none_err : encode_err s v ≡ none =
+        ∥∥₁_elim serializes (Path-none_prop (encode_err s v))
+            (λ w. (accepts_back ν s shared valid native v nv bv legible w.0 w.1).0) in
+    encode_sound s shared valid native v legible none_err
+
+-- On admissible values, acceptance is the existence of a size within the four-byte offset bounds, so an admissible
+-- value is refused only where every size overflows an offset. One direction is `encoded_representable`.
+pub writes_iff_representable : (ν : Naming) (s : Schema) (v : Value) → Shared s → Valid s → NativeSchema s →
+    NativeValue v → ValueBytes v → Legible s v → Fits (desc ν s) (embed v) →
+    (write_value s v).0 ↔ ∥ ((k : ℕ) × Representable (desc ν s) (embed v) k) ∥₁
+writes_iff_representable ν s v shared valid native nv bv legible fits =
+    ( λ ok. ∣ (length (write_value s v).1, I.encoded_representable ν s v shared nv bv ok) ∣₁
+    , sized_writes ν s v shared valid native nv bv legible fits )
+
+-- ---- Byte aliases (Codec/Aliases)
+
+-- The premises under which `encode_agrees` relates our encoder to EthLib's `serialize`.
+abbrev pub Domain : Schema → Value → Type 0
+Domain s v = Shared s × Valid s × NativeSchema s × NativeValue v × ValueBytes v × Legible s v
+
+-- When EthLib serializes two schema/value pairs alike, our encoder accepts the second wherever it accepts the
+-- first, and writes the same bytes.
+writes_then : (ν : Naming) (s t : Schema) (v w : Value) → Domain s v → Domain t w →
+    serialize (desc ν s) (embed v) ≡ serialize (desc ν t) (embed w) →
+    (write_value s v).0 → (write_value t w).0 × ((write_value t w).1 ≡ (write_value s v).1)
+writes_then ν s t v w (shs, vas, nss, nvv, bvv, lgv) (sht, vat, nst, nvw, bvw, lgw) same ok =
+    let wrote = writes_all ν s shs v nvv bvv ok in
+    let back = accepts_back ν t sht vat nst w nvw bvw lgw (bytes (write_value s v).1) (sym same ∙ wrote) in
+    (back.1, bytes_inj (write_value t w).1 (write_value s v).1 (write_value_bytes t w bvw back.1)
+        (write_value_bytes s v bvv ok) (sym back.2))
+
+-- And it refuses them with one kind.
+refused_alike : (ν : Naming) (s t : Schema) (v w : Value) → Domain s v → Domain t w →
+    serialize (desc ν s) (embed v) ≡ serialize (desc ν t) (embed w) → (k : ErrKind) → encode_err s v ≡ some k →
+    (o : Option ErrKind) → encode_err t w ≡ o → some k ≡ o
+refused_alike ν s t v w (shs, vas, nss, nvv, bvv, lgv) (sht, vat, nst, nvw, bvw, lgw) same k hit none other =
+    let r = refuses_all ν s shs vas nss v nvv bvv lgv k hit in
+    let wrote = writes_all ν t sht w nvw bvw (encode_sound t sht vat nst w lgw other) in
+    absurd (ok_ne_error (sym wrote ∙ sym same ∙ r.1))
+refused_alike ν s t v w (shs, vas, nss, nvv, bvv, lgv) (sht, vat, nst, nvw, bvw, lgw) same k hit (some k2) other =
+    let r = refuses_all ν s shs vas nss v nvv bvv lgv k hit in
+    let r2 = refuses_all ν t sht vat nst w nvw bvw lgw k2 other in
+    let one : r.0 ≡ r2.0 = error_inj (sym r.1 ∙ same ∙ r2.1) in
+    ap some (sym r.2 ∙ ap kind one ∙ r2.2)
+
+errs_alike : (ν : Naming) (s t : Schema) (v w : Value) → Domain s v → Domain t w →
+    serialize (desc ν s) (embed v) ≡ serialize (desc ν t) (embed w) → (o : Option ErrKind) → encode_err s v ≡ o →
+    encode_err s v ≡ encode_err t w
+errs_alike ν s t v w ds dt same none hit =
+    let (shs, vas, nss, nvv, bvv, lgv) = ds in
+    let (sht, vat, nst, nvw, bvw, lgw) = dt in
+    let ok = encode_sound s shs vas nss v lgv hit in
+    let there = writes_then ν s t v w ds dt same ok in
+    hit ∙ sym (accepts_back ν t sht vat nst w nvw bvw lgw (bytes (write_value t w).1) (writes_all ν t sht w nvw bvw there.0)).0
+errs_alike ν s t v w ds dt same (some k) hit =
+    hit ∙ refused_alike ν s t v w ds dt same k hit (encode_err t w) refl
+
+-- Together: two pairs EthLib serializes alike, every refusal included, our encoder treats alike.
+pub encodes_alike : (ν : Naming) (s t : Schema) (v w : Value) → Domain s v → Domain t w →
+    serialize (desc ν s) (embed v) ≡ serialize (desc ν t) (embed w) →
+    (encode_err s v ≡ encode_err t w) × ((write_value s v).0 → (write_value t w).0 × ((write_value t w).1 ≡ (write_value s v).1))
+    × ((write_value t w).0 → (write_value s v).0)
+encodes_alike ν s t v w ds dt same =
+    ( errs_alike ν s t v w ds dt same (encode_err s v) refl
+    , writes_then ν s t v w ds dt same
+    , λ ok. (writes_then ν t s w v dt ds (sym same) ok).0 )
+
+abbrev Mapped : V.Value → Ex V.Value → Ex V.Value
+Mapped w r = Except-map {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = V.Value} {β = V.Value} (λ _. w) r
+
+-- When EthLib decodes one input at two types alike, the second giving a fixed value `w` wherever the first succeeds,
+-- our decoder accepts the input at one type exactly when at the other, gives `w` at the second, and refuses with one kind.
+pub decodes_alike : (ν : Naming) (s t : Schema) (b : List ℕ) (w : V.Value) → Verdict ν s b → Verdict ν t b →
+    deserialize (desc ν t) (bytes b) ≡ Mapped w (deserialize (desc ν s) (bytes b)) →
+    (decode_kind s b ≡ decode_kind t b) × ((read_value s b).0 → (read_value t b).0 × (embed (read_value t b).1 ≡ w))
+    × ((read_value t b).0 → (read_value s b).0)
+decodes_alike ν s t b w (inl a) (inl c) same =
+    (a.0 ∙ sym c.0, (λ _. (c.1, ok_inj (sym c.2 ∙ same ∙ ap (Mapped w) a.2))), λ _. a.1)
+decodes_alike ν s t b w (inl a) (inr c) same =
+    absurd (ok_ne_error (sym (ap (Mapped w) a.2) ∙ sym same ∙ c.3))
+decodes_alike ν s t b w (inr a) (inl c) same =
+    absurd (ok_ne_error (sym c.2 ∙ same ∙ ap (Mapped w) a.3))
+decodes_alike ν s t b w (inr a) (inr c) same =
+    let one : c.0 ≡ a.0 = error_inj (sym c.3 ∙ same ∙ ap (Mapped w) a.3) in
+    (a.1 ∙ ap (λ e. some (kind e)) (sym one) ∙ sym c.1, (λ r. absurd (a.2 r)), λ r. absurd (c.2 r))
+
+-- EthLib's one-byte integers of a byte string are our `byte_numbers`.
+pub numbers_embed : (bs : List ℕ) → Bytes bs → embeds (byte_numbers bs) ≡ byte_values (bytes bs)
+numbers_embed [] _ = refl
+numbers_embed (b ∷ bs) (small, rest) =
+    ap₂ (λ x xs. List-cons-con x xs) (ap Value-uint (sym (M.byte_back b small))) (numbers_embed bs rest)
+
+numbers_native : (bs : List ℕ) → Bytes bs → NativeValue (byte_numbers bs)
+numbers_native [] _ = tt
+numbers_native (b ∷ bs) (small, rest) = ((λ e. absurd (omega only e), omega only small), numbers_native bs rest)
+
+numbers_bytes : (bs : List ℕ) → ValueBytes (byte_numbers bs)
+numbers_bytes [] = tt
+numbers_bytes (b ∷ bs) = (tt, numbers_bytes bs)
+
+numbers_legible_vector : (n i : ℕ) (bs : List ℕ) →
+    legible_parts (smaller_legible (vector_of (unsigned 1) n)) (vector_of (unsigned 1) n) i (byte_numbers bs)
+numbers_legible_vector n i [] = tt
+numbers_legible_vector n i (b ∷ bs) = grind (numbers_legible_vector n (suc i) bs)
+
+numbers_legible_list : (n i : ℕ) (bs : List ℕ) →
+    legible_parts (smaller_legible (list_of (unsigned 1) n)) (list_of (unsigned 1) n) i (byte_numbers bs)
+numbers_legible_list n i [] = tt
+numbers_legible_list n i (b ∷ bs) = grind (numbers_legible_list n (suc i) bs)
+
+abbrev nameless : Naming
+nameless _ = List-nil-con
+
+abbrev pub byte_seq : List ℕ → Value
+byte_seq bs = sequence (byte_numbers bs)
+
+vector_domains : (n : ℕ) (bs : List ℕ) → Bytes bs → Valid (byte_vector n) →
+    Domain (byte_vector n) (octets bs) × Domain (vector_of (unsigned 1) n) (byte_seq bs)
+vector_domains n bs small valid =
+    ( (tt, valid, tt, tt, small, tt)
+    , (tt, (valid.0, tt, omega only valid.1), (omega, omega), numbers_native bs small, numbers_bytes bs, numbers_legible_vector n 0 bs) )
+
+list_domains : (n : ℕ) (bs : List ℕ) → Bytes bs →
+    Domain (byte_list n) (octets bs) × Domain (list_of (unsigned 1) n) (byte_seq bs)
+list_domains n bs small =
+    ( (tt, tt, tt, tt, small, tt)
+    , (tt, tt, (omega, omega), numbers_native bs small, numbers_bytes bs, numbers_legible_list n 0 bs) )
+
+-- A byte vector and a vector of uint8 holding the same bytes encode alike, every refusal included
+-- (Codec/Aliases `serialize_byteVector_alias`).
+pub byte_vector_encodes : (n : ℕ) (bs : List ℕ) → Bytes bs → Valid (byte_vector n) →
+    (encode_err (byte_vector n) (octets bs) ≡ encode_err (vector_of (unsigned 1) n) (byte_seq bs))
+    × ((write_value (byte_vector n) (octets bs)).0 →
+        (write_value (vector_of (unsigned 1) n) (byte_seq bs)).0 × ((write_value (vector_of (unsigned 1) n) (byte_seq bs)).1 ≡ bs))
+    × ((write_value (vector_of (unsigned 1) n) (byte_seq bs)).0 → (write_value (byte_vector n) (octets bs)).0)
+byte_vector_encodes n bs small valid =
+    let d = vector_domains n bs small valid in
+    encodes_alike nameless (byte_vector n) (vector_of (unsigned 1) n) (octets bs) (byte_seq bs) d.0 d.1
+        (serialize-byte_vector_alias (bytes bs) n ∙ ap (λ xs. serialize (Desc-vector (Desc-uint 1) n) (Value-seq xs)) (sym (numbers_embed bs small)))
+
+-- A byte list and a list of uint8 holding the same bytes encode alike, every refusal included
+-- (Codec/Aliases `serialize_byteList_alias`).
+pub byte_list_encodes : (n : ℕ) (bs : List ℕ) → Bytes bs →
+    (encode_err (byte_list n) (octets bs) ≡ encode_err (list_of (unsigned 1) n) (byte_seq bs))
+    × ((write_value (byte_list n) (octets bs)).0 →
+        (write_value (list_of (unsigned 1) n) (byte_seq bs)).0 × ((write_value (list_of (unsigned 1) n) (byte_seq bs)).1 ≡ bs))
+    × ((write_value (list_of (unsigned 1) n) (byte_seq bs)).0 → (write_value (byte_list n) (octets bs)).0)
+byte_list_encodes n bs small =
+    let d = list_domains n bs small in
+    encodes_alike nameless (byte_list n) (list_of (unsigned 1) n) (octets bs) (byte_seq bs) d.0 d.1
+        (serialize-byte_list_alias (bytes bs) n ∙ ap (λ xs. serialize (Desc-list (Desc-uint 1) n) (Value-seq xs)) (sym (numbers_embed bs small)))
+
+-- A decoded vector or list of uint8 holding what the byte form decodes to is that form's `byte_seq`.
+seq_value : (t : Schema) (b : List ℕ) → Shared t → NativeSchema t → Bytes b → (read_value t b).0 →
+    (write_value t (byte_seq b)).0 → embed (read_value t b).1 ≡ Value-seq (byte_values (bytes b)) →
+    (read_value t b).1 ≡ byte_seq b
+seq_value t b shared native small reads wrote same =
+    let typed = I.read_typed t b small native reads in
+    I.embed_injective nameless t shared native (read_value t b).1 (byte_seq b) typed.0 typed.1
+        (typed_canonical t b small reads).0 (numbers_native b small) (numbers_bytes b) wrote
+        (same ∙ ap Value-seq (sym (numbers_embed b small)))
+
+-- A byte vector and a vector of uint8 decode one input alike, every refusal included
+-- (Codec/Aliases `deserialize_byteVector_alias`).
+pub byte_vector_decodes : (n : ℕ) (b : List ℕ) → Valid (byte_vector n) → Bytes b → length b < 2 ^ 32 →
+    (decode_kind (byte_vector n) b ≡ decode_kind (vector_of (unsigned 1) n) b)
+    × ((read_value (byte_vector n) b).0 →
+        (read_value (vector_of (unsigned 1) n) b).0 × ((read_value (vector_of (unsigned 1) n) b).1 ≡ byte_seq b))
+    × ((read_value (vector_of (unsigned 1) n) b).0 → (read_value (byte_vector n) b).0)
+byte_vector_decodes n b valid small short =
+    let t = vector_of (unsigned 1) n in
+    let d = vector_domains n b small valid in
+    let alike = decodes_alike nameless (byte_vector n) t b (Value-seq (byte_values (bytes b)))
+        (verdict_all nameless (byte_vector n) tt valid tt b small short) (verdict_all nameless t d.1.0 d.1.1 d.1.2 b small short)
+        (deserialize-byte_vector_alias (bytes b) n) in
+    ( alike.0
+    , λ reads.
+        let there = alike.1 reads in
+        let wrote = ((byte_vector_encodes n b small valid).1 (typed_canonical (byte_vector n) b small reads).0).0 in
+        (there.0, seq_value t b d.1.0 d.1.2 small there.0 wrote there.1)
+    , alike.2 )
+
+-- A byte list and a list of uint8 decode one input alike, every refusal included
+-- (Codec/Aliases `deserialize_byteList_alias`).
+pub byte_list_decodes : (n : ℕ) (b : List ℕ) → Bytes b → length b < 2 ^ 32 →
+    (decode_kind (byte_list n) b ≡ decode_kind (list_of (unsigned 1) n) b)
+    × ((read_value (byte_list n) b).0 →
+        (read_value (list_of (unsigned 1) n) b).0 × ((read_value (list_of (unsigned 1) n) b).1 ≡ byte_seq b))
+    × ((read_value (list_of (unsigned 1) n) b).0 → (read_value (byte_list n) b).0)
+byte_list_decodes n b small short =
+    let t = list_of (unsigned 1) n in
+    let d = list_domains n b small in
+    let alike = decodes_alike nameless (byte_list n) t b (Value-seq (byte_values (bytes b)))
+        (verdict_all nameless (byte_list n) tt tt tt b small short) (verdict_all nameless t d.1.0 d.1.1 d.1.2 b small short)
+        (deserialize-byte_list_alias (bytes b) n) in
+    ( alike.0
+    , λ reads.
+        let there = alike.1 reads in
+        let wrote = ((byte_list_encodes n b small).1 (typed_canonical (byte_list n) b small reads).0).0 in
+        (there.0, seq_value t b d.1.0 d.1.2 small there.0 wrote there.1)
+    , alike.2 )
+
+-- Where the byte forms encode, the two spellings build one Merkle tree, so one root
+-- (Codec/Aliases `hashTreeRoot_byteVector_alias`, `hashTreeRoot_byteList_alias`).
+pub byte_vector_tree : (n : ℕ) (bs : List ℕ) → Bytes bs → Valid (byte_vector n) → (write_value (byte_vector n) (octets bs)).0 →
+    build_tree (vector_of (unsigned 1) n) (byte_seq bs) false [] ≡ build_tree (byte_vector n) (octets bs) false []
+byte_vector_tree n bs small valid ok =
+    let same = ((byte_vector_encodes n bs small valid).1 ok).1 in
+    ap (λ x. reduce_nodes (chunk_roots x) (chunk_count n)) same
+
+pub byte_list_tree : (n : ℕ) (bs : List ℕ) → Bytes bs → (write_value (byte_list n) (octets bs)).0 →
+    build_tree (list_of (unsigned 1) n) (byte_seq bs) false [] ≡ build_tree (byte_list n) (octets bs) false []
+byte_list_tree n bs small ok =
+    let same = ((byte_list_encodes n bs small).1 ok).1 in
+    ap₂ (λ x k. mix_node (reduce_nodes (chunk_roots x) (chunk_count n)) k) same (byte_numbers_count bs)
