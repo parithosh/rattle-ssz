@@ -210,6 +210,12 @@ fn compatible_unions() {
     assert_eq!(union.from_json(&doc("01", text("1"))), Err(Error::Type));
     assert_eq!(union.from_json(&doc("", text("1"))), Err(Error::Type));
     assert_eq!(union.from_json(&doc("257", text("1"))), Err(Error::Overflow));
+    // EIP-8016's selectors run from 1 to 127.
+    assert_eq!(union.from_json(&doc("0", text("1"))), Err(Error::Type));
+    assert_eq!(union.from_json(&doc("128", text("1"))), Err(Error::Overflow));
+    let wide = Schema::CompatibleUnion(vec![(0, Schema::Bool), (200, Schema::Bool)]);
+    assert_eq!(wide.to_json(&selected(0, Value::Bool(true))), Err(Error::Type));
+    assert_eq!(wide.to_json(&selected(200, Value::Bool(true))), Err(Error::Type));
     assert_eq!(union.from_json(&doc("1", Json::Bool(true))), Err(Error::Type));
     assert_eq!(union.from_json(&text("1")), Err(Error::Type));
     assert_eq!(union.from_json(&doc("1", text("7"))), Ok(selected(1, Value::Uint16(7))));

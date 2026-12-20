@@ -72,6 +72,10 @@ pub data Part : Type 0 where
     items : Part
     fields_of : Part
 
+-- EIP-8016's selectors run from 1 to 127.
+abbrev pub Selector : ℕ → Type 0
+Selector t = (0 < t) × (t < 128)
+
 -- The document of a value, and what the mapping needs to write it. Unions and the `None` option have no document
 -- here: EIP-8016's compatible union is not our legacy union.
 abbrev pub json : Part → Schema → Value → Type 0 × Doc
@@ -93,7 +97,7 @@ json whole (progressive_of (bit_list n) _) (bits_value bs) = (length bs < suc n,
 json whole (progressive_of (container ss) _) (sequence vs) = let r = json fields_of ss vs in (r.0, object r.1)
 -- EIP-8016: the selector, as decimal text, and the document of the value under the option it selects.
 json whole (compatible_union ss) (compat_selected tag v) = elim (select ss tag) [ none ↦ (⊥, no_docs) | some s ↦
-    let r = json whole s v in ((tag < 256) × r.0, selection (decimal tag) r.1) ]
+    let r = json whole s v in (Selector tag × r.0, selection (decimal tag) r.1) ]
 json items _ empty_values = (Unit {0}, no_docs)
 json items s (more_values v vs) = let a = json whole s v in let r = json items s vs in (a.0 × r.0, more_docs a.1 r.1)
 json fields_of no_fields empty_values = (Unit {0}, no_docs)
@@ -232,7 +236,7 @@ read whole (progressive_of (bit_list k) _) (text t) = let b = of_hex t in let bi
     ((hex (pack_bits bits true) ≡ t) × (length bits < suc k), bits_value bits)
 read whole (progressive_of (container ss) _) (object d) = let r = read fields_of ss d in (r.0, sequence r.1)
 read whole (compatible_union ss) (selection t d) = let tag = of_decimal t in elim (select ss tag) [ none ↦ (⊥, none_value) | some s ↦
-    let r = read whole s d in ((decimal tag ≡ t) × (tag < 256) × r.0, compat_selected tag r.1) ]
+    let r = read whole s d in ((decimal tag ≡ t) × Selector tag × r.0, compat_selected tag r.1) ]
 read items _ no_docs = (Unit {0}, empty_values)
 read items s (more_docs a d) = let x = read whole s a in let r = read items s d in (x.0 × r.0, more_values x.1 r.1)
 read fields_of no_fields no_docs = (Unit {0}, empty_values)
@@ -251,23 +255,23 @@ option_cases (some s) = inr (s, refl)
 pub json_none : (ss : Schema) (tag : ℕ) (v : Value) → select ss tag ≡ none
     → json whole (compatible_union ss) (compat_selected tag v) ≡ (⊥, no_docs)
 json_none ss tag v e = ap (λ q. elim q [ none ↦ (⊥, no_docs) | some s ↦
-    let r = json whole s v in ((tag < 256) × r.0, selection (decimal tag) r.1) ]) e
+    let r = json whole s v in (Selector tag × r.0, selection (decimal tag) r.1) ]) e
 
 pub json_some : (ss : Schema) (tag : ℕ) (v : Value) (s : Schema) → select ss tag ≡ some s
-    → json whole (compatible_union ss) (compat_selected tag v) ≡ ((tag < 256) × (json whole s v).0, selection (decimal tag) (json whole s v).1)
+    → json whole (compatible_union ss) (compat_selected tag v) ≡ (Selector tag × (json whole s v).0, selection (decimal tag) (json whole s v).1)
 json_some ss tag v s e = ap (λ q. elim q [ none ↦ (⊥, no_docs) | some s1 ↦
-    let r = json whole s1 v in ((tag < 256) × r.0, selection (decimal tag) r.1) ]) e
+    let r = json whole s1 v in (Selector tag × r.0, selection (decimal tag) r.1) ]) e
 
 pub read_none : (ss : Schema) (t : List ℕ) (d : Doc) → select ss (of_decimal t) ≡ none
     → read whole (compatible_union ss) (selection t d) ≡ (⊥, none_value)
 read_none ss t d e = let tag = of_decimal t in ap (λ q. elim q [ none ↦ (⊥, none_value) | some s ↦
-    let r = read whole s d in ((decimal tag ≡ t) × (tag < 256) × r.0, compat_selected tag r.1) ]) e
+    let r = read whole s d in ((decimal tag ≡ t) × Selector tag × r.0, compat_selected tag r.1) ]) e
 
 pub read_some : (ss : Schema) (t : List ℕ) (d : Doc) (s : Schema) → select ss (of_decimal t) ≡ some s
     → read whole (compatible_union ss) (selection t d)
-      ≡ ((decimal (of_decimal t) ≡ t) × (of_decimal t < 256) × (read whole s d).0, compat_selected (of_decimal t) (read whole s d).1)
+      ≡ ((decimal (of_decimal t) ≡ t) × Selector (of_decimal t) × (read whole s d).0, compat_selected (of_decimal t) (read whole s d).1)
 read_some ss t d s e = let tag = of_decimal t in ap (λ q. elim q [ none ↦ (⊥, none_value) | some s1 ↦
-    let r = read whole s1 d in ((decimal tag ≡ t) × (tag < 256) × r.0, compat_selected tag r.1) ]) e
+    let r = read whole s1 d in ((decimal tag ≡ t) × Selector tag × r.0, compat_selected tag r.1) ]) e
 
 -- ---- what is read is written back
 
@@ -316,7 +320,7 @@ read_sound whole (compatible_union ss) (selection t d) = λ ok.
     | inr found ↦
         let s = found.0 in
         let eq = read_some ss t d s found.1 in
-        let got : (decimal tag ≡ t) × (tag < 256) × (read whole s d).0 = subst (λ r. r.0) eq ok in
+        let got : (decimal tag ≡ t) × Selector tag × (read whole s d).0 = subst (λ r. r.0) eq ok in
         let inner = read_sound whole s d got.2 in
         let written = json_some ss tag (read whole s d).1 s found.1 in
         let here : (json whole (compatible_union ss) (compat_selected tag (read whole s d).1)).0
@@ -549,15 +553,15 @@ read_write whole (compatible_union ss) (compat_selected tag v) = λ nv vb ok.
     | inr found ↦
         let s = found.0 in
         let w = json_some ss tag v s found.1 in
-        let got : (tag < 256) × (json whole s v).0 = subst (λ r. r.0) w ok in
+        let got : Selector tag × (json whole s v).0 = subst (λ r. r.0) w ok in
         let inner = read_write whole s v nv vb got.1 in
         let t = decimal tag in
         let back : of_decimal t ≡ tag = of_decimal_decimal tag in
         let picked : select ss (of_decimal t) ≡ some s = ap (select ss) back ∙ found.1 in
         let r = read_some ss t (json whole s v).1 s picked in
-        let here : ((decimal (of_decimal t) ≡ t) × (of_decimal t < 256) × (read whole s (json whole s v).1).0)
+        let here : ((decimal (of_decimal t) ≡ t) × Selector (of_decimal t) × (read whole s (json whole s v).1).0)
             × (compat_selected (of_decimal t) (read whole s (json whole s v).1).1 ≡ compat_selected tag v) =
-            ((ap decimal back, subst (λ k. k < 256) (sym back) got.0, inner.0), ap₂ compat_selected back inner.1) in
+            ((ap decimal back, subst (λ k. Selector k) (sym back) got.0, inner.0), ap₂ compat_selected back inner.1) in
         subst (λ q. (read whole (compatible_union ss) q.1).0 × ((read whole (compatible_union ss) q.1).1 ≡ compat_selected tag v)) (sym w)
             (subst (λ q. q.0 × (q.1 ≡ compat_selected tag v)) (sym r) here) ]
 read_write _ _ _ = λ nv vb ok. absurd ok
