@@ -181,9 +181,14 @@ the loops to the mathematical recurrences.
   (`step_compatible_union`), decoder (`verdict_compatible_union`), roots
   (`roots_all`), per-node roots and proofs (`nodes_all`), defaults, JSON and
   the headline binding. `compatible_refines` shows our compatibility rule
-  implies EthLib's `isCompatible`, given one name per field slot (`Slotted`,
-  which the canonical naming meets); progressive-container fields are named
-  by slot, as EIP-8016 compares them. Compatible unions have no default.
+  implies EthLib's `isCompatible` on valid schemas, given one name per field
+  slot (`Slotted`, which the canonical naming meets); progressive-container
+  fields are named by slot, as EIP-8016 compares them. That is one direction
+  only: `converse_fails` shows a `Shared` union of a bool and a uint16 that
+  EthLib finds compatible with itself and our rule does not (it is not
+  `Valid`); whether the converse holds on valid schemas is not proved. Our
+  rule is symmetric on `Shared` (`compatible_symmetric`) and reflexive on
+  valid schemas (`compatible_reflexive`). Compatible unions have no default.
 - [Electra, Fulu and Gloas constructors](src/forks.rt) produce every container
   reachable from `BeaconBlock`, `SignedBeaconBlock` and `BeaconState` for both
   presets, from [consensus-specs v1.6.0-beta.0](https://github.com/ethereum/consensus-specs/tree/34ed95a58164d22b200df7ef4fb6dc1301599474)
@@ -194,7 +199,11 @@ the loops to the mathematical recurrences.
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
   has none. `is_zero` holds exactly when a value is that default.
   `default_refines` proves the default equals EthLib's `Desc.default` of the
-  embedded schema on the whole `Shared` domain. Compatible unions have no
+  embedded schema on every valid schema of the `Shared` domain, and
+  `default_fits` that it fits that type (EthLib's `default_fits`). Fitting is
+  shape only; `default_value` also checks that the default encodes
+  (`IsDefault` includes `write_value`'s acceptance), and errs where it
+  overflows the offset space. Compatible unions have no
   default on either side: where one is reached, `default_value` errs and
   EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
 - Storage bounds ([specs/Alloc.antt](specs/Alloc.antt)) bound what `decode`,
@@ -247,12 +256,18 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 - `proof_binding` and `multiproof_binding`: two proofs that `Proof::verify`
   or `MultiProof::verify` accepts for one index set and root carry the same
   leaves, or yield a SHA-256 collision (EthLib's `MessageCollision`, equivalent
-  to our `Collision`). `helpers_exact`, `helpers_bound` and `helpers_cut`
-  count a multiproof's helpers, from EthLib's helper-index theorems.
+  to our `Collision`). `overlap_binding` extends this to two different
+  requests: they agree on every index both claim, or yield a collision.
+  `single_claim` shows `Proof::verify` and `MultiProof::verify` accept the
+  same single claims. `helpers_exact`, `helpers_bound` and `helpers_cut`
+  count a multiproof's helpers, from EthLib's helper-index theorems, and
+  `helpers_run` bounds a run of `k` consecutive claims at depth `d` below by
+  `d - log2 k` helpers.
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
 - Roots: `roots_all` proves that our tree root equals EthLib's
-  `hash_tree_root` of the embedded value for every schema in the domain,
-  given only `PairIsSha` (discharged by `pair_is_sha`).
+  `hash_tree_root` of the embedded value for every `Shared` schema that is
+  also `NativeSchema` and has SSZ's integer widths (`Widths`), given
+  `PairIsSha` (discharged by `pair_is_sha`).
   `beacon_state_root` and the block, signed-block and state corollaries for
   Deneb, Electra, Fulu and Gloas take their domain premises from the
   computational checks, both presets.
@@ -269,16 +284,29 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   converse; `refusals_all` shows that EthLib's refusals map to our model's
   `decode_kind`. Refusal kinds hold for inputs under 4 GiB: at or above that,
   we report `Overflow` first, while EthLib's bit lists can still accept.
-- Merkleization cost: `hashes_cost` equates the number of `pair` calls in our
-  tree with EthLib's `subtree_cost`, giving `merkleize_cost` and `packed_cost`
-  (fewer than 2·chunks + depth hashes) and `hashes_full`. Zero subtrees count
+  `read_fits` shows every decoded value fits its declared type (EthLib's
+  `fits_of_deserialize`).
+- Byte aliases: `byte_vector_encodes`, `byte_vector_decodes` and
+  `byte_vector_tree` show a byte vector and a vector of `uint8` holding the
+  same bytes encode, decode and build one tree alike, refusal kinds included;
+  `byte_list_*` do the same for byte lists and lists of `uint8` (EthLib's
+  `Codec/Aliases`, through `encodes_alike` and `decodes_alike`). Decoding
+  refusal kinds hold for inputs under 4 GiB, as above.
+- Merkleization cost: `hashes_cost` equates the number of forks in our
+  model's `Tree` with EthLib's `subtree_cost`, giving `merkleize_cost` and
+  `packed_cost` (fewer than 2·chunks + depth hashes) and `hashes_full`. It
+  counts the model tree's hashes, not the `pair` calls the executable makes,
+  which no contract counts. Zero subtrees count
   as free, as in EthLib's table. `padding` in `src/merkle.rt` reads a
   precomputed table, proved equal to `zero_root` up to depth 64
   (`specs/ZeroRoots.antt`), so it hashes nothing there. The packed path's
   own zero nodes in `src/packed/hash.rt` are still hashed.
 - Encoded size: `encoded_representable`, `uint_size` and `representable_size`
   tie our output length to EthLib's `Representable`. `representable_size`
-  derives EthLib's `Fits` from well-formedness.
+  derives EthLib's `Fits` from well-formedness. `writes_iff_representable`
+  shows our encoder accepts a value of the declared shape exactly when a size
+  within the four-byte offset bounds exists, so such a value is refused only
+  by an offset overflow (EthLib's `representable_iff_serializes`).
 - Well-formedness: `well_formed_ok` shows our descriptors pass EthLib's
   `Desc.wellFormed` given integer widths in {1,2,4,8,16,32} and distinct
   field names; `width_needed` and `names_needed` show both premises are
@@ -302,19 +330,24 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   of the summary value is our root of the full value, as do
   `vector_summary`, `progressive_list_summary`,
   `progressive_container_summary` and `field_summary` (one field replaced by
-  its root), each with an instance at a shipped type.
+  its root), each with an instance at a shipped type. `union_summary` does the
+  same for a compatible union's payload (EthLib's `hashTreeRoot_union_congr`).
 - JSON: `Schema::to_json` in [src/json.rt](src/json.rt) produces the model's
   document; `maps` ties that document to EthLib's `jsonOf`, and
-  `round_trip` reads it back with EthLib's `valueOf`. `Schema::from_json`
+  `round_trip` reads it back with EthLib's `valueOf`, for types EthLib's
+  `Desc.wellFormed` accepts. `Schema::from_json`
   accepts exactly the model reader's documents; `read_sound` shows each is
   what `to_json` writes for the value read, `read_write` that every written
   document reads back, and `reads` that EthLib's `valueOf` reads each
-  accepted document as our value. The reader is stricter than EthLib: it
+  accepted document as our value, again for well-formed types. The reader is stricter than EthLib: it
   refuses uppercase hex.
 
-Excluded from the translation, by name: EthLib's random-oracle proofs (the
-collision-extraction theorems above cover the same ground) and its typed
-layer. Its JSON codec is translated. 
+Excluded from the translation, by name: EthLib's random-oracle proofs and
+its typed layer. The collision-extraction theorems above return an explicit
+SHA-256 collision instead; they do not carry EthLib's random-oracle
+probability bounds. Its JSON codec is translated.
+[docs/ethlib-coverage.csv](docs/ethlib-coverage.csv) maps each of EthLib's
+proven-property groups to the theorems here that cover it.
 
 These proofs establish functional correctness against the local model.
 They do not verify its transcription from Ethereum's specifications, the
