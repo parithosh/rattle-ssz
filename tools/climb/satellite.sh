@@ -45,9 +45,7 @@ mkdir -p "$HOME/.omp-proxy" && cd "$HOME/.omp-proxy"
   printf "subjectAltName=DNS:api.anthropic.com\n" > ext.cnf
   openssl x509 -req -in srv.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out srv.pem -days 30 -extfile ext.cnf 2>/dev/null; }
 cat /etc/ssl/certs/ca-certificates.crt ca.pem > bundle.pem; chmod 600 ./*.key
-cp "$kit/climb/omp-proxy.mjs" "$HOME/.omp-proxy/omp-proxy.mjs"
-# The kit's proxy predates removing the gpt-6.2 -> 6.3 rewrite; 6.3 rejects nanocode's web.run tool.
-sed -i '/nanocode 0.7 does not know gpt-6.3-astra/d; /gpt-6.2-astra.) j.model = .openai-codex\/gpt-6.3-astra/d' "$HOME/.omp-proxy/omp-proxy.mjs"
+cp "$repo/tools/climb/omp-proxy.mjs" "$HOME/.omp-proxy/omp-proxy.mjs"
 sudo sysctl -q net.ipv4.ip_unprivileged_port_start=0
 grep -q "127.0.0.1 api.anthropic.com" /etc/hosts || echo "127.0.0.1 api.anthropic.com" | sudo tee -a /etc/hosts >/dev/null
 grep -q "::1 api.anthropic.com" /etc/hosts || echo "::1 api.anthropic.com" | sudo tee -a /etc/hosts >/dev/null
