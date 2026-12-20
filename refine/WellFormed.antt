@@ -1,7 +1,8 @@
 -- EthLib's declaration check accepts the description of every schema in the codec domain. Owned by worker G.
 -- `Desc.wellFormed` looks at what `serialize` and `deserialize` never read: the six SSZ integer widths and the
 -- field names of a container, which must be as many as its fields and pairwise distinct. Both are premises
--- here, `UintWidths` and `DistinctNames`; the rest follows from `Shared` and `Valid`.
+-- here, `UintWidths` and `DistinctNames`; the rest follows from `Shared` and `Valid`. At a compatible union
+-- `DistinctNames` also asks that the naming name by slot (`Slotted`), which EIP-8016's layout rule compares by.
 use ml.Init.Prelude as P
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌-◌
 from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌, subst
@@ -55,6 +56,9 @@ from ml.EthLib.Serialization.Proofs.Ssz.Type'.CompatibilityIndices use options_c
     layouts_agree_named_field-position
 from Rattle.ssz.specs use compatible_union
 from Refine.Decode use ex_cases, ok_ne_error
+from Refine.Embed use chain_selectors
+from Refine.Compatible use Slotted, options_compatible_ok
+from ml.Init.Data.List.Basic use List-range-loop
 from Rattle.ssz.specs use Tags, PositiveTags
 from native.List use set, replicate, get_or-set_same, get_or-set-ne, length-set
 from ml.Base.Cases use or_rec
@@ -107,7 +111,7 @@ DistinctNames ν (progressive_of (container ss) mask) = PlacedOk ν mask × Dist
 DistinctNames ν (progressive_of s _) = DistinctNames ν s
 DistinctNames ν (container ss) = NamesOk ν (field_count ss) × DistinctNames ν ss
 DistinctNames ν (union_of ss) = DistinctNames ν ss
-DistinctNames ν (compatible_union ss) = DistinctNames ν ss
+DistinctNames ν (compatible_union ss) = Slotted ν × DistinctNames ν ss
 DistinctNames ν (field _ s ss) = DistinctNames ν s × DistinctNames ν ss
 DistinctNames ν _ = Unit {0}
 
@@ -242,6 +246,94 @@ progressive_ok mask names fields pos narrow last count some same nodup all =
     ∙ if_false (P.inst_decidable_eq_bool uneven true) (bne_same set slots (bools_count mask ∙ count))
     ∙ named_ok names fields same nodup all _ _
 
+-- ---- what `Valid` gives of EthLib's rules for a union: its selectors
+
+sel_length : (ν : Naming) (ss : Schema) (seen : List Bool) → Tags ss seen →
+    List-length {0} {α = ℕ} (chain_selectors ss) ≡ List-length {0} {α = EthLib-Serialization-Ssz-Desc} (descs ν ss)
+sel_length ν no_fields seen tags = refl
+sel_length ν (field tag s rest) seen tags = ap suc (sel_length ν rest (set (set seen 0 true) tag true) tags.4)
+sel_length ν _ seen tags = absurd tags
+
+sel_some : (ss : Schema) (seen : List Bool) → Tags ss seen → ss ≢ no_fields → chain_selectors ss ≡ List-nil-con → ⊥
+sel_some no_fields seen tags full e = full refl
+sel_some (field tag s rest) seen tags full e = true_ne_false (sym (ap (λ l. List-is_empty {0} {α = ℕ} l) e))
+sel_some _ seen tags full e = absurd tags
+
+options_some : (ν : Naming) (ss : Schema) (seen : List Bool) → Tags ss seen → ss ≢ no_fields → descs ν ss ≡ List-nil-con → ⊥
+options_some ν no_fields seen tags full e = full refl
+options_some ν (field tag s rest) seen tags full e =
+    true_ne_false (sym (ap (λ l. List-is_empty {0} {α = EthLib-Serialization-Ssz-Desc} l) e))
+options_some ν _ seen tags full e = absurd tags
+
+-- a selector already marked is not among the options left
+sel_fresh : (ss : Schema) (seen : List Bool) (t : ℕ) → length seen ≡ 128 → Tags ss seen → get_or seen t false ≡ true →
+    Membership-mem {0, 0} {α = ℕ} {γ = P.List {0} ℕ} ⦃i = List-inst_membership {0} {α = ℕ}⦄ (chain_selectors ss) t → ⊥
+sel_fresh no_fields seen t size tags marked member = List-not_mem-nil ℕ ℕ_coded t member
+sel_fresh (field tag s rest) seen t size tags marked member =
+    let next = set (set seen 0 true) tag true in
+    let size' : length next ≡ 128 = grind (length-set) in
+    let still : get_or next t false ≡ true = grind (get_or-set_same, get_or-set-ne, length-set, tags.0) in
+    or_rec (t ≡ tag) (Membership-mem {0, 0} {α = ℕ} {γ = P.List {0} ℕ} ⦃i = List-inst_membership {0} {α = ℕ}⦄ (chain_selectors rest) t) ⊥ (λ a b. absurd a)
+        ((List-mem-cons ℕ ℕ_coded tag (chain_selectors rest) t).0 member)
+        (λ same. true_ne_false (sym marked ∙ ap (λ k. get_or seen k false) same ∙ tags.2))
+        (λ later. sel_fresh rest next t size' tags.4 still later)
+sel_fresh _ seen t size tags marked member = absurd tags
+
+sel_nodup : (ss : Schema) (seen : List Bool) → length seen ≡ 128 → Tags ss seen → List-Nodup {0} {α = ℕ} (chain_selectors ss)
+sel_nodup no_fields seen size tags = List-nodup_nil ℕ
+sel_nodup (field tag s rest) seen size tags =
+    let next = set (set seen 0 true) tag true in
+    let size' : length next ≡ 128 = grind (length-set) in
+    let marked : get_or next tag false ≡ true = grind (get_or-set_same, length-set, tags.0) in
+    (List-nodup_cons ℕ ℕ_coded tag (chain_selectors rest)).1
+        (λ member. sel_fresh rest next tag size' tags.4 marked member, sel_nodup rest next size' tags.4)
+sel_nodup _ seen size tags = absurd tags
+
+abbrev out_of_range : ℕ → Bool
+out_of_range s = P.Bool-or (Nat-ble (suc s) min_selector) (Nat-ble (suc max_selector) s)
+
+find_skip : (p : ℕ → Bool) (h : ℕ) (t : P.List {0} ℕ) → p h ≡ false →
+    List-find? {0} {α = ℕ} ⦃cα = ℕ_coded⦄ p (List-cons-con h t) ≡ List-find? {0} {α = ℕ} ⦃cα = ℕ_coded⦄ p t
+find_skip p h t skip =
+    ap (λ b. elim b as (λ _. P.Option {0} ℕ) [ false ↦ List-find? {0} {α = ℕ} ⦃cα = ℕ_coded⦄ p t | true ↦ Option-some-con h ]) skip
+
+sel_ranged : (ss : Schema) (seen : List Bool) → Tags ss seen → PositiveTags ss →
+    List-find? {0} {α = ℕ} ⦃cα = ℕ_coded⦄ out_of_range (chain_selectors ss) ≡ P.Option-none-con
+sel_ranged no_fields seen tags positive = refl
+sel_ranged (field tag s rest) seen tags positive =
+    let low : Nat-ble (suc tag) min_selector ≡ false = ble_false (suc tag) 1 (omega only positive.0) in
+    let high : Nat-ble (suc max_selector) tag ≡ false = ble_false 128 tag tags.0 in
+    let inside : out_of_range tag ≡ false = ap (λ b. P.Bool-or b (Nat-ble (suc max_selector) tag)) low ∙ ap (λ b. P.Bool-or false b) high in
+    find_skip out_of_range tag (chain_selectors rest) inside ∙ sel_ranged rest (set (set seen 0 true) tag true) tags.4 positive.1
+sel_ranged _ seen tags positive = absurd tags
+
+-- EthLib's `wellFormed` on a compatible union, from our `Valid`: the selectors pass by `Valid` alone (some
+-- as many as the options, no two alike, each in 1..127). What remains is EthLib's own two tests on the
+-- options: each is well formed (`formed`, below), and every two are compatible in EthLib's sense
+-- (`options_compatible_ok` in Refine.Compatible, under a naming that names by slot).
+pub compat_formed : (ν : Naming) (ss : Schema) → Valid (compatible_union ss) →
+    Desc-all_well_formed (descs ν ss) ≡ Except-ok-con Unit-unit →
+    Desc-options_compatible (chain_selectors ss) (descs ν ss) ≡ Except-ok-con Unit-unit →
+    Desc-well_formed (desc ν (compatible_union ss)) ≡ Except-ok-con Unit-unit
+unfolding native.List.replicate
+compat_formed ν ss valid all agree =
+    let seen = replicate 128 false in
+    let size : length seen ≡ 128 = refl in
+    (well_formed-compatible_union_iff (chain_selectors ss) (descs ν ss)).1
+        (sel_some ss seen valid.2 valid.0,
+         (options_some ν ss seen valid.2 valid.0,
+          (sel_length ν ss seen valid.2,
+           (sel_nodup ss seen size valid.2,
+            (sel_ranged ss seen valid.2 valid.3, (all, agree))))))
+
+-- Both premises are needed: EthLib accepts no union without them.
+pub compat_formed_needs : (ν : Naming) (ss : Schema) → Desc-well_formed (desc ν (compatible_union ss)) ≡ Except-ok-con Unit-unit →
+    (Desc-all_well_formed (descs ν ss) ≡ Except-ok-con Unit-unit) ×
+    (Desc-options_compatible (chain_selectors ss) (descs ν ss) ≡ Except-ok-con Unit-unit)
+compat_formed_needs ν ss formed_union =
+    let parts = (well_formed-compatible_union_iff (chain_selectors ss) (descs ν ss)).0 formed_union in
+    (parts.1.1.1.1.1.0, parts.1.1.1.1.1.1)
+
 -- ---- every schema in the domain
 
 abbrev Formed : Naming → Bool → Schema → Type 0
@@ -290,7 +382,9 @@ formed ν false (progressive_of no_fields mask) sh valid widths names = absurd v
 formed ν false (progressive_of (field _ _ _) mask) sh valid widths names = absurd valid.0
 formed ν false (progressive_of none_option mask) sh valid widths names = absurd valid.0
 formed ν false (union_of _) sh valid widths names = absurd sh
-formed ν false (compatible_union _) sh valid widths names = absurd sh
+formed ν false (compatible_union ss) sh valid widths names =
+    compat_formed ν ss valid (formed ν true ss sh valid.1 widths names.1)
+        (options_compatible_ok ν names.0 ss sh valid.1 valid.4)
 formed ν false no_fields sh valid widths names = absurd sh
 formed ν false none_option sh valid widths names = absurd sh
 formed ν false (field _ _ _) sh valid widths names = absurd sh
@@ -399,6 +493,33 @@ canon_placed mask =
     let all = canon_names (length mask) in
     (placed_length mask (canon (length mask)) all.0, placed_nodup mask (canon (length mask)) all.1)
 
+-- `canon` names by slot: the i-th name is the same in every layout
+abbrev name_at : P.List {0} String → ℕ → P.Option {0} String
+name_at l i = List-get?internal {0} {α = String} ⦃cα = String-coded⦄ l i
+
+abbrev named : P.List {0} ℕ → P.List {0} String
+named l = List-map {0, 0} {α = ℕ} {β = String} ⦃cβ = String-coded⦄ field_name l
+
+range_past : (k : ℕ) (acc : P.List {0} ℕ) (j : ℕ) → name_at (named (List-range-loop k acc)) (k + j) ≡ name_at (named acc) j
+range_past zero acc j = ap (λ i. name_at (named acc) i) (let e : 0 + j ≡ j = omega in e)
+range_past (suc t) acc j =
+    ap (λ i. name_at (named (List-range-loop t (List-cons-con t acc))) i) (let e : suc t + j ≡ t + suc j = omega in e)
+    ∙ range_past t (List-cons-con t acc) (suc j)
+
+range_at : (k : ℕ) (acc : P.List {0} ℕ) (i : ℕ) → i < k → name_at (named (List-range-loop k acc)) i ≡ Option-some-con (field_name i)
+range_at zero acc i lt = absurd (omega only lt)
+range_at (suc t) acc i lt =
+    let cases : (i < t) ⊎ (i ≡ t) = omega only lt in
+    elim cases [
+      inl before ↦ range_at t (List-cons-con t acc) i before
+    | inr last ↦
+        ap (λ j. name_at (named (List-range-loop t (List-cons-con t acc))) j) (let e : i ≡ t + 0 = omega only last in e)
+        ∙ range_past t (List-cons-con t acc) 0
+        ∙ ap (λ j. Option-some-con (field_name j)) (sym last) ]
+
+pub canon_slotted : Slotted canon
+canon_slotted = (field_name, name_injective, λ n i lt. range_at n List-nil-con i lt)
+
 pub canon_distinct : (s : Schema) → DistinctNames canon s
 canon_distinct (vector_of s _) = canon_distinct s
 canon_distinct (list_of s _) = canon_distinct s
@@ -406,7 +527,7 @@ canon_distinct (progressive_of (container ss) mask) = (canon_placed mask, canon_
 canon_distinct (progressive_of s _) = canon_distinct s
 canon_distinct (container ss) = (canon_names (field_count ss), canon_distinct ss)
 canon_distinct (union_of ss) = canon_distinct ss
-canon_distinct (compatible_union ss) = canon_distinct ss
+canon_distinct (compatible_union ss) = (canon_slotted, canon_distinct ss)
 canon_distinct (field _ s ss) = (canon_distinct s, canon_distinct ss)
 canon_distinct boolean = tt
 canon_distinct (unsigned _) = tt
@@ -604,15 +725,6 @@ names_needed = Desc-well_formed-eq_7 (twins 2) (descs twins (field 0 boolean (fi
 
 -- ---- compatible unions (EIP-8016)
 
--- The selectors of a union's options, in order.
-abbrev pub selectors : Schema → P.List {0} ℕ
-selectors (field tag _ rest) = List-cons-con tag (selectors rest)
-selectors _ = List-nil-con
-
--- EthLib's type of a compatible union: its selectors and the types of its options.
-abbrev pub compat_desc : Naming → Schema → EthLib-Serialization-Ssz-Desc
-compat_desc ν ss = Desc-compatible_union (selectors ss) (descs ν ss)
-
 -- A union our model takes as valid: two progressive containers of three fields whose layouts differ. Our
 -- containers have no field names, so `compatible` asks only that the slots both layouts set hold compatible
 -- types (slots 0 and 3 here). EthLib names the fields and EIP-8016 forbids one name at two slots. Named by
@@ -656,7 +768,7 @@ by_number ν = List-cons-con (Desc-progressive_container (ml_bools left_layout) 
 
 -- Why the names go by slot: by number, EthLib refuses this union under every naming.
 pub by_number_refused : (ν : Naming) →
-    Desc-well_formed (Desc-compatible_union (selectors clash_options) (by_number ν)) ≡ Except-ok-con Unit-unit → ⊥
+    Desc-well_formed (Desc-compatible_union (chain_selectors clash_options) (by_number ν)) ≡ Except-ok-con Unit-unit → ⊥
 by_number_refused ν formed_union =
     let la = ml_bools left_layout in let ra = ml_bools right_layout in
     let names = ν 3 in
@@ -664,10 +776,10 @@ by_number_refused ν formed_union =
     let da = Desc-progressive_container la names fs in
     let db = Desc-progressive_container ra names fs in
     let options = by_number ν in
-    let parts = (well_formed-compatible_union_iff (selectors clash_options) options).0 formed_union in
+    let parts = (well_formed-compatible_union_iff (chain_selectors clash_options) options).0 formed_union in
     -- EthLib found the two options compatible
     let agree_options : is_compatible da db ≡ true =
-        options_compatible_pairwise (selectors clash_options) options parts.1.1.1.1.1.1
+        options_compatible_pairwise (chain_selectors clash_options) options parts.1.1.1.1.1.1
             da (List-mem-cons_self EthLib-Serialization-Ssz-Desc da (List-cons-con db List-nil-con))
             db (List-mem-cons_of_mem EthLib-Serialization-Ssz-Desc da db (List-cons-con db List-nil-con)
                 (List-mem-cons_self EthLib-Serialization-Ssz-Desc db List-nil-con)) in
@@ -690,90 +802,7 @@ by_number_refused ν formed_union =
     let same_slot : 1 ≡ 2 = layouts_agree_named_field-position (n - 1) la ra names names fs fs agree 1 1 1 2 named.0 refl refl named.1 named.1 in
     absurd (omega only same_slot)
 
--- ---- what `Valid` gives of EthLib's rules for a union: its selectors
-
-sel_length : (ν : Naming) (ss : Schema) (seen : List Bool) → Tags ss seen →
-    List-length {0} {α = ℕ} (selectors ss) ≡ List-length {0} {α = EthLib-Serialization-Ssz-Desc} (descs ν ss)
-sel_length ν no_fields seen tags = refl
-sel_length ν (field tag s rest) seen tags = ap suc (sel_length ν rest (set (set seen 0 true) tag true) tags.4)
-sel_length ν _ seen tags = absurd tags
-
-sel_some : (ss : Schema) (seen : List Bool) → Tags ss seen → ss ≢ no_fields → selectors ss ≡ List-nil-con → ⊥
-sel_some no_fields seen tags full e = full refl
-sel_some (field tag s rest) seen tags full e = true_ne_false (sym (ap (λ l. List-is_empty {0} {α = ℕ} l) e))
-sel_some _ seen tags full e = absurd tags
-
-options_some : (ν : Naming) (ss : Schema) (seen : List Bool) → Tags ss seen → ss ≢ no_fields → descs ν ss ≡ List-nil-con → ⊥
-options_some ν no_fields seen tags full e = full refl
-options_some ν (field tag s rest) seen tags full e =
-    true_ne_false (sym (ap (λ l. List-is_empty {0} {α = EthLib-Serialization-Ssz-Desc} l) e))
-options_some ν _ seen tags full e = absurd tags
-
--- a selector already marked is not among the options left
-sel_fresh : (ss : Schema) (seen : List Bool) (t : ℕ) → length seen ≡ 128 → Tags ss seen → get_or seen t false ≡ true →
-    Membership-mem {0, 0} {α = ℕ} {γ = P.List {0} ℕ} ⦃i = List-inst_membership {0} {α = ℕ}⦄ (selectors ss) t → ⊥
-sel_fresh no_fields seen t size tags marked member = List-not_mem-nil ℕ ℕ_coded t member
-sel_fresh (field tag s rest) seen t size tags marked member =
-    let next = set (set seen 0 true) tag true in
-    let size' : length next ≡ 128 = grind (length-set) in
-    let still : get_or next t false ≡ true = grind (get_or-set_same, get_or-set-ne, length-set, tags.0) in
-    or_rec (t ≡ tag) (Membership-mem {0, 0} {α = ℕ} {γ = P.List {0} ℕ} ⦃i = List-inst_membership {0} {α = ℕ}⦄ (selectors rest) t) ⊥ (λ a b. absurd a)
-        ((List-mem-cons ℕ ℕ_coded tag (selectors rest) t).0 member)
-        (λ same. true_ne_false (sym marked ∙ ap (λ k. get_or seen k false) same ∙ tags.2))
-        (λ later. sel_fresh rest next t size' tags.4 still later)
-sel_fresh _ seen t size tags marked member = absurd tags
-
-sel_nodup : (ss : Schema) (seen : List Bool) → length seen ≡ 128 → Tags ss seen → List-Nodup {0} {α = ℕ} (selectors ss)
-sel_nodup no_fields seen size tags = List-nodup_nil ℕ
-sel_nodup (field tag s rest) seen size tags =
-    let next = set (set seen 0 true) tag true in
-    let size' : length next ≡ 128 = grind (length-set) in
-    let marked : get_or next tag false ≡ true = grind (get_or-set_same, length-set, tags.0) in
-    (List-nodup_cons ℕ ℕ_coded tag (selectors rest)).1
-        (λ member. sel_fresh rest next tag size' tags.4 marked member, sel_nodup rest next size' tags.4)
-sel_nodup _ seen size tags = absurd tags
-
-abbrev out_of_range : ℕ → Bool
-out_of_range s = P.Bool-or (Nat-ble (suc s) min_selector) (Nat-ble (suc max_selector) s)
-
-find_skip : (p : ℕ → Bool) (h : ℕ) (t : P.List {0} ℕ) → p h ≡ false →
-    List-find? {0} {α = ℕ} ⦃cα = ℕ_coded⦄ p (List-cons-con h t) ≡ List-find? {0} {α = ℕ} ⦃cα = ℕ_coded⦄ p t
-find_skip p h t skip =
-    ap (λ b. elim b as (λ _. P.Option {0} ℕ) [ false ↦ List-find? {0} {α = ℕ} ⦃cα = ℕ_coded⦄ p t | true ↦ Option-some-con h ]) skip
-
-sel_ranged : (ss : Schema) (seen : List Bool) → Tags ss seen → PositiveTags ss →
-    List-find? {0} {α = ℕ} ⦃cα = ℕ_coded⦄ out_of_range (selectors ss) ≡ P.Option-none-con
-sel_ranged no_fields seen tags positive = refl
-sel_ranged (field tag s rest) seen tags positive =
-    let low : Nat-ble (suc tag) min_selector ≡ false = ble_false (suc tag) 1 (omega only positive.0) in
-    let high : Nat-ble (suc max_selector) tag ≡ false = ble_false 128 tag tags.0 in
-    let inside : out_of_range tag ≡ false = ap (λ b. P.Bool-or b (Nat-ble (suc max_selector) tag)) low ∙ ap (λ b. P.Bool-or false b) high in
-    find_skip out_of_range tag (selectors rest) inside ∙ sel_ranged rest (set (set seen 0 true) tag true) tags.4 positive.1
-sel_ranged _ seen tags positive = absurd tags
-
--- EthLib's `wellFormed` on a compatible union, from our `Valid`: the selectors pass by `Valid` alone (some,
--- as many as the options, no two alike, each in 1..127). What remains is EthLib's own two tests on the
--- options, taken as premises: each is well formed, and every two are compatible in EthLib's sense.
--- `clash_refused` shows the second does not follow from `Valid`.
-pub compat_formed : (ν : Naming) (ss : Schema) → Valid (compatible_union ss) →
-    Desc-all_well_formed (descs ν ss) ≡ Except-ok-con Unit-unit →
-    Desc-options_compatible (selectors ss) (descs ν ss) ≡ Except-ok-con Unit-unit →
-    Desc-well_formed (compat_desc ν ss) ≡ Except-ok-con Unit-unit
-unfolding native.List.replicate
-compat_formed ν ss valid all agree =
-    let seen = replicate 128 false in
-    let size : length seen ≡ 128 = refl in
-    (well_formed-compatible_union_iff (selectors ss) (descs ν ss)).1
-        (sel_some ss seen valid.2 valid.0,
-         (options_some ν ss seen valid.2 valid.0,
-          (sel_length ν ss seen valid.2,
-           (sel_nodup ss seen size valid.2,
-            (sel_ranged ss seen valid.2 valid.3, (all, agree))))))
-
--- Both premises are needed: EthLib accepts no union without them.
-pub compat_formed_needs : (ν : Naming) (ss : Schema) → Desc-well_formed (compat_desc ν ss) ≡ Except-ok-con Unit-unit →
-    (Desc-all_well_formed (descs ν ss) ≡ Except-ok-con Unit-unit) ×
-    (Desc-options_compatible (selectors ss) (descs ν ss) ≡ Except-ok-con Unit-unit)
-compat_formed_needs ν ss formed_union =
-    let parts = (well_formed-compatible_union_iff (selectors ss) (descs ν ss)).0 formed_union in
-    (parts.1.1.1.1.1.0, parts.1.1.1.1.1.1)
+-- Named by slot, EthLib accepts it: the regression for `by_number_refused`.
+pub clash_accepted : Accepted canon (compatible_union clash_options)
+clash_accepted = well_formed_canon (compatible_union clash_options)
+    ((tt, (tt, (tt, tt))), ((tt, (tt, (tt, tt))), tt)) clash_valid refl
