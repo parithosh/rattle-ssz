@@ -5,7 +5,7 @@ use crate::Root;
 
 ghost { from Rattle.core.specs.Numbers.Bits use rotate_right };
 ghost { use Rattle.ssz.specs.Wide };
-ghost { from RattleAssembly.Mnemonics use add, at, cmp, imm, indexed, jb, label, machine_code, mov, rax, rcx, rdi, rdx, ret, rsi, vmovdqa64, vmovdqu32, vpaddd, vpbroadcastd, vpslld, vpsrld, vpternlogd, vpxord, vzeroupper, zmm16, zmm17, zmm18, zmm19, zmm20, zmm21, zmm22, zmm23, zmm24, zmm25, zmm26, zmm27, zmm28 };
+ghost { from RattleAssembly.Mnemonics use add, at, cmp, imm, indexed, jb, label, machine_code, mov, r10, r8, r9, rax, rcx, rdi, rdx, ret, rsi, vmovdqa64, vmovdqu32, vpaddd, vpbroadcastd, vpshufb, vpslld, vpsrld, vpternlogd, vpunpckhdq, vpunpckhqdq, vpunpckldq, vpunpcklqdq, vpxord, vshufi64x2, vzeroupper, zmm0, zmm1, zmm2, zmm3, zmm4, zmm5, zmm6, zmm7, zmm16, zmm17, zmm18, zmm19, zmm20, zmm21, zmm22, zmm23, zmm24, zmm25, zmm26, zmm27, zmm28, zmm31 };
 
 // FIPS 180-4, specialized to a pair of 32-byte SSZ nodes.
 pub(crate) const K: [u32; 64] = [
@@ -430,4 +430,266 @@ pub fn padding16() -> [u32; 1024]
     let mut out = [0; 1024];
     spread(&schedule, &mut out);
     out
+}
+
+#[inline(always)]
+#[total]
+fn put_root(out: &mut [u8], n: usize, root: &Root)
+    requires { n + 32 ≤ length out.old }
+    ensures { (length out.new ≡ length out.old) × ((t : ℕ) → t < 32 → specs.at out.new (n + t) ≡ specs.at root.now t) × ((p : ℕ) → (p < n) ⊎ (n + 32 ≤ p) → specs.at out.new p ≡ specs.at out.old p) }
+{
+    out.split_at_mut(n).1.split_at_mut(32).0.copy_from_slice(root)
+}
+
+/// What `digests16`'s machine code reads in place of `pad`: each round's constant and the padding block's word,
+/// added, and then the order of a word's bytes in a digest.
+#[total]
+pub fn tail16(pad: &[u32; 1024]) -> [u32; 80]
+    requires { (j : ℕ) → j < 16 → Wide.lane pad.now j 64 ≡ specs.expand specs.pad_block 48 }
+    ensures { Wide.Tail specs.constants pad.now result }
+{
+    let mut out = [0; 80];
+    let mut i = 0;
+    while i < 64 {
+        out[i] = K[i].wrapping_add(pad[16 * i]);
+        i += 1;
+    }
+    let mut i = 0;
+    while i < 16 {
+        out[64 + i] = 0x00010203 + 0x04040404 * (i % 4) as u32;
+        i += 1;
+    }
+    out
+}
+
+/// Sixteen pairs' digests, from their messages in the first sixteen rows of `sched`: the schedule, the pair's block
+/// from `start`, the padding block, and each lane's digest as bytes in its slot of `out`.
+#[total]
+pub(crate) asm fn digests16(sched: &mut [u32; 1024], start: &[u32; 128], pad: &[u32; 1024], k: &[u32; 64], tail: &[u32; 80], out: &mut [u8; 512])
+    requires { Wide.Tail k.now pad.now tail.now }
+    ensures { (sched.new ≡ Wide.schedules sched.old) × (out.new ≡ Wide.digests (Wide.compressed (Wide.compressed start.now (Wide.schedules sched.old) k.now) pad.now k.now)) }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" {
+        machine_code [
+            -- `sched` is in rdi, `start` in rsi, `k` in rcx, `tail` in r8 and `out` in r9. First the schedule, as in `expand16`.
+            mov rax (imm 0),
+            label 0,
+            vmovdqu32 zmm24 (indexed rdi rax 1 64),
+            vmovdqu32 zmm25 (indexed rdi rax 1 896),
+            vpsrld zmm26 zmm24 7,
+            vpslld zmm27 zmm24 25,
+            vpsrld zmm28 zmm24 18,
+            vpternlogd zmm26 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm24 14,
+            vpsrld zmm28 zmm24 3,
+            vpternlogd zmm26 zmm27 zmm28 0x96,
+            vpsrld zmm24 zmm25 17,
+            vpslld zmm27 zmm25 15,
+            vpsrld zmm28 zmm25 19,
+            vpternlogd zmm24 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm25 13,
+            vpsrld zmm28 zmm25 10,
+            vpternlogd zmm24 zmm27 zmm28 0x96,
+            vpaddd zmm26 zmm26 (indexed rdi rax 1 0),
+            vpaddd zmm26 zmm26 (indexed rdi rax 1 576),
+            vpaddd zmm26 zmm26 zmm24,
+            vmovdqu32 (indexed rdi rax 1 1024) zmm26,
+            add rax (imm 64),
+            cmp rax (imm 3072),
+            jb 0,
+            -- The pair's block: zmm16 to zmm23 are a to h, rax is the round and r10 64 times it.
+            vmovdqu32 zmm16 (at rsi 0),
+            vmovdqu32 zmm17 (at rsi 64),
+            vmovdqu32 zmm18 (at rsi 128),
+            vmovdqu32 zmm19 (at rsi 192),
+            vmovdqu32 zmm20 (at rsi 256),
+            vmovdqu32 zmm21 (at rsi 320),
+            vmovdqu32 zmm22 (at rsi 384),
+            vmovdqu32 zmm23 (at rsi 448),
+            mov rax (imm 0),
+            mov r10 (imm 0),
+            label 1,
+            vpbroadcastd zmm24 (indexed rcx rax 4 0),
+            vpaddd zmm24 zmm24 (indexed rdi r10 1 0),
+            vpsrld zmm25 zmm20 6,
+            vpslld zmm27 zmm20 26,
+            vpsrld zmm28 zmm20 11,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm20 21,
+            vpsrld zmm28 zmm20 25,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm20 7,
+            vpxord zmm25 zmm25 zmm27,
+            vmovdqa64 zmm26 zmm20,
+            vpternlogd zmm26 zmm21 zmm22 0xCA,
+            vpaddd zmm24 zmm24 zmm23,
+            vpaddd zmm24 zmm24 zmm25,
+            vpaddd zmm24 zmm24 zmm26,
+            vpsrld zmm25 zmm16 2,
+            vpslld zmm27 zmm16 30,
+            vpsrld zmm28 zmm16 13,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm16 19,
+            vpsrld zmm28 zmm16 22,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm16 10,
+            vpxord zmm25 zmm25 zmm27,
+            vmovdqa64 zmm26 zmm16,
+            vpternlogd zmm26 zmm17 zmm18 0xE8,
+            vpaddd zmm25 zmm25 zmm26,
+            vmovdqa64 zmm23 zmm22,
+            vmovdqa64 zmm22 zmm21,
+            vmovdqa64 zmm21 zmm20,
+            vpaddd zmm20 zmm19 zmm24,
+            vmovdqa64 zmm19 zmm18,
+            vmovdqa64 zmm18 zmm17,
+            vmovdqa64 zmm17 zmm16,
+            vpaddd zmm16 zmm24 zmm25,
+            add rax (imm 1),
+            add r10 (imm 64),
+            cmp rax (imm 64),
+            jb 1,
+            label 2,
+            vpaddd zmm16 zmm16 (at rsi 0),
+            vpaddd zmm17 zmm17 (at rsi 64),
+            vpaddd zmm18 zmm18 (at rsi 128),
+            vpaddd zmm19 zmm19 (at rsi 192),
+            vpaddd zmm20 zmm20 (at rsi 256),
+            vpaddd zmm21 zmm21 (at rsi 320),
+            vpaddd zmm22 zmm22 (at rsi 384),
+            vpaddd zmm23 zmm23 (at rsi 448),
+            -- The padding block, from the state in zmm0 to zmm7. `tail` has its constant and word, added.
+            vmovdqa64 zmm0 zmm16,
+            vmovdqa64 zmm1 zmm17,
+            vmovdqa64 zmm2 zmm18,
+            vmovdqa64 zmm3 zmm19,
+            vmovdqa64 zmm4 zmm20,
+            vmovdqa64 zmm5 zmm21,
+            vmovdqa64 zmm6 zmm22,
+            vmovdqa64 zmm7 zmm23,
+            mov rax (imm 0),
+            label 3,
+            vpbroadcastd zmm24 (indexed r8 rax 4 0),
+            vpsrld zmm25 zmm20 6,
+            vpslld zmm27 zmm20 26,
+            vpsrld zmm28 zmm20 11,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm20 21,
+            vpsrld zmm28 zmm20 25,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm20 7,
+            vpxord zmm25 zmm25 zmm27,
+            vmovdqa64 zmm26 zmm20,
+            vpternlogd zmm26 zmm21 zmm22 0xCA,
+            vpaddd zmm24 zmm24 zmm23,
+            vpaddd zmm24 zmm24 zmm25,
+            vpaddd zmm24 zmm24 zmm26,
+            vpsrld zmm25 zmm16 2,
+            vpslld zmm27 zmm16 30,
+            vpsrld zmm28 zmm16 13,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm16 19,
+            vpsrld zmm28 zmm16 22,
+            vpternlogd zmm25 zmm27 zmm28 0x96,
+            vpslld zmm27 zmm16 10,
+            vpxord zmm25 zmm25 zmm27,
+            vmovdqa64 zmm26 zmm16,
+            vpternlogd zmm26 zmm17 zmm18 0xE8,
+            vpaddd zmm25 zmm25 zmm26,
+            vmovdqa64 zmm23 zmm22,
+            vmovdqa64 zmm22 zmm21,
+            vmovdqa64 zmm21 zmm20,
+            vpaddd zmm20 zmm19 zmm24,
+            vmovdqa64 zmm19 zmm18,
+            vmovdqa64 zmm18 zmm17,
+            vmovdqa64 zmm17 zmm16,
+            vpaddd zmm16 zmm24 zmm25,
+            add rax (imm 1),
+            cmp rax (imm 64),
+            jb 3,
+            label 4,
+            vpaddd zmm16 zmm16 zmm0,
+            vpaddd zmm17 zmm17 zmm1,
+            vpaddd zmm18 zmm18 zmm2,
+            vpaddd zmm19 zmm19 zmm3,
+            vpaddd zmm20 zmm20 zmm4,
+            vpaddd zmm21 zmm21 zmm5,
+            vpaddd zmm22 zmm22 zmm6,
+            vpaddd zmm23 zmm23 zmm7,
+            -- Each word most significant byte first, and then the words of each lane side by side: lanes c and c + 4,
+            -- and c + 8 and c + 12, share a store.
+            vmovdqu32 zmm31 (at r8 256),
+            vpshufb zmm16 zmm16 zmm31,
+            vpshufb zmm17 zmm17 zmm31,
+            vpshufb zmm18 zmm18 zmm31,
+            vpshufb zmm19 zmm19 zmm31,
+            vpshufb zmm20 zmm20 zmm31,
+            vpshufb zmm21 zmm21 zmm31,
+            vpshufb zmm22 zmm22 zmm31,
+            vpshufb zmm23 zmm23 zmm31,
+            vpunpckldq zmm24 zmm16 zmm17,
+            vpunpckhdq zmm25 zmm16 zmm17,
+            vpunpckldq zmm26 zmm18 zmm19,
+            vpunpckhdq zmm27 zmm18 zmm19,
+            vpunpcklqdq zmm16 zmm24 zmm26,
+            vpunpckhqdq zmm17 zmm24 zmm26,
+            vpunpcklqdq zmm18 zmm25 zmm27,
+            vpunpckhqdq zmm19 zmm25 zmm27,
+            vpunpckldq zmm24 zmm20 zmm21,
+            vpunpckhdq zmm25 zmm20 zmm21,
+            vpunpckldq zmm26 zmm22 zmm23,
+            vpunpckhdq zmm27 zmm22 zmm23,
+            vpunpcklqdq zmm20 zmm24 zmm26,
+            vpunpckhqdq zmm21 zmm24 zmm26,
+            vpunpcklqdq zmm22 zmm25 zmm27,
+            vpunpckhqdq zmm23 zmm25 zmm27,
+            vshufi64x2 zmm24 zmm16 zmm20 0x44,
+            vshufi64x2 zmm24 zmm24 zmm24 0xd8,
+            vmovdqu32 (at r9 0) zmm24,
+            vshufi64x2 zmm25 zmm16 zmm20 0xee,
+            vshufi64x2 zmm25 zmm25 zmm25 0xd8,
+            vmovdqu32 (at r9 64) zmm25,
+            vshufi64x2 zmm24 zmm17 zmm21 0x44,
+            vshufi64x2 zmm24 zmm24 zmm24 0xd8,
+            vmovdqu32 (at r9 128) zmm24,
+            vshufi64x2 zmm25 zmm17 zmm21 0xee,
+            vshufi64x2 zmm25 zmm25 zmm25 0xd8,
+            vmovdqu32 (at r9 192) zmm25,
+            vshufi64x2 zmm24 zmm18 zmm22 0x44,
+            vshufi64x2 zmm24 zmm24 zmm24 0xd8,
+            vmovdqu32 (at r9 256) zmm24,
+            vshufi64x2 zmm25 zmm18 zmm22 0xee,
+            vshufi64x2 zmm25 zmm25 zmm25 0xd8,
+            vmovdqu32 (at r9 320) zmm25,
+            vshufi64x2 zmm24 zmm19 zmm23 0x44,
+            vshufi64x2 zmm24 zmm24 zmm24 0xd8,
+            vmovdqu32 (at r9 384) zmm24,
+            vshufi64x2 zmm25 zmm19 zmm23 0xee,
+            vshufi64x2 zmm25 zmm25 zmm25 0xd8,
+            vmovdqu32 (at r9 448) zmm25,
+            vzeroupper,
+            ret
+        ]
+    }
+{
+    expand16(sched);
+    let mut state = *start;
+    compress16(&mut state, sched, k);
+    compress16(&mut state, pad, k);
+    let mut lane = 0;
+    while lane < 16 {
+        put_root(out, 32 * (4 * (lane % 4) + lane / 4), &root16(&state, lane));
+        lane += 1;
+    }
+}
+
+/// A lane's digest, from the bytes that `digests16` wrote.
+#[total]
+pub(crate) fn slot_root(digests: &[u8; 512], lane: usize) -> Root
+    requires { lane < 16 }
+    ensures { (length result ≡ 32) × ((t : ℕ) → t < 32 → specs.at result t ≡ specs.at digests.now (32 * Wide.slot lane + t)) }
+{
+    let slot = 32 * (4 * (lane % 4) + lane / 4);
+    let mut root = [0; 32];
+    root.copy_from_slice(digests.split_at(slot).1.split_at(32).0);
+    root
 }
