@@ -1536,3 +1536,41 @@ compat_root_smoke =
     M.root_compatible_at B.pair_is_sha (E.desc (λ _. P.List-nil-con)) compat_smoke_schema 1 (unsigned 1) v refl omega omega
         (M.roots_all B.pair_is_sha (λ _. P.List-nil-con) (unsigned 1) tt omega refl tt v (omega, omega) tt ok)
         (SP.root_byte_root (build_tree (unsigned 1) v false []) (SP.build_tree_32 (unsigned 1) v false [] tt ok))
+
+-- A compatible union's tree is `H(r || s)`: its option's root at generalized index 2 and its selector word at 3.
+-- So each opens with one sibling, and EthLib's single-proof binding applies to both.
+pub compat_option_branch : (ss : Schema) (tag : ℕ) (s : Schema) (v : Value) → SP.select ss tag ≡ some s →
+    Branch 2 (root (build_tree s v false [])) (SP.length_chunk tag ∷ []) (root (build_tree (SP.compatible_union ss) (SP.compat_selected tag v) false []))
+compat_option_branch ss tag s v hit = (omega, (refl, sym (M.compat_tree_root ss tag s v hit)))
+
+pub compat_selector_branch : (ss : Schema) (tag : ℕ) (s : Schema) (v : Value) → SP.select ss tag ≡ some s →
+    Branch 3 (SP.length_chunk tag) (root (build_tree s v false []) ∷ []) (root (build_tree (SP.compatible_union ss) (SP.compat_selected tag v) false []))
+compat_selector_branch ss tag s v hit = (omega, (refl, sym (M.compat_tree_root ss tag s v hit)))
+
+-- Two compatible-union values with one root, whatever their schemas, carry one selector and options of one root,
+-- or yield a SHA-256 collision (EthLib's `verifyMerkleProof_binding`, through `proof_binding`, at indices 3 and 2).
+pub compat_union_binding : (ss1 ss2 : Schema) (tag1 tag2 : ℕ) (s1 s2 : Schema) (v1 v2 : Value) →
+    SP.select ss1 tag1 ≡ some s1 → SP.select ss2 tag2 ≡ some s2 →
+    ValueBytes v1 → (write_value s1 v1).0 → ValueBytes v2 → (write_value s2 v2).0 → tag1 < 2 ^ 64 → tag2 < 2 ^ 64 →
+    root (build_tree (SP.compatible_union ss1) (SP.compat_selected tag1 v1) false [])
+      ≡ root (build_tree (SP.compatible_union ss2) (SP.compat_selected tag2 v2) false []) →
+    ((tag1 ≡ tag2) × (root (build_tree s1 v1 false []) ≡ root (build_tree s2 v2 false []))) ⊎ ShaCollision
+compat_union_binding ss1 ss2 tag1 tag2 s1 s2 v1 v2 h1 h2 b1 w1 b2 w2 small1 small2 same =
+    let r1 = root (build_tree s1 v1 false []) in
+    let r2 = root (build_tree s2 v2 false []) in
+    let R = root (build_tree (SP.compatible_union ss1) (SP.compat_selected tag1 v1) false []) in
+    let br1 : ByteRoot r1 = SP.root_byte_root (build_tree s1 v1 false []) (SP.build_tree_32 s1 v1 false [] b1 w1) in
+    let br2 : ByteRoot r2 = SP.root_byte_root (build_tree s2 v2 false []) (SP.build_tree_32 s2 v2 false [] b2 w2) in
+    let c1 = SP.length_chunk_byte_root tag1 in
+    let c2 = SP.length_chunk_byte_root tag2 in
+    let sel1 : (1 < 3) × Branch 3 (SP.length_chunk tag1) (r1 ∷ []) R = (omega, compat_selector_branch ss1 tag1 s1 v1 h1) in
+    let sel2 : (1 < 3) × Branch 3 (SP.length_chunk tag2) (r2 ∷ []) R =
+        (omega, subst (Branch 3 (SP.length_chunk tag2) (r2 ∷ [])) (sym same) (compat_selector_branch ss2 tag2 s2 v2 h2)) in
+    let opt1 : (1 < 2) × Branch 2 r1 (SP.length_chunk tag1 ∷ []) R = (omega, compat_option_branch ss1 tag1 s1 v1 h1) in
+    let opt2 : (1 < 2) × Branch 2 r2 (SP.length_chunk tag2 ∷ []) R =
+        (omega, subst (Branch 2 r2 (SP.length_chunk tag2 ∷ [])) (sym same) (compat_option_branch ss2 tag2 s2 v2 h2)) in
+    elim (proof_binding 3 (SP.length_chunk tag1) (r1 ∷ []) (SP.length_chunk tag2) (r2 ∷ []) R c1 (br1, refl) c2 (br2, refl) sel1 sel2)
+      [ inr col ↦ inr col
+      | inl words ↦ elim (proof_binding 2 r1 (SP.length_chunk tag1 ∷ []) r2 (SP.length_chunk tag2 ∷ []) R br1 (c1, refl) br2 (c2, refl) opt1 opt2)
+          [ inr col ↦ inr col
+          | inl roots ↦ inl (SP.length_chunk_injective tag1 tag2 small1 small2 words, roots) ] ]
