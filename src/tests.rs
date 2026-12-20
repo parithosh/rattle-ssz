@@ -372,3 +372,34 @@ fn legacy_union_none_option() {
     assert_eq!(Schema::None.encode(&Value::None), Ok(vec![]));
     assert_eq!(Schema::None.encode(&Value::Bool(true)), Err(Error::Type));
 }
+
+#[test]
+fn compatible_union_rules_and_progressive_byte_list() {
+    let byte_list = || Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);
+    let list_of_bytes = || Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint8), usize::MAX)), vec![]);
+    let schema = Schema::CompatibleUnion(vec![(1, byte_list()), (2, list_of_bytes())]);
+    let one = Value::CompatibleSelected(1, Box::new(Value::Bytes(vec![1])));
+    let two = Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![Value::Uint8(1)])));
+    assert_eq!(schema.encode(&one).unwrap(), vec![1, 1]);
+    assert_eq!(schema.decode(&[1, 1]).unwrap(), one);
+    assert_eq!(schema.hash_tree_root(&one).unwrap(), [
+        235, 161, 31, 42, 154, 190, 97, 137, 92, 91, 219, 255, 215, 228, 255, 210,
+        80, 44, 32, 238, 155, 88, 147, 136, 251, 74, 100, 167, 253, 197, 67, 134,
+    ]);
+    assert_eq!(schema.encode(&two).unwrap(), vec![2, 1]);
+    assert_eq!(schema.decode(&[2, 1]).unwrap(), two);
+    assert_eq!(schema.hash_tree_root(&two).unwrap(), [
+        134, 242, 221, 154, 31, 36, 89, 81, 245, 212, 231, 57, 148, 164, 198, 199,
+        180, 163, 191, 107, 206, 75, 152, 240, 169, 138, 4, 237, 218, 81, 120, 245,
+    ]);
+    assert_eq!(schema.default_value(), Err(Error::Type));
+    for bad in [
+        Schema::CompatibleUnion(vec![]),
+        Schema::CompatibleUnion(vec![(0, Schema::Bool)]),
+        Schema::CompatibleUnion(vec![(1, Schema::None)]),
+        Schema::CompatibleUnion(vec![(1, Schema::Bool), (1, Schema::Bool)]),
+        Schema::CompatibleUnion(vec![(1, Schema::Uint8), (2, Schema::Uint16)]),
+    ] {
+        assert_eq!(bad.fixed(), Err(Error::Schema));
+    }
+}

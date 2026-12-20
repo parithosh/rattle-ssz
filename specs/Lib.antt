@@ -1066,6 +1066,7 @@ pub data Schema : Type 0 where
     container : Schema → Schema
     progressive_of : Schema → List Bool → Schema
     union_of : Schema → Schema
+    compatible_union : Schema → Schema
     no_fields : Schema
     field : ℕ → Schema → Schema → Schema
     none_option : Schema
@@ -1089,6 +1090,7 @@ select _ _ = none
 
 abbrev pub option_for : Schema → ℕ → Option Schema
 option_for (union_of options) id = select options id
+option_for (compatible_union options) id = select options id
 option_for _ _ = none
 
 abbrev pub active : List Bool → ℕ
@@ -1120,6 +1122,7 @@ schema_size (list_of s _) = suc (schema_size s)
 schema_size (progressive_of s _) = suc (schema_size s)
 schema_size (container ss) = suc (schema_size ss)
 schema_size (union_of ss) = suc (schema_size ss)
+schema_size (compatible_union ss) = suc (schema_size ss)
 schema_size (field _ s ss) = suc (schema_size s + schema_size ss)
 schema_size _ = 1
 
@@ -1162,6 +1165,112 @@ Tags (field tag s rest) seen =
     (tag ≡ 0 → rest ≢ no_fields) × Tags rest (set (set seen 0 true) tag true)
 Tags _ _ = ⊥
 
+-- Build a schema interpreter from smaller schemas. Once a schema has been
+-- interpreted, increasing the bound preserves its interpretation exactly.
+abbrev pub interpret {ℓ} : {A : Type ℓ} → ((Schema → A) → Schema → A) → A → ℕ → Schema → A
+interpret step base zero _ = base
+interpret step base (suc n) s = cond (ltb (schema_size s) n)
+    (interpret step base n s) (step (interpret step base n) s)
+
+pub stable {ℓ} : {A : Type ℓ} → (step : (Schema → A) → Schema → A) (base : A) (n : ℕ) (s : Schema) →
+    schema_size s < n → interpret step base n s ≡ step (interpret step base (schema_size s)) s
+stable step base zero s lt = absurd omega
+stable step base (suc n) s lt =
+    let split : (schema_size s ≡ n) ⊎ (schema_size s < n) = omega in
+    elim split [ inl same ↦ grind | inr less ↦ grind (stable step base n s less) ]
+
+abbrev pub PositiveTags : Schema → Type 0
+PositiveTags no_fields = Unit {0}
+PositiveTags (field tag _ rest) = (0 < tag) × PositiveTags rest
+PositiveTags _ = ⊥
+
+-- EIP-8016 compatible Merkleization over this model's nameless containers.
+abbrev pub slot_index : List Bool → ℕ → ℕ
+slot_index [] _ = 0
+slot_index (false ∷ bs) i = suc (slot_index bs i)
+slot_index (true ∷ _) zero = 0
+slot_index (true ∷ bs) (suc i) = suc (slot_index bs i)
+
+abbrev pub fields_compatible : (Schema → Schema → Bool) → Schema → Schema → Bool
+fields_compatible rec no_fields no_fields = true
+fields_compatible rec (field _ s ss) (field _ t ts) =
+    cond (rec s t) (fields_compatible rec ss ts) false
+fields_compatible _ _ _ = false
+
+abbrev pub options_against : (Schema → Schema → Bool) → Schema → Schema → Bool
+options_against rec no_fields s = true
+options_against rec (field _ t ts) s =
+    cond (rec s t) (options_against rec ts s) false
+options_against _ _ _ = false
+
+abbrev pub options_agree : (Schema → Schema → Bool) → Schema → Schema → Bool
+options_agree rec no_fields ts = true
+options_agree rec (field _ s ss) ts =
+    cond (options_against rec ts s) (options_agree rec ss ts) false
+options_agree _ _ _ = false
+
+abbrev pub options_pairwise : (Schema → Schema → Bool) → Schema → Bool
+options_pairwise rec no_fields = true
+options_pairwise rec (field _ s rest) =
+    cond (options_against rec rest s) (options_pairwise rec rest) false
+options_pairwise _ _ = false
+
+abbrev pub layout_right : (Schema → Schema → Bool) → Schema → List Bool → ℕ → Schema → List Bool → ℕ → Bool
+layout_right rec no_fields m1 i s m2 j = true
+layout_right rec (field _ t ts) m1 i s m2 j =
+    cond (cond (eqb (slot_index m1 i) (slot_index m2 j)) (rec s t) true)
+        (layout_right rec ts m1 (suc i) s m2 j) false
+layout_right _ _ _ _ _ _ _ = false
+
+abbrev pub layout_left : (Schema → Schema → Bool) → Schema → List Bool → ℕ → Schema → List Bool → Bool
+layout_left rec no_fields m1 i ts m2 = true
+layout_left rec (field _ s ss) m1 i ts m2 =
+    cond (layout_right rec ts m2 0 s m1 i)
+        (layout_left rec ss m1 (suc i) ts m2) false
+layout_left _ _ _ _ _ _ = false
+
+abbrev pub compat_step : (Schema → Schema → Bool) → Schema → Schema → Bool
+compat_step rec boolean boolean = true
+compat_step rec (unsigned a) (unsigned b) = eqb a b
+compat_step rec (bit_vector a) (bit_vector b) = eqb a b
+compat_step rec (bit_list a) (bit_list b) = eqb a b
+compat_step rec (progressive_of (bit_list _) []) (progressive_of (bit_list _) []) = true
+compat_step rec (progressive_of (byte_list _) []) (progressive_of (byte_list _) []) = true
+compat_step rec (progressive_of (byte_list _) []) (progressive_of (list_of (unsigned (suc zero)) _) []) = true
+compat_step rec (progressive_of (list_of (unsigned (suc zero)) _) []) (progressive_of (byte_list _) []) = true
+compat_step rec (byte_vector a) (byte_vector b) = eqb a b
+compat_step rec (byte_vector a) (vector_of (unsigned (suc zero)) b) = eqb a b
+compat_step rec (vector_of (unsigned (suc zero)) a) (byte_vector b) = eqb a b
+compat_step rec (byte_list a) (byte_list b) = eqb a b
+compat_step rec (byte_list a) (list_of (unsigned (suc zero)) b) = eqb a b
+compat_step rec (list_of (unsigned (suc zero)) a) (byte_list b) = eqb a b
+compat_step rec (vector_of s a) (vector_of t b) =
+    cond (eqb a b) (rec s t) false
+compat_step rec (list_of s a) (list_of t b) =
+    cond (eqb a b) (rec s t) false
+compat_step rec (progressive_of (list_of s _) []) (progressive_of (list_of t _) []) =
+    rec s t
+compat_step rec (container ss) (container ts) =
+    fields_compatible rec ss ts
+compat_step rec (progressive_of (container ss) m1) (progressive_of (container ts) m2) =
+    layout_left rec ss m1 0 ts m2
+compat_step rec (union_of ss) (union_of ts) =
+    options_agree rec ss ts
+compat_step rec (compatible_union ss) (compatible_union ts) =
+    options_agree rec ss ts
+compat_step rec none_option none_option = true
+compat_step rec _ _ = false
+
+abbrev pub smaller_compat : Schema → Schema → Schema → Bool
+smaller_compat s = interpret compat_step (λ _. false) (schema_size s)
+
+abbrev pub compatible : Schema → Schema → Bool
+compatible s t = compat_step (smaller_compat s) s t
+
+pub compat_child : (p s t : Schema) → schema_size s < schema_size p →
+    smaller_compat p s t ≡ compatible s t
+compat_child p s t less = ap (λ f. f t) (stable compat_step (λ _. false) (schema_size p) s less)
+
 abbrev pub Valid : Schema → Type 0
 Valid (byte_vector n) = (0 < n) × (n < 2 ^ 32)
 Valid (bit_vector n) = (0 < n) × (1 + (n - 1) / 8 < 2 ^ 32)
@@ -1170,6 +1279,9 @@ Valid (list_of s _) = Valid s
 Valid (progressive_of s mask) = Progressive s mask × Valid s
 Valid (container ss) = (ss ≢ no_fields) × Valid ss × (section_size ss < 2 ^ 32)
 Valid (union_of ss) = (ss ≢ no_fields) × Valid ss × Tags ss (replicate 128 false)
+Valid (compatible_union ss) =
+    (ss ≢ no_fields) × Valid ss × Tags ss (replicate 128 false) × PositiveTags ss ×
+    (options_pairwise compatible ss ≡ true)
 Valid (field _ s ss) = Valid s × Valid ss
 Valid _ = Unit {0}
 
@@ -1206,6 +1318,7 @@ selected_smaller _ _ _ impossible = grind
 
 pub option_smaller : (parent : Schema) (id : ℕ) (s : Schema) → option_for parent id ≡ some s → schema_size s < schema_size parent
 option_smaller (union_of ss) id s ok = omega only (selected_smaller ss id s ok)
+option_smaller (compatible_union ss) id s ok = omega only (selected_smaller ss id s ok)
 option_smaller _ _ _ impossible = grind
 
 pub data Value : Type 0 where
@@ -1216,6 +1329,7 @@ pub data Value : Type 0 where
     bits_value : List Bool → Value
     sequence : Value → Value
     selected : ℕ → Value → Value
+    compat_selected : ℕ → Value → Value
     empty_values : Value
     more_values : Value → Value → Value
     none_value : Value
@@ -1280,20 +1394,6 @@ leaf_value (bit_list _) bs = bits_value (unpack_bits bs (bit_count bs))
 leaf_value none_option _ = none_value
 leaf_value _ bs = octets bs
 
--- Build a schema interpreter from smaller schemas. Once a schema has been
--- interpreted, increasing the bound preserves its interpretation exactly.
-abbrev pub interpret {ℓ} : {A : Type ℓ} → ((Schema → A) → Schema → A) → A → ℕ → Schema → A
-interpret step base zero _ = base
-interpret step base (suc n) s = cond (ltb (schema_size s) n)
-    (interpret step base n s) (step (interpret step base n) s)
-
-pub stable {ℓ} : {A : Type ℓ} → (step : (Schema → A) → Schema → A) (base : A) (n : ℕ) (s : Schema) →
-    schema_size s < n → interpret step base n s ≡ step (interpret step base (schema_size s)) s
-stable step base zero s lt = absurd omega
-stable step base (suc n) s lt =
-    let split : (schema_size s ≡ n) ⊎ (schema_size s < n) = omega in
-    elim split [ inl same ↦ grind | inr less ↦ grind (stable step base n s less) ]
-
 abbrev pub Reader : Type 1
 Reader = Schema → List ℕ → Type 0 × Value
 
@@ -1315,6 +1415,9 @@ read_body read (progressive_of s _) bs = read s bs
 read_body read (union_of ss) [] = (⊥, empty_values)
 read_body read (union_of ss) (tag ∷ bs) = elim (select ss tag) [ none ↦ (⊥, empty_values) | some s ↦
     let part = read s bs in (part.0, selected tag part.1) ]
+read_body read (compatible_union ss) [] = (⊥, empty_values)
+read_body read (compatible_union ss) (tag ∷ bs) = elim (select ss tag) [ none ↦ (⊥, empty_values) | some s ↦
+    let part = read s bs in (part.0, compat_selected tag part.1) ]
 read_body read (container ss) bs = read_sequence read (container ss) bs (field_count ss)
 read_body read (vector_of s n) bs = read_sequence read (vector_of s n) bs n
 read_body read (list_of s n) bs =
@@ -1340,6 +1443,7 @@ abbrev pub value_size : Value → ℕ
 value_size (sequence vs) = suc (value_size vs)
 value_size (more_values v vs) = suc (value_size v + value_size vs)
 value_size (selected _ v) = suc (value_size v)
+value_size (compat_selected _ v) = suc (value_size v)
 value_size _ = 1
 
 pub value_smaller : (vs : List Value) (i : ℕ) (v : Value) → get_elem? vs i ≡ some v → value_size v < value_size (values vs)
@@ -1396,6 +1500,8 @@ write_sequence write p vs =
 abbrev pub write_body : Writer → Writer
 write_body write (progressive_of s _) v = write s v
 write_body write (union_of ss) (selected tag v) = elim (select ss tag) [ none ↦ (⊥, []) | some s ↦
+    let part = write s v in bounded_wire (part.0, tag ∷ part.1) ]
+write_body write (compatible_union ss) (compat_selected tag v) = elim (select ss tag) [ none ↦ (⊥, []) | some s ↦
     let part = write s v in bounded_wire (part.0, tag ∷ part.1) ]
 write_body write p (sequence vs) = write_sequence write p vs
 write_body _ s v = bounded_wire (leaf_wire s v)
@@ -1535,6 +1641,14 @@ canonical_step (union_of ss) ih (tag ∷ b) (_, valid) (small, schema, size, ok)
     let lt : schema_size s < schema_size p = omega only (selected_smaller ss tag s found.1) in
     let read = read_child p s lt in let write = write_child p s lt in
     grind (ih s lt b valid grind)
+canonical_step (compatible_union ss) ih [] valid ok = absurd ok.3
+canonical_step (compatible_union ss) ih (tag ∷ b) (_, valid) (small, schema, size, ok) =
+    let p = compatible_union ss in
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in
+    let s = found.0 in
+    let lt : schema_size s < schema_size p = omega only (selected_smaller ss tag s found.1) in
+    let read = read_child p s lt in let write = write_child p s lt in
+    grind (ih s lt b valid grind)
 canonical_step s ih b valid (small, schema, size, ok) = grind (leaf_back s b schema valid ok)
 
 canonical_below : (n : ℕ) (s : Schema) → schema_size s < n → Canonical s
@@ -1550,6 +1664,7 @@ abbrev pub NativeValue : Value → Type 0
 NativeValue (number n v) = (n ≢ 32) × (v < 256 ^ n)
 NativeValue (wide b) = length b ≡ 32
 NativeValue (selected _ v) = NativeValue v
+NativeValue (compat_selected _ v) = NativeValue v
 NativeValue (sequence vs) = NativeValue vs
 NativeValue (more_values v vs) = NativeValue v × NativeValue vs
 NativeValue _ = Unit {0}
@@ -1570,6 +1685,7 @@ NativeSchema (list_of s _) = Positive (fixed s) × NativeSchema s
 NativeSchema (progressive_of s _) = NativeSchema s
 NativeSchema (container ss) = FieldsOnly ss × NativeSchema ss
 NativeSchema (union_of ss) = NativeSchema ss
+NativeSchema (compatible_union ss) = NativeSchema ss
 NativeSchema (field _ s ss) = Positive (fixed s) × NativeSchema s × NativeSchema ss
 NativeSchema _ = Unit {0}
 
@@ -1769,6 +1885,13 @@ round_step (union_of ss) ih native (selected tag v) nv (schema, ok) =
     let lt : schema_size s < schema_size p = omega only (selected_smaller ss tag s found.1) in
     let read = read_child p s lt in let write = write_child p s lt in
     grind (ih s lt (native_option ss tag s native found.1) v nv grind)
+round_step (compatible_union ss) ih native (compat_selected tag v) nv (schema, ok) =
+    let p = compatible_union ss in
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in
+    let s = found.0 in
+    let lt : schema_size s < schema_size p = omega only (selected_smaller ss tag s found.1) in
+    let read = read_child p s lt in let write = write_child p s lt in
+    grind (ih s lt (native_option ss tag s native found.1) v nv grind)
 round_step (list_of s k) ih native (sequence vs) nv (schema, ok) =
     let p = list_of s k in
     grind (sequence_forward p ih native vs nv ok, list_forward s k vs native ok)
@@ -1845,6 +1968,7 @@ sequence_tree build s vs b prog mask =
 abbrev pub tree_step : Builder → Builder
 tree_step build (progressive_of s mask) v _ _ = build s v true mask
 tree_step build (union_of ss) (selected tag v) _ _ = elim (select ss tag) [ none ↦ padded 0 | some s ↦ mix_node (build s v false []) tag ]
+tree_step build (compatible_union ss) (compat_selected tag v) _ _ = elim (select ss tag) [ none ↦ padded 0 | some s ↦ mix_node (build s v false []) tag ]
 tree_step build (bit_list n) (bits_value bs) prog _ =
     let nodes = chunk_roots (pack_bits bs false) in
     mix_node (cond prog (progressive 0 nodes) (reduce_nodes nodes ((n + 255) / 256))) (length bs)
@@ -2443,6 +2567,12 @@ bound_step d (union_of ss) ih (tag ∷ b) (_, valid) ok =
     let lt : schema_size s < schema_size (union_of ss) = omega only (selected_smaller ss tag s found.1) in
     let read = read_child (union_of ss) s lt in
     grind (ih s lt b valid grind, suc-mul d (suc (length b)), mul-add d (length b) 1)
+bound_step d (compatible_union ss) ih [] valid ok = absurd ok.3
+bound_step d (compatible_union ss) ih (tag ∷ b) (_, valid) ok =
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in let s = found.0 in
+    let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s found.1) in
+    let read = read_child (compatible_union ss) s lt in
+    grind (ih s lt b valid grind, suc-mul d (suc (length b)), mul-add d (length b) 1)
 bound_step d p ih b valid ok = grind
 
 pub bound_below : (d : ℕ) (s : Schema) → schema_size s < d → NodeBound d s
@@ -2515,6 +2645,8 @@ route_step (progressive_of (bit_list _) _) list_length = some ([ true ], none)
 route_step (progressive_of (byte_list _) _) list_length = some ([ true ], none)
 route_step (union_of _) union_selector = some ([ true ], none)
 route_step (union_of ss) (union_payload tag) = elim (select ss tag) [ none ↦ none | some s ↦ some ([ false ], some s) ]
+route_step (compatible_union _) union_selector = some ([ true ], none)
+route_step (compatible_union ss) (union_payload tag) = elim (select ss tag) [ none ↦ none | some s ↦ some ([ false ], some s) ]
 route_step _ _ = none
 
 abbrev pub route : Option Schema → List PathPart → Option (List Bool)
@@ -2612,6 +2744,7 @@ abbrev pub ValueBytes : Value → Type 0
 ValueBytes (wide bs) = Bytes bs
 ValueBytes (octets bs) = Bytes bs
 ValueBytes (selected _ v) = ValueBytes v
+ValueBytes (compat_selected _ v) = ValueBytes v
 ValueBytes (sequence vs) = ValueBytes vs
 ValueBytes (more_values v vs) = ValueBytes v × ValueBytes vs
 ValueBytes _ = Unit {0}
@@ -2684,6 +2817,11 @@ write_bytes_step (union_of ss) ih (selected tag v) bv ok =
     let found : (s : Schema) × (select ss tag ≡ some s) = grind in
     let s = found.0 in let lt : schema_size s < schema_size (union_of ss) = omega only (selected_smaller ss tag s found.1) in
     let w = write_child (union_of ss) s lt in
+    grind (ih s lt v bv, tag_bound ss (replicate 128 false) tag s ok.0.2 found.1)
+write_bytes_step (compatible_union ss) ih (compat_selected tag v) bv ok =
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in
+    let s = found.0 in let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s found.1) in
+    let w = write_child (compatible_union ss) s lt in
     grind (ih s lt v bv, tag_bound ss (replicate 128 false) tag s ok.0.2 found.1)
 write_bytes_step p ih (sequence vs) bv ok =
     let n = value_count vs in let ss = widths (field_widths p n) in
@@ -2771,6 +2909,11 @@ build_tree_32_step (union_of ss) ih (selected tag v) _ _ bv ok =
     let found : (s : Schema) × (select ss tag ≡ some s) = grind in
     let s = found.0 in let lt : schema_size s < schema_size (union_of ss) = omega only (selected_smaller ss tag s found.1) in
     let w = write_child (union_of ss) s lt in let tr = tree_child (union_of ss) s lt in
+    grind (ih s lt v false [] bv, length_chunk_byte_root tag)
+build_tree_32_step (compatible_union ss) ih (compat_selected tag v) _ _ bv ok =
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in
+    let s = found.0 in let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s found.1) in
+    let w = write_child (compatible_union ss) s lt in let tr = tree_child (compatible_union ss) s lt in
     grind (ih s lt v false [] bv, length_chunk_byte_root tag)
 build_tree_32_step (bit_list n) _ (bits_value bs) prog _ _ _ =
     let ns = chunks_32 (pack_bits bs false) (chunk_count (length (pack_bits bs false))) (bytes_pack_bits bs false) in
@@ -3351,6 +3494,35 @@ root_binding_step (union_of ss) ih native (selected t1 u1) (selected t2 u2) nv1 
             | inl ueq ↦ inl (ap₂ selected teq ueq) ] ]
 root_binding_step (union_of _) _ _ (selected _ _) _ _ _ _ _ _ ok2 _ _ _ _ = absurd (grind only (ok2))
 root_binding_step (union_of _) _ _ _ _ _ _ _ _ ok1 _ _ _ _ _ = absurd (grind only (ok1))
+root_binding_step (compatible_union ss) ih native (compat_selected t1 u1) (compat_selected t2 u2) nv1 bv1 nv2 bv2 ok1 ok2 _ _ _ eq =
+    let p = compatible_union ss in
+    let f1 : (s1 : Schema) × (select ss t1 ≡ some s1) = grind in
+    let f2 : (s2 : Schema) × (select ss t2 ≡ some s2) = grind in
+    let s1 = f1.0 in let s2 = f2.0 in
+    let lt1 : schema_size s1 < schema_size p = omega only (selected_smaller ss t1 s1 f1.1) in
+    let lt2 : schema_size s2 < schema_size p = omega only (selected_smaller ss t2 s2 f2.1) in
+    let w1 = write_child p s1 lt1 in let w2 = write_child p s2 lt2 in
+    let tr1 = tree_child p s1 lt1 in let tr2 = tree_child p s2 lt2 in
+    let b1 = build_tree_32 s1 u1 false [] bv1 grind in
+    let b2 = build_tree_32 s2 u2 false [] bv2 grind in
+    let peq : pair (root (build_tree s1 u1 false [])) (length_chunk t1) ≡
+              pair (root (build_tree s2 u2 false [])) (length_chunk t2) = grind in
+    elim (split_pair (root (build_tree s1 u1 false [])) (length_chunk t1)
+                     (root (build_tree s2 u2 false [])) (length_chunk t2)
+                     (root_byte_root _ b1) (length_chunk_byte_root t1)
+                     (root_byte_root _ b2) (length_chunk_byte_root t2) peq)
+      [ inr col ↦ inr col
+      | inl (leq, req) ↦
+          let tb1 : t1 < 128 = tag_bound ss (replicate 128 false) t1 s1 ok1.0.2 f1.1 in
+          let tb2 : t2 < 128 = tag_bound ss (replicate 128 false) t2 s2 ok2.0.2 f2.1 in
+          let teq : t1 ≡ t2 = length_chunk_injective t1 t2 omega omega req in
+          let seq : s1 ≡ s2 = grind in
+          let ns1 : NativeSchema s1 = native_option ss t1 s1 native f1.1 in
+          elim (ih s1 lt1 ns1 u1 u2 nv1 bv1 nv2 bv2 grind grind false [] (λ bad. absurd grind) grind)
+            [ inr col ↦ inr col
+            | inl ueq ↦ inl (ap₂ compat_selected teq ueq) ] ]
+root_binding_step (compatible_union _) _ _ (compat_selected _ _) _ _ _ _ _ _ ok2 _ _ _ _ = absurd (grind only (ok2))
+root_binding_step (compatible_union _) _ _ _ _ _ _ _ _ ok1 _ _ _ _ _ = absurd (grind only (ok1))
 root_binding_step (bit_list n) _ _ (bits_value bs1) (bits_value bs2) _ _ _ _ ok1 ok2 prog _ _ eq =
     let pb1 = pack_bits bs1 false in let pb2 = pack_bits bs2 false in
     let bb1 = bytes_pack_bits bs1 false in let bb2 = bytes_pack_bits bs2 false in
@@ -3656,6 +3828,7 @@ compact_sequence p b n valid (_, _, accepted, ok) =
 abbrev pub Packable : Schema → Type 0
 Packable (progressive_of s _) = Packable s
 Packable (union_of _) = ⊥
+Packable (compatible_union _) = ⊥
 Packable (list_of s _) = Packable s
 Packable (vector_of s _) = Packable s
 Packable (container ss) = Packable ss
@@ -4394,6 +4567,7 @@ InlineChildren p n = (i : ℕ) → i < n → (s : Schema) → child p i ≡ some
 abbrev pub Plain : Schema → Type 0
 Plain (progressive_of s _) = Plain s
 Plain (union_of _) = ⊥
+Plain (compatible_union _) = ⊥
 Plain _ = Unit {0}
 
 abbrev pub Traversable : Schema → List ℕ → Type 0
@@ -4873,6 +5047,7 @@ prog_ok_iff (bit_vector _) _ = grind
 prog_ok_iff (vector_of _ _) _ = grind
 prog_ok_iff (progressive_of _ _) _ = grind
 prog_ok_iff (union_of _) _ = grind
+prog_ok_iff (compatible_union _) _ = grind
 prog_ok_iff no_fields _ = grind
 prog_ok_iff (field _ _ _) _ = grind
 prog_ok_iff none_option _ = grind
@@ -4909,8 +5084,20 @@ fixed_members_err fe size (field _ s rest) =
     ]
 fixed_members_err _ _ _ = some err_schema
 
+abbrev pub fixed_compat_union_err : (Schema → Option ErrKind) → Schema → List Bool → Option ErrKind
+fixed_compat_union_err _ no_fields _ = none
+fixed_compat_union_err fe (field tag s rest) seen =
+    cond (ltb 127 tag) (some err_schema)
+    (cond (eqb tag 0) (some err_schema)
+    (cond (get_or seen tag false) (some err_schema)
+    (elim (fe s) [ some e ↦ some e | none ↦ fixed_compat_union_err fe rest (set (set seen 0 true) tag true) ])))
+fixed_compat_union_err _ _ _ = some err_schema
+
 abbrev pub fixed_err_step : (Schema → Option ErrKind) → Schema → Option ErrKind
 fixed_err_step fe (union_of ss) = cond (is_empty_fields ss) (some err_schema) (fixed_union_err fe ss (replicate 128 false))
+fixed_err_step fe (compatible_union ss) =
+    cond (is_empty_fields ss) (some err_schema)
+        (cond (options_pairwise compatible ss) (fixed_compat_union_err fe ss (replicate 128 false)) (some err_schema))
 fixed_err_step fe (progressive_of s mask) = cond (prog_ok s mask) (fe s) (some err_schema)
 fixed_err_step _ (bit_vector n) =
     cond (eqb n 0) (some err_schema) (cond (ltb (1 + (n - 1) / 8) (2 ^ 32)) none (some err_overflow))
@@ -5008,6 +5195,15 @@ encode_err_body ew _ (union_of ss) (selected tag val) =
         ]
     ]
 encode_err_body _ _ (union_of _) _ = some err_type
+encode_err_body ew _ (compatible_union ss) (compat_selected tag val) =
+    elim (select ss tag) [
+        none ↦ some err_type
+      | some opt ↦ elim (ew opt val) [
+            some e ↦ some e
+          | none ↦ cond (ltb (1 + length (write_value opt val).1) (2 ^ 32)) none (some err_overflow)
+        ]
+    ]
+encode_err_body _ _ (compatible_union _) _ = some err_type
 encode_err_body _ _ s v = leaf_encode_err s v
 
 -- The refusal of a value at a valid schema, in the order `encode` reports it. An invalid schema is refused
@@ -5160,6 +5356,8 @@ kind_body er (list_of e n) bs =
         (some (list_count_err (fixed e) n bs))
 kind_body er (union_of ss) [] = some err_length
 kind_body er (union_of ss) (tag ∷ tail) = elim (select ss tag) [ none ↦ some err_type | some opt ↦ er opt tail ]
+kind_body er (compatible_union ss) [] = some err_length
+kind_body er (compatible_union ss) (tag ∷ tail) = elim (select ss tag) [ none ↦ some err_type | some opt ↦ er opt tail ]
 kind_body _ s bs = leaf_decode_err s bs
 
 abbrev pub kind_step : ErrReader → ErrReader
@@ -5290,8 +5488,15 @@ accepted_step (progressive_of s mask) ih b ok =
     let read = read_child p s omega in let kind = kind_child p s omega in
     grind (ih s omega b grind)
 accepted_step (union_of ss) ih [] ok = absurd ok.3
+accepted_step (compatible_union ss) ih [] ok = absurd ok.3
 accepted_step (union_of ss) ih (tag ∷ tail) ok =
     let p = union_of ss in
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind in
+    let s = found.0 in let lt = option_smaller p tag s found.1 in
+    let read = read_child p s lt in let kind = kind_child p s lt in
+    grind (ih s lt tail grind)
+accepted_step (compatible_union ss) ih (tag ∷ tail) ok =
+    let p = compatible_union ss in
     let found : (s : Schema) × (select ss tag ≡ some s) = grind in
     let s = found.0 in let lt = option_smaller p tag s found.1 in
     let read = read_child p s lt in let kind = kind_child p s lt in

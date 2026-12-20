@@ -1,2 +1,148 @@
 -- Compatible unions, EIP-8016 (item 8). Owned by worker D.
-from package.Rattle.ssz.specs use Schema
+from package.Rattle.ssz.specs use Schema, Bool, slot_index, choices, field, compatible, container, no_fields, schema_size,
+    members, smaller_compat, compat_child, fields_compatible, options_against, options_agree,
+    layout_right, layout_left, union_of, compatible_union, list_of, progressive_of, vector_of,
+    bit_list, byte_list, unsigned
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌
+from native.List use length
+from std.List use List, [], ◌∷◌, map
+from std.Bool use false, true, cond
+from std.Path use ◌≡◌, refl
+from native.Bool use eqb
+
+pub slot_index_le : (mask : List Bool) (i : ℕ) → slot_index mask i ≤ length mask
+slot_index_le [] i = omega
+slot_index_le (false ∷ bs) i = omega only (slot_index_le bs i)
+slot_index_le (true ∷ bs) zero = omega
+slot_index_le (true ∷ bs) (suc i) = omega only (slot_index_le bs i)
+
+pub choices_cons : (x : ℕ × Schema) (rest : List (ℕ × Schema)) →
+    choices (map (λ x. (x.0, x.1)) (x ∷ rest)) ≡
+      field x.0 x.1 (choices (map (λ x. (x.0, x.1)) rest))
+unfolding choices map
+choices_cons x rest = refl
+
+abbrev pub FieldsSmaller : Schema → Schema → Type 0
+FieldsSmaller p no_fields = Unit {0}
+FieldsSmaller p (field _ s rest) = (schema_size s < schema_size p) × FieldsSmaller p rest
+FieldsSmaller p _ = ⊥
+
+pub fields_smaller_members : (fields : List Schema) (p : Schema) →
+    schema_size (members fields) < schema_size p → FieldsSmaller p (members fields)
+fields_smaller_members [] p lt = omega
+fields_smaller_members (s ∷ ss) p lt =
+    (omega only lt, fields_smaller_members ss p (omega only lt))
+
+pub fields_smaller_choices : (options : List (ℕ × Schema)) (p : Schema) →
+    schema_size (choices (map (λ x. (x.0, x.1)) options)) < schema_size p →
+    FieldsSmaller p (choices (map (λ x. (x.0, x.1)) options))
+fields_smaller_choices [] p lt = omega
+fields_smaller_choices (x ∷ xs) p lt =
+    (omega only lt, fields_smaller_choices xs p (omega only lt))
+
+pub fields_compatible_smaller : (p ss ts : Schema) → FieldsSmaller p ss →
+    fields_compatible (smaller_compat p) ss ts ≡ fields_compatible compatible ss ts
+fields_compatible_smaller p no_fields no_fields ok = grind
+fields_compatible_smaller p no_fields (field _ t ts) ok = grind
+fields_compatible_smaller p no_fields ts ok = grind
+fields_compatible_smaller p (field _ s ss) no_fields (lt, more) = grind
+fields_compatible_smaller p (field _ s ss) (field _ t ts) (lt, more) =
+    grind (compat_child p s t lt, fields_compatible_smaller p ss ts more)
+fields_compatible_smaller p (field _ s ss) ts (lt, more) = grind
+fields_compatible_smaller p ss ts ok = absurd ok
+
+pub options_against_smaller : (p ts s : Schema) → schema_size s < schema_size p →
+    options_against (smaller_compat p) ts s ≡ options_against compatible ts s
+options_against_smaller p no_fields s lt = grind
+options_against_smaller p (field _ t ts) s lt =
+    grind (compat_child p s t lt, options_against_smaller p ts s lt)
+options_against_smaller p ts s lt = grind
+
+pub options_agree_smaller : (p ss ts : Schema) → FieldsSmaller p ss →
+    options_agree (smaller_compat p) ss ts ≡ options_agree compatible ss ts
+options_agree_smaller p no_fields ts ok = grind
+options_agree_smaller p (field _ s ss) ts (lt, more) =
+    grind (options_against_smaller p ts s lt, options_agree_smaller p ss ts more)
+options_agree_smaller p ss ts ok = absurd ok
+
+pub layout_right_smaller : (p right : Schema) (m1 : List Bool) (i : ℕ) (s : Schema) (m2 : List Bool) (j : ℕ) →
+    schema_size s < schema_size p →
+    layout_right (smaller_compat p) right m1 i s m2 j ≡ layout_right compatible right m1 i s m2 j
+layout_right_smaller p no_fields m1 i s m2 j lt = grind
+layout_right_smaller p (field _ t ts) m1 i s m2 j lt =
+    grind (compat_child p s t lt, layout_right_smaller p ts m1 (suc i) s m2 j lt)
+layout_right_smaller p right m1 i s m2 j lt = grind
+
+pub layout_left_smaller : (p left : Schema) (m1 : List Bool) (i : ℕ) (right : Schema) (m2 : List Bool) →
+    FieldsSmaller p left →
+    layout_left (smaller_compat p) left m1 i right m2 ≡ layout_left compatible left m1 i right m2
+layout_left_smaller p no_fields m1 i right m2 ok = grind
+layout_left_smaller p (field _ s ss) m1 i right m2 (lt, more) =
+    grind (layout_right_smaller p right m2 0 s m1 i lt,
+        layout_left_smaller p ss m1 (suc i) right m2 more)
+layout_left_smaller p left m1 i right m2 ok = absurd ok
+
+pub compatible_vector : (s t : Schema) (a b : ℕ) →
+    compatible (vector_of s a) (vector_of t b) ≡ cond (eqb a b) (compatible s t) false
+compatible_vector s t a b = grind (compat_child (vector_of s a) s t omega)
+
+pub compatible_list : (s t : Schema) (a b : ℕ) →
+    compatible (list_of s a) (list_of t b) ≡ cond (eqb a b) (compatible s t) false
+compatible_list s t a b = grind (compat_child (list_of s a) s t omega)
+
+pub compatible_progressive_bitlist : (a b : ℕ) →
+    compatible (progressive_of (bit_list a) []) (progressive_of (bit_list b) []) ≡ true
+compatible_progressive_bitlist a b = grind
+
+pub compatible_progressive_list : (s t : Schema) (a b : ℕ) →
+    compatible (progressive_of (list_of s a) []) (progressive_of (list_of t b) []) ≡ compatible s t
+compatible_progressive_list s t a b =
+    grind (compat_child (progressive_of (list_of s a) []) s t omega)
+
+pub compatible_progressive_byte_list : (a b : ℕ) →
+    compatible (progressive_of (byte_list a) []) (progressive_of (byte_list b) []) ≡ true
+compatible_progressive_byte_list a b = grind
+
+pub compatible_progressive_byte_list_of_bytes : (a b : ℕ) →
+    compatible (progressive_of (byte_list a) []) (progressive_of (list_of (unsigned 1) b) []) ≡ true
+compatible_progressive_byte_list_of_bytes a b = grind
+
+pub compatible_progressive_bytes_of_byte_list : (a b : ℕ) →
+    compatible (progressive_of (list_of (unsigned 1) a) []) (progressive_of (byte_list b) []) ≡ true
+compatible_progressive_bytes_of_byte_list a b = grind
+
+pub compatible_container_fields : (fs gs : List Schema) →
+    compatible (container (members fs)) (container (members gs)) ≡
+      fields_compatible compatible (members fs) (members gs)
+compatible_container_fields fs gs =
+    grind (fields_compatible_smaller (container (members fs)) (members fs) (members gs)
+        (fields_smaller_members fs (container (members fs)) omega))
+
+pub compatible_progressive_container : (fs gs : List Schema) (m1 m2 : List Bool) →
+    compatible (progressive_of (container (members fs)) m1)
+        (progressive_of (container (members gs)) m2) ≡
+      layout_left compatible (members fs) m1 0 (members gs) m2
+compatible_progressive_container fs gs m1 m2 =
+    grind (layout_left_smaller (progressive_of (container (members fs)) m1)
+        (members fs) m1 0 (members gs) m2
+        (fields_smaller_members fs (progressive_of (container (members fs)) m1) omega))
+
+pub compatible_union_options : (opts opts2 : List (ℕ × Schema)) →
+    compatible (union_of (choices (map (λ x. (x.0, x.1)) opts)))
+        (union_of (choices (map (λ x. (x.0, x.1)) opts2))) ≡
+      options_agree compatible (choices (map (λ x. (x.0, x.1)) opts))
+        (choices (map (λ x. (x.0, x.1)) opts2))
+compatible_union_options opts opts2 =
+    grind (options_agree_smaller (union_of (choices (map (λ x. (x.0, x.1)) opts)))
+        (choices (map (λ x. (x.0, x.1)) opts)) (choices (map (λ x. (x.0, x.1)) opts2))
+        (fields_smaller_choices opts (union_of (choices (map (λ x. (x.0, x.1)) opts))) omega))
+
+pub compatible_compatible_union_options : (opts opts2 : List (ℕ × Schema)) →
+    compatible (compatible_union (choices (map (λ x. (x.0, x.1)) opts)))
+        (compatible_union (choices (map (λ x. (x.0, x.1)) opts2))) ≡
+      options_agree compatible (choices (map (λ x. (x.0, x.1)) opts))
+        (choices (map (λ x. (x.0, x.1)) opts2))
+compatible_compatible_union_options opts opts2 =
+    grind (options_agree_smaller (compatible_union (choices (map (λ x. (x.0, x.1)) opts)))
+        (choices (map (λ x. (x.0, x.1)) opts)) (choices (map (λ x. (x.0, x.1)) opts2))
+        (fields_smaller_choices opts (compatible_union (choices (map (λ x. (x.0, x.1)) opts))) omega))

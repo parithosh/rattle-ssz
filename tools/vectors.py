@@ -13,7 +13,7 @@ def schema(t):
         return f'Schema::Progressive(Box::new({inner}), vec![{mask}])'
     if kind == 'CompatibleUnion':
         options = [f"({int(o['selector'])}, {schema(o['type'])})" for o in t['options']]
-        return 'Schema::Union(vec![' + ','.join(options) + '])'
+        return 'Schema::CompatibleUnion(vec![' + ','.join(options) + '])'
     if kind == 'Container':
         fields = [schema(f['type']) for f in t['fields']]
         return 'Schema::Container(vec![' + ','.join(fields) + '])'
@@ -36,7 +36,7 @@ def value(t, v):
     if kind == 'CompatibleUnion':
         tag = int(v['selector'])
         option = next(o['type'] for o in t['options'] if o['selector'] == tag)
-        return f"Value::Selected({tag}, Box::new({value(option, v['data'])}))"
+        return f"Value::CompatibleSelected({tag}, Box::new({value(option, v['data'])}))"
     if kind == 'Container':
         fields = [value(f['type'], v[f['name']]) for f in t['fields']]
         return 'Value::Sequence(vec![' + ','.join(fields) + '])'

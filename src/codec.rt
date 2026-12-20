@@ -27,6 +27,7 @@ pub enum Schema {
     Container(Vec<Schema>),
     Progressive(Box<Schema>, Vec<bool>),
     Union(Vec<(u8, Schema)>),
+    CompatibleUnion(Vec<(u8, Schema)>),
     None,
 }
 
@@ -53,6 +54,7 @@ impl core::marker::Model for Schema {
     ghost Container = { λ fields. specs.container (specs.members fields) };
     ghost Progressive = { specs.progressive_of };
     ghost Union = { λ options. specs.union_of (specs.choices (map (λ x. (x.0, x.1)) options)) };
+    ghost CompatibleUnion = { λ options. specs.compatible_union (specs.choices (map (λ x. (x.0, x.1)) options)) };
     ghost None = { specs.none_option };
 }
 
@@ -69,6 +71,7 @@ pub enum Value {
     Bits(Vec<bool>),
     Sequence(Vec<Value>),
     Selected(u8, Box<Value>),
+    CompatibleSelected(u8, Box<Value>),
     None,
 }
 
@@ -90,7 +93,122 @@ impl core::marker::Model for Value {
     ghost Bits = { specs.bits_value };
     ghost Sequence = { λ vs. specs.sequence (specs.values vs) };
     ghost Selected = { specs.selected };
+    ghost CompatibleSelected = { specs.compat_selected };
     ghost None = { specs.none_value };
+}
+
+#[total]
+fn slot_index(mask: &[bool], i: u64) -> u64
+    ensures { result ≡ specs.slot_index mask.now i }
+{
+    let Some((&bit, rest)) = mask.split_first() else { return 0; };
+    if bit {
+        if i == 0 { 0 } else { 1 + slot_index(rest, i - 1) }
+    } else {
+        1 + slot_index(rest, i)
+    }
+}
+
+#[total]
+fn fields_compatible(left: &[Schema], right: &[Schema]) -> bool
+    ensures { (result ≡ true) ↔ (specs.fields_compatible specs.compatible (specs.members left.now) (specs.members right.now) ≡ true) }
+{
+    match (left.split_first(), right.split_first()) {
+        (None, None) => true,
+        (Some((l, ls)), Some((r, rs))) => {
+            if !compatible(l, r) { return false; }
+            fields_compatible(ls, rs)
+        }
+        _ => false,
+    }
+}
+
+#[total]
+fn options_against(option: &Schema, options: &[(u8, Schema)]) -> bool
+    ensures { (result ≡ true) ↔ (specs.options_against specs.compatible (specs.choices (map (λ x. (x.0, x.1)) options.now)) option.now ≡ true) }
+{
+    let Some(((_, other), rest)) = options.split_first() else { return true; };
+    if !compatible(option, other) { return false; }
+    options_against(option, rest)
+}
+
+#[total]
+fn options_agree(left: &[(u8, Schema)], right: &[(u8, Schema)]) -> bool
+    ensures { (result ≡ true) ↔ (specs.options_agree specs.compatible (specs.choices (map (λ x. (x.0, x.1)) left.now)) (specs.choices (map (λ x. (x.0, x.1)) right.now)) ≡ true) }
+{
+    let Some(((_, option), rest)) = left.split_first() else { return true; };
+    if !options_against(option, right) { return false; }
+    options_agree(rest, right)
+}
+
+#[total]
+fn options_pairwise(options: &[(u8, Schema)]) -> bool
+    ensures { (result ≡ true) ↔ (specs.options_pairwise specs.compatible (specs.choices (map (λ x. (x.0, x.1)) options.now)) ≡ true) }
+{
+    let Some(((_, option), rest)) = options.split_first() else { return true; };
+    if !options_against(option, rest) { return false; }
+    options_pairwise(rest)
+}
+
+#[total]
+fn layout_right(s: &Schema, m1: &[bool], i: u64, right: &[Schema], m2: &[bool], j: u64) -> bool
+    requires { j + length right.now < 2 ^ 64 }
+    ensures { (result ≡ true) ↔ (specs.layout_right specs.compatible (specs.members right.now) m2.now j s.now m1.now i ≡ true) }
+{
+    let Some((t, rest)) = right.split_first() else { return true; };
+    if slot_index(m1, i) == slot_index(m2, j) && !compatible(s, t) { return false; }
+    layout_right(s, m1, i, rest, m2, j + 1)
+}
+
+#[total]
+fn layout_left(left: &[Schema], m1: &[bool], i: u64, right: &[Schema], m2: &[bool]) -> bool
+    requires { (i + length left.now < 2 ^ 64) × (length right.now < 2 ^ 64) }
+    ensures { (result ≡ true) ↔ (specs.layout_left specs.compatible (specs.members left.now) m1.now i (specs.members right.now) m2.now ≡ true) }
+{
+    let Some((s, rest)) = left.split_first() else { return true; };
+    if !layout_right(s, m1, i, right, m2, 0) { return false; }
+    layout_left(rest, m1, i + 1, right, m2)
+}
+
+#[total]
+fn compatible(left: &Schema, right: &Schema) -> bool
+    ensures { (result ≡ true) ↔ (specs.compatible left.now right.now ≡ true) }
+{
+    match (left, right) {
+        (Schema::Bool, Schema::Bool) => true,
+        (Schema::Uint8, Schema::Uint8) => true,
+        (Schema::Uint16, Schema::Uint16) => true,
+        (Schema::Uint32, Schema::Uint32) => true,
+        (Schema::Uint64, Schema::Uint64) => true,
+        (Schema::Uint128, Schema::Uint128) => true,
+        (Schema::Uint256, Schema::Uint256) => true,
+        (Schema::ByteVector(a), Schema::ByteVector(b)) => a == b,
+        (Schema::ByteVector(a), Schema::Vector(item, b)) => matches!(item.as_ref(), Schema::Uint8) && a == b,
+        (Schema::Vector(item, a), Schema::ByteVector(b)) => matches!(item.as_ref(), Schema::Uint8) && a == b,
+        (Schema::ByteList(a), Schema::ByteList(b)) => a == b,
+        (Schema::ByteList(a), Schema::List(item, b)) => matches!(item.as_ref(), Schema::Uint8) && a == b,
+        (Schema::List(item, a), Schema::ByteList(b)) => matches!(item.as_ref(), Schema::Uint8) && a == b,
+        (Schema::BitVector(a), Schema::BitVector(b)) => a == b,
+        (Schema::BitList(a), Schema::BitList(b)) => a == b,
+        (Schema::Vector(a, n), Schema::Vector(b, m)) => n == m && compatible(a, b),
+        (Schema::List(a, n), Schema::List(b, m)) => n == m && compatible(a, b),
+        (Schema::Container(a), Schema::Container(b)) => fields_compatible(a, b),
+        (Schema::Union(a), Schema::Union(b)) => options_agree(a, b),
+        (Schema::CompatibleUnion(a), Schema::CompatibleUnion(b)) => options_agree(a, b),
+        (Schema::Progressive(a, m), Schema::Progressive(b, n)) => {
+            match (&**a, &**b) {
+                (Schema::BitList(_), Schema::BitList(_)) => m.is_empty() && n.is_empty(),
+                (Schema::ByteList(_), Schema::ByteList(_)) => m.is_empty() && n.is_empty(),
+                (Schema::ByteList(_), Schema::List(x, _)) => m.is_empty() && n.is_empty() && matches!(**x, Schema::Uint8),
+                (Schema::List(x, _), Schema::ByteList(_)) => m.is_empty() && n.is_empty() && matches!(**x, Schema::Uint8),
+                (Schema::List(x, _), Schema::List(y, _)) => m.is_empty() && n.is_empty() && compatible(x, y),
+                (Schema::Container(x), Schema::Container(y)) => layout_left(x, m, 0, y, n),
+                _ => false,
+            }
+        }
+        (Schema::None, Schema::None) => true,
+        _ => false,
+    }
 }
 
 #[total]
@@ -152,7 +270,7 @@ impl Schema {
     pub(crate) fn option(&self, selector: u8) -> Result<&Schema, Error>
         ensures { elim result [ Ok s ↦ (specs.option_for self.now selector ≡ Some s.now) × (specs.schema_size s.now < specs.schema_size self.now) | Err e ↦ (e ≡ Error.Type) × (specs.option_for self.now selector ≡ None) ] }
     {
-        if let Self::Union(options) = self {
+        if let Self::Union(options) | Self::CompatibleUnion(options) = self {
             let mut rest = options.as_slice();
             while !rest.is_empty() {
                 let ((tag, schema), more) = rest.split_first().unwrap();
@@ -186,6 +304,23 @@ impl Schema {
                     if let Err(e) = option.fixed() { return Err(e); }
                     choices = more;
                 }
+                Ok(None)
+            }
+            Self::CompatibleUnion(options) => {
+                if options.is_empty() { return Err(Error::Schema); }
+                let mut rest = options.as_slice();
+                let mut seen = [false; 128];
+                while !rest.is_empty() {
+                    let ((id, option), more) = rest.split_first().unwrap();
+                    if *id == 0 || *id > 127 || seen[*id as usize] || matches!(option, Schema::None) {
+                        return Err(Error::Schema);
+                    }
+                    seen[*id as usize] = true;
+                    seen[0] = true;
+                    if let Err(e) = option.fixed() { return Err(e); }
+                    rest = more;
+                }
+                if !options_pairwise(options) { return Err(Error::Schema); }
                 Ok(None)
             }
             Self::None => Ok(None),
@@ -267,6 +402,16 @@ impl Schema {
         if let Value::Sequence(items) = value { return self.write_sequence(items); }
         if let Self::Union(_) = self {
             let Value::Selected(id, data) = value else { return Err(Error::Type); };
+            let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
+            let part = match option.encode(data) { Ok(b) => b, Err(e) => return Err(e) };
+            if let Err(e) = add(1, part.len()) { return Err(e); }
+            let mut out = Vec::new();
+            out.push(*id);
+            crate::append_bytes(&mut out, &part);
+            return Ok(out);
+        }
+        if let Self::CompatibleUnion(_) = self {
+            let Value::CompatibleSelected(id, data) = value else { return Err(Error::Type); };
             let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
             let part = match option.encode(data) { Ok(b) => b, Err(e) => return Err(e) };
             if let Err(e) = add(1, part.len()) { return Err(e); }
@@ -391,6 +536,14 @@ impl Schema {
                 let option = match self.option(id) { Ok(s) => s, Err(e) => return Err(e) };
                 match option.decode(tail) {
                     Ok(v) => Ok(Value::Selected(id, Box::new(v))),
+                    Err(e) => Err(e),
+                }
+            }
+            Self::CompatibleUnion(_) => {
+                let Some((&id, tail)) = bytes.split_first() else { return Err(Error::Length); };
+                let option = match self.option(id) { Ok(s) => s, Err(e) => return Err(e) };
+                match option.decode(tail) {
+                    Ok(v) => Ok(Value::CompatibleSelected(id, Box::new(v))),
                     Err(e) => Err(e),
                 }
             }

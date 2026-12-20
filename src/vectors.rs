@@ -878,296 +878,296 @@ use super::*;
     assert_eq!(record.hash_tree_root(), [0, 127, 128, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 }
 #[test] fn vector_93() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
     let input: &[u8] = &[];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_94() {
-    let s = Schema::Union(vec![(1, Schema::Uint32),(2, Schema::Uint32)]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Uint32),(2, Schema::Uint32)]);
     let input: &[u8] = &[2, 1, 2, 3, 4, 5];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_95() {
-    let s = Schema::Union(vec![(1, Schema::Uint32),(2, Schema::Uint32)]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Uint32),(2, Schema::Uint32)]);
     let input: &[u8] = &[1, 1, 2, 3];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_96() {
-    let s = Schema::Union(vec![(1, Schema::Bool),(2, Schema::Bool)]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Bool),(2, Schema::Bool)]);
     let input: &[u8] = &[1, 2];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_97() {
-    let s = Schema::Union(vec![(1, Schema::ByteList(4)),(2, Schema::ByteList(4))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::ByteList(4)),(2, Schema::ByteList(4))]);
     let input: &[u8] = &[2, 170, 187, 204, 221, 238];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_98() {
-    let s = Schema::Union(vec![(1, Schema::BitVector(4)),(2, Schema::BitVector(4))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::BitVector(4)),(2, Schema::BitVector(4))]);
     let input: &[u8] = &[2, 16];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_99() {
-    let s = Schema::Union(vec![(1, Schema::BitList(8)),(2, Schema::BitList(8))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::BitList(8)),(2, Schema::BitList(8))]);
     let input: &[u8] = &[2, 3, 0];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_100() {
-    let s = Schema::Union(vec![(1, Schema::Bool),(2, Schema::Bool)]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Bool),(2, Schema::Bool)]);
     let input: &[u8] = &[128, 1];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_101() {
-    let s = Schema::Union(vec![(1, Schema::Bool),(2, Schema::Bool)]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Bool),(2, Schema::Bool)]);
     let input: &[u8] = &[255, 1];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_102() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
     let input: &[u8] = &[0, 52, 18, 66];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_103() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
     let input: &[u8] = &[1, 52, 18, 66, 0];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_104() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
     let input: &[u8] = &[1, 52];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_105() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
     let input: &[u8] = &[3, 52, 18, 66];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_106() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,true]))]);
     let input: &[u8] = &[1, 6, 0, 0, 0, 238, 7, 170];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_107() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,true]))]);
     let input: &[u8] = &[2, 5, 0, 0, 0, 7, 170, 187];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_108() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,false,false,true])),(9, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::ByteList(4),Schema::Uint8])), vec![false,false,false,true,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,false,false,true])),(9, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::ByteList(4),Schema::Uint8])), vec![false,false,false,true,true,true]))]);
     let input: &[u8] = &[2, 9, 0, 0, 0, 9, 0, 0, 0, 7, 170];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_109() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,false,false,true])),(9, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::ByteList(4),Schema::Uint8])), vec![false,false,false,true,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,false,false,true])),(9, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::ByteList(4),Schema::Uint8])), vec![false,false,false,true,true,true]))]);
     let input: &[u8] = &[9, 0, 0, 0, 9, 0, 0, 0, 7, 170];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_110() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,true]))]);
     let input: &[u8] = &[1];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_111() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,false,false,true])),(9, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::ByteList(4),Schema::Uint8])), vec![false,false,false,true,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,false,false,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8,Schema::Uint8])), vec![false,true,true,false,false,true])),(9, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::ByteList(4),Schema::Uint8])), vec![false,false,false,true,true,true]))]);
     let input: &[u8] = &[9, 6, 0, 0, 0, 238, 7, 170, 187, 204, 221];
     assert!(s.decode(input).is_err());
 }
 #[test] fn vector_112() {
-    let s = Schema::Union(vec![(1, Schema::ByteVector(4)),(2, Schema::Vector(Box::new(Schema::Uint8), 4))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::ByteVector(4)),(2, Schema::Vector(Box::new(Schema::Uint8), 4))]);
     let input: &[u8] = &[1, 222, 173, 190, 239];
-    let expected = Value::Selected(1, Box::new(Value::Bytes(vec![222, 173, 190, 239])));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Bytes(vec![222, 173, 190, 239])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [62, 90, 37, 184, 117, 133, 207, 75, 209, 39, 156, 198, 106, 54, 24, 207, 99, 50, 100, 204, 149, 149, 55, 99, 164, 146, 122, 56, 121, 74, 60, 38]);
 }
 #[test] fn vector_113() {
-    let s = Schema::Union(vec![(1, Schema::ByteVector(4)),(2, Schema::Vector(Box::new(Schema::Uint8), 4))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::ByteVector(4)),(2, Schema::Vector(Box::new(Schema::Uint8), 4))]);
     let input: &[u8] = &[2, 222, 173, 190, 239];
-    let expected = Value::Selected(2, Box::new(Value::Sequence(vec![Value::Uint8(222),Value::Uint8(173),Value::Uint8(190),Value::Uint8(239)])));
+    let expected = Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![Value::Uint8(222),Value::Uint8(173),Value::Uint8(190),Value::Uint8(239)])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [195, 169, 197, 19, 187, 100, 225, 120, 253, 64, 83, 83, 239, 213, 191, 191, 15, 246, 70, 34, 42, 165, 181, 208, 31, 38, 37, 2, 19, 119, 112, 166]);
 }
 #[test] fn vector_114() {
-    let s = Schema::Union(vec![(1, Schema::Container(vec![Schema::Uint8,Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![true,false,true])])),(2, Schema::Container(vec![Schema::Uint8,Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![false,true,true])]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Container(vec![Schema::Uint8,Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![true,false,true])])),(2, Schema::Container(vec![Schema::Uint8,Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![false,true,true])]))]);
     let input: &[u8] = &[2, 9, 5, 0, 0, 0, 0, 0, 0, 0, 6];
-    let expected = Value::Selected(2, Box::new(Value::Sequence(vec![Value::Uint8(9),Value::Sequence(vec![Value::Uint64(5),Value::Uint8(6)])])));
+    let expected = Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![Value::Uint8(9),Value::Sequence(vec![Value::Uint64(5),Value::Uint8(6)])])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [33, 172, 119, 187, 204, 125, 182, 68, 108, 211, 25, 141, 244, 143, 31, 102, 138, 242, 126, 158, 224, 235, 76, 117, 190, 47, 150, 140, 245, 133, 8, 94]);
 }
 #[test] fn vector_115() {
-    let s = Schema::Union(vec![(1, Schema::Container(vec![Schema::Uint8,Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![true,false,true])])),(2, Schema::Container(vec![Schema::Uint8,Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![false,true,true])]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Container(vec![Schema::Uint8,Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![true,false,true])])),(2, Schema::Container(vec![Schema::Uint8,Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![false,true,true])]))]);
     let input: &[u8] = &[1, 9, 5, 0, 0, 0, 0, 0, 0, 0, 6];
-    let expected = Value::Selected(1, Box::new(Value::Sequence(vec![Value::Uint8(9),Value::Sequence(vec![Value::Uint64(5),Value::Uint8(6)])])));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Sequence(vec![Value::Uint8(9),Value::Sequence(vec![Value::Uint64(5),Value::Uint8(6)])])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [201, 10, 217, 171, 215, 180, 177, 122, 72, 59, 20, 216, 238, 105, 18, 218, 170, 43, 28, 156, 233, 165, 126, 160, 164, 16, 151, 35, 255, 159, 186, 73]);
 }
 #[test] fn vector_116() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![true,false,true])), usize::MAX)), vec![])),(2, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![false,true,true])), usize::MAX)), vec![]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![true,false,true])), usize::MAX)), vec![])),(2, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![false,true,true])), usize::MAX)), vec![]))]);
     let input: &[u8] = &[2, 3, 0, 0, 0, 0, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0, 0, 2];
-    let expected = Value::Selected(2, Box::new(Value::Sequence(vec![Value::Sequence(vec![Value::Uint64(3),Value::Uint8(1)]),Value::Sequence(vec![Value::Uint64(4),Value::Uint8(2)])])));
+    let expected = Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![Value::Sequence(vec![Value::Uint64(3),Value::Uint8(1)]),Value::Sequence(vec![Value::Uint64(4),Value::Uint8(2)])])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [208, 175, 170, 98, 6, 84, 234, 117, 79, 76, 94, 203, 246, 208, 120, 235, 57, 68, 123, 147, 125, 69, 22, 223, 174, 140, 213, 96, 101, 252, 184, 212]);
 }
 #[test] fn vector_117() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![true,false,true])), usize::MAX)), vec![])),(2, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![false,true,true])), usize::MAX)), vec![]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![true,false,true])), usize::MAX)), vec![])),(2, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Uint8])), vec![false,true,true])), usize::MAX)), vec![]))]);
     let input: &[u8] = &[1, 3, 0, 0, 0, 0, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0, 0, 2];
-    let expected = Value::Selected(1, Box::new(Value::Sequence(vec![Value::Sequence(vec![Value::Uint64(3),Value::Uint8(1)]),Value::Sequence(vec![Value::Uint64(4),Value::Uint8(2)])])));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Sequence(vec![Value::Sequence(vec![Value::Uint64(3),Value::Uint8(1)]),Value::Sequence(vec![Value::Uint64(4),Value::Uint8(2)])])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [53, 183, 84, 190, 0, 251, 107, 107, 91, 166, 51, 180, 228, 85, 7, 204, 27, 253, 255, 107, 200, 0, 25, 11, 13, 17, 90, 71, 40, 77, 23, 28]);
 }
 #[test] fn vector_118() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])), usize::MAX)), vec![])),(2, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])), usize::MAX)), vec![]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])), usize::MAX)), vec![])),(2, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])), usize::MAX)), vec![]))]);
     let input: &[u8] = &[1];
-    let expected = Value::Selected(1, Box::new(Value::Sequence(vec![])));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Sequence(vec![])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [232, 50, 210, 99, 170, 168, 249, 65, 125, 159, 69, 167, 2, 131, 79, 105, 97, 238, 123, 21, 173, 77, 61, 39, 242, 176, 244, 254, 121, 211, 48, 49]);
 }
 #[test] fn vector_119() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])), usize::MAX)), vec![])),(2, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])), usize::MAX)), vec![]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])), usize::MAX)), vec![])),(2, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])), usize::MAX)), vec![]))]);
     let input: &[u8] = &[2];
-    let expected = Value::Selected(2, Box::new(Value::Sequence(vec![])));
+    let expected = Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [103, 53, 99, 12, 13, 208, 174, 66, 245, 5, 207, 46, 34, 152, 81, 144, 46, 87, 4, 142, 15, 227, 11, 134, 20, 74, 61, 151, 165, 240, 244, 106]);
 }
 #[test] fn vector_120() {
-    let s = Schema::Union(vec![(1, Schema::List(Box::new(Schema::Uint16), 4)),(2, Schema::List(Box::new(Schema::Uint16), 4))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::List(Box::new(Schema::Uint16), 4)),(2, Schema::List(Box::new(Schema::Uint16), 4))]);
     let input: &[u8] = &[2];
-    let expected = Value::Selected(2, Box::new(Value::Sequence(vec![])));
+    let expected = Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [103, 53, 99, 12, 13, 208, 174, 66, 245, 5, 207, 46, 34, 152, 81, 144, 46, 87, 4, 142, 15, 227, 11, 134, 20, 74, 61, 151, 165, 240, 244, 106]);
 }
 #[test] fn vector_121() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
     let input: &[u8] = &[1, 52, 18, 66];
-    let expected = Value::Selected(1, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [24, 239, 66, 156, 149, 224, 120, 70, 189, 196, 237, 111, 171, 238, 114, 137, 127, 146, 115, 80, 207, 97, 250, 161, 86, 130, 231, 118, 228, 70, 84, 120]);
 }
 #[test] fn vector_122() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
     let input: &[u8] = &[2, 52, 18, 66];
-    let expected = Value::Selected(2, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])));
+    let expected = Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [8, 58, 239, 211, 32, 79, 109, 31, 8, 139, 60, 14, 170, 13, 201, 103, 180, 20, 171, 23, 126, 208, 221, 90, 126, 170, 6, 198, 114, 157, 26, 216]);
 }
 #[test] fn vector_123() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]);
     let input: &[u8] = &[127, 52, 18, 66];
-    let expected = Value::Selected(127, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])));
+    let expected = Value::CompatibleSelected(127, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [207, 85, 154, 172, 113, 90, 93, 128, 49, 93, 174, 136, 179, 114, 114, 82, 194, 64, 114, 66, 190, 41, 96, 64, 58, 166, 184, 163, 25, 126, 160, 1]);
 }
 #[test] fn vector_124() {
-    let s = Schema::Union(vec![(1, Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))])),(2, Schema::Union(vec![(5, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))])),(2, Schema::CompatibleUnion(vec![(5, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))]))]);
     let input: &[u8] = &[1, 2, 52, 18, 66];
-    let expected = Value::Selected(1, Box::new(Value::Selected(2, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])))));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])))));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [180, 91, 7, 253, 6, 127, 202, 168, 211, 157, 122, 131, 114, 60, 134, 128, 66, 79, 90, 209, 12, 118, 45, 99, 154, 74, 55, 160, 105, 127, 191, 52]);
 }
 #[test] fn vector_125() {
-    let s = Schema::Union(vec![(1, Schema::List(Box::new(Schema::Uint16), 4)),(2, Schema::List(Box::new(Schema::Uint16), 4))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::List(Box::new(Schema::Uint16), 4)),(2, Schema::List(Box::new(Schema::Uint16), 4))]);
     let input: &[u8] = &[1, 1, 0, 2, 0];
-    let expected = Value::Selected(1, Box::new(Value::Sequence(vec![Value::Uint16(1),Value::Uint16(2)])));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Sequence(vec![Value::Uint16(1),Value::Uint16(2)])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [190, 153, 246, 86, 89, 3, 116, 38, 14, 243, 121, 121, 86, 27, 111, 20, 70, 162, 57, 178, 123, 18, 163, 138, 201, 111, 244, 205, 17, 156, 31, 13]);
 }
 #[test] fn vector_126() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint32,Schema::Uint8])), vec![false,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint32,Schema::Uint8])), vec![false,true,true]))]);
     let input: &[u8] = &[1, 5, 0, 0, 0, 7];
-    let expected = Value::Selected(1, Box::new(Value::Sequence(vec![Value::Bytes(vec![]),Value::Uint8(7)])));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Sequence(vec![Value::Bytes(vec![]),Value::Uint8(7)])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [193, 68, 171, 11, 136, 129, 255, 241, 61, 45, 34, 198, 184, 237, 4, 220, 138, 83, 24, 201, 101, 134, 5, 139, 232, 108, 136, 184, 204, 79, 106, 13]);
 }
 #[test] fn vector_127() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint32,Schema::Uint8])), vec![false,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::ByteList(4),Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint32,Schema::Uint8])), vec![false,true,true]))]);
     let input: &[u8] = &[2, 5, 0, 0, 0, 7];
-    let expected = Value::Selected(2, Box::new(Value::Sequence(vec![Value::Uint32(5),Value::Uint8(7)])));
+    let expected = Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![Value::Uint32(5),Value::Uint8(7)])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [1, 223, 236, 203, 144, 177, 118, 251, 94, 36, 215, 45, 183, 150, 28, 134, 8, 250, 240, 213, 35, 120, 187, 247, 227, 230, 158, 232, 72, 163, 101, 57]);
 }
 #[test] fn vector_128() {
-    let s = Schema::Union(vec![(1, Schema::BitList(16)),(2, Schema::BitList(16))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::BitList(16)),(2, Schema::BitList(16))]);
     let input: &[u8] = &[2, 51];
-    let expected = Value::Selected(2, Box::new(Value::Bits(vec![true,true,false,false,true])));
+    let expected = Value::CompatibleSelected(2, Box::new(Value::Bits(vec![true,true,false,false,true])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [139, 225, 32, 151, 156, 116, 219, 193, 163, 12, 143, 136, 241, 200, 72, 167, 156, 21, 139, 216, 167, 162, 221, 211, 240, 147, 116, 104, 19, 162, 141, 148]);
 }
 #[test] fn vector_129() {
-    let s = Schema::Union(vec![(1, Schema::BitVector(8)),(2, Schema::BitVector(8))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::BitVector(8)),(2, Schema::BitVector(8))]);
     let input: &[u8] = &[1, 141];
-    let expected = Value::Selected(1, Box::new(Value::Bits(vec![true,false,true,true,false,false,false,true])));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Bits(vec![true,false,true,true,false,false,false,true])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [165, 31, 238, 82, 74, 227, 45, 154, 57, 249, 185, 32, 36, 219, 86, 174, 98, 11, 233, 72, 188, 135, 188, 121, 124, 4, 157, 170, 171, 88, 112, 253]);
 }
 #[test] fn vector_130() {
-    let s = Schema::Union(vec![(1, Schema::ByteList(8)),(2, Schema::ByteList(8))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::ByteList(8)),(2, Schema::ByteList(8))]);
     let input: &[u8] = &[2, 1, 2, 3];
-    let expected = Value::Selected(2, Box::new(Value::Bytes(vec![1, 2, 3])));
+    let expected = Value::CompatibleSelected(2, Box::new(Value::Bytes(vec![1, 2, 3])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [6, 253, 54, 97, 190, 227, 112, 213, 85, 202, 83, 235, 35, 82, 70, 89, 236, 5, 31, 143, 98, 82, 243, 191, 187, 49, 102, 53, 134, 44, 138, 92]);
 }
 #[test] fn vector_131() {
-    let s = Schema::Union(vec![(1, Schema::ByteVector(4)),(2, Schema::ByteVector(4))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::ByteVector(4)),(2, Schema::ByteVector(4))]);
     let input: &[u8] = &[1, 222, 173, 190, 239];
-    let expected = Value::Selected(1, Box::new(Value::Bytes(vec![222, 173, 190, 239])));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Bytes(vec![222, 173, 190, 239])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [62, 90, 37, 184, 117, 133, 207, 75, 209, 39, 156, 198, 106, 54, 24, 207, 99, 50, 100, 204, 149, 149, 55, 99, 164, 146, 122, 56, 121, 74, 60, 38]);
 }
 #[test] fn vector_132() {
-    let s = Schema::Union(vec![(1, Schema::Container(vec![Schema::Uint32,Schema::Uint32])),(2, Schema::Container(vec![Schema::Uint32,Schema::Uint32]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Container(vec![Schema::Uint32,Schema::Uint32])),(2, Schema::Container(vec![Schema::Uint32,Schema::Uint32]))]);
     let input: &[u8] = &[2, 13, 12, 11, 10, 4, 3, 2, 1];
-    let expected = Value::Selected(2, Box::new(Value::Sequence(vec![Value::Uint32(168496141),Value::Uint32(16909060)])));
+    let expected = Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![Value::Uint32(168496141),Value::Uint32(16909060)])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [25, 77, 111, 143, 243, 154, 167, 120, 233, 152, 28, 6, 247, 208, 192, 22, 235, 238, 115, 132, 57, 53, 70, 55, 156, 253, 129, 249, 10, 109, 213, 226]);
 }
 #[test] fn vector_133() {
-    let s = Schema::Union(vec![(42, Schema::Uint8)]);
+    let s = Schema::CompatibleUnion(vec![(42, Schema::Uint8)]);
     let input: &[u8] = &[42, 171];
-    let expected = Value::Selected(42, Box::new(Value::Uint8(171)));
+    let expected = Value::CompatibleSelected(42, Box::new(Value::Uint8(171)));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [78, 208, 54, 169, 119, 2, 11, 118, 43, 184, 91, 172, 90, 147, 96, 70, 122, 242, 69, 35, 123, 213, 32, 55, 151, 147, 54, 116, 250, 232, 105, 101]);
 }
 #[test] fn vector_134() {
-    let s = Schema::Union(vec![(1, Schema::Uint64),(64, Schema::Uint64)]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Uint64),(64, Schema::Uint64)]);
     let input: &[u8] = &[1, 239, 205, 171, 144, 120, 86, 52, 18];
-    let expected = Value::Selected(1, Box::new(Value::Uint64(1311768467294899695)));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Uint64(1311768467294899695)));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [44, 126, 10, 215, 69, 24, 32, 106, 85, 72, 72, 201, 39, 107, 225, 67, 50, 157, 192, 201, 217, 127, 149, 186, 159, 68, 153, 197, 202, 134, 29, 39]);
 }
 #[test] fn vector_135() {
-    let s = Schema::Union(vec![(1, Schema::Uint64),(64, Schema::Uint64)]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Uint64),(64, Schema::Uint64)]);
     let input: &[u8] = &[64, 239, 205, 171, 144, 120, 86, 52, 18];
-    let expected = Value::Selected(64, Box::new(Value::Uint64(1311768467294899695)));
+    let expected = Value::CompatibleSelected(64, Box::new(Value::Uint64(1311768467294899695)));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [199, 175, 27, 11, 226, 209, 209, 75, 29, 45, 104, 212, 39, 246, 97, 54, 46, 211, 119, 154, 37, 155, 248, 78, 188, 169, 158, 52, 174, 224, 83, 255]);
 }
 #[test] fn vector_136() {
-    let s = Schema::Union(vec![(1, Schema::Vector(Box::new(Schema::Uint16), 3)),(2, Schema::Vector(Box::new(Schema::Uint16), 3))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Vector(Box::new(Schema::Uint16), 3)),(2, Schema::Vector(Box::new(Schema::Uint16), 3))]);
     let input: &[u8] = &[1, 17, 17, 34, 34, 51, 51];
-    let expected = Value::Selected(1, Box::new(Value::Sequence(vec![Value::Uint16(4369),Value::Uint16(8738),Value::Uint16(13107)])));
+    let expected = Value::CompatibleSelected(1, Box::new(Value::Sequence(vec![Value::Uint16(4369),Value::Uint16(8738),Value::Uint16(13107)])));
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [2, 191, 32, 253, 86, 12, 40, 135, 217, 168, 214, 79, 106, 188, 144, 123, 67, 28, 42, 219, 125, 182, 34, 130, 98, 207, 46, 26, 75, 84, 253, 97]);
@@ -1203,7 +1203,7 @@ use super::*;
     assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_142() {
-    let s = Schema::Container(vec![Schema::Uint32,Schema::Union(vec![(1, Schema::Bool),(2, Schema::Bool)])]);
+    let s = Schema::Container(vec![Schema::Uint32,Schema::CompatibleUnion(vec![(1, Schema::Bool),(2, Schema::Bool)])]);
     let input: &[u8] = &[7, 0, 0, 0, 8, 0, 0, 0];
     assert!(s.decode(input).is_err());
 }
@@ -1326,9 +1326,9 @@ use super::*;
     assert_eq!(record.hash_tree_root(), [190, 35, 80, 118, 154, 145, 76, 218, 100, 187, 230, 241, 225, 3, 55, 17, 181, 28, 146, 172, 208, 0, 144, 231, 155, 175, 12, 193, 221, 153, 173, 117]);
 }
 #[test] fn vector_161() {
-    let s = Schema::Container(vec![Schema::Uint64,Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))])]);
+    let s = Schema::Container(vec![Schema::Uint64,Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))])]);
     let input: &[u8] = &[7, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 1, 52, 18, 66];
-    let expected = Value::Sequence(vec![Value::Uint64(7),Value::Selected(1, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])))]);
+    let expected = Value::Sequence(vec![Value::Uint64(7),Value::CompatibleSelected(1, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])))]);
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [107, 209, 188, 140, 9, 4, 108, 50, 156, 201, 47, 145, 117, 174, 227, 79, 156, 142, 163, 172, 57, 41, 11, 67, 102, 252, 44, 197, 244, 209, 171, 18]);
@@ -2229,9 +2229,9 @@ use super::*;
     assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_257() {
-    let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))])])), vec![true,false,true]);
+    let s = Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint64,Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))])])), vec![true,false,true]);
     let input: &[u8] = &[7, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 1, 52, 18, 66];
-    let expected = Value::Sequence(vec![Value::Uint64(7),Value::Selected(1, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])))]);
+    let expected = Value::Sequence(vec![Value::Uint64(7),Value::CompatibleSelected(1, Box::new(Value::Sequence(vec![Value::Uint16(4660),Value::Uint8(66)])))]);
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [225, 182, 48, 33, 91, 137, 197, 94, 20, 18, 140, 36, 148, 100, 203, 95, 194, 134, 0, 181, 234, 16, 185, 108, 222, 72, 248, 168, 159, 209, 101, 176]);
@@ -2459,9 +2459,9 @@ use super::*;
     assert!(s.unpack(input).is_err());
 }
 #[test] fn vector_280() {
-    let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))])), usize::MAX)), vec![]);
+    let s = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true])),(127, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true]))])), usize::MAX)), vec![]);
     let input: &[u8] = &[8, 0, 0, 0, 12, 0, 0, 0, 1, 1, 0, 2, 2, 3, 0, 4];
-    let expected = Value::Sequence(vec![Value::Selected(1, Box::new(Value::Sequence(vec![Value::Uint16(1),Value::Uint8(2)]))),Value::Selected(2, Box::new(Value::Sequence(vec![Value::Uint16(3),Value::Uint8(4)])))]);
+    let expected = Value::Sequence(vec![Value::CompatibleSelected(1, Box::new(Value::Sequence(vec![Value::Uint16(1),Value::Uint8(2)]))),Value::CompatibleSelected(2, Box::new(Value::Sequence(vec![Value::Uint16(3),Value::Uint8(4)])))]);
     assert_eq!(s.decode(input).unwrap(), expected);
     assert_eq!(s.encode(&expected).unwrap().as_slice(), input);
     assert_eq!(s.hash_tree_root(&expected).unwrap(), [74, 80, 64, 46, 229, 204, 33, 207, 88, 222, 8, 151, 17, 255, 244, 171, 142, 106, 103, 47, 209, 125, 95, 207, 80, 139, 118, 207, 225, 67, 204, 109]);
@@ -3585,12 +3585,12 @@ use super::*;
     assert_eq!(actual.siblings, expected.siblings);
 }
 #[test] fn proof_4() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Container(vec![Schema::Uint16,Schema::Uint16]),Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Container(vec![Schema::Uint16,Schema::Uint16]),Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
     let tree = s.tree(&s.decode(&[2, 52, 18, 66]).unwrap()).unwrap();
     assert!(tree.prove(16).is_none());
 }
 #[test] fn proof_5() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Container(vec![Schema::Uint16,Schema::Uint16]),Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Container(vec![Schema::Uint16,Schema::Uint16]),Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
     let tree = s.tree(&s.decode(&[1, 52, 18, 120, 86, 66]).unwrap()).unwrap();
     let p = Proof::from_bytes(&[52, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[&[120, 86, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[213, 205, 247, 68, 198, 93, 138, 60, 219, 200, 26, 20, 250, 67, 246, 8, 195, 183, 132, 155, 24, 251, 126, 192, 111, 208, 77, 197, 25, 229, 120, 146],&[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]);
     assert_eq!(p.as_ref().is_some_and(|p| p.verify(16, [36, 211, 149, 59, 3, 225, 228, 216, 120, 172, 2, 140, 208, 188, 53, 226, 131, 112, 146, 46, 219, 82, 160, 160, 80, 159, 39, 196, 37, 242, 28, 219])), true);
@@ -3600,7 +3600,7 @@ use super::*;
     assert_eq!(actual.siblings, expected.siblings);
 }
 #[test] fn proof_6() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
     let tree = s.tree(&s.decode(&[2, 52, 18, 66]).unwrap()).unwrap();
     let p = Proof::from_bytes(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[&[234, 108, 131, 81, 169, 109, 0, 103, 103, 25, 252, 221, 218, 224, 237, 220, 193, 17, 103, 115, 65, 48, 84, 214, 74, 25, 224, 88, 192, 44, 139, 242]]);
     assert_eq!(p.as_ref().is_some_and(|p| p.verify(3, [8, 58, 239, 211, 32, 79, 109, 31, 8, 139, 60, 14, 170, 13, 201, 103, 180, 20, 171, 23, 126, 208, 221, 90, 126, 170, 6, 198, 114, 157, 26, 216])), true);
@@ -3610,7 +3610,7 @@ use super::*;
     assert_eq!(actual.siblings, expected.siblings);
 }
 #[test] fn proof_7() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
     let tree = s.tree(&s.decode(&[2, 52, 18, 66]).unwrap()).unwrap();
     let p = Proof::from_bytes(&[66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[&[52, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75],&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]);
     assert_eq!(p.as_ref().is_some_and(|p| p.verify(73, [8, 58, 239, 211, 32, 79, 109, 31, 8, 139, 60, 14, 170, 13, 201, 103, 180, 20, 171, 23, 126, 208, 221, 90, 126, 170, 6, 198, 114, 157, 26, 216])), true);
@@ -3620,7 +3620,7 @@ use super::*;
     assert_eq!(actual.siblings, expected.siblings);
 }
 #[test] fn proof_8() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
     let tree = s.tree(&s.decode(&[2, 52, 18, 66]).unwrap()).unwrap();
     let p = Proof::from_bytes(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[&[2, 90, 117, 11, 111, 8, 150, 159, 92, 79, 100, 142, 61, 123, 212, 232, 45, 27, 226, 253, 177, 20, 111, 76, 44, 183, 175, 255, 42, 179, 77, 219],&[6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]);
     assert_eq!(p.as_ref().is_some_and(|p| p.verify(8, [8, 58, 239, 211, 32, 79, 109, 31, 8, 139, 60, 14, 170, 13, 201, 103, 180, 20, 171, 23, 126, 208, 221, 90, 126, 170, 6, 198, 114, 157, 26, 216])), true);
@@ -3630,7 +3630,7 @@ use super::*;
     assert_eq!(actual.siblings, expected.siblings);
 }
 #[test] fn proof_9() {
-    let s = Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
+    let s = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![true,false,true])),(2, Schema::Progressive(Box::new(Schema::Container(vec![Schema::Uint16,Schema::Uint8])), vec![false,true,true]))]);
     let tree = s.tree(&s.decode(&[1, 52, 18, 66]).unwrap()).unwrap();
     let p = Proof::from_bytes(&[66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75],&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[52, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]);
     assert_eq!(p.as_ref().is_some_and(|p| p.verify(73, [24, 239, 66, 156, 149, 224, 120, 70, 189, 196, 237, 111, 171, 238, 114, 137, 127, 146, 115, 80, 207, 97, 250, 161, 86, 130, 231, 118, 228, 70, 84, 120])), true);

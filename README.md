@@ -159,6 +159,13 @@ the loops to the mathematical recurrences.
   the selector byte alone and roots as `mix_in_selector(zero_chunk, 0)`
   (`union_none_wire_root`). EthLib has no legacy unions, so these stay proved
   against the local model only.
+- Compatible unions (EIP-8016) are `Schema::CompatibleUnion`: selectors 1 to
+  127, distinct, no `None` option, options pairwise compatible under the
+  spec's rules (`Valid`), wire = selector byte then the option's bytes, root =
+  `mix_in_selector(option root, selector)`. The codec, tree and default
+  contracts cover them against the local model, and the ssz-specs v0.2.0
+  fixtures pass. Their refinement against EthLib's `compatible_union` is in
+  progress; until then they sit outside `Shared`.
 - [Electra, Fulu and Gloas constructors](src/forks.rt) produce every container
   reachable from `BeaconBlock`, `SignedBeaconBlock` and `BeaconState` for both
   presets, from [consensus-specs v1.6.0-beta.0](https://github.com/ethereum/consensus-specs/tree/34ed95a58164d22b200df7ef4fb6dc1301599474)
@@ -287,7 +294,7 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 
 Excluded from the translation, by name: EthLib's random-oracle proofs (the
 collision-extraction theorems above cover the same ground) and its typed
-layer. Its JSON codec is translated. In progress: compatible unions.
+layer. Its JSON codec is translated. In progress: refining compatible unions against EthLib.
 
 These proofs establish functional correctness against the local model.
 They do not verify its transcription from Ethereum's specifications, the
