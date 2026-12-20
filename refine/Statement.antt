@@ -1,2 +1,79 @@
--- Item 4. Owned by worker H2.
-from Rattle.ssz.specs use Schema
+-- The headline: a hash tree root commits to its value.
+--
+-- Two values that our encoder accepts at one schema, with one hash_tree_root, are the same value, unless
+-- someone holds two different 64-byte messages with one SHA-256 digest.
+--
+-- The statement uses rattle-ssz's own model (Rattle.ssz.specs: Schema, Value, write_value, build_tree, root)
+-- and, for the hash, only EthLib's SHA-256 (`Sha256.hash`, a function on Lean's ByteArray). A reviewer reads
+-- the definitions in this file and those, and no translated EthLib theorem.
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, ap, sym, ◌∙◌
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Bool use Bool, false
+from native.List use length
+from ml.Init.Prelude use ByteArray, UInt8, UInt8-of_nat, List-nil-con, List-cons-con
+from ml.EthLib.Cryptography.Hash.Sha256 use EthLib-Cryptography-Hash-Sha256-hash
+from Rattle.ssz.specs use Schema, Value, Bytes, write_value, build_tree, root, NativeSchema, NativeValue, ValueBytes,
+    root_binding, deneb_BeaconState
+use Refine.Sha256 as S
+use Refine.Inherit as I
+use Refine.Domain as D
+
+-- ---- what the statement says
+
+-- What `Schema::hash_tree_root` computes: the root of the tree our builder makes of the value.
+abbrev pub hash_tree_root : Schema → Value → List ℕ
+hash_tree_root s v = root (build_tree s v false [])
+
+-- What our encoder accepts: integers fit their widths, wide integers and byte strings hold bytes, and
+-- `write_value` succeeds (so every length, limit and offset is within range, the wire below 2 ^ 32 bytes).
+abbrev pub Encodable : Schema → Value → Type 0
+Encodable s v = NativeValue v × ValueBytes v × (write_value s v).0
+
+-- A list of byte values as Lean's ByteArray.
+abbrev pub as_bytes_list : List ℕ → ml.Init.Prelude.List {0} UInt8
+as_bytes_list [] = List-nil-con
+as_bytes_list (b ∷ bs) = List-cons-con (UInt8-of_nat b) (as_bytes_list bs)
+
+abbrev pub as_bytes : List ℕ → ByteArray
+as_bytes bs = record { data' = record { to_list = as_bytes_list bs } }
+
+-- Two different messages of 64 bytes each with one SHA-256 digest.
+abbrev pub Sha256Collision : Type 0
+Sha256Collision = (m1 m2 : List ℕ) × (length m1 ≡ 64) × (length m2 ≡ 64) × Bytes m1 × Bytes m2 × (m1 ≢ m2) ×
+    (EthLib-Cryptography-Hash-Sha256-hash (as_bytes m1) ≡ EthLib-Cryptography-Hash-Sha256-hash (as_bytes m2))
+
+-- ---- a lemma
+
+-- EthLib's collision form (`MessageCollision` of two ByteArrays), read as byte lists. `as_bytes` is the map the
+-- SHA-256 refinement uses (`S.of_bytes`), so its round trips are `S.of_bytes_of`.
+pub as_lists : I.ShaCollision → Sha256Collision
+as_lists (m1, m2, c) =
+    let (s1, (s2, (apart, same))) = I.message_out m1 m2 c in
+    let back1 : as_bytes (S.bytes_of m1) ≡ m1 = S.of_bytes_of m1 in
+    let back2 : as_bytes (S.bytes_of m2) ≡ m2 = S.of_bytes_of m2 in
+    ( S.bytes_of m1, S.bytes_of m2
+    , S.bytes_of_length m1 ∙ s1 ∙ I.sixty_four, S.bytes_of_length m2 ∙ s2 ∙ I.sixty_four
+    , S.bytes_of_small m1, S.bytes_of_small m2
+    , (λ e. apart (sym back1 ∙ ap as_bytes e ∙ back2))
+    , ap EthLib-Cryptography-Hash-Sha256-hash back1 ∙ same ∙ sym (ap EthLib-Cryptography-Hash-Sha256-hash back2) )
+
+-- ---- the headline
+
+-- `NativeSchema s`: every integer and every element has a positive width, and containers hold fields.
+-- Every beacon schema we ship meets it, and `Shared` too (Refine.Domain).
+-- Proof: our model's root binding (specs `root_binding`, by induction on the schema) ends in a collision of
+-- `pair`, which is a SHA-256 collision by the SHA-256 refinement (`pair_is_hash`, via `Inherit.sha_of_collision`).
+pub hash_tree_root_binding : (s : Schema) → NativeSchema s → (v1 v2 : Value) → Encodable s v1 → Encodable s v2 →
+    hash_tree_root s v1 ≡ hash_tree_root s v2 → (v1 ≡ v2) ⊎ Sha256Collision
+hash_tree_root_binding s native v1 v2 (n1, b1, w1) (n2, b2, w2) same =
+    elim (root_binding s native v1 v2 n1 b1 n2 b2 w1 w2 same)
+      [ inl e ↦ inl e
+      | inr c ↦ inr (as_lists (I.sha_of_collision c)) ]
+
+-- An instance: the Deneb beacon state, for both presets.
+pub deneb_state_binding : (minimal : Bool) (v1 v2 : Value) →
+    Encodable (deneb_BeaconState minimal) v1 → Encodable (deneb_BeaconState minimal) v2 →
+    hash_tree_root (deneb_BeaconState minimal) v1 ≡ hash_tree_root (deneb_BeaconState minimal) v2 → (v1 ≡ v2) ⊎ Sha256Collision
+deneb_state_binding minimal = hash_tree_root_binding (deneb_BeaconState minimal) (D.deneb_native minimal).2
