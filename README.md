@@ -178,8 +178,8 @@ the loops to the mathematical recurrences.
 
 [EthLib](https://github.com/ethereum/EthLib/tree/91199f423de1e2ebb9704e51bc6d4ee575b17f89)'s
 SSZ spec and its deterministic proofs, translated into AnTT by Rattle's Lean
-translator (with [this patch](tools/translator-patches/) for nested
-inductives), are mounted as `ml`. [refine/](refine/) states theorems over our
+translator (with [these patches](tools/translator-patches/) for nested
+inductives, including Lean's `Json`), are mounted as `ml`. [refine/](refine/) states theorems over our
 model and EthLib's definitions together. It rests on exactly three axioms,
 those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 `ml.Base.Choice.eps`.
@@ -206,11 +206,16 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   any field naming. `deneb_shared` and `forks_shared` show every Deneb,
   Electra, Fulu and Gloas block, signed block and state schema is in that
   domain, including lists of containers.
+- `proof_binding` and `multiproof_binding`: two proofs that `Proof::verify`
+  or `MultiProof::verify` accepts for one index set and root carry the same
+  leaves, or yield a SHA-256 collision (EthLib's `MessageCollision`, equivalent
+  to our `Collision`). `helpers_exact`, `helpers_bound` and `helpers_cut`
+  count a multiproof's helpers, from EthLib's helper-index theorems.
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
 
 Excluded from the translation, by name: EthLib's random-oracle proofs (the
-collision-extraction theorems above cover the same ground), its JSON codec
-and its typed layer. In progress: codec refinement (`encode`/`decode` against
+collision-extraction theorems above cover the same ground) and its typed
+layer. Its JSON codec is translated. In progress: codec refinement (`encode`/`decode` against
 `serialize`/`deserialize`, with EthLib's error kinds), tree-root and
 multiproof refinement, and the theorems inherited through them.
 
