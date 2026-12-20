@@ -50,6 +50,12 @@ use Rattle.ssz.specs.Gindex as G
 use Refine.Merkle as M
 use Refine.Sha256 as S
 use Refine.Bind as B
+use Refine.Embed as E
+use Refine.Codec as C
+from Rattle.ssz.specs use Schema, Value, unsigned, number, write_value, NativeValue, ValueBytes
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Size use Representable, representable_of_serialize, Representable-serialize,
+    size_of_representable_uint
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.Fits use EthLib-Serialization-Ssz-Fits
 
 -- ---- Collisions: EthLib's form and ours are the same thing
 
@@ -563,3 +569,40 @@ packed_cost limit b nonempty =
     let f = flat_chunks b (chunk_count (length b)) in
     let cost = merkleize_cost limit (chunk_roots b) f.0 (omega only (f.1, nonempty)) in
     omega only (cost, f.1)
+
+-- ---- 4. Encoded size
+
+-- 4a. What our encoder writes has EthLib's structural size witness, at its own length (Codec/Size
+-- `representable_of_serialize`, through `writes_all`). `ν` names container fields, which EthLib's types carry.
+pub encoded_representable : (ν : E.Naming) (s : Schema) (v : Value) → C.Shared s → NativeValue v → ValueBytes v →
+    (write_value s v).0 → Representable (E.desc ν s) (E.embed v) (length (write_value s v).1)
+encoded_representable ν s v shared nv bv ok =
+    let wrote = C.writes_all ν s shared v nv bv ok in
+    subst (Representable (E.desc ν s) (E.embed v)) (C.bytes_size (write_value s v).1)
+        (representable_of_serialize (E.desc ν s) (E.embed v) (E.bytes (write_value s v).1) wrote)
+
+-- 4b. An unsigned integer of `n` bytes encodes to exactly `n` bytes (Codec/Size `size_of_representable_uint`).
+pub uint_size : (n : ℕ) (v : Value) → NativeValue v → ValueBytes v → (write_value (unsigned n) v).0 →
+    length (write_value (unsigned n) v).1 ≡ n
+uint_size n v nv bv ok =
+    size_of_representable_uint n (E.embed v) (length (write_value (unsigned n) v).1)
+        (encoded_representable (λ _. P.List-nil-con) (unsigned n) v tt nv bv ok)
+
+-- The premises can be met: a uint16 holding 258.
+pub uint_size_smoke : length (write_value (unsigned 2) (number 2 258)).1 ≡ 2
+uint_size_smoke = uint_size 2 (number 2 258) grind grind grind
+
+ok_same : (a b : ByteArray) → C.ok a ≡ C.ok b → a ≡ b
+ok_same a b eq = λ k. elim (eq k) as (λ _. ByteArray) [ P.Except-error-con _ ↦ a | P.Except-ok-con x ↦ x ]
+
+-- 4c. Every size EthLib's `Representable` witnesses for a value it admits is the length our encoder writes
+-- (Codec/Size `Representable.serialize`). `Fits` is EthLib's admissibility; it drops out once
+-- `Desc.wellFormed (desc ν s) = .ok ()` is proved of our schemas, by `fits_of_serialize` and `writes_all`.
+pub representable_size : (ν : E.Naming) (s : Schema) (v : Value) (k : ℕ) → C.Shared s → NativeValue v → ValueBytes v →
+    (write_value s v).0 → Representable (E.desc ν s) (E.embed v) k → EthLib-Serialization-Ssz-Fits (E.desc ν s) (E.embed v) →
+    k ≡ length (write_value s v).1
+representable_size ν s v k shared nv bv ok represented fits =
+    let w = (write_value s v).1 in
+    let wrote = C.writes_all ν s shared v nv bv ok in
+    ∥∥₁_elim (Representable-serialize (E.desc ν s) (E.embed v) k represented fits) (path-prop ℕ ℕ_coded k (length w))
+        (λ got. sym got.1.1 ∙ ap P.ByteArray-size (ok_same got.0 (E.bytes w) (sym got.1.0 ∙ wrote)) ∙ C.bytes_size w)
