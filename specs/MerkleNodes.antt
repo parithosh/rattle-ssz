@@ -1,11 +1,22 @@
 -- Where the siblings of a branch sit in the tree: beside each node on the path from an index to the root.
-from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌-◌, ◌<◌
+from Prim.Native.Nat use ℕ, zero, suc, log2, ◌/◌, ◌%◌, ◌-◌, ◌+◌, ◌*◌, ◌<◌
 from native.Bool use eqb
-from std.Bool use cond
-from std.List use List, [], ◌∷◌
-from std.Option use some
-from std.Path use ◌≡◌
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+from std.Logic use ◌↔◌, ◌⊎◌, ◌≢◌, inl, inr
 from package.Rattle.ssz.specs use Tree, tip, fork, root, zero_root, HasRoot, lookup, lookup_step, sibling_index
+from package.Rattle.ssz.specs use Frontier, find_root, put_root, erase_root, pair, parent_hash, Fold, fold_last, weight
+from package.Rattle.ssz.specs use Check, combine_roots, reduce_last, end_weight, erase_weight, put_weight, Collect
+from package.Rattle.ssz.specs.Gindex use check, valid, disjoint, ancestors
+from package.Rattle.ssz.specs use Located
+from std.List use append_assoc, append-nil
+from native.List use length, length-eq-zero_iff
+from native.Nat use pow-le-pow_right
+from native.Bits use log2_self-le, lt-log2_self
+from std.Path use subst
+from package.Rattle.ssz.specs.Gindex use has, climb, sibling, paths, missing, Desc, has_missing, missing_desc, unique, climb_step, log_step
 
 abbrev pub Beside : Tree → ℕ → List (List ℕ) → Type 0
 Beside t i [] = i ≡ 1
@@ -28,3 +39,1194 @@ beside_padding t i h d gt deep parent =
     let big : 1 < j = grind in
     let half : j / 2 ≡ i / 2 = grind in
     grind (lookup_step t j big)
+
+-- The helper indices of a frontier, in the order the frontier fold consumes them.
+-- The fold pops its largest index. When the sibling is not in the frontier, the next helper sits there.
+abbrev pub keys : Frontier → List ℕ
+keys [] = []
+keys (x ∷ xs) = x.0 ∷ keys xs
+
+-- An index and its ancestors below the root.
+abbrev pub pth : ℕ → List ℕ
+pth f = climb false f (log2 f)
+
+abbrev pub touch : Frontier → ℕ → Bool
+touch xs q = has q (paths (keys xs))
+
+abbrev pub needs : Frontier → List ℕ
+needs xs = let ps = paths (keys xs) in missing ps (map sibling ps)
+
+pub has_append : (q : ℕ) (a b : List ℕ) → has q (a ++ b) ≡ cond (has q a) true (has q b)
+has_append q [] b = refl
+has_append q (x ∷ a) b = grind (has_append q a b)
+
+pub sibling_twice : (k : ℕ) → sibling (sibling k) ≡ k
+sibling_twice k = grind
+
+pub has_siblings : (k : ℕ) (ps : List ℕ) → has k (map sibling ps) ≡ has (sibling k) ps
+has_siblings k [] = refl
+has_siblings k (p ∷ ps) = grind (has_siblings k ps, sibling_twice k, sibling_twice p)
+
+pub pth_small : (f : ℕ) → f < 2 → pth f ≡ []
+pth_small zero _ = refl
+pth_small (suc zero) _ = refl
+pth_small (suc (suc f)) bad = absurd omega
+
+pub pth_step : (f : ℕ) → 1 < f → pth f ≡ f ∷ pth (f / 2)
+pth_step f gt = climb_step false f gt
+
+pub pth_up : (q f : ℕ) → 1 < f → has q (pth f) ≡ cond (eqb q f) true (has q (pth (f / 2)))
+pth_up q f gt = ap (has q) (pth_step f gt)
+
+pth_bound_fuel : (n f q : ℕ) → f < suc n → has q (pth f) ≡ true → (1 < q) × (q < suc f)
+pth_bound_fuel zero f q lt hit = absurd (grind (pth_small f omega))
+pth_bound_fuel (suc n) f q lt hit =
+    let split : (f < 2) ⊎ (1 < f) = omega in
+    elim split
+      [ inl small ↦ absurd (grind (pth_small f small))
+      | inr gt ↦
+          let cases : (q ≡ f) ⊎ (q ≢ f) = omega in
+          elim cases
+            [ inl same ↦ (omega, omega)
+            | inr other ↦
+                let above : has q (pth (f / 2)) ≡ true = grind (pth_up q f gt) in
+                let ih = pth_bound_fuel n (f / 2) q omega above in
+                (ih.0, omega only ih.1) ] ]
+
+-- A node on the path of `f` is below the root and no larger than `f`.
+pub pth_bound : (f q : ℕ) → has q (pth f) ≡ true → (1 < q) × (q < suc f)
+pth_bound f q hit = pth_bound_fuel f f q omega hit
+
+-- A node on the path of `f` other than `f` is on the path of its parent, so at most half of it.
+pub pth_half : (f q : ℕ) → has q (pth f) ≡ true → q ≢ f → 2 * q < suc f
+pth_half f q hit other =
+    let gt : 1 < f = omega only ((pth_bound f q hit).0, (pth_bound f q hit).1) in
+    let above : has q (pth (f / 2)) ≡ true = grind (pth_up q f gt) in
+    omega only (pth_bound (f / 2) q above).1
+
+pub touch_put : (a : ℕ) (v : List ℕ) (ys : Frontier) (q : ℕ) →
+    touch (put_root a v ys) q ≡ cond (has q (pth a)) true (touch ys q)
+touch_put a v [] q = has_append q (pth a) []
+touch_put a v (y ∷ ys) q =
+    grind (touch_put a v ys q, has_append q (pth a) (paths (keys (y ∷ ys))), has_append q (pth y.0) (paths (keys ys)),
+        has_append q (pth y.0) (paths (keys (put_root a v ys))))
+
+pub erase_absent : (j : ℕ) (xs : Frontier) → find_root j xs ≡ none → erase_root j xs ≡ xs
+erase_absent j [] _ = refl
+erase_absent j (x ∷ xs) miss = grind (erase_absent j xs)
+
+pub touch_erase : (j : ℕ) (o : List ℕ) (xs : Frontier) (q : ℕ) → find_root j xs ≡ some o →
+    touch xs q ≡ cond (has q (pth j)) true (touch (erase_root j xs) q)
+touch_erase j o [] q bad = absurd grind
+touch_erase j o (x ∷ xs) q hit =
+    grind (touch_erase j o xs q, has_append q (pth x.0) (paths (keys xs)), has_append q (pth x.0) (paths (keys (erase_root j xs))))
+
+pub touch_end : (xs : Frontier) (i : ℕ) (h : List ℕ) (q : ℕ) →
+    touch (xs ++ [ (i, h) ]) q ≡ cond (touch xs q) true (has q (pth i))
+touch_end [] i h q = grind (has_append q (pth i) [])
+touch_end (x ∷ xs) i h q =
+    grind (touch_end xs i h q, has_append q (pth x.0) (paths (keys xs)), has_append q (pth x.0) (paths (keys (xs ++ [ (i, h) ]))))
+
+-- The frontier keeps its keys in strictly ascending order, so its last entry is its largest index.
+abbrev pub Under : ℕ → Frontier → Type 0
+Under i [] = Unit {0}
+Under i (x ∷ xs) = (x.0 < i) × Under i xs
+
+abbrev pub Over : ℕ → Frontier → Type 0
+Over a [] = Unit {0}
+Over a (x ∷ xs) = (a < x.0) × Over a xs
+
+abbrev pub Asc : Frontier → Type 0
+Asc [] = Unit {0}
+Asc (x ∷ xs) = Over x.0 xs × Asc xs
+
+pub over_weaken : (a b : ℕ) (xs : Frontier) → a < suc b → Over b xs → Over a xs
+over_weaken a b [] _ _ = tt
+over_weaken a b (x ∷ xs) le (lt, rest) = (omega, over_weaken a b xs le rest)
+
+pub over_put : (a b : ℕ) (v : List ℕ) (xs : Frontier) → a < b → Over a xs → Over a (put_root b v xs)
+over_put a b v [] lt _ = (lt, tt)
+over_put a b v (x ∷ xs) lt (ax, rest) = grind (over_put a b v xs lt rest)
+
+pub asc_put : (b : ℕ) (v : List ℕ) (xs : Frontier) → Asc xs → Asc (put_root b v xs)
+asc_put b v [] _ = (tt, tt)
+asc_put b v (x ∷ xs) (over, rest) =
+    let front : b < x.0 → Over b xs = λ lt. over_weaken b x.0 xs omega over in
+    let back : x.0 < b → Over x.0 (put_root b v xs) = λ lt. over_put x.0 b v xs lt over in
+    grind (asc_put b v xs rest)
+
+pub over_erase : (a j : ℕ) (xs : Frontier) → Over a xs → Over a (erase_root j xs)
+over_erase a j [] _ = tt
+over_erase a j (x ∷ xs) (ax, rest) = grind (over_erase a j xs rest)
+
+pub asc_erase : (j : ℕ) (xs : Frontier) → Asc xs → Asc (erase_root j xs)
+asc_erase j [] _ = tt
+asc_erase j (x ∷ xs) (over, rest) = grind (asc_erase j xs rest, over_erase x.0 j xs over)
+
+pub over_end : (a : ℕ) (xs : Frontier) (i : ℕ) (h : List ℕ) → Over a (xs ++ [ (i, h) ]) → Over a xs × (a < i)
+over_end a [] i h (lt, _) = (tt, lt)
+over_end a (x ∷ xs) i h (ax, rest) = let tail = over_end a xs i h rest in ((ax, tail.0), tail.1)
+
+pub asc_end : (xs : Frontier) (i : ℕ) (h : List ℕ) → Asc (xs ++ [ (i, h) ]) → Asc xs × Under i xs
+asc_end [] i h _ = (tt, tt)
+asc_end (x ∷ xs) i h (over, rest) =
+    let head = over_end x.0 xs i h over in
+    let tail = asc_end xs i h rest in
+    ((head.0, tail.0), (head.1, tail.1))
+
+pub under_erase : (i j : ℕ) (xs : Frontier) → Under i xs → Under i (erase_root j xs)
+under_erase i j [] _ = tt
+under_erase i j (x ∷ xs) (lt, rest) = grind (under_erase i j xs rest)
+
+pub under_has : (i g : ℕ) (xs : Frontier) → Under i xs → has g (keys xs) ≡ true → g < i
+under_has i g [] _ bad = absurd grind
+under_has i g (x ∷ xs) (lt, rest) hit = grind (under_has i g xs rest)
+
+pub over_has : (a g : ℕ) (xs : Frontier) → Over a xs → has g (keys xs) ≡ true → a < g
+over_has a g [] _ bad = absurd grind
+over_has a g (x ∷ xs) (lt, rest) hit = grind (over_has a g xs rest)
+
+pub find_none_has : (j : ℕ) (xs : Frontier) → Asc xs → find_root j xs ≡ none → has j (keys xs) ≡ false
+find_none_has j [] _ _ = refl
+find_none_has j (x ∷ xs) (over, rest) miss =
+    let later : j < x.0 → has j (keys xs) ≡ true → ⊥ = λ lt hit. absurd (omega only (lt, over_has x.0 j xs over hit)) in
+    grind (find_none_has j xs rest)
+
+pub find_some_has : (j : ℕ) (o : List ℕ) (xs : Frontier) → find_root j xs ≡ some o → has j (keys xs) ≡ true
+find_some_has j o [] bad = absurd grind
+find_some_has j o (x ∷ xs) hit = grind (find_some_has j o xs)
+
+pub has_none_find : (j : ℕ) (xs : Frontier) → has j (keys xs) ≡ false → find_root j xs ≡ none
+has_none_find j [] _ = refl
+has_none_find j (x ∷ xs) miss = grind (has_none_find j xs)
+
+pub erase_has : (g j : ℕ) (xs : Frontier) → Asc xs →
+    has g (keys (erase_root j xs)) ≡ cond (eqb g j) false (has g (keys xs))
+erase_has g j [] _ = grind
+erase_has g j (x ∷ xs) (over, rest) =
+    let later : has g (keys xs) ≡ true → x.0 < g = λ hit. over_has x.0 g xs over hit in
+    grind (erase_has g j xs rest)
+
+pub put_has : (g a : ℕ) (v : List ℕ) (xs : Frontier) →
+    has g (keys (put_root a v xs)) ≡ cond (eqb g a) true (has g (keys xs))
+put_has g a v [] = grind
+put_has g a v (x ∷ xs) = grind (put_has g a v xs)
+
+pub end_has : (g : ℕ) (xs : Frontier) (i : ℕ) (h : List ℕ) →
+    has g (keys (xs ++ [ (i, h) ])) ≡ cond (has g (keys xs)) true (eqb g i)
+end_has g [] i h = grind
+end_has g (x ∷ xs) i h = grind (end_has g xs i h)
+
+-- What a frontier below `i` touches is below `i`; and a node it touches without holding is at most half of a key.
+pub touch_bound : (i q : ℕ) (xs : Frontier) → Under i xs → touch xs q ≡ true → q < i
+touch_bound i q [] _ bad = absurd grind
+touch_bound i q (x ∷ xs) (lt, rest) hit =
+    let here : has q (pth x.0) ≡ true → q < i = λ on. omega only (lt, (pth_bound x.0 q on).1) in
+    grind (touch_bound i q xs rest, has_append q (pth x.0) (paths (keys xs)))
+
+pub touch_low : (i q : ℕ) (xs : Frontier) → Under i xs → has q (keys xs) ≡ false → touch xs q ≡ true → 2 * q < i
+touch_low i q [] _ _ bad = absurd grind
+touch_low i q (x ∷ xs) (lt, rest) miss hit =
+    let here : has q (pth x.0) ≡ true → q ≢ x.0 → 2 * q < i = λ on other. omega only (lt, pth_half x.0 q on other) in
+    grind (touch_low i q xs rest, has_append q (pth x.0) (paths (keys xs)))
+
+pub sibling_cases : (i : ℕ) → ((i % 2 ≡ 0) × (sibling i ≡ i + 1)) ⊎ ((i % 2 ≡ 1) × (sibling i ≡ i - 1))
+sibling_cases i =
+    let parity : (i % 2 ≡ 0) ⊎ (i % 2 ≡ 1) = omega in
+    elim parity [ inl even ↦ inl (even, grind) | inr odd ↦ inr (odd, grind) ]
+
+-- A helper index is one whose sibling is on a path while it is on none.
+pub needed : (xs : Frontier) (k : ℕ) →
+    (has k (needs xs) ≡ true) ↔ ((touch xs (sibling k) ≡ true) × (touch xs k ≡ false))
+needed xs k =
+    let ps = paths (keys xs) in
+    grind (has_missing k ps (map sibling ps), has_siblings k ps)
+
+-- One step of the fold, seen by `touch`: the popped index leaves, its parent arrives.
+pub touch_parent : (xs : Frontier) (i : ℕ) (h p : List ℕ) (q : ℕ) → 1 < i →
+    touch (xs ++ [ (i, h) ]) q ≡ cond (eqb q i) true (touch (put_root (i / 2) p xs) q)
+touch_parent xs i h p q gt =
+    grind (touch_end xs i h q, pth_up q i gt, touch_put (i / 2) p xs q)
+
+pub touch_pair : (xs : Frontier) (i : ℕ) (h o p : List ℕ) (q : ℕ) → 1 < i → find_root (sibling i) xs ≡ some o →
+    touch (xs ++ [ (i, h) ]) q ≡
+    cond (eqb q i) true (cond (eqb q (sibling i)) true (touch (put_root (i / 2) p (erase_root (sibling i) xs)) q))
+touch_pair xs i h o p q gt hit =
+    let j = sibling i in
+    let big : 1 < j = grind in
+    let half : j / 2 ≡ i / 2 = grind in
+    grind (touch_end xs i h q, pth_up q i gt, pth_up q j big, touch_erase j o xs q hit, touch_put (i / 2) p (erase_root j xs) q)
+
+pub touch_parent_bound : (i : ℕ) (p : List ℕ) (ys : Frontier) (q : ℕ) → 1 < i → Under i ys →
+    touch (put_root (i / 2) p ys) q ≡ true → q < i
+touch_parent_bound i p ys q gt under hit =
+    let above : has q (pth (i / 2)) ≡ true → q < i = λ on. omega only (gt, (pth_bound (i / 2) q on).1) in
+    grind (touch_put (i / 2) p ys q, touch_bound i q ys under)
+
+-- After the step, neither the popped index nor its sibling is on a path.
+pub clear_pair : (i : ℕ) (p : List ℕ) (ys : Frontier) → 1 < i → Under i ys → has (sibling i) (keys ys) ≡ false →
+    (touch (put_root (i / 2) p ys) i ≡ false) × (touch (put_root (i / 2) p ys) (sibling i) ≡ false)
+clear_pair i p ys gt under miss =
+    let j = sibling i in
+    let cases = sibling_cases i in
+    let not_i : touch (put_root (i / 2) p ys) i ≡ true → ⊥ = λ hit. absurd (omega only (touch_parent_bound i p ys i gt under hit)) in
+    let above : has j (pth (i / 2)) ≡ true → ⊥ = λ on. absurd (grind only (cases, gt, (pth_bound (i / 2) j on).1)) in
+    let below : touch ys j ≡ true → ⊥ = λ hit. absurd (grind only (cases, gt, touch_low i j ys under miss hit)) in
+    let not_j : touch (put_root (i / 2) p ys) j ≡ true → ⊥ = λ hit. grind (touch_put (i / 2) p ys j) in
+    (grind, grind)
+
+-- When the sibling of the largest index is not in the frontier, it is the first helper, and the rest are
+-- the helpers of the frontier after the step.
+pub needs_helper : (xs : Frontier) (i : ℕ) (h p : List ℕ) → 1 < i → Asc (xs ++ [ (i, h) ]) →
+    find_root (sibling i) xs ≡ none →
+    needs (xs ++ [ (i, h) ]) ≡ sibling i ∷ needs (put_root (i / 2) p xs)
+needs_helper xs i h p gt asc miss =
+    let j = sibling i in
+    let before = xs ++ [ (i, h) ] in
+    let after = put_root (i / 2) p xs in
+    let (asc_xs, under) = asc_end xs i h asc in
+    let absent = find_none_has j xs asc_xs miss in
+    let clear = clear_pair i p xs gt under absent in
+    let cases = sibling_cases i in
+    let smaller : (k : ℕ) → has k (needs after) ≡ true → k < j = λ k hit.
+        let need = (needed after k).0 hit in
+        let bound = touch_parent_bound i p xs (sibling k) gt under need.0 in
+        let not_i : k ≢ i = λ same. grind only (same, need.0, clear.1) in
+        let not_j : k ≢ j = λ same. grind only (same, need.0, clear.0, sibling_twice i) in
+        grind only (bound, not_i, not_j, cases, sibling_cases k) in
+    let same : (k : ℕ) → (has k (needs before) ≡ true) ↔ (has k (j ∷ needs after) ≡ true) = λ k.
+        grind (needed before k, needed after k, touch_parent xs i h p k gt, touch_parent xs i h p (sibling k) gt,
+            clear.0, clear.1, sibling_twice k, sibling_twice i) in
+    unique (needs before) (j ∷ needs after)
+        (missing_desc (paths (keys before)) (map sibling (paths (keys before))))
+        (smaller, missing_desc (paths (keys after)) (map sibling (paths (keys after)))) same
+
+-- When the sibling is in the frontier, the step needs no helper and leaves the helpers as they were.
+pub needs_pair : (xs : Frontier) (i : ℕ) (h o p : List ℕ) → 1 < i → Asc (xs ++ [ (i, h) ]) →
+    find_root (sibling i) xs ≡ some o →
+    needs (xs ++ [ (i, h) ]) ≡ needs (put_root (i / 2) p (erase_root (sibling i) xs))
+needs_pair xs i h o p gt asc hit =
+    let j = sibling i in
+    let rest = erase_root j xs in
+    let before = xs ++ [ (i, h) ] in
+    let after = put_root (i / 2) p rest in
+    let (asc_xs, under) = asc_end xs i h asc in
+    let absent : has j (keys rest) ≡ false = grind (erase_has j j xs asc_xs) in
+    let clear = clear_pair i p rest gt (under_erase i j xs under) absent in
+    let same : (k : ℕ) → (has k (needs before) ≡ true) ↔ (has k (needs after) ≡ true) = λ k.
+        grind (needed before k, needed after k, touch_pair xs i h o p k gt hit, touch_pair xs i h o p (sibling k) gt hit,
+            clear.0, clear.1, sibling_twice k, sibling_twice i) in
+    unique (needs before) (needs after)
+        (missing_desc (paths (keys before)) (map sibling (paths (keys before))))
+        (missing_desc (paths (keys after)) (map sibling (paths (keys after)))) same
+
+-- A store of nodes by generalized index, and the root it determines from the top down:
+-- a stored node is taken as it is, and any other is the hash of its two children, `fuel` levels deep.
+abbrev pub join : Option (List ℕ) → Option (List ℕ) → Option (List ℕ)
+join (some a) (some b) = some (pair a b)
+join _ _ = none
+
+abbrev pub rebuild : (ℕ → Option (List ℕ)) → ℕ → ℕ → Option (List ℕ)
+rebuild look zero g = look g
+rebuild look (suc f) g = elim (look g) [ some v ↦ some v | none ↦ join (rebuild look f (2 * g)) (rebuild look f (2 * g + 1)) ]
+
+abbrev pub update : (ℕ → Option (List ℕ)) → ℕ → List ℕ → ℕ → Option (List ℕ)
+update look a v g = cond (eqb g a) (some v) (look g)
+
+pub rebuild_found : (look : ℕ → Option (List ℕ)) (f g : ℕ) (v : List ℕ) → look g ≡ some v → rebuild look f g ≡ some v
+rebuild_found look zero g v hit = hit
+rebuild_found look (suc f) g v hit = rw (hit) refl
+
+join_children : (look : ℕ → Option (List ℕ)) (f a b x y : ℕ) (vx vy : List ℕ) → a ≡ x → b ≡ y →
+    look x ≡ some vx → look y ≡ some vy → join (rebuild look f a) (rebuild look f b) ≡ some (pair vx vy)
+join_children look f a b x y vx vy ea eb hx hy =
+    rw (ea, eb, rebuild_found look f x vx hx, rebuild_found look f y vy hy) refl
+
+pub join_pair : (i : ℕ) (h o : List ℕ) → 1 < i → (look : ℕ → Option (List ℕ)) (f : ℕ) →
+    look i ≡ some h → look (sibling i) ≡ some o →
+    join (rebuild look f (2 * (i / 2))) (rebuild look f (2 * (i / 2) + 1)) ≡ some (parent_hash i h o)
+join_pair i h o gt look f here beside =
+    elim (sibling_cases i)
+      [ inl even ↦
+          let parity : eqb (i % 2) 0 ≡ true = rw (even.0) refl in
+          join_children look f (2 * (i / 2)) (2 * (i / 2) + 1) i (sibling i) h o (omega only even.0) (omega only (even.0, even.1)) here beside
+          ∙ ap some (rw (parity) refl)
+      | inr odd ↦
+          let parity : eqb (i % 2) 0 ≡ false = rw (odd.0) refl in
+          join_children look f (2 * (i / 2)) (2 * (i / 2) + 1) (sibling i) i o h (omega only (odd.0, odd.1, gt)) (omega only odd.0) beside here
+          ∙ ap some (rw (parity) refl) ]
+
+pub log_child : (g c : ℕ) → 0 < g → c / 2 ≡ g → log2 c ≡ suc (log2 g)
+log_child g c pos half = log_step c (omega only (pos, half)) ∙ ap (λ x. suc (log2 x)) half
+
+-- Storing the hash of two stored children at their parent does not change the root the store determines.
+pub rebuild_step : (look : ℕ → Option (List ℕ)) (i : ℕ) (h o : List ℕ) (H : ℕ) → 1 < i → log2 i < suc H →
+    look i ≡ some h → look (sibling i) ≡ some o → look (i / 2) ≡ none →
+    (f g : ℕ) → 0 < g → f + log2 g ≡ H →
+    rebuild look f g ≡ rebuild (update look (i / 2) (parent_hash i h o)) f g
+rebuild_step look i h o H gt deep here beside free zero g pos fuel =
+    let other : g ≢ i / 2 = λ same. absurd (omega only (ap log2 same, log_step i gt, deep, fuel)) in
+    let off : eqb g (i / 2) ≡ false = grind only other in
+    rw (off) refl
+rebuild_step look i h o H gt deep here beside free (suc f) g pos fuel =
+    let p = parent_hash i h o in
+    let look' = update look (i / 2) p in
+    let split : (g ≡ i / 2) ⊎ (g ≢ i / 2) = omega in
+    elim split
+      [ inl same ↦
+          let lhs : rebuild look (suc f) (i / 2) ≡ some p = rw (free) (join_pair i h o gt look f here beside) in
+          let self : look' (i / 2) ≡ some p = grind in
+          let rhs : rebuild look' (suc f) (i / 2) ≡ some p = rebuild_found look' (suc f) (i / 2) p self in
+          rw (same) (lhs ∙ sym rhs)
+      | inr other ↦
+          let off : eqb g (i / 2) ≡ false = grind only other in
+          let left = rebuild_step look i h o H gt deep here beside free f (2 * g) omega
+              (omega only (fuel, log_child g (2 * g) pos omega)) in
+          let right = rebuild_step look i h o H gt deep here beside free f (2 * g + 1) omega
+              (omega only (fuel, log_child g (2 * g + 1) pos omega)) in
+          rw (off, left, right) refl ]
+
+-- The fold's state before a step, and after it: the largest index `i` and its sibling leave, their parent arrives.
+abbrev pub before : Frontier → ℕ → List ℕ → Frontier
+before ys i h = ys ++ [ (i, h) ]
+
+abbrev pub after : Frontier → ℕ → List ℕ → Frontier
+after ys i p = put_root (i / 2) p (erase_root (sibling i) ys)
+
+pub after_keys : (ys : Frontier) (i : ℕ) (p : List ℕ) (g : ℕ) → Asc ys →
+    has g (keys (after ys i p)) ≡ cond (eqb g (i / 2)) true (cond (eqb g (sibling i)) false (has g (keys ys)))
+after_keys ys i p g asc = grind (put_has g (i / 2) p (erase_root (sibling i) ys), erase_has g (sibling i) ys asc)
+
+-- No index is a strict ancestor, below the root, of another: what EthLib's request check asks of the claims.
+abbrev pub Anti : Frontier → Type 0
+Anti xs = (f q : ℕ) → has f (keys xs) ≡ true → has q (pth (f / 2)) ≡ true → has q (keys xs) ≡ false
+
+-- The arithmetic of one step: a key other than `i` and its sibling, below `i`, has another parent.
+other_parent : (i f : ℕ) → 1 < i → f < i → f ≢ sibling i → f / 2 ≢ i / 2
+other_parent i f gt lt other = λ same. grind only (sibling_cases i, gt, lt, other, same)
+
+pub anti_absent : (ys : Frontier) (i : ℕ) (h : List ℕ) → 1 < i → Asc ys → Over 1 ys →
+    Anti (before ys i h) → has (i / 2) (keys (erase_root (sibling i) ys)) ≡ false
+anti_absent ys i h gt asc over anti =
+    let low : has (i / 2) (keys ys) ≡ true → 1 < i / 2 = λ hit. over_has 1 (i / 2) ys over hit in
+    let self : has i (keys (before ys i h)) ≡ true = grind (end_has i ys i h) in
+    let on : 1 < i / 2 → has (i / 2) (pth (i / 2)) ≡ true = λ big. grind (pth_up (i / 2) (i / 2) big) in
+    let clash : 1 < i / 2 → has (i / 2) (keys (before ys i h)) ≡ false = λ big. anti i (i / 2) self (on big) in
+    grind (erase_has (i / 2) (sibling i) ys asc, end_has (i / 2) ys i h)
+
+pub anti_step : (ys : Frontier) (i : ℕ) (h p : List ℕ) → 1 < i → Asc ys → Under i ys →
+    Anti (before ys i h) → Anti (after ys i p)
+anti_step ys i h p gt asc under anti f q hf hq =
+    let self : has i (keys (before ys i h)) ≡ true = grind (end_has i ys i h) in
+    let split : (f ≡ i / 2) ⊎ (f ≢ i / 2) = omega in
+    elim split
+      [ inl same ↦
+          let above : has q (pth (i / 2 / 2)) ≡ true = rw (sym same) hq in
+          let bound = pth_bound (i / 2 / 2) q above in
+          let on : has q (pth (i / 2)) ≡ true = grind (pth_up q (i / 2) (omega only (bound.0, bound.1))) in
+          let free = anti i q self on in
+          let other : q ≢ i / 2 = omega only (bound.0, bound.1) in
+          grind (after_keys ys i p q asc, end_has q ys i h)
+      | inr other ↦
+          let held : (has f (keys ys) ≡ true) × (f ≢ sibling i) = grind (after_keys ys i p f asc) in
+          let less = under_has i f ys under held.0 in
+          let apart = other_parent i f gt less held.1 in
+          let mine : has f (keys (before ys i h)) ≡ true = grind (end_has f ys i h) in
+          let free = anti f q mine hq in
+          let bound = pth_bound (f / 2) q hq in
+          let off : q ≢ i / 2 = omega only (bound.1, less, apart) in
+          grind (after_keys ys i p q asc, end_has q ys i h) ]
+
+pub anti_back : (ys : Frontier) (i : ℕ) (h p : List ℕ) → 1 < i → Asc ys → Under i ys →
+    has (i / 2) (keys (erase_root (sibling i) ys)) ≡ false → Anti (after ys i p) → Anti (before ys i h)
+anti_back ys i h p gt asc under absent anti f q hf hq =
+    let j = sibling i in
+    let cases = sibling_cases i in
+    let bound = pth_bound (f / 2) q hq in
+    let top : f < suc i = grind (end_has f ys i h, under_has i f ys under) in
+    let not_i : q ≢ i = omega only (bound.1, top, gt) in
+    let not_j : q ≢ j = grind only (cases, bound.1, top, gt) in
+    let parent : has (i / 2) (keys (after ys i p)) ≡ true = grind (after_keys ys i p (i / 2) asc) in
+    let pair_case : f / 2 ≡ i / 2 → has q (keys ys) ≡ true → ⊥ = λ same held.
+        let on : has q (pth (i / 2)) ≡ true = rw (sym same) hq in
+        let big : 1 < i / 2 = omega only ((pth_bound (i / 2) q on).0, (pth_bound (i / 2) q on).1) in
+        let up : q ≢ i / 2 → has q (pth (i / 2 / 2)) ≡ true = λ ne. grind (pth_up q (i / 2) big) in
+        let clash : q ≢ i / 2 → has q (keys (after ys i p)) ≡ false = λ ne. anti (i / 2) q parent (up ne) in
+        grind (after_keys ys i p q asc, erase_has q j ys asc) in
+    let rest_case : f / 2 ≢ i / 2 → has q (keys ys) ≡ true → ⊥ = λ apart held.
+        let mine : has f (keys (after ys i p)) ≡ true = grind (after_keys ys i p f asc, end_has f ys i h, cases) in
+        let free = anti f q mine hq in
+        let off : q ≢ i / 2 = λ same. grind only (same, bound.1, top, apart, cases) in
+        grind (after_keys ys i p q asc) in
+    grind (end_has q ys i h)
+
+-- A store that holds the frontier, the helpers at their indices, and nothing above a frontier index.
+abbrev pub Stored : (ℕ → Option (List ℕ)) → Frontier → Type 0
+Stored look [] = Unit {0}
+Stored look (x ∷ xs) = (look x.0 ≡ some x.1) × Stored look xs
+
+abbrev pub Supplied : (ℕ → Option (List ℕ)) → List ℕ → List (List ℕ) → Type 0
+Supplied look (k ∷ ks) (h ∷ hs) = (look k ≡ some h) × Supplied look ks hs
+Supplied _ _ _ = Unit {0}
+
+abbrev pub Hollow : (ℕ → Option (List ℕ)) → Frontier → Type 0
+Hollow look xs = (f q : ℕ) → has f (keys xs) ≡ true → has q (pth (f / 2)) ≡ true → look q ≡ none
+
+abbrev pub Deep : ℕ → Frontier → Type 0
+Deep H xs = (f : ℕ) → has f (keys xs) ≡ true → log2 f < suc H
+
+pub stored_end : (look : ℕ → Option (List ℕ)) (xs : Frontier) (i : ℕ) (h : List ℕ) →
+    Stored look (xs ++ [ (i, h) ]) → Stored look xs × (look i ≡ some h)
+stored_end look [] i h (here, _) = (tt, here)
+stored_end look (x ∷ xs) i h (here, rest) = let tail = stored_end look xs i h rest in ((here, tail.0), tail.1)
+
+pub stored_find : (look : ℕ → Option (List ℕ)) (xs : Frontier) (j : ℕ) (o : List ℕ) →
+    Stored look xs → find_root j xs ≡ some o → look j ≡ some o
+stored_find look [] j o _ bad = absurd grind
+stored_find look (x ∷ xs) j o (here, rest) hit = grind (stored_find look xs j o rest)
+
+pub stored_erase : (look : ℕ → Option (List ℕ)) (xs : Frontier) (j : ℕ) → Stored look xs → Stored look (erase_root j xs)
+stored_erase look [] j _ = tt
+stored_erase look (x ∷ xs) j (here, rest) = grind (stored_erase look xs j rest)
+
+pub stored_update : (look : ℕ → Option (List ℕ)) (ys : Frontier) (a : ℕ) (v : List ℕ) →
+    Stored look ys → has a (keys ys) ≡ false → Stored (update look a v) ys
+stored_update look [] a v _ _ = tt
+stored_update look (y ∷ ys) a v (here, rest) miss =
+    let off : eqb y.0 a ≡ false = grind in
+    (rw (off) here, stored_update look ys a v rest grind)
+
+pub stored_put : (look : ℕ → Option (List ℕ)) (ys : Frontier) (a : ℕ) (v : List ℕ) →
+    Stored look ys → look a ≡ some v → Stored look (put_root a v ys)
+stored_put look [] a v _ self = (self, tt)
+stored_put look (y ∷ ys) a v (here, rest) self = grind (stored_put look ys a v rest self)
+
+pub supplied_update : (look : ℕ → Option (List ℕ)) (ks : List ℕ) (hs : List (List ℕ)) (a : ℕ) (v : List ℕ) →
+    Supplied look ks hs → has a ks ≡ false → Supplied (update look a v) ks hs
+supplied_update look [] hs a v _ _ = tt
+supplied_update look (k ∷ ks) [] a v _ _ = tt
+supplied_update look (k ∷ ks) (h ∷ hs) a v (here, rest) miss =
+    let off : eqb k a ≡ false = grind in
+    (rw (off) here, supplied_update look ks hs a v rest grind)
+
+-- A helper index is below the root.
+pub needs_low : (xs : Frontier) (k : ℕ) → has k (needs xs) ≡ true → 1 < k
+needs_low xs k hit =
+    let on = ((needed xs k).0 hit).0 in
+    let some_path : (ys : Frontier) → touch ys (sibling k) ≡ true → 1 < sibling k = go in
+    grind only (some_path xs on, sibling_cases k)
+  where
+    go : (ys : Frontier) → touch ys (sibling k) ≡ true → 1 < sibling k
+    go [] bad = absurd grind
+    go (y ∷ ys) hit' =
+        let here : has (sibling k) (pth y.0) ≡ true → 1 < sibling k = λ on'. (pth_bound y.0 (sibling k) on').0 in
+        grind (go ys, has_append (sibling k) (pth y.0) (paths (keys ys)))
+
+pub hollow_step : (look : ℕ → Option (List ℕ)) (ys : Frontier) (i : ℕ) (h p : List ℕ) → 1 < i → Asc ys → Under i ys →
+    Hollow look (before ys i h) → Hollow (update look (i / 2) p) (after ys i p)
+hollow_step look ys i h p gt asc under hollow f q hf hq =
+    let self : has i (keys (before ys i h)) ≡ true = grind (end_has i ys i h) in
+    let split : (f ≡ i / 2) ⊎ (f ≢ i / 2) = omega in
+    elim split
+      [ inl same ↦
+          let above : has q (pth (i / 2 / 2)) ≡ true = rw (sym same) hq in
+          let bound = pth_bound (i / 2 / 2) q above in
+          let on : has q (pth (i / 2)) ≡ true = grind (pth_up q (i / 2) (omega only (bound.0, bound.1))) in
+          let free = hollow i q self on in
+          let other : q ≢ i / 2 = omega only (bound.0, bound.1) in
+          let off : eqb q (i / 2) ≡ false = grind only other in
+          rw (off) free
+      | inr other ↦
+          let held : (has f (keys ys) ≡ true) × (f ≢ sibling i) = grind (after_keys ys i p f asc) in
+          let less = under_has i f ys under held.0 in
+          let apart = other_parent i f gt less held.1 in
+          let mine : has f (keys (before ys i h)) ≡ true = grind (end_has f ys i h) in
+          let free = hollow f q mine hq in
+          let bound = pth_bound (f / 2) q hq in
+          let ne : q ≢ i / 2 = omega only (bound.1, less, apart) in
+          let off : eqb q (i / 2) ≡ false = grind only ne in
+          rw (off) free ]
+
+pub deep_step : (H : ℕ) (ys : Frontier) (i : ℕ) (h p : List ℕ) → 1 < i → Asc ys →
+    Deep H (before ys i h) → Deep H (after ys i p)
+deep_step H ys i h p gt asc deep f hf =
+    let self : has i (keys (before ys i h)) ≡ true = grind (end_has i ys i h) in
+    let split : (f ≡ i / 2) ⊎ (f ≢ i / 2) = omega in
+    elim split
+      [ inl same ↦ rw (same) (omega only (log_step i gt, deep i self))
+      | inr other ↦ deep f (grind (after_keys ys i p f asc, end_has f ys i h)) ]
+
+pub stored_step : (look : ℕ → Option (List ℕ)) (ys : Frontier) (i : ℕ) (p : List ℕ) →
+    Stored look ys → has (i / 2) (keys (erase_root (sibling i) ys)) ≡ false →
+    Stored (update look (i / 2) p) (after ys i p)
+stored_step look ys i p stored absent =
+    let rest = erase_root (sibling i) ys in
+    let self : update look (i / 2) p (i / 2) ≡ some p = grind in
+    stored_put (update look (i / 2) p) rest (i / 2) p
+        (stored_update look rest (i / 2) p (stored_erase look ys (sibling i) stored) absent) self
+
+pub supplied_step : (look : ℕ → Option (List ℕ)) (ys : Frontier) (i : ℕ) (p : List ℕ) (hs : List (List ℕ)) →
+    Supplied look (needs (after ys i p)) hs → Supplied (update look (i / 2) p) (needs (after ys i p)) hs
+supplied_step look ys i p hs supplied =
+    let xs = after ys i p in
+    let not_needed : has (i / 2) (needs xs) ≡ true → ⊥ = λ hit.
+        let big = needs_low xs (i / 2) hit in
+        let off = ((needed xs (i / 2)).0 hit).1 in
+        grind (touch_put (i / 2) p (erase_root (sibling i) ys) (i / 2), pth_up (i / 2) (i / 2) big) in
+    supplied_update look (needs xs) hs (i / 2) p supplied grind
+
+-- The frontier fold against the top-down rebuild.
+-- What the fold accepts: no index above another, one helper per helper index, and the store rebuilding to `r`.
+abbrev pub Rebuilt : (ℕ → Option (List ℕ)) → ℕ → Frontier → List (List ℕ) → List ℕ → Type 0
+Rebuilt look H xs hs r = Anti xs × (length hs ≡ length (needs xs)) × (rebuild look H 1 ≡ some r)
+
+abbrev last_body : Check → Frontier → ℕ → List ℕ → Option (List ℕ) → List (List ℕ) → List ℕ → Type 0
+last_body next rest i h c hs r = elim c [ some other ↦ combine_roots next rest i h other hs r
+    | none ↦ elim hs [ [] ↦ ⊥ | ◌∷◌ other more ↦ combine_roots next rest i h other more r ] ]
+
+some_same : (a b : List ℕ) → some a ≡ some b → a ≡ b
+some_same a b eq = grind only eq
+
+-- The root alone: nothing is left to supply, and the store holds the answer.
+pub root_rebuilds : (v : List ℕ) (hs : List (List ℕ)) (r : List ℕ) (look : ℕ → Option (List ℕ)) (H : ℕ) →
+    look 1 ≡ some v → Fold [ (1, v) ] hs r ↔ Rebuilt look H [ (1, v) ] hs r
+root_rebuilds v hs r look H here =
+    let fl = fold_last [] 1 v hs r in
+    let anti : Anti [ (1, v) ] = λ f q hf hq. absurd (grind (pth_small (f / 2))) in
+    let found = rebuild_found look H 1 v here in
+    ( λ fold. elim (fl.0 fold)
+        [ inl done ↦ (anti, ap length done.2, found ∙ ap some done.3)
+        | inr bad ↦ absurd (omega only bad.0) ]
+    , λ built. fl.1 (inl (refl, refl, (length-eq-zero_iff hs).0 built.1, some_same v r (sym found ∙ built.2))) )
+
+-- A step that joins the largest index with its sibling from the frontier.
+pub pair_rebuilds : (ys : Frontier) (i : ℕ) (h o : List ℕ) (hs : List (List ℕ)) (r : List ℕ)
+    (look : ℕ → Option (List ℕ)) (H : ℕ) →
+    let p = parent_hash i h o in let look' = update look (i / 2) p in
+    1 < i → Asc (before ys i h) → Over 1 ys → find_root (sibling i) ys ≡ some o →
+    rebuild look H 1 ≡ rebuild look' H 1 →
+    (has (i / 2) (keys (erase_root (sibling i) ys)) ≡ false →
+        Fold (after ys i p) hs r ↔ Rebuilt look' H (after ys i p) hs r) →
+    Fold (before ys i h) hs r ↔ Rebuilt look H (before ys i h) hs r
+pair_rebuilds ys i h o hs r look H gt asc over hit same next =
+    let p = parent_hash i h o in
+    let j = sibling i in
+    let rest = erase_root j ys in
+    let (asc_ys, under) = asc_end ys i h asc in
+    let fl = fold_last ys i h hs r in
+    let nd = needs_pair ys i h o p gt asc hit in
+    let body : last_body Fold rest i h (find_root j ys) hs r ↔ combine_roots Fold rest i h o hs r =
+        subst (λ c. last_body Fold rest i h c hs r ↔ combine_roots Fold rest i h o hs r) (sym hit) ((λ a. a), (λ a. a)) in
+    ( λ fold. elim (fl.0 fold)
+        [ inl bad ↦ absurd (omega only (bad.0, gt))
+        | inr go ↦
+            let (fresh, folded) = body.0 go.1 in
+            let absent = find_none_has (i / 2) rest (asc_erase j ys asc_ys) fresh in
+            let built = (next absent).0 folded in
+            (anti_back ys i h p gt asc_ys under absent built.0, built.1 ∙ ap length (sym nd), same ∙ built.2) ]
+    , λ built.
+        let absent = anti_absent ys i h gt asc_ys over built.0 in
+        let folded = (next absent).1 (anti_step ys i h p gt asc_ys under built.0, built.1 ∙ ap length nd, sym same ∙ built.2) in
+        fl.1 (inr (gt, body.1 (has_none_find (i / 2) rest absent, folded))) )
+
+-- A step that joins the largest index with the next helper, which sits at its sibling.
+pub helper_rebuilds : (ys : Frontier) (i : ℕ) (h : List ℕ) (hs : List (List ℕ)) (r : List ℕ)
+    (look : ℕ → Option (List ℕ)) (H : ℕ) →
+    1 < i → Asc (before ys i h) → Over 1 ys → find_root (sibling i) ys ≡ none →
+    Supplied look (needs (before ys i h)) hs →
+    ((o : List ℕ) (more : List (List ℕ)) → look (sibling i) ≡ some o →
+        Supplied look (needs (after ys i (parent_hash i h o))) more →
+        (rebuild look H 1 ≡ rebuild (update look (i / 2) (parent_hash i h o)) H 1) ×
+        (has (i / 2) (keys (erase_root (sibling i) ys)) ≡ false →
+            Fold (after ys i (parent_hash i h o)) more r ↔
+            Rebuilt (update look (i / 2) (parent_hash i h o)) H (after ys i (parent_hash i h o)) more r)) →
+    Fold (before ys i h) hs r ↔ Rebuilt look H (before ys i h) hs r
+helper_rebuilds ys i h [] r look H gt asc over miss supplied given =
+    let j = sibling i in
+    let rest = erase_root j ys in
+    let fl = fold_last ys i h [] r in
+    let nd : needs (before ys i h) ≡ j ∷ needs (after ys i []) = rw (erase_absent j ys miss) (needs_helper ys i h [] gt asc miss) in
+    let body : last_body Fold rest i h (find_root j ys) [] r ↔ ⊥ =
+        subst (λ c. last_body Fold rest i h c [] r ↔ ⊥) (sym miss) ((λ a. a), (λ a. a)) in
+    ( λ fold. elim (fl.0 fold) [ inl bad ↦ absurd (omega only (bad.0, gt)) | inr go ↦ absurd (body.0 go.1) ]
+    , λ built. absurd (omega only (built.1 ∙ ap length nd)) )
+helper_rebuilds ys i h (o ∷ more) r look H gt asc over miss supplied given =
+    let p = parent_hash i h o in
+    let j = sibling i in
+    let rest = erase_root j ys in
+    let (asc_ys, under) = asc_end ys i h asc in
+    let fl = fold_last ys i h (o ∷ more) r in
+    let nd : needs (before ys i h) ≡ j ∷ needs (after ys i p) = rw (erase_absent j ys miss) (needs_helper ys i h p gt asc miss) in
+    let sup : Supplied look (j ∷ needs (after ys i p)) (o ∷ more) = subst (λ ks. Supplied look ks (o ∷ more)) nd supplied in
+    let (same, next) = given o more sup.0 sup.1 in
+    let body : last_body Fold rest i h (find_root j ys) (o ∷ more) r ↔ combine_roots Fold rest i h o more r =
+        subst (λ c. last_body Fold rest i h c (o ∷ more) r ↔ combine_roots Fold rest i h o more r) (sym miss) ((λ a. a), (λ a. a)) in
+    ( λ fold. elim (fl.0 fold)
+        [ inl bad ↦ absurd (omega only (bad.0, gt))
+        | inr go ↦
+            let (fresh, folded) = body.0 go.1 in
+            let absent = find_none_has (i / 2) rest (asc_erase j ys asc_ys) fresh in
+            let built = (next absent).0 folded in
+            (anti_back ys i h p gt asc_ys under absent built.0, ap suc built.1 ∙ ap length (sym nd), same ∙ built.2) ]
+    , λ built.
+        let absent = anti_absent ys i h gt asc_ys over built.0 in
+        let count : length more ≡ length (needs (after ys i p)) = omega only (built.1 ∙ ap length nd) in
+        let folded = (next absent).1 (anti_step ys i h p gt asc_ys under built.0, count, sym same ∙ built.2) in
+        fl.1 (inr (gt, body.1 (has_none_find (i / 2) rest absent, folded))) )
+
+option_cases : (c : Option (List ℕ)) → (c ≡ none) ⊎ ((o : List ℕ) × (c ≡ some o))
+option_cases none = inl refl
+option_cases (some o) = inr (o, refl)
+
+pub snoc : (xs : Frontier) → xs ≢ [] → (ys : Frontier) × (x : ℕ × List ℕ) × (xs ≡ ys ++ [ x ])
+snoc [] bad = absurd (bad refl)
+snoc (x ∷ []) _ = ([], x, refl)
+snoc (x ∷ y ∷ zs) _ = let (ys, last, eq) = snoc (y ∷ zs) (λ e. grind) in (x ∷ ys, last, ap (λ t. x ∷ t) eq)
+
+put_nonempty : (a : ℕ) (v : List ℕ) (ys : Frontier) → put_root a v ys ≢ []
+put_nonempty a v [] = λ e. grind
+put_nonempty a v (y ∷ ys) = λ e. grind
+
+-- Below index 2 or 3 nothing else can be left in the frontier.
+rest_empty : (ys : Frontier) (i : ℕ) → 1 < i → i / 2 ≡ 1 → Asc ys → Over 1 ys → Under i ys →
+    erase_root (sibling i) ys ≡ []
+rest_empty ys i gt one asc over under = go (erase_root (sibling i) ys) refl
+  where
+    go : (zs : Frontier) → erase_root (sibling i) ys ≡ zs → zs ≡ []
+    go [] _ = refl
+    go (z ∷ zs) eq =
+        let first : has z.0 (keys (z ∷ zs)) ≡ true = grind in
+        let moved : has z.0 (keys (erase_root (sibling i) ys)) ≡ true = rw (eq) first in
+        let held : (has z.0 (keys ys) ≡ true) × (z.0 ≢ sibling i) = grind (erase_has z.0 (sibling i) ys asc) in
+        absurd (grind only (held.1, over_has 1 z.0 ys over held.0, under_has i z.0 ys under held.0, sibling_cases i, gt, one))
+
+-- The frontier is the root alone, or holds no root and is not empty.
+abbrev pub Rooted : Frontier → Type 0
+Rooted xs = ((xs ≢ []) × Over 1 xs) ⊎ ((v : List ℕ) × (xs ≡ [ (1, v) ]))
+
+abbrev Claim : ℕ → List ℕ → ℕ → Type 0
+Claim n r H = (xs : Frontier) (hs : List (List ℕ)) (look : ℕ → Option (List ℕ)) →
+    weight xs < n → Asc xs → Rooted xs → Deep H xs → Stored look xs → Supplied look (needs xs) hs → Hollow look xs →
+    (Over 1 xs → look 1 ≡ none) → Fold xs hs r ↔ Rebuilt look H xs hs r
+
+step_rebuilds : (n : ℕ) (r : List ℕ) (H : ℕ) → Claim n r H →
+    (ys : Frontier) (i : ℕ) (h : List ℕ) (hs : List (List ℕ)) (look : ℕ → Option (List ℕ)) →
+    weight (before ys i h) < suc n → Asc (before ys i h) → Over 1 (before ys i h) → Deep H (before ys i h) →
+    Stored look (before ys i h) → Supplied look (needs (before ys i h)) hs → Hollow look (before ys i h) →
+    look 1 ≡ none → Fold (before ys i h) hs r ↔ Rebuilt look H (before ys i h) hs r
+step_rebuilds n r H ih ys i h hs look lt asc over deep stored supplied hollow top =
+    let j = sibling i in
+    let rest = erase_root j ys in
+    let (asc_ys, under) = asc_end ys i h asc in
+    let (over_ys, gt) = over_end 1 ys i h over in
+    let (st_ys, here) = stored_end look ys i h stored in
+    let self : has i (keys (before ys i h)) ≡ true = grind (end_has i ys i h) in
+    let deepi = deep i self in
+    let split : (1 < i / 2) ⊎ (i / 2 ≡ 1) = omega only gt in
+    let free : look (i / 2) ≡ none = elim split
+        [ inl big ↦ hollow i (i / 2) self (grind (pth_up (i / 2) (i / 2) big))
+        | inr one ↦ rw (one) top ] in
+    let l1 : log2 1 ≡ 0 = refl in
+    let same : (o : List ℕ) → look j ≡ some o → rebuild look H 1 ≡ rebuild (update look (i / 2) (parent_hash i h o)) H 1 =
+        λ o beside. rebuild_step look i h o H gt deepi here beside free H 1 omega (omega only l1) in
+    let next_of : (p : List ℕ) (hs' : List (List ℕ)) → Supplied look (needs (after ys i p)) hs' →
+        has (i / 2) (keys rest) ≡ false →
+        Fold (after ys i p) hs' r ↔ Rebuilt (update look (i / 2) p) H (after ys i p) hs' r = λ p hs' sup absent.
+        let wlt : weight (after ys i p) < n =
+            omega only (gt, lt, end_weight ys i h, erase_weight j ys, put_weight (i / 2) p rest) in
+        let rooted : Rooted (after ys i p) = elim split
+            [ inl big ↦ inl (put_nonempty (i / 2) p rest, over_put 1 (i / 2) p rest big (over_erase 1 j ys over_ys))
+            | inr one ↦ inr (p, rw (rest_empty ys i gt one asc_ys over_ys under, one) refl) ] in
+        let top' : Over 1 (after ys i p) → update look (i / 2) p 1 ≡ none = λ ov.
+            let big = over_has 1 (i / 2) (after ys i p) ov (grind (after_keys ys i p (i / 2) asc_ys)) in
+            let off : eqb 1 (i / 2) ≡ false = grind only big in
+            rw (off) top in
+        ih (after ys i p) hs' (update look (i / 2) p) wlt (asc_put (i / 2) p rest (asc_erase j ys asc_ys)) rooted
+            (deep_step H ys i h p gt asc_ys deep) (stored_step look ys i p st_ys absent)
+            (supplied_step look ys i p hs' sup) (hollow_step look ys i h p gt asc_ys under hollow) top' in
+    elim (option_cases (find_root j ys))
+      [ inl miss ↦ helper_rebuilds ys i h hs r look H gt asc over_ys miss supplied
+            (λ o more beside sup. (same o beside, next_of (parent_hash i h o) more sup))
+      | inr found ↦
+          let o = found.0 in
+          let hit = found.1 in
+          let p = parent_hash i h o in
+          let nd = needs_pair ys i h o p gt asc hit in
+          pair_rebuilds ys i h o hs r look H gt asc over_ys hit (same o (stored_find look ys j o st_ys hit))
+              (next_of p hs (subst (λ ks. Supplied look ks hs) nd supplied)) ]
+
+fold_rebuilds_below : (n : ℕ) (r : List ℕ) (H : ℕ) → Claim n r H
+fold_rebuilds_below zero r H xs hs look lt _ _ _ _ _ _ _ = absurd omega
+fold_rebuilds_below (suc n) r H xs hs look lt asc rooted deep stored supplied hollow top =
+    elim rooted
+      [ inr single ↦
+          let st : Stored look [ (1, single.0) ] = subst (λ zs. Stored look zs) single.1 stored in
+          subst (λ zs. Fold zs hs r ↔ Rebuilt look H zs hs r) (sym single.1) (root_rebuilds single.0 hs r look H st.0)
+      | inl many ↦
+          let (ys, x, eq) = snoc xs many.0 in
+          subst (λ zs. weight zs < suc n → Asc zs → Over 1 zs → Deep H zs → Stored look zs →
+                  Supplied look (needs zs) hs → Hollow look zs → Fold zs hs r ↔ Rebuilt look H zs hs r)
+              (sym eq)
+              (λ lt' asc' over' deep' stored' supplied' hollow'.
+                  step_rebuilds n r H (fold_rebuilds_below n r H) ys x.0 x.1 hs look lt' asc' over' deep' stored' supplied' hollow' (top many.1))
+              lt asc many.1 deep stored supplied hollow ]
+
+-- The frontier fold accepts exactly when the store rebuilds, top down, to the expected root:
+-- the helpers are read at the indices `needs` lists, in its order.
+pub fold_rebuilds : (xs : Frontier) (hs : List (List ℕ)) (r : List ℕ) (look : ℕ → Option (List ℕ)) (H : ℕ) →
+    Asc xs → Rooted xs → Deep H xs → Stored look xs → Supplied look (needs xs) hs → Hollow look xs →
+    (Over 1 xs → look 1 ≡ none) → Fold xs hs r ↔ Rebuilt look H xs hs r
+fold_rebuilds xs hs r look H = fold_rebuilds_below (suc (weight xs)) r H xs hs look omega
+
+-- An accepted fold never met an index above another: each step checks that the parent is new.
+helper_parts : (rest : Frontier) (i : ℕ) (h : List ℕ) (hs : List (List ℕ)) (r : List ℕ) →
+    last_body Fold rest i h none hs r →
+    (o : List ℕ) × (hs' : List (List ℕ)) × combine_roots Fold rest i h o hs' r
+helper_parts rest i h [] r bad = absurd bad
+helper_parts rest i h (o ∷ more) r body = (o, more, body)
+
+last_parts : (ys : Frontier) (i : ℕ) (h : List ℕ) (hs : List (List ℕ)) (r : List ℕ) → 1 < i →
+    reduce_last Fold ys i h hs r →
+    (o : List ℕ) × (hs' : List (List ℕ)) × combine_roots Fold (erase_root (sibling i) ys) i h o hs' r
+last_parts ys i h hs r gt accepted =
+    let j = sibling i in
+    let rest = erase_root j ys in
+    elim accepted
+      [ inl bad ↦ absurd (omega only (bad.0, gt))
+      | inr go ↦ elim (option_cases (find_root j ys))
+          [ inl miss ↦ helper_parts rest i h hs r (subst (λ c. last_body Fold rest i h c hs r) miss go.1)
+          | inr found ↦ (found.0, hs, subst (λ c. last_body Fold rest i h c hs r) found.1 go.1) ] ]
+
+after_weight : (ys : Frontier) (i : ℕ) (h p : List ℕ) → 1 < i → weight (after ys i p) < weight (before ys i h)
+after_weight ys i h p gt =
+    omega only (gt, end_weight ys i h, erase_weight (sibling i) ys, put_weight (i / 2) p (erase_root (sibling i) ys))
+
+after_rooted : (ys : Frontier) (i : ℕ) (p : List ℕ) → 1 < i → Asc ys → Over 1 ys → Under i ys → Rooted (after ys i p)
+after_rooted ys i p gt asc over under =
+    let rest = erase_root (sibling i) ys in
+    let split : (1 < i / 2) ⊎ (i / 2 ≡ 1) = omega only gt in
+    elim split
+      [ inl big ↦ inl (put_nonempty (i / 2) p rest, over_put 1 (i / 2) p rest big (over_erase 1 (sibling i) ys over))
+      | inr one ↦ inr (p, rw (rest_empty ys i gt one asc over under, one) refl) ]
+
+root_anti : (v : List ℕ) → Anti [ (1, v) ]
+root_anti v = λ f q hf hq. absurd (grind (pth_small (f / 2)))
+
+anti_below : (n : ℕ) (xs : Frontier) (hs : List (List ℕ)) (r : List ℕ) →
+    weight xs < n → Asc xs → Rooted xs → Fold xs hs r → Anti xs
+anti_below zero xs hs r lt _ _ _ = absurd omega
+anti_below (suc n) xs hs r lt asc rooted fold =
+    elim rooted
+      [ inr single ↦ subst (λ zs. Anti zs) (sym single.1) (root_anti single.0)
+      | inl many ↦
+          let (ys, x, eq) = snoc xs many.0 in
+          subst (λ zs. weight zs < suc n → Asc zs → Over 1 zs → Fold zs hs r → Anti zs) (sym eq)
+              (λ lt' asc' over' fold'.
+                  let i = x.0 in let h = x.1 in
+                  let (asc_ys, under) = asc_end ys i h asc' in
+                  let (over_ys, gt) = over_end 1 ys i h over' in
+                  let (o, hs', (fresh, folded)) = last_parts ys i h hs r gt ((fold_last ys i h hs r).0 fold') in
+                  let p = parent_hash i h o in
+                  let rest = erase_root (sibling i) ys in
+                  let absent = find_none_has (i / 2) rest (asc_erase (sibling i) ys asc_ys) fresh in
+                  let above = anti_below n (after ys i p) hs' r (omega only (lt', after_weight ys i h p gt))
+                      (asc_put (i / 2) p rest (asc_erase (sibling i) ys asc_ys)) (after_rooted ys i p gt asc_ys over_ys under) folded in
+                  anti_back ys i h p gt asc_ys under absent above)
+              lt asc many.1 fold ]
+
+pub fold_anti : (xs : Frontier) (hs : List (List ℕ)) (r : List ℕ) → Asc xs → Rooted xs → Fold xs hs r → Anti xs
+fold_anti xs hs r = anti_below (suc (weight xs)) xs hs r omega
+
+-- The store a multiproof gives: each index with its node, the first entry for an index standing.
+abbrev pub store : List ℕ → List (List ℕ) → ℕ → Option (List ℕ)
+store (k ∷ ks) (v ∷ vs) g = cond (eqb g k) (some v) (store ks vs g)
+store _ _ _ = none
+
+pub store_none : (ks : List ℕ) (vs : List (List ℕ)) (g : ℕ) → has g ks ≡ false → store ks vs g ≡ none
+store_none [] vs g _ = refl
+store_none (k ∷ ks) [] g _ = refl
+store_none (k ∷ ks) (v ∷ vs) g miss = grind (store_none ks vs g)
+
+pub store_has : (ks : List ℕ) (vs : List (List ℕ)) (g : ℕ) (v : List ℕ) → store ks vs g ≡ some v → has g ks ≡ true
+store_has [] vs g v bad = absurd grind
+store_has (k ∷ ks) [] g v bad = absurd grind
+store_has (k ∷ ks) (w ∷ vs) g v hit = grind (store_has ks vs g v)
+
+pub store_prefix : (ks ks' : List ℕ) (vs vs' : List (List ℕ)) (g : ℕ) (v : List ℕ) →
+    store ks vs g ≡ some v → store (ks ++ ks') (vs ++ vs') g ≡ some v
+store_prefix [] ks' vs vs' g v bad = absurd grind
+store_prefix (k ∷ ks) ks' [] vs' g v bad = absurd grind
+store_prefix (k ∷ ks) ks' (w ∷ vs) vs' g v hit = grind (store_prefix ks ks' vs vs' g v)
+
+pub store_skip : (ks ks' : List ℕ) (vs vs' : List (List ℕ)) (g : ℕ) → length vs ≡ length ks → has g ks ≡ false →
+    store (ks ++ ks') (vs ++ vs') g ≡ store ks' vs' g
+store_skip [] ks' [] vs' g _ _ = refl
+store_skip [] ks' (w ∷ vs) vs' g bad _ = absurd (omega only bad)
+store_skip (k ∷ ks) ks' [] vs' g bad _ = absurd (omega only bad)
+store_skip (k ∷ ks) ks' (w ∷ vs) vs' g same miss = grind (store_skip ks ks' vs vs' g (omega only same))
+
+-- No index twice.
+abbrev pub Fresh : List ℕ → Type 0
+Fresh [] = Unit {0}
+Fresh (k ∷ ks) = (has k ks ≡ false) × Fresh ks
+
+pub desc_fresh : (ks : List ℕ) → Desc ks → Fresh ks
+desc_fresh [] _ = tt
+desc_fresh (k ∷ ks) (below, rest) =
+    let miss : has k ks ≡ true → ⊥ = λ hit. absurd (omega only (below k hit)) in
+    (grind, desc_fresh ks rest)
+
+-- A store that agrees with the zipped list holds each value at its index, when no index repeats.
+pub store_supplied : (ks : List ℕ) (vs : List (List ℕ)) (look : ℕ → Option (List ℕ)) → Fresh ks →
+    ((g : ℕ) (v : List ℕ) → store ks vs g ≡ some v → look g ≡ some v) → Supplied look ks vs
+store_supplied [] vs look _ _ = tt
+store_supplied (k ∷ ks) [] look _ _ = tt
+store_supplied (k ∷ ks) (w ∷ vs) look (new, fresh) agree =
+    let head : store (k ∷ ks) (w ∷ vs) k ≡ some w = grind in
+    let tail : (g : ℕ) (v : List ℕ) → store ks vs g ≡ some v → look g ≡ some v = λ g v hit.
+        let inside = store_has ks vs g v hit in
+        let other : eqb g k ≡ false = grind in
+        agree g v (rw (other) hit) in
+    (agree k w head, store_supplied ks vs look fresh tail)
+
+-- The claims of a multiproof, gathered into the frontier the fold starts from.
+abbrev pub gather : Frontier → List ℕ → List (List ℕ) → Frontier
+gather xs (i ∷ is) (l ∷ ls) = gather (put_root i l xs) is ls
+gather xs _ _ = xs
+
+abbrev pub Distinct : Frontier → List ℕ → List (List ℕ) → Type 0
+Distinct xs [] [] = Unit {0}
+Distinct xs (i ∷ is) (l ∷ ls) = (1 < i) × (find_root i xs ≡ none) × Distinct (put_root i l xs) is ls
+Distinct _ _ _ = ⊥
+
+pub collect_gather : (xs : Frontier) (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) →
+    Collect xs is ls hs r ↔ (Distinct xs is ls × Fold (gather xs is ls) hs r)
+collect_gather xs [] [] hs r = (λ fold. (tt, fold), λ both. both.1)
+collect_gather xs (i ∷ is) (l ∷ ls) hs r =
+    let next = collect_gather (put_root i l xs) is ls hs r in
+    ( λ ok. let tail = next.0 ok.2 in ((ok.0, ok.1, tail.0), tail.1)
+    , λ both. (both.0.0, both.0.1, next.1 (both.0.2, both.1)) )
+collect_gather xs [] (l ∷ ls) hs r = (λ bad. absurd bad, λ both. absurd both.0)
+collect_gather xs (i ∷ is) [] hs r = (λ bad. absurd bad, λ both. absurd both.0)
+
+pub gather_asc : (xs : Frontier) (is : List ℕ) (ls : List (List ℕ)) → Asc xs → Asc (gather xs is ls)
+gather_asc xs [] ls asc = asc
+gather_asc xs (i ∷ is) [] asc = asc
+gather_asc xs (i ∷ is) (l ∷ ls) asc = gather_asc (put_root i l xs) is ls (asc_put i l xs asc)
+
+pub gather_keys : (xs : Frontier) (is : List ℕ) (ls : List (List ℕ)) (g : ℕ) → length ls ≡ length is →
+    has g (keys (gather xs is ls)) ≡ cond (has g is) true (has g (keys xs))
+gather_keys xs [] [] g _ = refl
+gather_keys xs [] (l ∷ ls) g bad = absurd (omega only bad)
+gather_keys xs (i ∷ is) [] g bad = absurd (omega only bad)
+gather_keys xs (i ∷ is) (l ∷ ls) g same =
+    grind (gather_keys (put_root i l xs) is ls g (omega only same), put_has g i l xs)
+
+pub gather_touch : (xs : Frontier) (is : List ℕ) (ls : List (List ℕ)) (q : ℕ) → length ls ≡ length is →
+    touch (gather xs is ls) q ≡ cond (has q (paths is)) true (touch xs q)
+gather_touch xs [] [] q _ = refl
+gather_touch xs [] (l ∷ ls) q bad = absurd (omega only bad)
+gather_touch xs (i ∷ is) [] q bad = absurd (omega only bad)
+gather_touch xs (i ∷ is) (l ∷ ls) q same =
+    grind (gather_touch (put_root i l xs) is ls q (omega only same), touch_put i l xs q, has_append q (pth i) (paths is))
+
+pub gather_stored : (look : ℕ → Option (List ℕ)) (xs : Frontier) (is : List ℕ) (ls : List (List ℕ)) →
+    Stored look xs → Supplied look is ls → Stored look (gather xs is ls)
+gather_stored look xs [] ls stored _ = stored
+gather_stored look xs (i ∷ is) [] stored _ = stored
+gather_stored look xs (i ∷ is) (l ∷ ls) stored (here, rest) =
+    gather_stored look (put_root i l xs) is ls (stored_put look xs i l stored here) rest
+
+pub distinct_iff : (xs : Frontier) (is : List ℕ) (ls : List (List ℕ)) → Asc xs →
+    Distinct xs is ls ↔ ((length ls ≡ length is) × Fresh is ×
+        ((f : ℕ) → has f is ≡ true → (1 < f) × (has f (keys xs) ≡ false)))
+distinct_iff xs [] [] asc = (λ _. (refl, tt, λ f bad. absurd grind), λ _. tt)
+distinct_iff xs [] (l ∷ ls) asc = (λ bad. absurd bad, λ ok. absurd (omega only ok.0))
+distinct_iff xs (i ∷ is) [] asc = (λ bad. absurd bad, λ ok. absurd (omega only ok.0))
+distinct_iff xs (i ∷ is) (l ∷ ls) asc =
+    let next = distinct_iff (put_root i l xs) is ls (asc_put i l xs asc) in
+    ( λ ok.
+        let (same, fresh, each) = next.0 ok.2 in
+        let absent = find_none_has i xs asc ok.1 in
+        let new : has i is ≡ true → ⊥ = λ hit. grind ((each i hit).1, put_has i i l xs) in
+        let all : (f : ℕ) → has f (i ∷ is) ≡ true → (1 < f) × (has f (keys xs) ≡ false) = λ f hit.
+            let later : has f is ≡ true → (1 < f) × (has f (keys xs) ≡ false) = λ on.
+                ((each f on).0, grind ((each f on).1, put_has f i l xs)) in
+            let split : (f ≡ i) ⊎ (f ≢ i) = omega in
+            elim split [ inl here ↦ rw (here) (ok.0, absent) | inr other ↦ later (grind only (hit, other)) ] in
+        (ap suc same, (grind, fresh), all)
+    , λ ok.
+        let first = ok.2 i grind in
+        let each : (f : ℕ) → has f is ≡ true → (1 < f) × (has f (keys (put_root i l xs)) ≡ false) = λ f on.
+            let old = ok.2 f (grind only on) in
+            let other : f ≢ i = λ same. grind only (same, on, ok.1.0) in
+            (old.0, grind (old.1, put_has f i l xs)) in
+        (first.0, has_none_find i xs first.1, next.1 (omega only ok.0, ok.1.1, each)) )
+
+-- EthLib's request check (`valid`), spelled out: some claim, none twice, none at or above the root,
+-- and none a strict ancestor of another.
+abbrev pub Apart : List ℕ → List ℕ → Type 0
+Apart rest all = (f q : ℕ) → has f rest ≡ true → has q (pth (f / 2)) ≡ true → has q all ≡ false
+
+abbrev pub Low : List ℕ → Type 0
+Low is = (f : ℕ) → has f is ≡ true → 1 < f
+
+pub disjoint_iff : (xs ys : List ℕ) → (disjoint xs ys ≡ true) ↔ ((q : ℕ) → has q xs ≡ true → has q ys ≡ false)
+disjoint_iff [] ys = (λ _ q bad. absurd grind, λ _. refl)
+disjoint_iff (x ∷ xs) ys =
+    let next = disjoint_iff xs ys in
+    ( λ ok q hit.
+        let parts : (has x ys ≡ false) × (disjoint xs ys ≡ true) = grind in
+        let split : (q ≡ x) ⊎ (q ≢ x) = omega in
+        elim split [ inl same ↦ rw (same) parts.0 | inr other ↦ next.0 parts.1 q (grind only (hit, other)) ]
+    , λ all.
+        let head = all x grind in
+        let tail = next.1 (λ q on. all q (grind only on)) in
+        grind )
+
+pub check_iff : (all rest : List ℕ) → (check all rest ≡ true) ↔ (Fresh rest × Low rest × Apart rest all)
+check_iff all [] = (λ _. (tt, (λ f bad. absurd grind), (λ f q bad _. absurd grind)), λ _. refl)
+check_iff all (i ∷ rest) =
+    let next = check_iff all rest in
+    ( λ ok.
+        let parts : (1 < i) × (has i rest ≡ false) × (disjoint (ancestors i) all ≡ true) × (check all rest ≡ true) = grind in
+        let (fresh, low, apart) = next.0 parts.3 in
+        let low' : Low (i ∷ rest) = λ f hit.
+            let split : (f ≡ i) ⊎ (f ≢ i) = omega in
+            elim split [ inl same ↦ rw (same) parts.0 | inr other ↦ low f (grind only (hit, other)) ] in
+        let apart' : Apart (i ∷ rest) all = λ f q hit on.
+            let split : (f ≡ i) ⊎ (f ≢ i) = omega in
+            elim split
+              [ inl same ↦ (disjoint_iff (ancestors i) all).0 parts.2 q (rw (sym same) on)
+              | inr other ↦ apart f q (grind only (hit, other)) on ] in
+        ((parts.1, fresh), low', apart')
+    , λ ok.
+        let (fresh, low, apart) = ok in
+        let first = low i grind in
+        let dis = (disjoint_iff (ancestors i) all).1 (λ q on. apart i q grind on) in
+        let tail = next.1 (fresh.1, (λ f hit. low f (grind only hit)), (λ f q hit on. apart f q (grind only hit) on)) in
+        grind only (first, fresh.0, dis, tail) )
+
+pub valid_iff : (is : List ℕ) → (valid is ≡ true) ↔ ((is ≢ []) × Fresh is × Low is × Apart is is)
+valid_iff [] = (λ bad. absurd grind, λ ok. absurd (ok.0 refl))
+valid_iff (i ∷ is) =
+    let core = check_iff (i ∷ is) (i ∷ is) in
+    ( λ ok. let (fresh, low, apart) = core.0 ok in ((λ e. grind), fresh, low, apart)
+    , λ ok. core.1 (ok.1, ok.2, ok.3) )
+
+-- The helper indices of a request: the siblings of all paths that are on no path, in decreasing order.
+-- `Gindex.helpers is` answers `some (wanted is)` exactly when `valid is`.
+abbrev pub wanted : List ℕ → List ℕ
+wanted is = missing (paths is) (map sibling (paths is))
+
+claim_on_path : (is : List ℕ) (g : ℕ) → has g is ≡ true → 1 < g → has g (paths is) ≡ true
+claim_on_path [] g bad _ = absurd grind
+claim_on_path (i ∷ is) g hit gt =
+    let here : g ≡ i → has g (pth i) ≡ true = λ same. grind (pth_up g i (omega only (same, gt))) in
+    grind (claim_on_path is g, has_append g (pth i) (paths is))
+
+path_on_paths : (is : List ℕ) (f q : ℕ) → has f is ≡ true → has q (pth f) ≡ true → has q (paths is) ≡ true
+path_on_paths [] f q bad _ = absurd grind
+path_on_paths (i ∷ is) f q hit on =
+    let here : f ≡ i → has q (pth i) ≡ true = λ same. rw (sym same) on in
+    grind (path_on_paths is f q, has_append q (pth i) (paths is))
+
+over_of_keys : (a : ℕ) (xs : Frontier) → ((g : ℕ) → has g (keys xs) ≡ true → a < g) → Over a xs
+over_of_keys a [] _ = tt
+over_of_keys a (x ∷ xs) all = (all x.0 grind, over_of_keys a xs (λ g on. all g (grind only on)))
+
+head_has : (is : List ℕ) → is ≢ [] → (i : ℕ) × (has i is ≡ true)
+head_has [] bad = absurd (bad refl)
+head_has (i ∷ is) _ = (i, grind)
+
+fold_empty : (hs : List (List ℕ)) (r : List ℕ) → Fold [] hs r → ⊥
+fold_empty hs r bad = bad
+
+pub start_keys : (is : List ℕ) (ls : List (List ℕ)) (g : ℕ) → length ls ≡ length is →
+    has g (keys (gather [] is ls)) ≡ has g is
+start_keys is ls g same = grind (gather_keys [] is ls g same)
+
+pub start_touch : (is : List ℕ) (ls : List (List ℕ)) (q : ℕ) → length ls ≡ length is →
+    touch (gather [] is ls) q ≡ has q (paths is)
+start_touch is ls q same = grind (gather_touch [] is ls q same)
+
+-- The frontier the fold starts from needs exactly the helpers of the request.
+pub start_needs : (is : List ℕ) (ls : List (List ℕ)) → length ls ≡ length is → needs (gather [] is ls) ≡ wanted is
+start_needs is ls same =
+    let xs = gather [] is ls in
+    let ps = paths is in
+    unique (needs xs) (wanted is)
+        (missing_desc (paths (keys xs)) (map sibling (paths (keys xs)))) (missing_desc ps (map sibling ps))
+        (λ k. grind (needed xs k, has_missing k ps (map sibling ps), has_siblings k ps,
+            start_touch is ls k same, start_touch is ls (sibling k) same))
+
+pub start_rooted : (is : List ℕ) (ls : List (List ℕ)) → length ls ≡ length is → is ≢ [] → Low is →
+    Rooted (gather [] is ls)
+start_rooted is ls same some_claim low =
+    let xs = gather [] is ls in
+    let (i, hit) = head_has is some_claim in
+    let held : has i (keys xs) ≡ true = start_keys is ls i same ∙ hit in
+    let filled : xs ≢ [] = λ empty. absurd (grind only (subst (λ zs. has i (keys zs) ≡ true) empty held)) in
+    inl (filled, over_of_keys 1 xs (λ g on. low g (sym (start_keys is ls g same) ∙ on)))
+
+start_rebuilds : (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) (H : ℕ) →
+    length ls ≡ length is → is ≢ [] → Fresh is → Low is → Apart is is →
+    ((f : ℕ) → has f is ≡ true → log2 f < suc H) →
+    Fold (gather [] is ls) hs r ↔ Rebuilt (store (is ++ wanted is) (ls ++ hs)) H (gather [] is ls) hs r
+start_rebuilds is ls hs r H same some_claim fresh low apart deep =
+    let xs = gather [] is ls in
+    let ps = paths is in
+    let K = wanted is in
+    let look = store (is ++ K) (ls ++ hs) in
+    let key : (g : ℕ) → has g (keys xs) ≡ true → has g is ≡ true = λ g on. sym (start_keys is ls g same) ∙ on in
+    let nd = start_needs is ls same in
+    let stored : Stored look xs = gather_stored look [] is ls tt
+        (store_supplied is ls look fresh (λ g v hit. store_prefix is K ls hs g v hit)) in
+    let outside : (g : ℕ) → has g K ≡ true → has g is ≡ false = λ g inside.
+        let off = ((has_missing g ps (map sibling ps)).0 inside).1 in
+        let clash : has g is ≡ true → ⊥ = λ claimed. grind only (off, claim_on_path is g claimed (low g claimed)) in
+        grind in
+    let helpers : Supplied look K hs = store_supplied K hs look (desc_fresh K (missing_desc ps (map sibling ps)))
+        (λ g v hit. store_skip is K ls hs g same (outside g (store_has K hs g v hit)) ∙ hit) in
+    let hollow : Hollow look xs = λ f q hf hq.
+        let claimed = key f hf in
+        let on : has q (pth f) ≡ true = grind (pth_up q f (low f claimed)) in
+        let pathed = path_on_paths is f q claimed on in
+        let not_claim = apart f q claimed hq in
+        let not_helper : has q K ≡ false = grind (has_missing q ps (map sibling ps)) in
+        store_none (is ++ K) (ls ++ hs) q (grind (has_append q is K)) in
+    let top : Over 1 xs → look 1 ≡ none = λ _.
+        let not_claim : has 1 is ≡ true → ⊥ = λ hit. absurd (omega only (low 1 hit)) in
+        let not_helper : has 1 K ≡ true → ⊥ = λ hit.
+            absurd (omega only (needs_low xs 1 (subst (λ ks. has 1 ks ≡ true) (sym nd) hit))) in
+        store_none (is ++ K) (ls ++ hs) 1 (grind (has_append 1 is K)) in
+    fold_rebuilds xs hs r look H (gather_asc [] is ls tt) (start_rooted is ls same some_claim low)
+        (λ f on. deep f (key f on)) stored (subst (λ ks. Supplied look ks hs) (sym nd) helpers) hollow top
+
+-- Item 3, in our own terms. MultiProof::verify's contract `Collect [] is ls hs r` holds exactly when the request
+-- passes EthLib's check, there is one leaf per index and one helper per helper index, and the nodes given,
+-- read at the indices and the helper indices in order, rebuild top down to `r`.
+pub multiproof_rebuilds : (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) (H : ℕ) →
+    ((f : ℕ) → has f is ≡ true → log2 f < suc H) →
+    Collect [] is ls hs r ↔
+    ((valid is ≡ true) × (length ls ≡ length is) × (length hs ≡ length (wanted is)) ×
+     (rebuild (store (is ++ wanted is) (ls ++ hs)) H 1 ≡ some r))
+multiproof_rebuilds is ls hs r H deep =
+    let xs = gather [] is ls in
+    let split = collect_gather [] is ls hs r in
+    let shape = distinct_iff [] is ls tt in
+    let anti_of : length ls ≡ length is → Anti xs → Apart is is = λ same anti f q hf hq.
+        sym (start_keys is ls q same) ∙ anti f q (start_keys is ls f same ∙ hf) hq in
+    let of_anti : length ls ≡ length is → Apart is is → Anti xs = λ same apart f q hf hq.
+        start_keys is ls q same ∙ apart f q (sym (start_keys is ls f same) ∙ hf) hq in
+    ( λ accepted.
+        let (distinct, fold) = split.0 accepted in
+        let (same, fresh, each) = shape.0 distinct in
+        let low : Low is = λ f on. (each f on).0 in
+        let some_claim : is ≢ [] = λ empty.
+            fold_empty hs r (subst (λ zs. Fold (gather [] zs ls) hs r) empty fold) in
+        let rooted = start_rooted is ls same some_claim low in
+        let apart = anti_of same (fold_anti xs hs r (gather_asc [] is ls tt) rooted fold) in
+        let built = (start_rebuilds is ls hs r H same some_claim fresh low apart deep).0 fold in
+        ((valid_iff is).1 (some_claim, fresh, low, apart), same, built.1 ∙ ap length (start_needs is ls same), built.2)
+    , λ ok.
+        let (some_claim, fresh, low, apart) = (valid_iff is).0 ok.0 in
+        let same = ok.1 in
+        let count = ok.2 ∙ ap length (sym (start_needs is ls same)) in
+        let fold = (start_rebuilds is ls hs r H same some_claim fresh low apart deep).1 (of_anti same apart, count, ok.3) in
+        split.1 (shape.1 (same, fresh, (λ f on. (low f on, refl))), fold) )
+
+pub log_mono : (a b : ℕ) → 0 < a → a < suc b → log2 a < suc (log2 b)
+log_mono a b pos le =
+    let lo = log2_self-le a pos in
+    let hi = lt-log2_self b in
+    let clash : log2 b < log2 a → ⊥ = λ lt.
+        absurd (omega only (lo, hi, le, pow-le-pow_right {n = 2} omega {i = suc (log2 b)} {j = log2 a} omega)) in
+    omega
+
+pub log_sibling : (k : ℕ) → 1 < k → log2 (sibling k) ≡ log2 k
+log_sibling k gt =
+    let j = sibling k in
+    let big : 1 < j = grind in
+    let half : j / 2 ≡ k / 2 = grind in
+    log_step j big ∙ ap (λ x. suc (log2 x)) half ∙ sym (log_step k gt)
+
+on_some_path : (is : List ℕ) (q : ℕ) → has q (paths is) ≡ true → (f : ℕ) × (has f is ≡ true) × (has q (pth f) ≡ true)
+on_some_path [] q bad = absurd grind
+on_some_path (i ∷ is) q hit =
+    let split : (has q (pth i) ≡ true) ⊎ (has q (paths is) ≡ true) = grind (has_append q (pth i) (paths is)) in
+    elim split
+      [ inl here ↦ (i, grind, here)
+      | inr later ↦ let (f, claimed, on) = on_some_path is q later in (f, grind only claimed, on) ]
+
+-- A helper index is below the root, and no deeper than the deepest claim.
+pub wanted_bounds : (is : List ℕ) (H : ℕ) → ((f : ℕ) → has f is ≡ true → log2 f < suc H) →
+    (k : ℕ) → has k (wanted is) ≡ true → (1 < k) × (log2 k < suc H)
+wanted_bounds is H deep k hit =
+    let ps = paths is in
+    let beside : has (sibling k) ps ≡ true = grind (has_missing k ps (map sibling ps), has_siblings k ps) in
+    let (f, claimed, on) = on_some_path is (sibling k) beside in
+    let bound = pth_bound f (sibling k) on in
+    let gt : 1 < k = grind only (bound.0, sibling_cases k) in
+    (gt, omega only (log_sibling k gt, log_mono (sibling k) f (omega only bound.0) bound.1, deep f claimed))
+
+-- Node::prove_many. The helpers it emits sit at the helper indices of the request, in order.
+-- While the claims are gathered: the frontier stays sorted and touches what the claims seen so far touch.
+abbrev pub Tracking : List ℕ → Frontier → List ℕ → Type 0
+Tracking all xs is = Asc xs × ((q : ℕ) → cond (has q (paths is)) true (touch xs q) ≡ has q (paths all))
+
+pub tracking_start : (all : List ℕ) → Tracking all [] all
+tracking_start all = (tt, λ q. grind)
+
+pub tracking_step : (all : List ℕ) (xs : Frontier) (i : ℕ) (is : List ℕ) (h : List ℕ) →
+    Tracking all xs (i ∷ is) → Tracking all (put_root i h xs) is
+tracking_step all xs i is h (asc, same) =
+    (asc_put i h xs asc, λ q. grind (same q, touch_put i h xs q, has_append q (pth i) (paths is)))
+
+pub tracking_needs : (all : List ℕ) (xs : Frontier) → Tracking all xs [] → needs xs ≡ wanted all
+tracking_needs all xs (asc, same) =
+    let ps = paths all in
+    unique (needs xs) (wanted all)
+        (missing_desc (paths (keys xs)) (map sibling (paths (keys xs)))) (missing_desc ps (map sibling ps))
+        (λ k. grind (needed xs k, has_missing k ps (map sibling ps), has_siblings k ps, same k, same (sibling k)))
+
+-- While the frontier is folded: the helpers still to come sit at the helper indices of what is left.
+abbrev pub Placed : Tree → Frontier → Frontier → List (List ℕ) → Type 0
+Placed t start xs prefix = Asc xs ×
+    ((hs : List (List ℕ)) → Located t (needs xs) hs → Located t (needs start) (prefix ++ hs))
+
+pub placed_start : (t : Tree) (start : Frontier) → Asc start → Placed t start start []
+placed_start t start asc = (asc, λ hs ok. ok)
+
+pub placed_advance : (t : Tree) (start xs : Frontier) (i : ℕ) (h other : List ℕ) (prefix more : List (List ℕ)) →
+    Placed t start (xs ++ [ (i, h) ]) prefix → i ≢ 1 → 0 < i →
+    let j = sibling_index i in let rest = erase_root j xs in
+    elim (find_root j xs) [ some y ↦ (other ≡ y) × (more ≡ prefix) | none ↦ HasRoot (lookup t j) other × (more ≡ prefix ++ [ other ]) ] →
+    Placed t start (put_root (i / 2) (parent_hash i h other) rest) more
+placed_advance t start xs i h other prefix more (asc, inv) ne pos sib =
+    let j = sibling i in
+    let rest = erase_root j xs in
+    let p = parent_hash i h other in
+    let gt : 1 < i = omega only (ne, pos) in
+    let (asc_xs, under) = asc_end xs i h asc in
+    let sorted = asc_put (i / 2) p rest (asc_erase j xs asc_xs) in
+    elim (option_cases (find_root j xs))
+      [ inl miss ↦
+          let facts : HasRoot (lookup t j) other × (more ≡ prefix ++ [ other ]) =
+              subst (λ c. elim c [ some y ↦ (other ≡ y) × (more ≡ prefix) | none ↦ HasRoot (lookup t j) other × (more ≡ prefix ++ [ other ]) ]) miss sib in
+          let nd : needs (xs ++ [ (i, h) ]) ≡ j ∷ needs (after xs i p) = rw (erase_absent j xs miss) (needs_helper xs i h p gt asc miss) in
+          (sorted, λ hs ok.
+              let whole : Located t (needs (xs ++ [ (i, h) ])) (other ∷ hs) =
+                  subst (λ ks. Located t ks (other ∷ hs)) (sym nd) (facts.0, ok) in
+              subst (λ zs. Located t (needs start) zs) (sym (ap (λ m. m ++ hs) facts.1 ∙ append_assoc prefix [ other ] hs)) (inv (other ∷ hs) whole))
+      | inr found ↦
+          let facts : (other ≡ found.0) × (more ≡ prefix) =
+              subst (λ c. elim c [ some y ↦ (other ≡ y) × (more ≡ prefix) | none ↦ HasRoot (lookup t j) other × (more ≡ prefix ++ [ other ]) ]) found.1 sib in
+          let nd = needs_pair xs i h found.0 p gt asc found.1 in
+          (sorted, λ hs ok.
+              subst (λ zs. Located t (needs start) (zs ++ hs)) (sym facts.1)
+                  (inv hs (subst (λ ks. Located t ks hs) (sym nd) ok))) ]
+
+pub placed_end : (t : Tree) (start : Frontier) (h : List ℕ) (prefix : List (List ℕ)) →
+    Placed t start [ (1, h) ] prefix → Located t (needs start) prefix
+placed_end t start h prefix (asc, inv) = subst (λ zs. Located t (needs start) zs) (append-nil prefix) (inv [] refl)

@@ -182,6 +182,17 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   `isValidMerkleBranch`). `prove_verifies` shows every proof our tree
   produces verifies under EthLib, and `prove_agrees` that its siblings are
   exactly EthLib's branch nodes at `getBranchIndices`.
+- `multiproof_refines`: a multiproof verifies in our model (`Collect`) exactly
+  when EthLib's `verifyMerkleMultiproof` returns `ok true`, for every request;
+  both sides reject the same malformed ones. `prove_many_agrees`: `prove_many`'s
+  helpers are exactly EthLib's `getHelperIndices` nodes, in EthLib's order,
+  and `prove_many_verifies` shows every multiproof it builds verifies under
+  EthLib.
+- `writes_all`: on every schema in the domain `Shared` (no legacy unions),
+  our encoder's output equals EthLib's `serialize` of the embedded value, for
+  any field naming. `deneb_shared` and `forks_shared` show every Deneb,
+  Electra, Fulu and Gloas block, signed block and state schema is in that
+  domain, including lists of containers.
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
 
 Excluded from the translation, by name: EthLib's random-oracle proofs (the

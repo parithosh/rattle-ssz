@@ -14,6 +14,7 @@ from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Gindex use gindex_bit_parity
 from ml.Base.Nat use Nat-shift_right, Nat-beq, Nat-add, Nat-ble, Nat-pow, Nat-mul
 from ml.Base.NatLaws use lt_of_not_ble, le_of_ble, ble_of_le, Nat-pow_native
 use ml.Base.Notation as M
+use ml.Base.Data as M2
 from ml.Base.Cases use path-prop
 from ml.Base.Codes use ℕ_coded
 from ml.Base.Explicit use ⊤ᵖ_intro, ⊥ᵖ_elim, Trueᵖ, Falseᵖ
@@ -41,6 +42,34 @@ from Rattle.ssz.specs use Tree, root, lookup, lookup_one, Present, HasRoot, Well
 from Rattle.ssz.specs use Collision, split_pair, branch_same_length, at_root, sibling_index, live_parent
 from Rattle.ssz.specs.MerkleNodes use Beside
 from std.Option use Option, some, none
+use package.Refine.Gindex as RG
+use Rattle.ssz.specs.Gindex as G
+use Rattle.ssz.specs.MerkleNodes as MN
+from Rattle.ssz.specs.MerkleNodes use store, rebuild, join, wanted
+from Rattle.ssz.specs use Collect, pair_byte_root, Located, Witness, Feasible
+from ml.Base.NatLaws use Nat-sub_native
+from ml.Base.Nat use Nat-sub, Nat-div
+from ml.Base.Explicit use ≡ᵖ_elim
+from ml.EthLib.Cryptography.Merkle.Tree use Position, Position-coded, closed-be6b28853d59, inst_decidable_eq_position
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_position, position_gindex, gindex_height
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofPositions use position_gindex-gindex_position
+from ml.Init.PropLemmas use decide-eq_true_iff
+from Prim.Native.Nat use log2, halvings, log2-halvings, ◌-◌, ◌*◌
+from ml.Init.Data.List.Basic use List-zip, List-lookup
+from ml.EthLib.Cryptography.Merkle.Multiproof use rebuild-go
+from ml.EthLib.Cryptography.Proofs.Merkle.Multiproof.Basic use rebuild-go_of_lookup, rebuild-go-succ_of_lookup-none
+from ml.EthLib.Serialization.Ssz.Merkle.Verify use ssz_node_hash, verify_merkle_multiproof, calculate_multi_merkle_root_unchecked
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Multiproof use multiproof_nodes, calculate_multi_merkle_root_unchecked-eq, calculate_multi_merkle_root_unchecked_shape
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofAcceptance use verify_merkle_multiproof-eq_true_iff
+from ml.Init.Control.Id use Id', Id'-coded, Id-inst_monad, Id-run
+from native.Bits use log2_self-le
+from ml.EthLib.Serialization.Ssz.Merkle.Gindex use get_helper_indices
+from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err as Err, Err-proof_incomplete-con
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Multiproof use calculate_multi_merkle_root_unchecked-eq-match_1
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.MultiproofPositions use log2-le-gindex_height
+from ml.Base.Codes use Bool-coded
+from std.HLevel use ×_prop
+from native.Nat use pow-suc
 from native.List use length
 from std.Logic use ∥∥₁_elim, ◌↔◌
 from Prim.Native.Nat use ◌<◌, ◌≤◌, ◌^◌
@@ -53,7 +82,7 @@ from Rattle.ssz.specs use pair, ByteRoot, ByteRoots, Bytes, Branch, parent_hash,
 from Prim.Native.Nat use ℕ, ◌/◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
-from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+from std.Path use ap, refl, sym, subst, ◌≡◌, ◌∙◌
 
 -- Our byte lists hold naturals; EthLib's hold UInt8. A natural is read modulo 256.
 abbrev pub octets : List ℕ → P.List {0} UInt8
@@ -426,3 +455,404 @@ pub prove_verifies : PairIsSha → (t : Tree) (i : ℕ) (leaf : List ℕ) (sibli
     verify_merkle_proof (bytes leaf) (chunks siblings) i (bytes (root t)) ≡ P.Except-ok-con true
 prove_verifies sha t i leaf siblings r32 bl bys (gt, found, accepted, _) =
     (branch_refines sha i leaf siblings (root t) bl bys (root_byte_root t r32).1).0 (gt, accepted)
+
+-- Item 3, multiproofs.
+abbrev pub pack : List ℕ → P.List {0} ℕ
+pack [] = P.List-nil-con
+pack (x ∷ xs) = P.List-cons-con x (pack xs)
+
+pub unpack_pack : (xs : List ℕ) → RG.unpack (pack xs) ≡ xs
+unpack_pack [] = refl
+unpack_pack (x ∷ xs) = ap (λ t. x ∷ t) (unpack_pack xs)
+
+pub pack_unpack : (xs : P.List {0} ℕ) → pack (RG.unpack xs) ≡ xs
+pack_unpack P.List-nil-con = refl
+pack_unpack (P.List-cons-con x xs) = ap (P.List-cons-con x) (pack_unpack xs)
+
+-- Lean's logarithm is the native one.
+abbrev levels : ℕ → ℕ → ℕ
+levels k = elim k as (λ _. ℕ → ℕ) [ zero ↦ λ _. 0 | suc (_ → ih) ↦ λ i.
+    elim (Nat-ble 2 i) as (λ _. ℕ) [ false ↦ 0 | true ↦ suc (ih (Nat-div i 2)) ] ]
+
+halves : (k i : ℕ) → levels k i ≡ halvings k i
+halves zero i = refl
+halves (suc k) zero = refl
+halves (suc k) (suc zero) = refl
+halves (suc k) (suc (suc i)) = ap suc (halves k (suc (suc i) / 2))
+
+pub log_native : (i : ℕ) → Nat-log2 i ≡ log2 i
+log_native i = rw log2-halvings (halves i i)
+
+-- EthLib places the node `g` of a tree of height `H` by level, counted from the leaves, and index in the level.
+abbrev pub position : ℕ → ℕ → Position
+position H g = record { level = H - log2 g; index = g - 2 ^ log2 g }
+
+pub position_native : (H g : ℕ) → gindex_position H g ≡ position H g
+position_native H g =
+    let level : Nat-sub H (Nat-log2 g) ≡ H - log2 g = Nat-sub_native H (Nat-log2 g) ∙ ap (λ x. H - x) (log_native g) in
+    let width : Nat-pow 2 (Nat-log2 g) ≡ 2 ^ log2 g = Nat-pow_native 2 (Nat-log2 g) ∙ ap (λ x. 2 ^ x) (log_native g) in
+    let index : Nat-sub g (Nat-pow 2 (Nat-log2 g)) ≡ g - 2 ^ log2 g =
+        Nat-sub_native g (Nat-pow 2 (Nat-log2 g)) ∙ ap (λ x. g - x) width in
+    λ k. record { level = level k; index = index k }
+
+not_true : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+not_true true refuse = absurd (refuse refl)
+not_true false _ = refl
+
+-- Two nodes of the tree have one position only when they are one node.
+pub position_beq : (H g k : ℕ) → 0 < g → log2 g < suc H → 0 < k → log2 k < suc H →
+    (closed-be6b28853d59).beq (gindex_position H g) (gindex_position H k) ≡ eqb g k
+position_beq H g k pg dg pk dk =
+    let split : (g ≡ k) ⊎ (g ≢ k) = omega in
+    elim split
+      [ inl same ↦
+          let p = gindex_position H k in
+          let yes = (decide-eq_true_iff (Eqᵖ {0} Position p p) (inst_decidable_eq_position p p)).1 (≡ᵖ_intro {0} Position p p refl) in
+          let self : eqb k k ≡ true = grind in
+          rw (same) (yes ∙ sym self)
+      | inr other ↦
+          let p = gindex_position H g in
+          let q = gindex_position H k in
+          let back : (x : ℕ) → 0 < x → log2 x < suc H → position_gindex H (gindex_position H x) ≡ x = λ x px dx.
+              position_gindex-gindex_position H x (le_in (omega only px)) (le_in (rw (log_native x) (omega only dx))) in
+          let differ : (closed-be6b28853d59).beq p q ≡ true → ⊥ = λ yes.
+              let same = ≡ᵖ_elim {0} Position Position-coded p q ((decide-eq_true_iff (Eqᵖ {0} Position p q) (inst_decidable_eq_position p q)).0 yes) in
+              other (sym (back g pg dg) ∙ ap (position_gindex H) same ∙ back k pk dk) in
+          let off : eqb g k ≡ false = grind only other in
+          not_true ((closed-be6b28853d59).beq p q) differ ∙ sym off ]
+
+-- The nodes of a multiproof at their positions, as EthLib's rebuild reads them.
+abbrev pub Entry : Type 0
+Entry = M2.Prod {0, 0} Position ByteArray
+
+abbrev pub entries : ℕ → List ℕ → List (List ℕ) → P.List {0} Entry
+entries H (k ∷ ks) (v ∷ vs) = P.List-cons-con (gindex_position H k, bytes v) (entries H ks vs)
+entries H _ _ = P.List-nil-con
+
+abbrev pub omap : Option (List ℕ) → P.Option {0} ByteArray
+omap none = P.Option-none-con
+omap (some v) = P.Option-some-con (bytes v)
+
+abbrev pub find : P.List {0} Entry → Position → P.Option {0} ByteArray
+find nodes p = List-lookup {0, 0} {α = Position} ⦃cα = Position-coded⦄ {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ ⦃i1 = closed-be6b28853d59⦄ p nodes
+
+abbrev pub Keys : ℕ → List ℕ → Type 0
+Keys H [] = Unit {0}
+Keys H (k ∷ ks) = (0 < k) × (log2 k < suc H) × Keys H ks
+
+pick_entry : (b : Bool) (v : List ℕ) (rest : P.Option {0} ByteArray) (c : Option (List ℕ)) → rest ≡ omap c →
+    (elim b as (λ _. P.Option {0} ByteArray) [ false ↦ rest | true ↦ P.Option-some-con (bytes v) ]) ≡ omap (cond b (some v) c)
+pick_entry true v rest c _ = refl
+pick_entry false v rest c same = same
+
+pub find_entries : (H : ℕ) (ks : List ℕ) (vs : List (List ℕ)) (g : ℕ) → Keys H ks → 0 < g → log2 g < suc H →
+    find (entries H ks vs) (gindex_position H g) ≡ omap (store ks vs g)
+find_entries H [] vs g _ _ _ = refl
+find_entries H (k ∷ ks) [] g _ _ _ = refl
+find_entries H (k ∷ ks) (v ∷ vs) g (pk, dk, rest) pg dg =
+    let b = (closed-be6b28853d59).beq (gindex_position H g) (gindex_position H k) in
+    let tail = find_entries H ks vs g rest pg dg in
+    pick_entry b v (find (entries H ks vs) (gindex_position H g)) (store ks vs g) tail
+    ∙ ap (λ c. omap (cond c (some v) (store ks vs g))) (position_beq H g k pg dg pk dk)
+
+abbrev pub go : P.List {0} Entry → ℕ → ℕ → P.Option {0} ByteArray
+go nodes level j = Id-run {0} {α = P.Option {0} ByteArray} (rebuild-go {m = λ α. Id' {0} α.carrier}
+    ⦃cm = λ α. Id'-coded {0} {type = α.carrier} ⦃ctype = α.coded⦄⦄ ⦃i1 = Id-inst_monad {0}⦄ {α = ByteArray}
+    ⦃cα = P.ByteArray-coded⦄ ssz_node_hash nodes level j)
+
+abbrev node_step : (ℕ → Option (List ℕ)) → ℕ → ℕ → Option (List ℕ) → Option (List ℕ)
+node_step look f g c = elim c [ some w ↦ some w | none ↦ join (rebuild look f (2 * g)) (rebuild look f (2 * g + 1)) ]
+
+pub rebuild_byte_root : (look : ℕ → Option (List ℕ)) → ((g : ℕ) (v : List ℕ) → look g ≡ some v → ByteRoot v) →
+    (f g : ℕ) (v : List ℕ) → rebuild look f g ≡ some v → ByteRoot v
+rebuild_byte_root look br zero g v hit = br g v hit
+rebuild_byte_root look br (suc f) g v hit = at_node (look g) refl
+  where
+    both : (a b : Option (List ℕ)) → rebuild look f (2 * g) ≡ a → rebuild look f (2 * g + 1) ≡ b → join a b ≡ some v → ByteRoot v
+    both (some x) (some y) _ _ eq = subst ByteRoot (grind only eq) (pair_byte_root x y)
+    both (some x) none _ _ eq = absurd grind
+    both none b _ _ eq = absurd grind
+    at_node : (c : Option (List ℕ)) → look g ≡ c → ByteRoot v
+    at_node (some w) here = br g v (here ∙ subst (λ c. node_step look f g c ≡ some v) here hit)
+    at_node none here = both (rebuild look f (2 * g)) (rebuild look f (2 * g + 1)) refl refl
+        (subst (λ c. node_step look f g c ≡ some v) here hit)
+
+abbrev node_at : ℕ → ℕ → Position
+node_at l g = record { level = l; index = g - 2 ^ log2 g }
+
+node_position : (H f g : ℕ) → f + log2 g ≡ H → gindex_position H g ≡ node_at f g
+node_position H f g fuel =
+    let level : H - log2 g ≡ f = omega only fuel in
+    position_native H g ∙ (λ k. record { level = level k; index = g - 2 ^ log2 g })
+
+-- The two children of a node, as EthLib indexes them within the level below.
+left_index : (g : ℕ) → 0 < g → Nat-mul 2 (g - 2 ^ log2 g) ≡ 2 * g - 2 ^ log2 (2 * g)
+left_index g pos =
+    let deeper = MN.log_child g (2 * g) pos omega in
+    Nat-mul_native 2 (g - 2 ^ log2 g) ∙ rw (deeper) (omega only (pow-suc 2 (log2 g), log2_self-le g pos))
+
+right_index : (g : ℕ) → 0 < g → Nat-add (Nat-mul 2 (g - 2 ^ log2 g)) 1 ≡ 2 * g + 1 - 2 ^ log2 (2 * g + 1)
+right_index g pos =
+    let deeper = MN.log_child g (2 * g + 1) pos omega in
+    ap suc (Nat-mul_native 2 (g - 2 ^ log2 g)) ∙ rw (deeper) (omega only (pow-suc 2 (log2 g), log2_self-le g pos))
+
+abbrev match_children : P.Option {0} ByteArray → P.Option {0} ByteArray → Position → P.Option {0} ByteArray
+match_children x y p = ml.EthLib.Cryptography.Proofs.Merkle.Multiproof.Basic.rebuild-go-succ-run-match_1 {0} {α = ByteArray}
+    (λ _ _. P.Option {0} ByteArray) x y (λ a b. P.Option-some-con (Id-run {0} {α = ByteArray} (ssz_node_hash p a b)))
+    (λ _ _. P.Option-none-con)
+
+join_native : PairIsSha → (a b : Option (List ℕ)) (p : Position) →
+    ((v : List ℕ) → a ≡ some v → ByteRoot v) → ((v : List ℕ) → b ≡ some v → ByteRoot v) →
+    match_children (omap a) (omap b) p ≡ omap (join a b)
+join_native sha (some x) (some y) p bx by = ap P.Option-some-con (combine_pair sha x y (bx x refl) (by y refl))
+join_native sha (some x) none p _ _ = refl
+join_native sha none (some y) p _ _ = refl
+join_native sha none none p _ _ = refl
+
+-- EthLib's rebuild from the nodes given is ours from the store, node for node.
+pub rebuild_native : PairIsSha → (H : ℕ) (nodes : P.List {0} Entry) (look : ℕ → Option (List ℕ)) →
+    ((g : ℕ) → 0 < g → log2 g < suc H → find nodes (gindex_position H g) ≡ omap (look g)) →
+    ((g : ℕ) (v : List ℕ) → look g ≡ some v → ByteRoot v) →
+    (f g : ℕ) → 0 < g → f + log2 g ≡ H → go nodes f (g - 2 ^ log2 g) ≡ omap (rebuild look f g)
+rebuild_native sha H nodes look lk br zero g pos fuel =
+    ap (find nodes) (sym (node_position H 0 g fuel)) ∙ lk g pos (omega only fuel)
+rebuild_native sha H nodes look lk br (suc f) g pos fuel =
+    at_node (look g) refl
+        (rebuild_native sha H nodes look lk br f (2 * g) omega (omega only (fuel, MN.log_child g (2 * g) pos omega)))
+        (rebuild_native sha H nodes look lk br f (2 * g + 1) omega (omega only (fuel, MN.log_child g (2 * g + 1) pos omega)))
+  where
+    here_is : find nodes (node_at (suc f) g) ≡ omap (look g)
+    here_is = ap (find nodes) (sym (node_position H (suc f) g fuel)) ∙ lk g pos (omega only fuel)
+    at_node : (c : Option (List ℕ)) → look g ≡ c →
+        go nodes f (2 * g - 2 ^ log2 (2 * g)) ≡ omap (rebuild look f (2 * g)) →
+        go nodes f (2 * g + 1 - 2 ^ log2 (2 * g + 1)) ≡ omap (rebuild look f (2 * g + 1)) →
+        go nodes (suc f) (g - 2 ^ log2 g) ≡ omap (rebuild look (suc f) g)
+    at_node (some w) eq _ _ =
+        let found : find nodes (node_at (suc f) g) ≡ P.Option-some-con (bytes w) = here_is ∙ ap omap eq in
+        rebuild-go_of_lookup ByteArray P.ByteArray-coded ssz_node_hash nodes (suc f) (g - 2 ^ log2 g) (bytes w) found
+        ∙ ap omap (sym (subst (λ c. node_step look f g c ≡ some w) (sym eq) refl))
+    at_node none eq l r =
+        let j = g - 2 ^ log2 g in
+        let absent : find nodes (node_at (suc f) g) ≡ P.Option-none-con = here_is ∙ ap omap eq in
+        let l' : go nodes f (Nat-mul 2 j) ≡ omap (rebuild look f (2 * g)) = ap (go nodes f) (left_index g pos) ∙ l in
+        let r' : go nodes f (Nat-add (Nat-mul 2 j) 1) ≡ omap (rebuild look f (2 * g + 1)) = ap (go nodes f) (right_index g pos) ∙ r in
+        rebuild-go-succ_of_lookup-none ByteArray P.ByteArray-coded ssz_node_hash nodes f j absent
+        ∙ (λ k. match_children (l' k) (r' k) (node_at (suc f) g))
+        ∙ join_native sha (rebuild look f (2 * g)) (rebuild look f (2 * g + 1)) (node_at (suc f) g)
+            (λ v. rebuild_byte_root look br f (2 * g) v) (λ v. rebuild_byte_root look br f (2 * g + 1) v)
+        ∙ ap omap (sym (subst (λ c. node_step look f g c ≡ join (rebuild look f (2 * g)) (rebuild look f (2 * g + 1))) (sym eq) refl))
+
+pub pack_length : (xs : List ℕ) → P.List-length {0} {α = ℕ} (pack xs) ≡ length xs
+pack_length [] = refl
+pack_length (x ∷ xs) = ap suc (pack_length xs)
+
+pub pack_append : (a b : List ℕ) → P.List-append {0} {α = ℕ} ⦃cα = ℕ_coded⦄ (pack a) (pack b) ≡ pack (a ++ b)
+pack_append [] b = refl
+pack_append (x ∷ a) b = ap (P.List-cons-con x) (pack_append a b)
+
+pub chunks_append : (a b : List (List ℕ)) →
+    P.List-append {0} {α = ByteArray} ⦃cα = P.ByteArray-coded⦄ (chunks a) (chunks b) ≡ chunks (a ++ b)
+chunks_append [] b = refl
+chunks_append (x ∷ a) b = ap (P.List-cons-con (bytes x)) (chunks_append a b)
+
+abbrev placed : ℕ → P.List {0} ℕ → P.List {0} Position
+placed H ks = P.List-map {0, 0} {α = ℕ} {β = Position} ⦃cβ = Position-coded⦄ (gindex_position H) ks
+
+abbrev zipped : P.List {0} Position → P.List {0} ByteArray → P.List {0} Entry
+zipped ps vs = List-zip {0, 0} {α = Position} ⦃cα = Position-coded⦄ {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ ps vs
+
+zip_entries : (H : ℕ) (ks : List ℕ) (vs : List (List ℕ)) → zipped (placed H (pack ks)) (chunks vs) ≡ entries H ks vs
+zip_entries H [] [] = refl
+zip_entries H [] (v ∷ vs) = refl
+zip_entries H (k ∷ ks) [] = refl
+zip_entries H (k ∷ ks) (v ∷ vs) = ap (P.List-cons-con (gindex_position H k, bytes v)) (zip_entries H ks vs)
+
+-- The nodes EthLib's verifier rebuilds from: the claims and the helpers, each at its position.
+pub nodes_entries : (H : ℕ) (is K : List ℕ) (ls hs : List (List ℕ)) →
+    multiproof_nodes H (pack is) (pack K) (chunks ls) (chunks hs) ≡ entries H (is ++ K) (ls ++ hs)
+nodes_entries H is K ls hs =
+    (λ k. zipped (placed H (pack_append is K k)) (chunks_append ls hs k)) ∙ zip_entries H (is ++ K) (ls ++ hs)
+
+-- EthLib's helper indices of a request are ours (`wanted`), in the same order: decreasing generalized index.
+decide_helpers : (b : Bool) (X W : List ℕ) → some X ≡ cond b (some W) none → (b ≡ true) × (X ≡ W)
+decide_helpers true X W eq = (refl, grind only eq)
+decide_helpers false X W eq = absurd grind
+
+pub helpers_out : (is : List ℕ) (ys : P.List {0} ℕ) → get_helper_indices (pack is) ≡ P.Except-ok-con ys →
+    (G.valid is ≡ true) × (ys ≡ pack (wanted is))
+helpers_out is ys built =
+    let read : RG.numbers (get_helper_indices (pack is)) ≡ G.helpers is = RG.helpers (pack is) ∙ ap G.helpers (unpack_pack is) in
+    let got : some (RG.unpack ys) ≡ G.helpers is = ap RG.numbers (sym built) ∙ read in
+    let (ok, same) = decide_helpers (G.valid is) (RG.unpack ys) (wanted is) got in
+    (ok, sym (pack_unpack ys) ∙ ap pack same)
+
+pub helpers_in : (is : List ℕ) → G.valid is ≡ true → get_helper_indices (pack is) ≡ P.Except-ok-con (pack (wanted is))
+helpers_in is ok = at_result (get_helper_indices (pack is)) refl
+  where
+    read : RG.numbers (get_helper_indices (pack is)) ≡ some (wanted is)
+    read = RG.helpers (pack is) ∙ ap G.helpers (unpack_pack is) ∙ ap (λ b. cond b (some (wanted is)) none) ok
+    at_result : (e : P.Except {0, 0} Err (P.List {0} ℕ)) → get_helper_indices (pack is) ≡ e →
+        get_helper_indices (pack is) ≡ P.Except-ok-con (pack (wanted is))
+    at_result (P.Except-ok-con ys) eq =
+        let same : RG.unpack ys ≡ wanted is = grind only (ap RG.numbers (sym eq) ∙ read) in
+        eq ∙ ap P.Except-ok-con (sym (pack_unpack ys) ∙ ap pack same)
+    at_result (P.Except-error-con fault) eq = absurd (grind only (ap RG.numbers (sym eq) ∙ read))
+
+abbrev Holds : P.List {0} ℕ → ℕ → Type 0
+Holds l g = Membership-mem {0, 0} {α = ℕ} {γ = P.List {0} ℕ} ⦃i = List-inst_membership {0} {α = ℕ}⦄ l g
+
+has_member : (is : List ℕ) (g : ℕ) → G.has g is ≡ true → Holds (pack is) g
+has_member [] g bad = absurd grind
+has_member (i ∷ is) g hit =
+    let split : (g ≡ i) ⊎ (G.has g is ≡ true) = grind in
+    (List-mem-cons {0} ℕ ℕ_coded i (pack is) g).1
+        (elim split [ inl same ↦ ∣ inl same ∣₁ | inr later ↦ ∣ inr (has_member is g later) ∣₁ ])
+
+-- The height of the tree EthLib rebuilds in covers every claim.
+pub claims_deep : (is : List ℕ) (f : ℕ) → G.has f is ≡ true → log2 f < suc (gindex_height (pack is))
+claims_deep is f hit =
+    let le = le_out (log2-le-gindex_height (pack is) f (has_member is f hit)) in
+    omega only (le, log_native f)
+
+keys_of : (H : ℕ) (ks : List ℕ) → ((k : ℕ) → G.has k ks ≡ true → (0 < k) × (log2 k < suc H)) → Keys H ks
+keys_of H [] _ = tt
+keys_of H (k ∷ ks) all = let first = all k grind in (first.0, first.1, keys_of H ks (λ j on. all j (grind only on)))
+
+pub byte_roots_append : (a b : List (List ℕ)) → ByteRoots a → ByteRoots b → ByteRoots (a ++ b)
+byte_roots_append [] b _ bb = bb
+byte_roots_append (x ∷ a) b (bx, ba) bb = (bx, byte_roots_append a b ba bb)
+
+pub store_byte_root : (ks : List ℕ) (vs : List (List ℕ)) (g : ℕ) (v : List ℕ) → ByteRoots vs →
+    store ks vs g ≡ some v → ByteRoot v
+store_byte_root [] vs g v _ bad = absurd grind
+store_byte_root (k ∷ ks) [] g v _ bad = absurd grind
+store_byte_root (k ∷ ks) (w ∷ vs) g v (bw, bvs) hit =
+    let split : (w ≡ v) ⊎ (store ks vs g ≡ some v) = grind in
+    elim split [ inl same ↦ subst ByteRoot same bw | inr later ↦ store_byte_root ks vs g v bvs later ]
+
+split_append : (k : ℕ) (a b : List ℕ) → G.has k (a ++ b) ≡ true → (G.has k a ≡ true) ⊎ (G.has k b ≡ true)
+split_append k a b on = grind only (on, MN.has_append k a b)
+
+abbrev outcome : P.Option {0} ByteArray → P.Except {0, 0} Err ByteArray
+outcome o = calculate_multi_merkle_root_unchecked-eq-match_1 {0} (λ _. P.Except {0, 0} Err ByteArray) o
+    (P.Except-ok {0, 0} {ε = Err} {α = ByteArray}) (λ _. P.Except-error-con Err-proof_incomplete-con)
+
+-- For a request that passes the checks, with one leaf per claim and one node per helper,
+-- EthLib's multiproof root is our top-down rebuild from the store.
+pub calculate_rebuild : PairIsSha → (is : List ℕ) (ls hs : List (List ℕ)) → ByteRoots ls → ByteRoots hs →
+    G.valid is ≡ true → length ls ≡ length is → length hs ≡ length (wanted is) →
+    calculate_multi_merkle_root_unchecked (chunks ls) (chunks hs) (pack is)
+    ≡ outcome (omap (rebuild (store (is ++ wanted is) (ls ++ hs)) (gindex_height (pack is)) 1))
+calculate_rebuild sha is ls hs bls bhs ok same count =
+    let H = gindex_height (pack is) in
+    let K = wanted is in
+    let look = store (is ++ K) (ls ++ hs) in
+    let (some_claim, fresh, low, apart) = (MN.valid_iff is).0 ok in
+    let keys : Keys H (is ++ K) = keys_of H (is ++ K) (λ k on.
+        let split : (G.has k is ≡ true) ⊎ (G.has k K ≡ true) = split_append k is K on in
+        elim split
+          [ inl claim ↦ (omega only (low k claim), claims_deep is k claim)
+          | inr helper ↦ let b = MN.wanted_bounds is H (claims_deep is) k helper in (omega only b.0, b.1) ]) in
+    let nodes = multiproof_nodes H (pack is) (pack K) (chunks ls) (chunks hs) in
+    let lk : (g : ℕ) → 0 < g → log2 g < suc H → find nodes (gindex_position H g) ≡ omap (look g) = λ g pg dg.
+        ap (λ n. find n (gindex_position H g)) (nodes_entries H is K ls hs) ∙ find_entries H (is ++ K) (ls ++ hs) g keys pg dg in
+    let br : (g : ℕ) (v : List ℕ) → look g ≡ some v → ByteRoot v = λ g v hit.
+        store_byte_root (is ++ K) (ls ++ hs) g v (byte_roots_append ls hs bls bhs) hit in
+    let rebuilt : go nodes H 0 ≡ omap (rebuild look H 1) = rebuild_native sha H nodes look lk br H 1 omega omega in
+    calculate_multi_merkle_root_unchecked-eq (pack is) (pack K) (chunks ls) (chunks hs) (helpers_in is ok)
+        (chunks_length ls ∙ same ∙ sym (pack_length is)) (chunks_length hs ∙ count ∙ sym (pack_length K))
+    ∙ ap outcome rebuilt
+
+abbrev Outcome : Type 0
+Outcome = P.Except {0, 0} Err ByteArray
+
+abbrev accept : ByteArray → Outcome
+accept x = P.Except-ok-con x
+
+ok_same : (a b : ByteArray) → accept a ≡ accept b → a ≡ b
+ok_same a b eq = λ k. elim (eq k) as (λ _. ByteArray) [ P.Except-error-con _ ↦ a | P.Except-ok-con x ↦ x ]
+
+outcome_root : (c : Option (List ℕ)) (r : List ℕ) → ((v : List ℕ) → c ≡ some v → ByteRoot v) → Bytes r →
+    outcome (omap c) ≡ P.Except-ok-con (bytes r) → c ≡ some r
+outcome_root none r _ _ bad = absurd (grind only bad)
+outcome_root (some v) r bv br eq = ap some (bytes_injective v r (bv v refl).1 br (ok_same (bytes v) (bytes r) eq))
+
+-- Item 3, multiproofs. `Collect [] is ls hs r` is the right side of MultiProof::verify's contract.
+-- EthLib's verifier accepts exactly then, on 32-byte nodes and a root that is a list of bytes.
+-- The helpers are read in one order on both sides: EthLib's `getHelperIndices`, decreasing generalized index.
+pub multiproof_refines : PairIsSha → (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) →
+    ByteRoots ls → ByteRoots hs → Bytes r →
+    Collect [] is ls hs r ↔
+    (verify_merkle_multiproof (chunks ls) (chunks hs) (pack is) (bytes r) ≡ P.Except-ok-con true)
+multiproof_refines sha is ls hs r bls bhs br =
+    let H = gindex_height (pack is) in
+    let K = wanted is in
+    let look = store (is ++ K) (ls ++ hs) in
+    let ours = MN.multiproof_rebuilds is ls hs r H (claims_deep is) in
+    let outer = verify_merkle_multiproof-eq_true_iff (chunks ls) (chunks hs) (pack is) (bytes r) in
+    let stored : (g : ℕ) (v : List ℕ) → look g ≡ some v → ByteRoot v = λ g v hit.
+        store_byte_root (is ++ K) (ls ++ hs) g v (byte_roots_append ls hs bls bhs) hit in
+    ( λ accepted.
+        let (ok, same, count, rebuilt) = ours.0 accepted in
+        outer.1 (chunks_sized ls bls, (chunks_sized hs bhs,
+            calculate_rebuild sha is ls hs bls bhs ok same count ∙ ap (λ c. outcome (omap c)) rebuilt))
+    , λ theirs.
+        let parts = outer.0 theirs in
+        let calc = parts.1.1 in
+        let shape = calculate_multi_merkle_root_unchecked_shape (chunks ls) (chunks hs) (pack is) (bytes r) calc in
+        let facts : (G.valid is ≡ true) × ((length ls ≡ length is) × (length hs ≡ length K)) =
+            ∥∥₁_elim shape
+                (×_prop (path-prop Bool Bool-coded (G.valid is) true)
+                    (×_prop (path-prop ℕ ℕ_coded (length ls) (length is)) (path-prop ℕ ℕ_coded (length hs) (length K))))
+                (λ w.
+                    let (ok, helpers) = helpers_out is w.0 w.1.0 in
+                    (ok, (sym (chunks_length ls) ∙ w.1.1.0 ∙ pack_length is,
+                        sym (chunks_length hs) ∙ w.1.1.1.0 ∙ ap (P.List-length {0} {α = ℕ}) helpers ∙ pack_length K))) in
+        let mine = calculate_rebuild sha is ls hs bls bhs facts.0 facts.1.0 facts.1.1 in
+        let rebuilt = outcome_root (rebuild look H 1) r (λ v. rebuild_byte_root look stored H 1 v) br (sym mine ∙ calc) in
+        ours.1 (facts.0, facts.1.0, facts.1.1, rebuilt) )
+
+-- Nodes read from the tree at a list of indices, as EthLib's `nodeRoots` reads them.
+abbrev pub nodes_at : Tree → P.List {0} ℕ → P.List {0} ByteArray
+nodes_at t gs = P.List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (tree_node t) gs
+
+pub located_nodes : (t : Tree) (ks : List ℕ) (hs : List (List ℕ)) → Located t ks hs → chunks hs ≡ nodes_at t (pack ks)
+located_nodes t [] [] _ = refl
+located_nodes t [] (h ∷ hs) bad = absurd bad
+located_nodes t (k ∷ ks) [] bad = absurd bad
+located_nodes t (k ∷ ks) (h ∷ hs) (here, rest) =
+    let head : bytes h ≡ tree_node t k = ap bytes (sym (has_root_at (lookup t k) h here)) in
+    λ j. P.List-cons-con (head j) (located_nodes t ks hs rest j)
+
+-- Item 3, Node::prove_many. The premise is the `Some` case of its contract.
+-- EthLib's helper indices of the request exist, and the helpers returned are the tree's nodes at them, in EthLib's order;
+-- the leaves are the tree's nodes at the claimed indices.
+pub prove_many_agrees : (t : Tree) (is : List ℕ) (ls hs : List (List ℕ)) →
+    Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs →
+    (get_helper_indices (pack is) ≡ P.Except-ok-con (pack (wanted is))) ×
+    (chunks hs ≡ nodes_at t (pack (wanted is))) × (chunks ls ≡ nodes_at t (pack is))
+prove_many_agrees t is ls hs (feasible, witness, placed) =
+    let ok = (MN.multiproof_rebuilds is ls hs (root t) (gindex_height (pack is)) (claims_deep is)).0 witness.1 in
+    (helpers_in is ok.0, located_nodes t (wanted is) hs placed, located_nodes t is ls witness.0)
+
+-- The same, for whatever list EthLib's `getHelperIndices` answers: `buildMultiproof` reads the nodes at that list.
+pub prove_many_agrees_at : (t : Tree) (is : List ℕ) (ls hs : List (List ℕ)) (gs : P.List {0} ℕ) →
+    Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs →
+    get_helper_indices (pack is) ≡ P.Except-ok-con gs → chunks hs ≡ nodes_at t gs
+prove_many_agrees_at t is ls hs gs contract built =
+    (prove_many_agrees t is ls hs contract).1 ∙ ap (nodes_at t) (sym (helpers_out is gs built).1)
+
+-- And EthLib's verifier accepts what Node::prove_many returns, against the root of the tree.
+pub prove_many_verifies : PairIsSha → (t : Tree) (is : List ℕ) (ls hs : List (List ℕ)) →
+    Root32Tree t → ByteRoots ls → ByteRoots hs →
+    Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs →
+    verify_merkle_multiproof (chunks ls) (chunks hs) (pack is) (bytes (root t)) ≡ P.Except-ok-con true
+prove_many_verifies sha t is ls hs r32 bls bhs (feasible, witness, placed) =
+    (multiproof_refines sha is ls hs (root t) bls bhs (root_byte_root t r32).1).0 witness.1
+
+-- A worked case of the order. Claims 8 and 13: the fold pops 13, 8, 6, 4, 3 and asks for the siblings 12, 9, 7, 5.
+pub helper_order_ours : wanted (8 ∷ 13 ∷ []) ≡ 12 ∷ 9 ∷ 7 ∷ 5 ∷ []
+helper_order_ours = refl
+
+pub helper_order_theirs : get_helper_indices (pack (8 ∷ 13 ∷ [])) ≡ P.Except-ok-con (pack (12 ∷ 9 ∷ 7 ∷ 5 ∷ []))
+helper_order_theirs = helpers_in (8 ∷ 13 ∷ []) refl
