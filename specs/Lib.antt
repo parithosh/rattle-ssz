@@ -603,6 +603,10 @@ placed_step ws0 (some n) ws b h t ys0 ys y place e1 e2 =
     (grind (r.0, size), grind (size, r.1), r.2)
 
 -- A part that lies in its record's bytes lies in the buffer that holds those bytes, if one does.
+-- The tail of some bytes from `f` on, in the buffer that holds them at `at`.
+pub kid_wire : (w bs : List ℕ) (at f L : ℕ) → bs ≡ take L (drop at w) → f < suc L → take (L - f) (drop (at + f) w) ≡ drop f bs
+kid_wire w bs at f L whole fits = grind (whole, drop-take f L (drop at w), drop-drop f at w)
+
 pub window_at : {W : Type 0} → (f : W → List ℕ) (wire : Option W) (x b : List ℕ) (s a : ℕ) →
     x ≡ take (length x) (drop s b) → s + length x < suc (length b) → a + length b < 2 ^ 32 →
     elim wire [ none ↦ Unit {0} | some w ↦ (a + length b ≤ length (f w)) × (b ≡ take (length b) (drop a (f w))) ] →
@@ -965,6 +969,19 @@ accept_pointers n b fits first framed =
     let w : head_size (pointers n) ≡ 4 * n = table_width n in
     let cons = item_ends_cons n 0 b grind in
     grind (w, fits, first, framed, cons)
+
+-- An offset that ends the header, then two fields in place: the table is accepted, and these are the parts.
+pub three_accept : (a c : ℕ) (b : List ℕ) → 4 + a + c < suc (length b) → of_little_endian (take 4 (drop 0 b)) ≡ 4 + a + c →
+    AcceptFields [ pointer, inline_bytes a, inline_bytes c ] b ×
+    (parse_fields [ pointer, inline_bytes a, inline_bytes c ] b ≡ [ drop (4 + a + c) b, take a (drop 4 b), take c (drop (4 + a) b) ])
+three_accept a c b fits first =
+    let P = 4 + a + c in
+    let h = take P b in
+    let lead : take 4 h ≡ take 4 b = grind (take-take 4 P b) in
+    let tail : take (length b - P) (drop P b) ≡ drop P b = take_of_length-le (drop P b) {i = length b - P} (grind (length-drop P b)) in
+    (grind (lead, first, framed_end P b fits),
+     grind (lead, first, tail, drop-take 4 P b, take-take a (P - 4) (drop 4 b), drop-take a (P - 4) (drop 4 b),
+        take-take c (P - 4 - a) (drop a (drop 4 b)), drop-drop a 4 b))
 
 pub accepted_pointers : (n : ℕ) (b : List ℕ) → AcceptFields (pointers n) b →
     (4 * n < suc (length b)) × (get_or (item_ends n b) 0 0 ≡ 4 * n) × Framed (4 * n) (drop 1 (item_ends n b)) (drop (4 * n) b)
@@ -1430,6 +1447,23 @@ schema_size (union_of ss) = suc (schema_size ss)
 schema_size (compatible_union ss) = suc (schema_size ss)
 schema_size (field _ s ss) = suc (schema_size s + schema_size ss)
 schema_size _ = 1
+
+pub schema_size_pos : (s : Schema) → 0 < schema_size s
+schema_size_pos boolean = grind
+schema_size_pos (unsigned n) = grind
+schema_size_pos (byte_vector n) = grind
+schema_size_pos (byte_list n) = grind
+schema_size_pos (bit_vector n) = grind
+schema_size_pos (bit_list n) = grind
+schema_size_pos (vector_of t n) = grind
+schema_size_pos (list_of t n) = grind
+schema_size_pos (container t) = grind
+schema_size_pos (progressive_of t m) = grind
+schema_size_pos (union_of t) = grind
+schema_size_pos (compatible_union t) = grind
+schema_size_pos no_fields = grind
+schema_size_pos (field n t u) = grind
+schema_size_pos none_option = grind
 
 abbrev pub slot_size : Option ℕ → ℕ
 slot_size none = 4
@@ -4060,6 +4094,43 @@ pub record Record : Type 0 where
 
 abbrev pub Inserts : Type 0
 Inserts = List (ℕ × Record)
+
+-- The largest schema among some records, for a bound on how deep dropping them goes.
+abbrev pub kids_max : List (ℕ × Record) → ℕ
+kids_max [] = 0
+kids_max (x ∷ xs) = cond (ltb (kids_max xs) (schema_size x.1.kind)) (schema_size x.1.kind) (kids_max xs)
+
+pub kids_max_bound : (xs : List (ℕ × Record)) (j : ℕ) (x : ℕ × Record) → get_elem? xs j ≡ some x → schema_size x.1.kind < suc (kids_max xs)
+kids_max_bound [] j x hit = absurd (grind (hit))
+kids_max_bound (y ∷ ys) zero x hit = grind (hit)
+kids_max_bound (y ∷ ys) (suc j) x hit = grind (kids_max_bound ys j x hit)
+
+pub elem_at : (all : List (ℕ × Record)) (at : ℕ) → at < length all →
+    (z : ℕ × Record) × (get_elem? all at ≡ some z) × (take 1 (drop at all) ≡ [ z ])
+elem_at [] at lt = absurd (grind (lt))
+elem_at (y ∷ ys) zero lt = (y, refl, refl)
+elem_at (y ∷ ys) (suc at) lt = let r = elem_at ys at (grind (lt)) in (r.0, r.1, r.2)
+
+-- A child of a vector whose children are all of one schema bounds every child of it.
+pub kids_one : (all : List (ℕ × Record)) (at : ℕ) → at < length all →
+    ((j k : ℕ) (x y : ℕ × Record) → get_elem? all j ≡ some x → get_elem? all k ≡ some y → x.1.kind ≡ y.1.kind) →
+    (j : ℕ) (x : ℕ × Record) → get_elem? all j ≡ some x → schema_size x.1.kind < suc (kids_max (take 1 (drop at all)))
+kids_one all at lt same j x hit =
+    let r = elem_at all at lt in
+    let eq = same j at x r.0 hit r.1 in
+    grind (r.2, eq, schema_size_pos r.0.1.kind)
+
+pub every_push : {A : Type 0} → (Q : A → Type 0) (xs : List A) (y : A) →
+    ((j : ℕ) (x : A) → get_elem? xs j ≡ some x → Q x) → Q y → (j : ℕ) (x : A) → get_elem? (xs ++ [ y ]) j ≡ some x → Q x
+every_push Q [] y old new zero x hit = grind (new, hit)
+every_push Q [] y old new (suc j) x hit = absurd (grind (hit))
+every_push Q (z ∷ zs) y old new zero x hit = old 0 x (grind (hit))
+every_push Q (z ∷ zs) y old new (suc j) x hit = every_push Q zs y (λ k v h. old (suc k) v h) new j x hit
+
+pub kids_max_below : (xs : List (ℕ × Record)) (s : Schema) →
+    ((j : ℕ) (x : ℕ × Record) → get_elem? xs j ≡ some x → schema_size x.1.kind < schema_size s) → kids_max xs < schema_size s
+kids_max_below [] s small = schema_size_pos s
+kids_max_below (y ∷ ys) s small = grind (small 0 y refl, kids_max_below ys s (λ j x hit. small (suc j) x hit))
 
 abbrev pub insert_head : List ℕ → Inserts → ℕ → ℕ → List ℕ
 insert_head bs [] pos _ = drop pos bs
