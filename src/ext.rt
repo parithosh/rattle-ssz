@@ -1,0 +1,380 @@
+#![dialect(Rust)]
+
+//! dynamic-ssz's extended types (`WithExtendedTypes`): signed integers, floats, big integers and optional
+//! values. They are not SSZ, so they are opt-in: an `ExtSchema` maps each one onto a standard `Schema`, and
+//! `encode`, `decode` and `hash_tree_root` are `Schema`'s after the mapping. `specs/Ext.antt` has the mapping
+//! and the round trips through it. `Schema`, `Value` and their contracts are unchanged.
+
+ghost { use Rattle.ssz.specs.Ext };
+ghost { from Rattle.core.specs.Numbers.Int use unsigned };
+use crate::expr::copy_schema;
+use crate::views::copy_value;
+use crate::{Error, Root, Schema, Value};
+
+/// A schema with extended types. `Standard` holds any standard schema; containers, vectors and lists of
+/// extended types are written with this type's own variants. `BigInt` takes the most bytes the sign byte and
+/// the magnitude may take, as dynamic-ssz's `ssz-max` on a `big.Int`.
+pub enum ExtSchema {
+    Standard(Schema),
+    Int8,
+    Int16,
+    Int32,
+    Int64,
+    Float32,
+    Float64,
+    BigInt(usize),
+    Optional(Box<ExtSchema>),
+    Vector(Box<ExtSchema>, usize),
+    List(Box<ExtSchema>, usize),
+    Container(Vec<ExtSchema>),
+}
+
+impl Drop for ExtSchema {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for ExtSchema {
+    ghost Value = { Ext.ExtSchema };
+    ghost Standard = { Ext.standard };
+    ghost Int8 = { Ext.signed 1 };
+    ghost Int16 = { Ext.signed 2 };
+    ghost Int32 = { Ext.signed 4 };
+    ghost Int64 = { Ext.signed 8 };
+    ghost Float32 = { Ext.float 4 };
+    ghost Float64 = { Ext.float 8 };
+    ghost BigInt = { Ext.big_integer };
+    ghost Optional = { Ext.optional };
+    ghost Vector = { Ext.ext_vector };
+    ghost List = { Ext.ext_list };
+    ghost Container = { λ fs. Ext.ext_container (Ext.ext_members fs) };
+}
+
+/// A value of an `ExtSchema`. A float holds its IEEE 754 bits (`f64::to_bits`), so every pattern, NaN
+/// payloads included, goes through unchanged. A big integer is its sign (true if negative) and its minimal
+/// big-endian magnitude: no leading zero byte, and zero is `BigInt(false, vec![])`.
+#[derive(Debug, PartialEq)]
+pub enum ExtValue {
+    Standard(Value),
+    Int8(i8),
+    Int16(i16),
+    Int32(i32),
+    Int64(i64),
+    Float32(u32),
+    Float64(u64),
+    BigInt(bool, Vec<u8>),
+    Absent,
+    Present(Box<ExtValue>),
+    Sequence(Vec<ExtValue>),
+}
+
+impl Drop for ExtValue {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for ExtValue {
+    ghost Value = { Ext.ExtValue };
+    ghost Standard = { Ext.plain };
+    ghost Int8 = { λ x. Ext.int_value 1 (unsigned 8 x) };
+    ghost Int16 = { λ x. Ext.int_value 2 (unsigned 16 x) };
+    ghost Int32 = { λ x. Ext.int_value 4 (unsigned 32 x) };
+    ghost Int64 = { λ x. Ext.int_value 8 (unsigned 64 x) };
+    ghost Float32 = { Ext.float_bits 4 };
+    ghost Float64 = { Ext.float_bits 8 };
+    ghost BigInt = { Ext.big_value };
+    ghost Absent = { Ext.absent };
+    ghost Present = { Ext.present };
+    ghost Sequence = { λ vs. Ext.ext_sequence (Ext.ext_values vs) };
+}
+
+impl ExtSchema {
+    /// dynamic-ssz's encoding: the standard encoding of the mapped value under the mapped schema, once the
+    /// value has this schema's shape (`fits`).
+    #[total]
+    pub fn encode(&self, value: &ExtValue) -> Result<Vec<u8>, Error>
+        ensures { let s = Ext.lower false self.now in let v = Ext.lower_value false value.now in let w = specs.write_value s v in elim result [ Ok b ↦ (Ext.fits self.now value.now ≡ true) × w.0 × (b ≡ w.1) × specs.NativeSchema s × specs.NativeValue v | Err e ↦ (Ext.fits self.now value.now ≡ true) → w.0 → ⊥ ] }
+    {
+        if !self.fits(value) { return Err(Error::Type); }
+        let v = match value.lowered(false) { Ok(v) => v, Err(e) => return Err(e) };
+        self.lowered(false).encode(&v)
+    }
+
+    /// The standard decoding under the mapped schema, raised to this schema's types. A big integer that is
+    /// not canonical, as dynamic-ssz refuses it, is `Error::Type`.
+    #[total]
+    pub fn decode(&self, bytes: &[u8]) -> Result<ExtValue, Error>
+        ensures { let r = specs.read_value (Ext.lower false self.now) bytes.now in elim result [ Ok v ↦ r.0 × (Ext.raise self.now r.1 ≡ Some v) | Err e ↦ r.0 → Ext.raise self.now r.1 ≡ None ] }
+    {
+        let v = match self.lowered(false).decode(bytes) { Ok(v) => v, Err(e) => return Err(e) };
+        match self.raise(&v) {
+            Some(x) => Ok(x),
+            None => Err(Error::Type),
+        }
+    }
+
+    /// dynamic-ssz's hash tree root: the standard root of the value mapped for the root, for a value that
+    /// `encode` accepts.
+    #[total]
+    pub fn hash_tree_root(&self, value: &ExtValue) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ (Ext.fits self.now value.now ≡ true) × (specs.write_value (Ext.lower false self.now) (Ext.lower_value false value.now)).0 × (r ≡ specs.root (specs.build_tree (Ext.lower true self.now) (Ext.lower_value true value.now) false [])) | Err e ↦ ⊤ ] }
+    {
+        if let Err(e) = self.encode(value) { return Err(e); }
+        let v = match value.lowered(true) { Ok(v) => v, Err(e) => return Err(e) };
+        self.lowered(true).hash_tree_root(&v)
+    }
+
+    /// The standard schema this one maps to: for the wire, or with `root`, for the hash tree root.
+    #[total]
+    pub fn lowered(&self, root: bool) -> Schema
+        ensures { result ≡ Ext.lower root self.now }
+    {
+        match self {
+            Self::Standard(s) => copy_schema(s),
+            Self::Int8 => Schema::Uint8,
+            Self::Int16 => Schema::Uint16,
+            Self::Int32 => Schema::Uint32,
+            Self::Int64 => Schema::Uint64,
+            Self::Float32 => Schema::Uint32,
+            Self::Float64 => Schema::Uint64,
+            Self::BigInt(n) => {
+                if root { Schema::ByteVector(32) } else { Schema::ByteList(*n) }
+            }
+            Self::Optional(t) => {
+                let mut options = Vec::new();
+                options.push((0, Schema::None));
+                options.push((1, t.lowered(root)));
+                Schema::Union(options)
+            }
+            Self::Vector(t, n) => Schema::Vector(Box::new(t.lowered(root)), *n),
+            Self::List(t, n) => Schema::List(Box::new(t.lowered(root)), *n),
+            Self::Container(fields) => Schema::Container(lowered_fields(fields, root)),
+        }
+    }
+
+    /// Whether `value` has this schema's shape: integers and floats of its widths, canonical big integers,
+    /// and the same for every part. The standard encoder judges the rest.
+    #[total]
+    pub fn fits(&self, value: &ExtValue) -> bool
+        ensures { result ≡ Ext.fits self.now value.now }
+    {
+        match (self, value) {
+            (Self::Standard(_), ExtValue::Standard(_)) => true,
+            (Self::Int8, ExtValue::Int8(_)) => true,
+            (Self::Int16, ExtValue::Int16(_)) => true,
+            (Self::Int32, ExtValue::Int32(_)) => true,
+            (Self::Int64, ExtValue::Int64(_)) => true,
+            (Self::Float32, ExtValue::Float32(_)) => true,
+            (Self::Float64, ExtValue::Float64(_)) => true,
+            (Self::BigInt(_), ExtValue::BigInt(negative, magnitude)) => canonical(*negative, magnitude),
+            (Self::Optional(_), ExtValue::Absent) => true,
+            (Self::Optional(t), ExtValue::Present(v)) => t.fits(v),
+            (Self::Vector(t, _), ExtValue::Sequence(items)) => fits_items(t, items),
+            (Self::List(t, _), ExtValue::Sequence(items)) => fits_items(t, items),
+            (Self::Container(fields), ExtValue::Sequence(items)) => fits_fields(fields, items),
+            _ => false,
+        }
+    }
+
+    /// The extended value a standard value read under `lowered(false)` stands for.
+    #[total]
+    pub fn raise(&self, value: &Value) -> Option<ExtValue>
+        ensures { result ≡ Ext.raise self.now value.now }
+    {
+        match (self, value) {
+            (Self::Standard(_), v) => Some(ExtValue::Standard(copy_value(v))),
+            (Self::Int8, Value::Uint8(n)) => Some(ExtValue::Int8(*n as i8)),
+            (Self::Int16, Value::Uint16(n)) => Some(ExtValue::Int16(*n as i16)),
+            (Self::Int32, Value::Uint32(n)) => Some(ExtValue::Int32(*n as i32)),
+            (Self::Int64, Value::Uint64(n)) => Some(ExtValue::Int64(*n as i64)),
+            (Self::Float32, Value::Uint32(n)) => Some(ExtValue::Float32(*n)),
+            (Self::Float64, Value::Uint64(n)) => Some(ExtValue::Float64(*n)),
+            (Self::BigInt(_), Value::Bytes(bytes)) => raise_big(bytes),
+            (Self::Optional(t), Value::Selected(tag, inner)) => {
+                if *tag == 0 {
+                    if let Value::None = **inner { Some(ExtValue::Absent) } else { None }
+                } else if *tag == 1 {
+                    match t.raise(inner) {
+                        Some(v) => Some(ExtValue::Present(Box::new(v))),
+                        None => None,
+                    }
+                } else {
+                    None
+                }
+            }
+            (Self::Vector(t, _), Value::Sequence(items)) => raise_items(t, items),
+            (Self::List(t, _), Value::Sequence(items)) => raise_items(t, items),
+            (Self::Container(fields), Value::Sequence(items)) => raise_fields(fields, items),
+            _ => None,
+        }
+    }
+}
+
+impl ExtValue {
+    /// The standard value this one maps to: for the wire, or with `root`, for the hash tree root, where a big
+    /// integer becomes its root. Only that root's hashing can fail.
+    #[total]
+    pub fn lowered(&self, root: bool) -> Result<Value, Error>
+        ensures { elim result [ Ok v ↦ v ≡ Ext.lower_value root self.now | Err e ↦ root ≡ true ] }
+    {
+        match self {
+            Self::Standard(v) => Ok(copy_value(v)),
+            Self::Int8(x) => Ok(Value::Uint8(*x as u8)),
+            Self::Int16(x) => Ok(Value::Uint16(*x as u16)),
+            Self::Int32(x) => Ok(Value::Uint32(*x as u32)),
+            Self::Int64(x) => Ok(Value::Uint64(*x as u64)),
+            Self::Float32(b) => Ok(Value::Uint32(*b)),
+            Self::Float64(b) => Ok(Value::Uint64(*b)),
+            Self::BigInt(negative, magnitude) => big_lowered(*negative, magnitude, root),
+            Self::Absent => Ok(Value::Selected(0, Box::new(Value::None))),
+            Self::Present(v) => match v.lowered(root) {
+                Ok(w) => Ok(Value::Selected(1, Box::new(w))),
+                Err(e) => Err(e),
+            },
+            Self::Sequence(items) => match lowered_values(items, root) {
+                Ok(ws) => Ok(Value::Sequence(ws)),
+                Err(e) => Err(e),
+            },
+        }
+    }
+}
+
+#[total]
+fn lowered_fields(mut fields: &[ExtSchema], root: bool) -> Vec<Schema>
+    ensures { result ≡ Ext.lower_list root fields.now }
+{
+    let mut out = Vec::new();
+    while !fields.is_empty() {
+        let (field, rest) = fields.split_first().unwrap();
+        out.push(field.lowered(root));
+        fields = rest;
+    }
+    out
+}
+
+#[total]
+fn lowered_values(mut items: &[ExtValue], root: bool) -> Result<Vec<Value>, Error>
+    ensures { elim result [ Ok ws ↦ ws ≡ Ext.lower_values root items.now | Err e ↦ root ≡ true ] }
+{
+    let mut out = Vec::new();
+    while !items.is_empty() {
+        let (item, rest) = items.split_first().unwrap();
+        match item.lowered(root) {
+            Ok(w) => out.push(w),
+            Err(e) => return Err(e),
+        }
+        items = rest;
+    }
+    Ok(out)
+}
+
+/// A big integer on the wire is its sign byte and magnitude. For the root it is the root of the byte vector
+/// dynamic-ssz hashes (`Ext.big_payload`), held as a 32-byte value, whose root that is.
+#[total]
+fn big_lowered(negative: bool, magnitude: &[u8], root: bool) -> Result<Value, Error>
+    ensures { elim result [ Ok v ↦ v ≡ Ext.lower_value root (Ext.big_value negative magnitude.now) | Err e ↦ root ≡ true ] }
+{
+    let mut payload = Vec::new();
+    if root {
+        let len = match crate::add(1, magnitude.len()) { Ok(n) => n, Err(e) => return Err(e) };
+        crate::append_bytes(&mut payload, &crate::encode_uint64(len as u64));
+    }
+    payload.push(crate::encode_bool(negative));
+    crate::append_bytes(&mut payload, magnitude);
+    if !root {
+        return Ok(Value::Bytes(payload));
+    }
+    let schema = Schema::ByteVector(payload.len());
+    let digest = match schema.hash_tree_root(&Value::Bytes(payload)) { Ok(r) => r, Err(e) => return Err(e) };
+    let mut out = Vec::new();
+    crate::append_bytes(&mut out, &digest);
+    Ok(Value::Bytes(out))
+}
+
+#[total]
+fn canonical(negative: bool, magnitude: &[u8]) -> bool
+    ensures { result ≡ Ext.canonical_big negative magnitude.now }
+{
+    let Some((first, _)) = magnitude.split_first() else { return !negative; };
+    *first != 0
+}
+
+#[total]
+fn raise_big(bytes: &[u8]) -> Option<ExtValue>
+    ensures { result ≡ Ext.raise_big bytes.now }
+{
+    let Some((&sign, magnitude)) = bytes.split_first() else { return None; };
+    if sign > 1 || !canonical(sign == 1, magnitude) {
+        return None;
+    }
+    let mut out = Vec::new();
+    crate::append_bytes(&mut out, magnitude);
+    Some(ExtValue::BigInt(sign == 1, out))
+}
+
+#[total]
+fn fits_items(item: &ExtSchema, mut values: &[ExtValue]) -> bool
+    ensures { result ≡ Ext.fits_items item.now (Ext.ext_values values.now) }
+{
+    while !values.is_empty() {
+        let (value, rest) = values.split_first().unwrap();
+        if !item.fits(value) {
+            return false;
+        }
+        values = rest;
+    }
+    true
+}
+
+#[total]
+fn fits_fields(mut fields: &[ExtSchema], mut values: &[ExtValue]) -> bool
+    ensures { result ≡ Ext.fits_fields (Ext.ext_members fields.now) (Ext.ext_values values.now) }
+{
+    while !fields.is_empty() {
+        let (field, more) = fields.split_first().unwrap();
+        let Some((value, rest)) = values.split_first() else { return false; };
+        if !field.fits(value) {
+            return false;
+        }
+        fields = more;
+        values = rest;
+    }
+    values.is_empty()
+}
+
+#[total]
+fn raise_items(item: &ExtSchema, mut values: &[Value]) -> Option<ExtValue>
+    ensures { result ≡ Ext.wrap_ext (Ext.raise_items item.now (specs.values values.now)) }
+{
+    let mut out = Vec::new();
+    while !values.is_empty() {
+        let (value, rest) = values.split_first().unwrap();
+        match item.raise(value) {
+            Some(v) => out.push(v),
+            None => return None,
+        }
+        values = rest;
+    }
+    Some(ExtValue::Sequence(out))
+}
+
+#[total]
+fn raise_fields(mut fields: &[ExtSchema], mut values: &[Value]) -> Option<ExtValue>
+    ensures { result ≡ Ext.wrap_ext (Ext.raise_fields (Ext.ext_members fields.now) (specs.values values.now)) }
+{
+    let mut out = Vec::new();
+    while !fields.is_empty() {
+        let (field, more) = fields.split_first().unwrap();
+        let Some((value, rest)) = values.split_first() else { return None; };
+        match field.raise(value) {
+            Some(v) => out.push(v),
+            None => return None,
+        }
+        fields = more;
+        values = rest;
+    }
+    if !values.is_empty() {
+        return None;
+    }
+    Some(ExtValue::Sequence(out))
+}
