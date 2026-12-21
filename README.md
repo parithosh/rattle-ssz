@@ -226,7 +226,9 @@ the loops to the mathematical recurrences.
   sign byte and minimal big-endian magnitude, an optional `Union[None, T]`.
   `encode`, `decode` and `hash_tree_root` are `Schema`'s after the mapping;
   a big integer's root is dynamic-ssz's (its payload's length, then the
-  payload, as a byte vector). `ext_round_trip` and `ext_canonical` carry the
+  payload, as a byte vector). A value that encodes has a root unless a
+  big integer's payload reaches 2^32 bytes (`rootable`) or the schema with 32
+  bytes for each big integer is too large, as `Vector(BigInt(8), 2^27)` is. `ext_round_trip` and `ext_canonical` carry the
   standard round trip and canonicality through the mapping. These types are
   not SSZ, so EthLib says nothing of them; the tests check bytes and roots
   against dynamic-ssz.

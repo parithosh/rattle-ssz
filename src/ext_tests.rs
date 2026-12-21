@@ -196,3 +196,14 @@ fn standard_parts_are_unchanged() {
     assert_eq!(ext.decode(&bytes).unwrap(), ext_value);
     assert_eq!(ext.hash_tree_root(&ext_value).unwrap(), schema.hash_tree_root(&value).unwrap());
 }
+
+// A big integer is a variable-size part on the wire and 32 bytes for the root, so a schema can be too large for
+// a root and not for an encoding.
+#[test]
+fn encodes_without_a_root() {
+    let wide = ExtSchema::Vector(Box::new(ExtSchema::BigInt(8)), 1 << 27);
+    let list = ExtSchema::List(Box::new(wide), 4);
+    let empty = ExtValue::Sequence(vec![]);
+    assert_eq!(list.encode(&empty), Ok(vec![]));
+    assert_eq!(list.hash_tree_root(&empty), Err(Error::Overflow));
+}
