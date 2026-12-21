@@ -296,8 +296,14 @@ def plain_type(name):
               f'    ghost width = {{ {total} }};\n\n    #[total]\n    fn width() -> usize {{ {total} }}\n\n'
               f'    #[total]\n    fn read(bytes: &[u8]) -> Result<{name}, Error> {{\n        {name}::ssz_decode(bytes)\n    }}\n\n'
               f'    #[total]\n    fn write(&self, out: &mut Vec<u8>) {{')
-    for f in names:
-        rt.append(f'        self.{f}.write(out);')
+    # One append of the whole wire, put together on the stack.
+    rt.append(f'        self.valid();\n        let mut buf = [0u8; {total}];\n        self.put(&mut buf);\n        crate::append_bytes(out, &buf);\n    }}\n')
+    rt.append('    #[total]\n    fn put(&self, out: &mut [u8]) {')
+    for i, f in enumerate(names[:-1]):
+        src = 'out' if i == 0 else 'rest'
+        rt.append(f'        let (x{i}, rest) = {src}.split_at_mut({widths[i]});')
+        rt.append(f'        self.{f}.put(x{i});')
+    rt.append(f'        self.{names[-1]}.put(rest);')
     rt.append('    }\n\n    #[total]\n    fn root(&self) -> Root {')
     roots = ', '.join(f'self.{f}.root()' for f in names)
     rt.append(f'        merkle(&[{roots}], {d})\n    }}\n\n    #[total]\n    fn valid(&self) {{')
@@ -348,6 +354,11 @@ def plain_type(name):
     cat = right_concat([f'x{i}' for i in range(n)])
     lens = ' '.join(f'length x{i} ≡ {widths[i]} →' for i in range(n))
     reads = ' '.join(f'(read_value ({sch[i]}) x{i}).0 → m{i} ≡ (read_value ({sch[i]}) x{i}).1 →' for i in range(n))
+    sp.append(f'pub deneb_{name}_wire : ({ms} : Value) →\n'
+              f'    (write_value (deneb_{name} false) (sequence (values {vs}))).1 ≡ {wires}\n'
+              f'deneb_{name}_wire {ms} =\n'
+              f'    let ss = {ss} in let vs = {vs} in\n'
+              f'    write_struct_wire ss vs ∙ grind (append-nil, append_assoc)\n')
     sp.append(f'pub deneb_{name}_read : (b {xs} : List ℕ) ({ms} : Value) → b ≡ {cat} →\n'
               f'    {lens}\n    {reads}\n'
               f'    let r = read_value (deneb_{name} false) b in r.0 × (sequence (values {vs}) ≡ r.1)\n'
@@ -374,11 +385,13 @@ def plain_type(name):
     ns = lambda base, i: f'known.{base}{suffix(i)}'
     fm = lambda i: model_antt(fields[i], f's.{an(names[i])}')
     p = f'structs-deneb-impl-Fixed-for-{name}'
-    pf.append(f'pub {p}-write-returns {{𝓁}} : needs.{p}-write-returns-goal {{𝓁}}\n{p}-write-returns known =\n'
+    facts = ['known.end-out'] + [f'known.split_at_mut-x{i}.ensures.writes_back' for i in range(n - 1)] + \
+        [f'known.end-x{i}' for i in range(n - 1)] + [f'known.end-rest{suffix(i)}' for i in range(n - 1)] + \
+        [f'known.put{suffix(i)}.ensures.value' for i in range(n)]
+    pf.append(f'pub {p}-put-returns {{𝓁}} : needs.{p}-put-returns-goal {{𝓁}}\n{p}-put-returns known =\n'
               f'    let s = known.fields_of-self in\n'
-              + ''.join(f'    let e{i} = {ns("write", i)}.ensures.value in\n' for i in range(n)) +
-              f'    let w = deneb_{name}_write {" ".join(f"({fm(i)})" for i in range(n))} {" ".join(f"e{i}.0 e{i}.2" for i in range(n))} in\n'
-              f'    rw (s.is) (w.0, grind (w.1, {", ".join(f"e{i}.1" for i in range(n))}, append_assoc), w.2)\n')
+              f'    let w = deneb_{name}_wire {" ".join(f"({fm(i)})" for i in range(n))} in\n'
+              f'    rw (s.is) (grind only (w, {", ".join(facts)}, append_assoc))\n')
     pf.append(f'pub {p}-valid-returns {{𝓁}} : needs.{p}-valid-returns-goal {{𝓁}}\n{p}-valid-returns known =\n'
               f'    let s = known.fields_of-self in\n'
               + ''.join(f'    let e{i} = {ns("valid", i)}.ensures.value in\n' for i in range(n)) +
@@ -1308,7 +1321,7 @@ def main():
     (ROOT / 'src/structs/deneb.rt').write_text(RT_HEAD + '\n' + '\n'.join(rts))
     imports = ', '.join(f'deneb_{t}' for t in every)
     (ROOT / 'specs/StructsDeneb.antt').write_text(SPEC_HEAD.format(imports=imports) + '\n' + '\n'.join(sps))
-    lemmas = ', '.join([f'deneb_{t}_{k}' for t in plain_types for k in ('write', 'read', 'reject', 'root')] +
+    lemmas = ', '.join([f'deneb_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
                        [f'deneb_{t}_{k}' for t in checked for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
                        [f'deneb_{t}_native' for t in checked if t in PACKED_ROOT])
     (ROOT / 'proofs/StructsDeneb.antt').write_text(PROOF_HEAD.format(imports=imports, lemmas=lemmas) + '\n' + '\n'.join(pfs))
