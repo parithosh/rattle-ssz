@@ -229,23 +229,25 @@ def adoption_page():
     rows = [
         ('Schemas chosen at run time, per preset', 'Yes: a Schema is a value you build from the preset', 'Yes: struct tags with spec expressions resolved at run time'),
         ('Ethereum types', 'Constructors for Deneb, Electra, Fulu and Gloas blocks and states, both presets, generated from consensus-specs', 'Any Go struct; go-eth2-client types'),
-        ('Native structs', 'No. Values are a generic tree (Value) or a validated byte record (Packed). Packed reads variable-size children by index; fixed fields need expand()', 'Yes, your own Go types'),
-        ('Code generation', 'Not needed: the schema-driven path is the fast path', 'dynssz-gen, 2 to 3 times faster than reflection'),
+        ('Native structs', 'Yes for every Deneb, Electra, Fulu and Gloas container: generated Rust structs whose decode, encode and root are proved. Your own containers use Value or Packed until the generator takes arbitrary schemas', 'Yes, your own Go types'),
+        ('Code generation', 'tools/structs.py writes the structs together with their proofs, so a generated type needs no hand proof. It covers the consensus containers today', 'dynssz-gen, 2 to 3 times faster than reflection, for any Go package'),
         ('Progressive types (EIP-7916, EIP-7495)', 'Yes, proved, unbounded limits included', 'Yes'),
         ('Unions', 'Legacy unions (proved against our model) and compatible unions (EIP-8016, proved against EthLib)', 'Union[T] and CompatibleUnion[T]'),
         ('Merkle proofs and multiproofs', 'Yes, generation and verification, both proved sound', 'Yes, GetTree and treeproof'),
         ('Generalized indices', 'Yes, equal to EthLib\u2019s at every input', 'Yes'),
         ('JSON', 'Yes, proved round trip, refined to EthLib\u2019s mapping', 'Through Go\u2019s encoding/json on your types'),
-        ('Streaming', 'Chunked reads and writes only: the encoder and decoder both hold the whole serialized object', 'True streaming to io.Reader and io.Writer'),
-        ('Pluggable hash', 'No, SHA-256 only', 'Yes, per call, type or instance'),
-        ('Extended types (signed, floats, big.Int)', 'No', 'Opt-in'),
+        ('Streaming', 'Yes: a streaming encoder and decoder for every type that hold one frame per schema level, never the whole serialized object, proved to produce the same bytes and values', 'True streaming to io.Reader and io.Writer'),
+        ('Pluggable hash', 'Yes, per call: roots, proofs, multiproofs and their verification take any pair hash, proved against the same tree', 'Yes, per call, type or instance'),
+        ('Extended types (signed, floats, big.Int)', 'Yes, opt-in: signed integers, floats as bits, big integers and optionals, checked against dynamic-ssz\u2019s known answers', 'Opt-in'),
+        ('Views (several schemas over one value)', 'Yes: project and reencode between schemas by field name, with strict variants', 'Yes, SSZ views'),
+        ('Spec values and presets', 'Yes: spec expressions, plus loading preset and config files', 'Yes: dynssz-max and dynssz-size expressions'),
         ('Callable from Go', 'Not yet: it needs a C binding we haven\u2019t built', 'Native'),
         ('Allocation reporting', 'Not measured; specs/Alloc.antt bounds what decode and encode allocate', 'B/op and allocs/op in Go benchmarks'),
         ('Production use', 'None yet', 'Used across Ethereum tooling'),
     ]
     tr = ''.join(f'<tr><td>{esc(a)}</td><td>{esc(b)}</td><td>{esc(c)}</td></tr>' for a, b, c in rows)
     return f"""<h1>Using it: where rattle-ssz can stand in for your SSZ library, and where it can\u2019t yet</h1>
-<p class="lede">rattle-ssz follows dynamic-ssz\u2019s idea that a schema is decided at run time, so one build serves mainnet, minimal and any devnet. It goes the other way on everything else. There are no Go structs, no code generation and no reflection, just a schema value and a proof that the encoder, decoder and hasher follow EthLib.</p>
+<p class="lede">rattle-ssz follows dynamic-ssz\u2019s idea that a schema is decided at run time, so one build serves mainnet, minimal and any devnet. Where dynamic-ssz uses reflection and generated Go code, we use a schema value and generated Rust structs, each with a proof that the encoder, decoder and hasher follow EthLib.</p>
 
 <h2>Side by side with dynamic-ssz</h2>
 <div class="scroll"><table class="t"><tr><th>Feature</th><th>rattle-ssz</th><th>dynamic-ssz</th></tr>{tr}</table></div>
@@ -259,9 +261,8 @@ def adoption_page():
 <p>rattle-ssz is Rust underneath. With its contracts stripped, the same code builds with ordinary rustc, which is how our host tests run. To get the proved build into a normal Cargo project, someone still has to package Rattle\u2019s output as a crate, which is a few days of plumbing. A Go consumer would need the C binding below.</p>
 
 <h2>What it would take for more</h2>
-<p>The largest missing piece is typed structs. Decoding into native structs needs a code generator that writes Rattle with contracts, so the generated code is proved too. Until then, the typed path is the slow generic one.</p>
+<p>The struct generator is wired to the consensus containers. Pointing it at any schema, the way dynssz-gen takes any Go package, is the largest remaining gap.</p>
 <p>A C binding would let Go and other languages call it. We haven\u2019t built one, and the binding itself would sit outside the proofs.</p>
-<p>dynamic-ssz also has constant-memory streaming and pluggable hashes, which we don\u2019t.</p>
 <p>And it has years of production use. Proofs rule out whole classes of bugs, but they don\u2019t replace that.</p>"""
 
 def md(text):
