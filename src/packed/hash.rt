@@ -596,8 +596,8 @@ fn wide(values: &[Vec<Root>], group: &[(Ref, Ref)], start: &[u32; 128], pad: &[u
 }
 
 #[total]
-fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64]) -> Vec<Root>
-    requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) }
+fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], scalar: &[u32; 64]) -> Vec<Root>
+    requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) × (scalar.now ≡ specs.expand specs.pad_block 48) }
     ensures { result ≡ specs.results values.now (map (λ x. (x.0, x.1)) jobs.now) }
 {
     let mut out = Vec::with_capacity(jobs.len());
@@ -610,7 +610,7 @@ fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u3
             jobs = more;
         } else {
             let (&(a, b), more) = jobs.split_first().unwrap();
-            out.push(pair(fetch(values, a), fetch(values, b)));
+            out.push(crate::pair_with(fetch(values, a), fetch(values, b), scalar));
             jobs = more;
         }
     }
@@ -618,8 +618,8 @@ fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u3
 }
 
 #[total]
-fn evaluate_wide(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], start: &[u32; 128], wide_pad: &[u32; 1024], tail: &[u32; 144], rows: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512]) -> Vec<Root>
-    requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane wide_pad.now j 64 ≡ specs.expand specs.pad_block 48) × Wide.Tail specs.constants wide_pad.now tail.now }
+fn evaluate_wide(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], scalar: &[u32; 64], start: &[u32; 128], wide_pad: &[u32; 1024], tail: &[u32; 144], rows: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512]) -> Vec<Root>
+    requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane wide_pad.now j 64 ≡ specs.expand specs.pad_block 48) × Wide.Tail specs.constants wide_pad.now tail.now × (scalar.now ≡ specs.expand specs.pad_block 48) }
     ensures { result ≡ specs.results values.now (map (λ x. (x.0, x.1)) jobs.now) }
 {
     let mut out = Vec::with_capacity(jobs.len());
@@ -637,7 +637,7 @@ fn evaluate_wide(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::sim
             jobs = more;
         } else {
             let (&(a, b), more) = jobs.split_first().unwrap();
-            out.push(pair(fetch(values, a), fetch(values, b)));
+            out.push(crate::pair_with(fetch(values, a), fetch(values, b), scalar));
             jobs = more;
         }
     }
@@ -668,12 +668,13 @@ fn execute(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) -> Op
     ensures { let r = specs.execute (leaves ∷ []) (map (λ js. map (λ x. (x.0, x.1)) js) levels.now) answer in elim result [ Some h ↦ r.0 × (h ≡ r.1) | None ↦ (r.0 → ⊥) ] }
 {
     let pad = sha256::padding();
+    let scalar = crate::pad_schedule();
     let mut values = Vec::new();
     values.push(leaves);
     while !levels.is_empty() {
         let (level, more) = levels.split_first().unwrap();
         if !runnable(&values, level) { return None; }
-        let out = evaluate(&values, level, &pad);
+        let out = evaluate(&values, level, &pad, &scalar);
         values.push(out);
         levels = more;
     }
@@ -686,6 +687,7 @@ fn execute_wide(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) 
     ensures { let r = specs.execute (leaves ∷ []) (map (λ js. map (λ x. (x.0, x.1)) js) levels.now) answer in elim result [ Some h ↦ r.0 × (h ≡ r.1) | None ↦ (r.0 → ⊥) ] }
 {
     let pad = sha256::padding();
+    let scalar = crate::pad_schedule();
     let start = sha256::start16();
     let wide_pad = sha256::padding16();
     let tail = sha256::tail16(&wide_pad);
@@ -697,7 +699,7 @@ fn execute_wide(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) 
     while !levels.is_empty() {
         let (level, more) = levels.split_first().unwrap();
         if !runnable(&values, level) { return None; }
-        let out = evaluate_wide(&values, level, &pad, &start, &wide_pad, &tail, &mut rows, &mut sched, &mut digests);
+        let out = evaluate_wide(&values, level, &pad, &scalar, &start, &wide_pad, &tail, &mut rows, &mut sched, &mut digests);
         values.push(out);
         levels = more;
     }
