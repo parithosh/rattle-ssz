@@ -27,7 +27,11 @@ pub enum Schema {
     List(Box<Schema>, usize),
     Container(Vec<Schema>),
     Progressive(Box<Schema>, Vec<bool>),
+    /// A legacy union: each option under its selector, up to 127. The specification numbers them from 0 without
+    /// gaps, which this does not ask.
     Union(Vec<(u8, Schema)>),
+    /// EIP-8016's union: selectors 1 to 127, and options that are pairwise compatible. Schemas have no field names,
+    /// so the EIP's rule that fields at one slot share a name is the caller's to check.
     CompatibleUnion(Vec<(u8, Schema)>),
     None,
 }
@@ -172,6 +176,81 @@ fn layout_left(left: &[Schema], m1: &[bool], i: u64, right: &[Schema], m2: &[boo
 }
 
 #[total]
+fn same_bits(left: &[bool], right: &[bool]) -> bool
+    ensures { (result ≡ true) ↔ (specs.same_bits left.now right.now ≡ true) }
+{
+    match (left.split_first(), right.split_first()) {
+        (None, None) => true,
+        (Some((l, ls)), Some((r, rs))) => *l == *r && same_bits(ls, rs),
+        _ => false,
+    }
+}
+
+#[total]
+fn same_fields(left: &[Schema], right: &[Schema]) -> bool
+    ensures { (result ≡ true) ↔ (specs.same_type (specs.members left.now) (specs.members right.now) ≡ true) }
+{
+    match (left.split_first(), right.split_first()) {
+        (None, None) => true,
+        (Some((l, ls)), Some((r, rs))) => {
+            if !same_type(l, r) { return false; }
+            same_fields(ls, rs)
+        }
+        _ => false,
+    }
+}
+
+#[total]
+fn same_options(left: &[(u8, Schema)], right: &[(u8, Schema)]) -> bool
+    ensures { (result ≡ true) ↔ (specs.same_type (specs.choices (map (λ x. (x.0, x.1)) left.now)) (specs.choices (map (λ x. (x.0, x.1)) right.now)) ≡ true) }
+{
+    match (left.split_first(), right.split_first()) {
+        (None, None) => true,
+        (Some(((a, l), ls)), Some(((b, r), rs))) => {
+            if *a != *b || !same_type(l, r) { return false; }
+            same_options(ls, rs)
+        }
+        _ => false,
+    }
+}
+
+/// Whether two schemas are one SSZ type. A progressive list's limit is ours, not the type's, so it is not compared.
+#[total]
+fn same_type(left: &Schema, right: &Schema) -> bool
+    ensures { (result ≡ true) ↔ (specs.same_type left.now right.now ≡ true) }
+{
+    match (left, right) {
+        (Schema::Bool, Schema::Bool) => true,
+        (Schema::Uint8, Schema::Uint8) => true,
+        (Schema::Uint16, Schema::Uint16) => true,
+        (Schema::Uint32, Schema::Uint32) => true,
+        (Schema::Uint64, Schema::Uint64) => true,
+        (Schema::Uint128, Schema::Uint128) => true,
+        (Schema::Uint256, Schema::Uint256) => true,
+        (Schema::ByteVector(a), Schema::ByteVector(b)) => a == b,
+        (Schema::ByteList(a), Schema::ByteList(b)) => a == b,
+        (Schema::BitVector(a), Schema::BitVector(b)) => a == b,
+        (Schema::BitList(a), Schema::BitList(b)) => a == b,
+        (Schema::Vector(a, n), Schema::Vector(b, m)) => n == m && same_type(a, b),
+        (Schema::List(a, n), Schema::List(b, m)) => n == m && same_type(a, b),
+        (Schema::Container(a), Schema::Container(b)) => same_fields(a, b),
+        (Schema::Progressive(a, m), Schema::Progressive(b, n)) => {
+            if !same_bits(m, n) { return false; }
+            match (&**a, &**b) {
+                (Schema::List(x, _), Schema::List(y, _)) => same_type(x, y),
+                (Schema::ByteList(_), Schema::ByteList(_)) => true,
+                (Schema::BitList(_), Schema::BitList(_)) => true,
+                (x, y) => same_type(x, y),
+            }
+        }
+        (Schema::Union(a), Schema::Union(b)) => same_options(a, b),
+        (Schema::CompatibleUnion(a), Schema::CompatibleUnion(b)) => same_options(a, b),
+        (Schema::None, Schema::None) => true,
+        _ => false,
+    }
+}
+
+#[total]
 fn compatible(left: &Schema, right: &Schema) -> bool
     ensures { (result ≡ true) ↔ (specs.compatible left.now right.now ≡ true) }
 {
@@ -194,7 +273,8 @@ fn compatible(left: &Schema, right: &Schema) -> bool
         (Schema::Vector(a, n), Schema::Vector(b, m)) => n == m && compatible(a, b),
         (Schema::List(a, n), Schema::List(b, m)) => n == m && compatible(a, b),
         (Schema::Container(a), Schema::Container(b)) => fields_compatible(a, b),
-        (Schema::Union(a), Schema::Union(b)) => options_agree(a, b),
+        // EIP-8016 does not list legacy unions, so one is compatible only with itself.
+        (Schema::Union(a), Schema::Union(b)) => same_options(a, b),
         (Schema::CompatibleUnion(a), Schema::CompatibleUnion(b)) => options_agree(a, b),
         (Schema::Progressive(a, m), Schema::Progressive(b, n)) => {
             match (&**a, &**b) {
@@ -284,6 +364,8 @@ impl Schema {
         Err(Error::Type)
     }
 
+    /// The encoded size when it is fixed, once the schema is legal. None stands only where simple-serialize.md allows it,
+    /// as a legacy union's first option; a bare `Schema::None` is that option's own type.
     #[total]
     pub(crate) fn fixed(&self) -> Result<Option<usize>, Error>
         ensures { elim result [ Ok w ↦ specs.Valid self.now × (w ≡ specs.fixed self.now) × specs.Positive w × specs.NativeSchema self.now × (specs.fixed_err self.now ≡ None) | Err e ↦ (specs.Valid self.now → ⊥) × (specs.fixed_err self.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
@@ -345,10 +427,11 @@ impl Schema {
             }
             Self::ByteList(_) | Self::BitList(_) => Ok(None),
             Self::List(item, _) => {
+                if matches!(**item, Self::None) { return Err(Error::Schema); }
                 match item.fixed() { Ok(_) => Ok(None), Err(e) => Err(e) }
             }
             Self::Vector(item, n) => {
-                if *n == 0 { return Err(Error::Schema); }
+                if *n == 0 || matches!(**item, Self::None) { return Err(Error::Schema); }
                 let width = match item.fixed() { Ok(w) => w, Err(e) => return Err(e) };
                 let slot = match width { Some(k) => k, None => 4 };
                 match crate::vector_size(slot, *n) {
@@ -363,6 +446,7 @@ impl Schema {
                 let mut variable = false;
                 while !members.is_empty() {
                     let (field, more) = members.split_first().unwrap();
+                    if matches!(field, Self::None) { return Err(Error::Schema); }
                     let slot = match field.fixed() {
                         Ok(Some(n)) => n,
                         Ok(None) => { variable = true; 4 }

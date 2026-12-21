@@ -14,7 +14,7 @@ pub enum Json {
     Text(Vec<u8>),
     Array(Vec<Json>),
     Object(Vec<Json>),
-    /// EIP-8016's compatible union: the object `{"selector": <decimal text>, "data": <document>}`.
+    /// A union, legacy or compatible: the object `{"selector": <decimal text>, "data": <document>}`.
     Selection(Vec<u8>, Box<Json>),
 }
 
@@ -127,7 +127,8 @@ pub(crate) fn decimal_wide(bytes: &[u8; 32]) -> Vec<u8>
 
 impl Schema {
     /// The JSON document of `value` under this schema, as the consensus-specs mapping writes it.
-    /// A legacy union has none: only EIP-8016's compatible union has a JSON mapping.
+    /// A union of either kind is its selector and its data. A legacy union's None option has no document: the
+    /// specification does not say what its data is, so it is an error.
     #[total]
     pub fn to_json(&self, value: &Value) -> Result<Json, Error>
         ensures { let r = Json.document self.now value.now in elim result [ Ok d ↦ r.0 × (d ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -174,6 +175,12 @@ impl Schema {
             // EIP-8016: the selector as decimal text, and the document of the value under the option it selects.
             (Self::CompatibleUnion(_), Value::CompatibleSelected(id, data)) => {
                 if *id == 0 || *id > 127 { return Err(Error::Type); }
+                let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
+                match option.to_json(data) { Ok(d) => Ok(Json::Selection(decimal(*id as u128), Box::new(d))), Err(e) => Err(e) }
+            }
+            // A legacy union likewise, from selector 0. None has no document, so the option refuses it.
+            (Self::Union(_), Value::Selected(id, data)) => {
+                if *id > 127 { return Err(Error::Type); }
                 let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
                 match option.to_json(data) { Ok(d) => Ok(Json::Selection(decimal(*id as u128), Box::new(d))), Err(e) => Err(e) }
             }
@@ -244,6 +251,11 @@ impl Schema {
                 if id == 0 { return Err(Error::Type); }
                 let option = match self.option(id) { Ok(s) => s, Err(e) => return Err(e) };
                 match option.from_json(d) { Ok(v) => Ok(Value::CompatibleSelected(id, Box::new(v))), Err(e) => Err(e) }
+            }
+            (Self::Union(_), Json::Selection(t, d)) => {
+                let id = match read_uint(t, 127) { Ok(n) => n as u8, Err(e) => return Err(e) };
+                let option = match self.option(id) { Ok(s) => s, Err(e) => return Err(e) };
+                match option.from_json(d) { Ok(v) => Ok(Value::Selected(id, Box::new(v))), Err(e) => Err(e) }
             }
             (Self::Progressive(inner, _), _) => match **inner {
                 Self::List(_, _) | Self::ByteList(_) | Self::BitList(_) | Self::Container(_) => inner.from_json(doc),

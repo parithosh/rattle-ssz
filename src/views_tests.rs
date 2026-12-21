@@ -116,7 +116,7 @@ fn views_by_name() {
         Some(Value::Sequence(vec![Value::Uint32(3), Value::Uint8(1), Value::Uint64(0)]))
     );
     // A missing field without a default, and names that do not follow the target's shape.
-    let union = Schema::Container(vec![Schema::Union(vec![(0, Schema::Uint8)])]);
+    let union = Schema::Container(vec![Schema::CompatibleUnion(vec![(1, Schema::Uint8)])]);
     assert_eq!(project(&names(&["a", "b", "c"]), &value, &union, &names(&["z"])), None);
     assert_eq!(project(&names(&["a", "b", "c"]), &value, &to, &names(&["c"])), None);
     assert_eq!(project(&Names::Leaf, &value, &to, &names(&["c", "a", "d"])), None);

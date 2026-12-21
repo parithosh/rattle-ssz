@@ -44,16 +44,44 @@ fn default_values_and_their_encodings() {
     }
 }
 
+// simple-serialize.md: the default of Union[type_0, type_1, ...] is default(type_0).
+#[test]
+fn legacy_unions_default_to_their_first_option() {
+    let optional = Schema::Union(vec![(0, Schema::None), (1, Schema::Uint8)]);
+    let sized = Schema::Union(vec![(0, Schema::Uint16), (1, Schema::Bool)]);
+    let nested = Schema::Container(vec![Schema::Bool, Schema::Union(vec![(3, Schema::Vector(boxed(optional), 2)), (1, Schema::Bool)])]);
+    let none = || Value::Selected(0, Box::new(Value::None));
+    let cases = [
+        (Schema::Union(vec![(0, Schema::None), (1, Schema::Uint8)]), none(), vec![0]),
+        (sized, Value::Selected(0, Box::new(Value::Uint16(0))), vec![0, 0, 0]),
+        (
+            nested,
+            Value::Sequence(vec![Value::Bool(false), Value::Selected(3, Box::new(Value::Sequence(vec![none(), none()])))]),
+            vec![0, 5, 0, 0, 0, 3, 8, 0, 0, 0, 9, 0, 0, 0, 0, 0],
+        ),
+    ];
+    for (schema, expected, wire) in cases {
+        assert_eq!(schema.default_value(), Ok(crate::views::copy_value(&expected)));
+        assert_eq!(schema.encode(&expected).unwrap(), wire);
+        assert!(schema.is_zero(&expected));
+    }
+    let schema = Schema::Union(vec![(0, Schema::Uint8), (1, Schema::Uint8)]);
+    assert!(!schema.is_zero(&Value::Selected(1, Box::new(Value::Uint8(0)))));
+    // A first option without a default leaves the union without one.
+    let compatible = Schema::CompatibleUnion(vec![(1, Schema::Uint8)]);
+    assert_eq!(Schema::Union(vec![(0, compatible), (1, Schema::Uint8)]).default_value(), Err(Error::Type));
+}
+
 #[test]
 fn schemas_without_defaults() {
-    let union = || Schema::Union(vec![(0, Schema::None), (1, Schema::Uint8)]);
+    let union = || Schema::CompatibleUnion(vec![(1, Schema::Uint8), (2, Schema::Uint8)]);
     assert_eq!(union().default_value(), Err(Error::Type));
     assert_eq!(Schema::Vector(boxed(union()), 1).default_value(), Err(Error::Type));
     assert_eq!(Schema::Container(vec![Schema::Bool, union()]).default_value(), Err(Error::Type));
     assert_eq!(Schema::ByteVector(0).default_value(), Err(Error::Schema));
     assert_eq!(Schema::Container(vec![]).default_value(), Err(Error::Schema));
     assert_eq!(Schema::Progressive(boxed(Schema::Uint8), vec![true]).default_value(), Err(Error::Schema));
-    assert!(!union().is_zero(&Value::Selected(0, Box::new(Value::None))));
+    assert!(!union().is_zero(&Value::CompatibleSelected(1, Box::new(Value::Uint8(0)))));
     assert!(!Schema::ByteVector(0).is_zero(&Value::Bytes(vec![])));
 }
 

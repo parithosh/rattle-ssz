@@ -19,8 +19,9 @@ assert!(length.verify(3, tree.root()));
 The codec handles booleans, unsigned integers through 256 bits, byte and bit
 sequences, vectors, lists, containers, progressive layouts and tagged unions.
 `hash_tree_root` uses SHA-256. `prove` and `prove_many` take generalized indices.
-Union schemas assume the caller has checked option compatibility. This prototype
-does not implement Go code generation or tag expressions.
+`Schema` carries no field names, so a compatible union's options are checked by
+type and layout alone: the caller checks that fields at one slot share a name.
+This prototype does not implement Go code generation or tag expressions.
 
 For schemas without legacy unions, `schema.unpack(&bytes)`
 returns an owned `Packed` record. It validates offsets, sizes, booleans and bit
@@ -41,7 +42,9 @@ the loops to the mathematical recurrences.
   decoding recovers every successfully encoded native value. `typed_canonical`
   proves encoding recovers every accepted byte string. These cover nested
   containers, lists, vectors, progressive wrappers and tagged unions. The
-  contracts distinguish rejection from success. When `encode` refuses a
+  contracts distinguish rejection from success. A schema is refused when the
+  fixed part of any type in it reaches 2^32 bytes, even where the specification
+  would encode a value of it, such as an empty list of such a type. When `encode` refuses a
   valid schema, its error is the kind the model's `encode_err` names, which
   `refuses_or_outside` (refine/Codec.antt) ties to EthLib's refusal. The one
   exception is written into that statement: an integer variant of the wrong
@@ -168,15 +171,23 @@ the loops to the mathematical recurrences.
   `unbounded_byte_list` prove such a limit admits, writes, roots and reads
   exactly as an unbounded one would. The packed path accepts progressive
   types, and `Packed::hash_tree_root` equals `build_tree`'s root for them too.
-- Legacy unions accept `Union[None, T, …]`: selector 0 only as the first
-  option, holding `None`, with at least one other option. `None` encodes as
-  the selector byte alone and roots as `mix_in_selector(zero_chunk, 0)`
-  (`union_none_wire_root`). EthLib has no legacy unions, so these stay proved
+  Their trees follow the current EIP-7916: each binary subtree is the left
+  child and the rest of the spine the right. consensus-specs v1.6.1's
+  simple-serialize.md still has the two in the other order.
+- Legacy unions hold data at distinct selectors up to 127, or `None` at
+  selector 0 with at least one option after it. Only the first option may have
+  selector 0. The specification numbers options from 0 without gaps; explicit
+  selectors with gaps are our extension. `None` encodes as the selector byte
+  alone and roots as `mix_in_selector(zero_chunk, 0)` (`union_none_wire_root`).
+  `None` stands nowhere else: a list, vector or container that holds it is
+  refused as `Error::Schema`. A bare `Schema::None` is that option's own type,
+  and encodes as no bytes. EthLib has no legacy unions, so these stay proved
   against the local model only.
 - Compatible unions (EIP-8016) are `Schema::CompatibleUnion`: selectors 1 to
   127, distinct, no `None` option, options pairwise compatible under the
-  spec's rules (`Valid`), wire = selector byte then the option's bytes, root =
-  `mix_in_selector(option root, selector)`. The codec, tree and default
+  spec's rules for types and layout slots (`Valid`; the rules for field names
+  are the caller's to check), wire = selector byte then the option's bytes,
+  root = `mix_in_selector(option root, selector)`. The codec, tree and default
   contracts cover them, and the ssz-specs v0.2.0 fixtures pass. They are in
   `Shared` and map to EthLib's `compatible_union` (`compat_desc_chain`), so
   every refinement theorem above covers them: the encoder
@@ -189,8 +200,11 @@ the loops to the mathematical recurrences.
   only: `converse_fails` shows a `Shared` union of a bool and a uint16 that
   EthLib finds compatible with itself and our rule does not (it is not
   `Valid`); whether the converse holds on valid schemas is not proved. Our
-  rule is symmetric on `Shared` (`compatible_symmetric`) and reflexive on
-  valid schemas (`compatible_reflexive`). Compatible unions have no default.
+  rule is symmetric on every schema (`compatible_symmetric`) and reflexive on
+  every valid one (`compatible_reflexive`, both in
+  [specs/CompatLaws.antt](specs/CompatLaws.antt)). A legacy union is
+  compatible only with itself, option for option. Compatible unions have no
+  default.
 - [Electra, Fulu and Gloas constructors](src/forks.rt) produce every container
   reachable from `BeaconBlock`, `SignedBeaconBlock` and `BeaconState` for both
   presets, from [consensus-specs v1.6.0-beta.0](https://github.com/ethereum/consensus-specs/tree/34ed95a58164d22b200df7ef4fb6dc1301599474)
@@ -199,7 +213,8 @@ the loops to the mathematical recurrences.
   their expected roots, on both the packed and the recursive paths.
 - [Defaults](src/defaults.rt): `default_value` returns the schema's default
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
-  has none. `is_zero` holds exactly when a value is that default.
+  has none. A legacy union defaults to its first option's default. `is_zero`
+  holds exactly when a value is that default.
   `default_refines` proves the default equals EthLib's `Desc.default` of the
   embedded schema on every valid schema of the `Shared` domain, and
   `default_fits` that it fits that type (EthLib's `default_fits`). Fitting is
@@ -208,6 +223,11 @@ the loops to the mathematical recurrences.
   overflows the offset space. Compatible unions have no
   default on either side: where one is reached, `default_value` errs and
   EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
+- [JSON](src/json.rt): `to_json` and `from_json` follow simple-serialize.md's
+  mapping, and `read_write` proves a written document reads back. A union of
+  either kind is `{"selector": string, "data": …}`. A legacy union's `None`
+  option is refused in both directions, because the specification does not say
+  what its data is.
 - [Extended types](src/ext.rt), opt-in as in dynamic-ssz's
   `WithExtendedTypes`: `ExtSchema` adds `int8` to `int64`, `float32`,
   `float64`, big integers and optional values beside `Schema`, which is
@@ -218,7 +238,9 @@ the loops to the mathematical recurrences.
   sign byte and minimal big-endian magnitude, an optional `Union[None, T]`.
   `encode`, `decode` and `hash_tree_root` are `Schema`'s after the mapping;
   a big integer's root is dynamic-ssz's (its payload's length, then the
-  payload, as a byte vector). `ext_round_trip` and `ext_canonical` carry the
+  payload, as a byte vector). A value that encodes has a root unless a
+  big integer's payload reaches 2^32 bytes (`rootable`) or the schema with 32
+  bytes for each big integer is too large, as `Vector(BigInt(8), 2^27)` is. `ext_round_trip` and `ext_canonical` carry the
   standard round trip and canonicality through the mapping. These types are
   not SSZ, so EthLib says nothing of them; the tests check bytes and roots
   against dynamic-ssz.

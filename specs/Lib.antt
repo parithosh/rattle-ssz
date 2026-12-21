@@ -5,6 +5,7 @@ pub mod MerkleNodes
 pub mod Stream
 pub mod Streaming
 pub mod Expr
+pub mod ExprDeneb
 pub mod Views
 pub mod Ext
 pub mod Hashing
@@ -16,6 +17,7 @@ pub mod Forks
 pub mod Defaults
 pub mod Progressive
 pub mod CompatUnion
+pub mod CompatLaws
 pub mod Json
 pub mod Refusal
 pub mod Wide
@@ -1132,6 +1134,8 @@ depth limit = cond (ltb limit 2) 0 (log2 (limit - 1) + 1)
 abbrev pub capacity : ℕ → List Tree → ℕ
 capacity limit nodes = cond (ltb limit (length nodes)) (length nodes) limit
 
+-- `merkleize_progressive` as the current EIP-7916 has it: `hash(a, b)` with the binary subtree as `a` and the rest as `b`.
+-- consensus-specs v1.6.1's simple-serialize.md has the two in the other order, from an earlier version of the EIP.
 -- Consume subtrees of width 1, 4, 16, ... along the right spine. Depth
 -- 64 covers every remaining node even on a 64-bit target.
 unfoldable pub spine : ℕ → ℕ → List Tree → Tree
@@ -1511,7 +1515,8 @@ section_size (field _ s ss) = slot_size (fixed s) + section_size ss
 section_size _ = 0
 
 -- A union's selectors (consensus-specs, simple-serialize.md, Union): None only at selector 0, and data at any
--- selector up to 127, 0 included. A compatible union also needs `PositiveTags`.
+-- selector up to 127, with 0 only on the first option. The specification numbers options from 0 without gaps; that a
+-- union may skip selectors is our extension. A compatible union also needs `PositiveTags`.
 abbrev pub TagOk : Schema → ℕ → Type 0
 TagOk none_option tag = (tag ≡ 0)
 TagOk _ tag = tag < 128
@@ -1547,7 +1552,8 @@ PositiveTags no_fields = Unit {0}
 PositiveTags (field tag _ rest) = (0 < tag) × PositiveTags rest
 PositiveTags _ = ⊥
 
--- EIP-8016 compatible Merkleization over this model's nameless containers.
+-- EIP-8016 compatible Merkleization over this model's nameless containers. The EIP also asks that fields at one slot
+-- share a name, which a schema without names cannot say: a caller with names checks that.
 abbrev pub slot_index : List Bool → ℕ → ℕ
 slot_index [] _ = 0
 slot_index (false ∷ bs) i = suc (slot_index bs i)
@@ -1592,6 +1598,35 @@ layout_left rec (field _ s ss) m1 i ts m2 =
         (layout_left rec ss m1 (suc i) ts m2) false
 layout_left _ _ _ _ _ _ = false
 
+abbrev pub same_bits : List Bool → List Bool → Bool
+same_bits [] [] = true
+same_bits (true ∷ xs) (true ∷ ys) = same_bits xs ys
+same_bits (false ∷ xs) (false ∷ ys) = same_bits xs ys
+same_bits _ _ = false
+
+-- Whether two schemas are one SSZ type: the same constructors, limits, layouts and selectors, in the same order.
+-- A progressive list, byte list or bitlist has no limit in SSZ, so ours, a bound on what we hold, is not compared.
+abbrev pub same_type : Schema → Schema → Bool
+same_type boolean boolean = true
+same_type (unsigned a) (unsigned b) = eqb a b
+same_type (byte_vector a) (byte_vector b) = eqb a b
+same_type (byte_list a) (byte_list b) = eqb a b
+same_type (bit_vector a) (bit_vector b) = eqb a b
+same_type (bit_list a) (bit_list b) = eqb a b
+same_type (vector_of s a) (vector_of t b) = cond (eqb a b) (same_type s t) false
+same_type (list_of s a) (list_of t b) = cond (eqb a b) (same_type s t) false
+same_type (container ss) (container ts) = same_type ss ts
+same_type (progressive_of (list_of s _) m) (progressive_of (list_of t _) n) = cond (same_bits m n) (same_type s t) false
+same_type (progressive_of (byte_list _) m) (progressive_of (byte_list _) n) = same_bits m n
+same_type (progressive_of (bit_list _) m) (progressive_of (bit_list _) n) = same_bits m n
+same_type (progressive_of s m) (progressive_of t n) = cond (same_bits m n) (same_type s t) false
+same_type (union_of ss) (union_of ts) = same_type ss ts
+same_type (compatible_union ss) (compatible_union ts) = same_type ss ts
+same_type none_option none_option = true
+same_type no_fields no_fields = true
+same_type (field a s ss) (field b t ts) = cond (eqb a b) (cond (same_type s t) (same_type ss ts) false) false
+same_type _ _ = false
+
 abbrev pub compat_step : (Schema → Schema → Bool) → Schema → Schema → Bool
 compat_step rec boolean boolean = true
 compat_step rec (unsigned a) (unsigned b) = eqb a b
@@ -1617,8 +1652,9 @@ compat_step rec (container ss) (container ts) =
     fields_compatible rec ss ts
 compat_step rec (progressive_of (container ss) m1) (progressive_of (container ts) m2) =
     layout_left rec ss m1 0 ts m2
+-- EIP-8016 does not list legacy unions, so one is compatible only with itself.
 compat_step rec (union_of ss) (union_of ts) =
-    options_agree rec ss ts
+    same_type ss ts
 compat_step rec (compatible_union ss) (compatible_union ts) =
     options_agree rec ss ts
 compat_step rec none_option none_option = true
@@ -1634,13 +1670,26 @@ pub compat_child : (p s t : Schema) → schema_size s < schema_size p →
     smaller_compat p s t ≡ compatible s t
 compat_child p s t less = ap (λ f. f t) (stable compat_step (λ _. false) (schema_size p) s less)
 
+abbrev pub is_none_option : Schema → Bool
+is_none_option none_option = true
+is_none_option _ = false
+
+-- Whether a chain of fields has None among them.
+abbrev pub has_none : Schema → Bool
+has_none (field _ s rest) = cond (is_none_option s) true (has_none rest)
+has_none _ = false
+
+-- None is legal only as a legacy union's first option (simple-serialize.md), which `Tags` checks. A bare
+-- `none_option` is valid as that option's own type, and nothing else may hold one.
+-- A type whose fixed part reaches 2 ^ 32 bytes is refused, wherever it stands: no value of it encodes, though the
+-- specification would encode an empty list of such a type.
 abbrev pub Valid : Schema → Type 0
 Valid (byte_vector n) = (0 < n) × (n < 2 ^ 32)
 Valid (bit_vector n) = (0 < n) × (1 + (n - 1) / 8 < 2 ^ 32)
-Valid (vector_of s n) = (0 < n) × Valid s × (slot_size (fixed s) * n < 2 ^ 32)
-Valid (list_of s _) = Valid s
+Valid (vector_of s n) = (0 < n) × Valid s × (slot_size (fixed s) * n < 2 ^ 32) × (is_none_option s ≡ false)
+Valid (list_of s _) = Valid s × (is_none_option s ≡ false)
 Valid (progressive_of s mask) = Progressive s mask × Valid s
-Valid (container ss) = (ss ≢ no_fields) × Valid ss × (section_size ss < 2 ^ 32)
+Valid (container ss) = (ss ≢ no_fields) × Valid ss × (section_size ss < 2 ^ 32) × (has_none ss ≡ false)
 Valid (union_of ss) = (ss ≢ no_fields) × Valid ss × Tags ss (replicate 128 false)
 Valid (compatible_union ss) =
     (ss ≢ no_fields) × Valid ss × Tags ss (replicate 128 false) × PositiveTags ss ×
@@ -4351,7 +4400,7 @@ repeats_child _ s n i same arity lt = absurd same
 pub repeated_rows : (p s : Schema) (w n : ℕ) (b : List ℕ) → Valid p → Sized p b → SequenceInput p n b →
     Repeats p s → fixed s ≡ some w → 0 < w → (length b ≡ n * w) ×
     ((read_sequence (smaller_reads p) p b n).0 ↔ Rows s w n b)
-repeated_rows (list_of t m) s w n b ok size count same hit pos = grind (list_rows t m w n b ok grind grind grind)
+repeated_rows (list_of t m) s w n b ok size count same hit pos = grind (list_rows t m w n b ok.0 grind grind grind)
 repeated_rows (vector_of t k) s w n b ok size count same hit pos = grind (vector_rows t w k b ok.1 grind pos grind)
 repeated_rows _ _ _ _ _ _ _ _ bad _ _ = absurd bad
 
@@ -6011,10 +6060,6 @@ prog_ok_iff no_fields _ = grind
 prog_ok_iff (field _ _ _) _ = grind
 prog_ok_iff none_option _ = grind
 
-abbrev pub is_none_option : Schema → Bool
-is_none_option none_option = true
-is_none_option _ = false
-
 abbrev pub is_empty_fields : Schema → Bool
 is_empty_fields no_fields = true
 is_empty_fields _ = false
@@ -6035,11 +6080,11 @@ fixed_union_err _ _ _ = some err_schema
 abbrev pub fixed_members_err : (Schema → Option ErrKind) → ℕ → Schema → Option ErrKind
 fixed_members_err _ _ no_fields = none
 fixed_members_err fe size (field _ s rest) =
-    elim (fe s) [
+    cond (is_none_option s) (some err_schema) (elim (fe s) [
         some e ↦ some e
       | none ↦ let next = size + slot_size (fixed s) in
             cond (ltb next (2 ^ 32)) (fixed_members_err fe next rest) (some err_overflow)
-    ]
+    ])
 fixed_members_err _ _ _ = some err_schema
 
 abbrev pub fixed_compat_union_err : (Schema → Option ErrKind) → Schema → List Bool → Option ErrKind
@@ -6064,10 +6109,10 @@ fixed_err_step _ (bit_vector n) =
     cond (eqb n 0) (some err_schema) (cond (ltb (1 + (n - 1) / 8) (2 ^ 32)) none (some err_overflow))
 fixed_err_step _ (byte_vector n) =
     cond (eqb n 0) (some err_schema) (cond (ltb n (2 ^ 32)) none (some err_overflow))
-fixed_err_step fe (list_of s _) = fe s
+fixed_err_step fe (list_of s _) = cond (is_none_option s) (some err_schema) (fe s)
 fixed_err_step fe (vector_of s n) =
-    cond (eqb n 0) (some err_schema)
-        (elim (fe s) [ some e ↦ some e | none ↦ cond (ltb (slot_size (fixed s) * n) (2 ^ 32)) none (some err_overflow) ])
+    cond (eqb n 0) (some err_schema) (cond (is_none_option s) (some err_schema)
+        (elim (fe s) [ some e ↦ some e | none ↦ cond (ltb (slot_size (fixed s) * n) (2 ^ 32)) none (some err_overflow) ]))
 fixed_err_step fe (container ss) = cond (is_empty_fields ss) (some err_schema) (fixed_members_err fe 0 ss)
 fixed_err_step _ _ = none
 

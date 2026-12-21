@@ -104,7 +104,10 @@ fn refusals() {
     let pair = Schema::Container(vec![Schema::Bool, Schema::Bool]);
     assert_eq!(pair.to_json(&Value::Sequence(vec![Value::Bool(true)])), Err(Error::Length));
     let union = Schema::Union(vec![(0, Schema::None), (1, Schema::Bool)]);
-    assert_eq!(union.to_json(&Value::Selected(1, Box::new(Value::Bool(true)))), Err(Error::Type));
+    // The specification does not say what the data of None is, so there is no document for it.
+    assert_eq!(union.to_json(&Value::Selected(0, Box::new(Value::None))), Err(Error::Type));
+    assert_eq!(union.to_json(&Value::Selected(2, Box::new(Value::Bool(true)))), Err(Error::Type));
+    assert_eq!(union.to_json(&Value::CompatibleSelected(1, Box::new(Value::Bool(true)))), Err(Error::Type));
     let wrapped = Schema::Progressive(Box::new(Schema::Bool), vec![]);
     assert_eq!(wrapped.to_json(&Value::Bool(true)), Err(Error::Schema));
 }
@@ -219,6 +222,31 @@ fn compatible_unions() {
     assert_eq!(union.from_json(&doc("1", Json::Bool(true))), Err(Error::Type));
     assert_eq!(union.from_json(&text("1")), Err(Error::Type));
     assert_eq!(union.from_json(&doc("1", text("7"))), Ok(selected(1, Value::Uint16(7))));
+}
+
+// simple-serialize.md: Union[type_0, type_1, ...] is { "selector": string, "data": type_N }.
+#[test]
+fn legacy_unions() {
+    let union = Schema::Union(vec![(0, Schema::Uint16), (1, Schema::List(Box::new(Schema::Bool), 2))]);
+    let selected = |id: u8, v: Value| Value::Selected(id, Box::new(v));
+    let doc = |t: &str, d: Json| Json::Selection(t.as_bytes().to_vec(), Box::new(d));
+    assert_eq!(union.to_json(&selected(0, Value::Uint16(258))), Ok(doc("0", text("258"))));
+    assert_eq!(
+        union.to_json(&selected(1, Value::Sequence(vec![Value::Bool(true)]))),
+        Ok(doc("1", Json::Array(vec![Json::Bool(true)])))
+    );
+    back(&union, selected(0, Value::Uint16(0)));
+    back(&union, selected(1, Value::Sequence(vec![])));
+    assert_eq!(union.to_json(&selected(1, Value::Uint16(1))), Err(Error::Type));
+    assert_eq!(union.from_json(&doc("2", text("1"))), Err(Error::Type));
+    assert_eq!(union.from_json(&doc("00", text("1"))), Err(Error::Type));
+    assert_eq!(union.from_json(&doc("128", text("1"))), Err(Error::Overflow));
+    let wide = Schema::Union(vec![(0, Schema::Bool), (200, Schema::Bool)]);
+    assert_eq!(wide.to_json(&selected(200, Value::Bool(true))), Err(Error::Type));
+    // The other options of a union with None have documents; None has none, in either direction.
+    let optional = Schema::Union(vec![(0, Schema::None), (1, Schema::Bool)]);
+    back(&optional, selected(1, Value::Bool(true)));
+    assert_eq!(optional.from_json(&doc("0", Json::Object(vec![]))), Err(Error::Type));
 }
 
 #[test]
