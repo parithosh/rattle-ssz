@@ -8,6 +8,7 @@ ghost { use Rattle.ssz.specs.StructsList };
 ghost { use Rattle.ssz.specs.StructsBits };
 ghost { from native.List use replicate };
 ghost { from std.List use map };
+ghost { from std.Bool use cond };
 
 use crate::{Error, Root, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding, pair};
 
@@ -107,11 +108,7 @@ impl Fixed for u64 {
     ghost width = { 8 };
 
     #[total]
-
-    #[total]
     fn width() -> usize { 8 }
-
-    #[total]
 
     #[total]
     fn read(bytes: &[u8]) -> Result<u64, Error> {
@@ -119,13 +116,9 @@ impl Fixed for u64 {
     }
 
     #[total]
-
-    #[total]
     fn write(&self, out: &mut Vec<u8>) {
         append_bytes(out, &encode_uint64(*self));
     }
-
-    #[total]
 
     #[total]
     fn root(&self) -> Root {
@@ -133,6 +126,33 @@ impl Fixed for u64 {
     }
 
     #[total]
+    fn valid(&self) {}
+}
+
+impl Fixed for u8 {
+    ghost schema = { specs.unsigned 1 };
+    ghost value = { λ x. specs.number 1 x };
+    ghost width = { 1 };
+
+    #[total]
+    fn width() -> usize { 1 }
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<u8, Error> {
+        Ok(bytes[0])
+    }
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        append_bytes(out, &[*self]);
+    }
+
+    #[total]
+    fn root(&self) -> Root {
+        let mut out = [0u8; 32];
+        out[0] = *self;
+        out
+    }
 
     #[total]
     fn valid(&self) {}
@@ -144,11 +164,7 @@ impl Fixed for [u8; 32] {
     ghost width = { 32 };
 
     #[total]
-
-    #[total]
     fn width() -> usize { 32 }
-
-    #[total]
 
     #[total]
     fn read(bytes: &[u8]) -> Result<[u8; 32], Error> {
@@ -156,20 +172,14 @@ impl Fixed for [u8; 32] {
     }
 
     #[total]
-
-    #[total]
     fn write(&self, out: &mut Vec<u8>) {
         append_bytes(out, self);
     }
 
     #[total]
-
-    #[total]
     fn root(&self) -> Root {
         *self
     }
-
-    #[total]
 
     #[total]
     fn valid(&self) {}
@@ -181,11 +191,7 @@ impl Fixed for bool {
     ghost width = { 1 };
 
     #[total]
-
-    #[total]
     fn width() -> usize { 1 }
-
-    #[total]
 
     #[total]
     fn read(bytes: &[u8]) -> Result<bool, Error> {
@@ -193,13 +199,9 @@ impl Fixed for bool {
     }
 
     #[total]
-
-    #[total]
     fn write(&self, out: &mut Vec<u8>) {
         append_bytes(out, &[encode_bool(*self)]);
     }
-
-    #[total]
 
     #[total]
     fn root(&self) -> Root {
@@ -207,8 +209,6 @@ impl Fixed for bool {
         out[0] = encode_bool(*self);
         out
     }
-
-    #[total]
 
     #[total]
     fn valid(&self) {}
@@ -229,11 +229,7 @@ impl Fixed for U256 {
     ghost width = { 32 };
 
     #[total]
-
-    #[total]
     fn width() -> usize { 32 }
-
-    #[total]
 
     #[total]
     fn read(bytes: &[u8]) -> Result<U256, Error> {
@@ -241,20 +237,14 @@ impl Fixed for U256 {
     }
 
     #[total]
-
-    #[total]
     fn write(&self, out: &mut Vec<u8>) {
         append_bytes(out, &self.0);
     }
 
     #[total]
-
-    #[total]
     fn root(&self) -> Root {
         self.0
     }
-
-    #[total]
 
     #[total]
     fn valid(&self) {
@@ -279,11 +269,7 @@ macro_rules! byte_vectors {
             ghost width = { $n };
 
             #[total]
-
-            #[total]
             fn width() -> usize { $n }
-
-            #[total]
 
             #[total]
             fn read(bytes: &[u8]) -> Result<[u8; $n], Error> {
@@ -291,20 +277,14 @@ macro_rules! byte_vectors {
             }
 
             #[total]
-
-            #[total]
             fn write(&self, out: &mut Vec<u8>) {
                 append_bytes(out, self);
             }
 
             #[total]
-
-            #[total]
             fn root(&self) -> Root {
                 bytes_root(self)
             }
-
-            #[total]
 
             #[total]
             fn valid(&self) {}
@@ -313,6 +293,89 @@ macro_rules! byte_vectors {
 }
 
 byte_vectors!(4 20 48 96 256);
+
+/// The 33 roots of a deposit's Merkle proof.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DepositProof {
+    roots: Vec<Root>,
+    ghost valid: { length roots ≡ 33 },
+}
+
+impl core::marker::Model for DepositProof {
+    ghost Value = { specs.Value };
+    ghost DepositProof = { λ roots. specs.sequence (specs.values (map (λ x. specs.octets x) roots)) };
+}
+
+impl DepositProof {
+    /// The proof of these roots, if there are 33.
+    #[total]
+    pub fn new(roots: Vec<Root>) -> Option<DepositProof> {
+        if roots.len() != 33 { return None; }
+        Some(DepositProof { roots })
+    }
+
+    #[total]
+    pub fn roots(&self) -> &[Root] {
+        &self.roots
+    }
+
+    #[total]
+    pub fn to_value(&self) -> Value
+        ensures { result ≡ self.now }
+    {
+        roots_value(&self.roots)
+    }
+}
+
+/// Some roots, as the sequence of their bytes.
+#[total]
+pub(crate) fn roots_value(mut roots: &[Root]) -> Value
+    ensures { result ≡ specs.sequence (specs.values (map (λ x. specs.octets x) roots.now)) }
+{
+    let mut out = Vec::with_capacity(roots.len());
+    while !roots.is_empty() {
+        let (x, more) = roots.split_first().unwrap();
+        out.push(bytes_value(x));
+        roots = more;
+    }
+    Value::Sequence(out)
+}
+
+impl Fixed for DepositProof {
+    ghost schema = { specs.vector_of (specs.byte_vector 32) 33 };
+    ghost value = { λ it. it };
+    ghost width = { 1056 };
+
+    #[total]
+    fn width() -> usize { 1056 }
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<DepositProof, Error> {
+        match read_vector(bytes, 33) {
+            Ok(roots) => Ok(DepositProof { roots }),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        write_items(&self.roots, out);
+    }
+
+    #[total]
+    fn root(&self) -> Root {
+        check_items(&self.roots);
+        match vector_root(&self.roots, 33) {
+            Ok(r) => r,
+            Err(_) => [0; 32],
+        }
+    }
+
+    #[total]
+    fn valid(&self) {
+        check_items(&self.roots);
+    }
+}
 
 /// A list of items of one width, read from its bytes.
 #[total]
@@ -387,6 +450,14 @@ pub(crate) fn item_roots<T: Fixed>(mut items: &[T]) -> Vec<Root>
         items = rest;
     }
     out
+}
+
+/// A preset's number: `small` in the minimal preset, `large` in mainnet.
+#[total]
+pub(crate) fn pick(minimal: bool, small: usize, large: usize) -> usize
+    ensures { result ≡ cond minimal small large }
+{
+    if minimal { small } else { large }
 }
 
 /// The depth of a tree of `n` leaves under `limit`.

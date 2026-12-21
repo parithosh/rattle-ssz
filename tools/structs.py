@@ -60,7 +60,7 @@ FIELDS = {
 
 # The types this run generates, in dependency order.
 TYPES = sys.argv[1:] or ['Fork', 'Checkpoint', 'Eth1Data', 'BeaconBlockHeader', 'SignedBeaconBlockHeader',
-                         'ProposerSlashing', 'AttestationData', 'DepositData', 'VoluntaryExit',
+                         'ProposerSlashing', 'AttestationData', 'DepositData', 'Deposit', 'VoluntaryExit',
                          'SignedVoluntaryExit', 'Withdrawal', 'BLSToExecutionChange', 'SignedBLSToExecutionChange',
                          'Validator', 'HistoricalSummary']
 
@@ -140,6 +140,9 @@ def parse(s):
 
 SCHEMAS = parse_schemas()
 
+# A deposit's Merkle proof: 33 roots, as `DepositProof`, a type of one width whose every value writes.
+DEPOSIT_PROOF = ('vector_of', ('byte_vector', (32, 32)), (33, 33))
+
 
 def num_spec(n):
     a, b = n
@@ -162,6 +165,13 @@ def spec(s, minimal='false'):
     raise ValueError(s)
 
 
+def has_vec(s):
+    """Whether a plain schema holds a `DepositProof`, which is not `Copy`."""
+    if s == DEPOSIT_PROOF:
+        return True
+    return s[0] == 'struct' and any(has_vec(f) for f in SCHEMAS[s[1]][1])
+
+
 def fixed_size(s):
     """Width of a schema whose width does not depend on the preset, or None."""
     k = s[0]
@@ -171,6 +181,8 @@ def fixed_size(s):
         return 1
     if k == 'byte_vector' and s[1][0] == s[1][1]:
         return s[1][0]
+    if s == DEPOSIT_PROOF:
+        return 1056
     if k == 'struct':
         sub = SCHEMAS[s[1]]
         sizes = [fixed_size(f) for f in sub[1]]
@@ -187,27 +199,27 @@ def plain(s):
         return s[1][0] == s[1][1]
     if k == 'struct':
         return all(plain(f) for f in SCHEMAS[s[1]][1])
-    return False
+    return s == DEPOSIT_PROOF
 
 
 def rust_type(s):
     k = s[0]
     if k == 'uint':
-        return {8: 'u64', 32: 'U256'}[s[1]]
+        return {1: 'u8', 8: 'u64', 32: 'U256'}[s[1]]
     if k == 'bool':
         return 'bool'
     if k == 'byte_vector':
         return f'[u8; {s[1][0]}]'
-    if k == 'struct':
-        return s[1]
+    if k == 'struct' or s == DEPOSIT_PROOF:
+        return s[1] if k == 'struct' else 'DepositProof'
     raise ValueError(s)
 
 
 def model(s, var):
     """What a clause sees of a field `var` of schema `s`: the value `T-Fixed.value` gives it."""
     k = s[0]
-    if k == 'uint' and s[1] == 8:
-        return f'specs.number 8 {var}'
+    if k == 'uint' and s[1] in (1, 8):
+        return f'specs.number {s[1]} {var}'
     if k == 'bool':
         return f'specs.truth {var}'
     if k == 'byte_vector':
@@ -229,7 +241,7 @@ def to_value(s, expr):
         return f'Value::Bool({expr})'
     if k == 'byte_vector':
         return f'bytes_value(&{expr})'
-    if k == 'struct':
+    if k == 'struct' or s == DEPOSIT_PROOF:
         return f'{expr}.to_value()'
     raise ValueError(s)
 
@@ -271,13 +283,13 @@ def plain_type(name):
     d = depth(n)
     rt, sp, pf = [], [], []
     S = f'specs.deneb_{name} false'
-    copy = 'Clone, Copy, Debug, PartialEq'
+    copy = 'Clone, Debug, PartialEq' if has_vec(('struct', name)) else 'Clone, Copy, Debug, PartialEq'
     rt.append(f'#[derive({copy})]\npub struct {name} {{')
     for f, s in zip(names, fields):
         rt.append(f'    pub {f}: {rust_type(s)},')
     rt.append('}\n')
-    lam = ' '.join(names)
-    models = ', '.join(model(s, f) for f, s in zip(names, fields))
+    lam = ' '.join(an(f) for f in names)
+    models = ', '.join(model(s, an(f)) for f, s in zip(names, fields))
     rt.append(f'impl core::marker::Model for {name} {{\n    ghost Value = {{ specs.Value }};\n'
               f'    ghost {name} = {{ λ {lam}. specs.sequence (specs.values [ {models} ]) }};\n}}\n')
     rt.append(f'impl Fixed for {name} {{\n    ghost schema = {{ {S} }};\n    ghost value = {{ λ it. it }};\n'
@@ -360,7 +372,7 @@ def plain_type(name):
 
     # proofs
     ns = lambda base, i: f'known.{base}{suffix(i)}'
-    fm = lambda i: model_antt(fields[i], f's.{names[i]}')
+    fm = lambda i: model_antt(fields[i], f's.{an(names[i])}')
     p = f'structs-deneb-impl-Fixed-for-{name}'
     pf.append(f'pub {p}-write-returns {{𝓁}} : needs.{p}-write-returns-goal {{𝓁}}\n{p}-write-returns known =\n'
               f'    let s = known.fields_of-self in\n'
@@ -401,7 +413,7 @@ def plain_type(name):
               f'    deneb_{name}_read b {xs} {" ".join("(" + model_antt(fields[i], f"known.{okname(i)}.field-0") + ")" for i in range(n))} cat {lens_k}\n'
               f'        {" ".join(f"y{i}.0 y{i}.1" for i in range(n))}\n')
     for i in range(n):
-        if fields[i][0] in ('struct', 'bool'):
+        if fields[i][0] in ('struct', 'bool') or fields[i] == DEPOSIT_PROOF:
             # Only these refuse bytes of the right width.
             g = f'{d_}-returns-in-Err{suffix(i)}'
             proj = 'r' + ''.join('.1' for _ in range(i)) + '.0'
@@ -411,12 +423,766 @@ def plain_type(name):
     return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
 
 
+
+# ---- checked containers: variable fields, lists, bits and preset numbers
+
+RESERVED = {'data', 'open', 'record', 'where', 'in', 'let', 'mod', 'use', 'from', 'pub', 'with'}
+
+
+def an(f):
+    """A field name as AnTT writes it."""
+    return f'«{f}»' if f in RESERVED else f
+
+
+def preset(s):
+    """Whether the schema depends on the preset."""
+    k = s[0]
+    if k in ('byte_vector', 'byte_list', 'bit_vector', 'bit_list'):
+        return s[1][0] != s[1][1]
+    if k in ('list_of', 'vector_of'):
+        return preset(s[1]) or s[2][0] != s[2][1]
+    if k == 'struct':
+        return any(preset(f) for f in SCHEMAS[s[1]][1])
+    return False
+
+
+def width(s):
+    """The width of a schema of fixed size, as (minimal, mainnet), or None."""
+    k = s[0]
+    if k == 'uint':
+        return (s[1], s[1])
+    if k == 'bool':
+        return (1, 1)
+    if k == 'byte_vector':
+        return s[1]
+    if k == 'bit_vector':
+        return tuple((n + 7) // 8 for n in s[1])
+    if k == 'vector_of':
+        w = width(s[1])
+        return None if w is None else (w[0] * s[2][0], w[1] * s[2][1])
+    if k == 'struct':
+        ws = [width(f) for f in SCHEMAS[s[1]][1]]
+        return None if None in ws else (sum(w[0] for w in ws), sum(w[1] for w in ws))
+    return None
+
+
+def basic(s):
+    return s[0] in ('uint', 'bool')
+
+
+def kind(s):
+    k = s[0]
+    if plain(s):
+        return 'fixed'
+    if k == 'bit_vector':
+        return 'bitvector'
+    if k == 'bit_list':
+        return 'bitlist'
+    if k == 'byte_list':
+        return 'bytes'
+    if k == 'list_of':
+        if s[1][0] == 'byte_list':
+            return 'txs'
+        if plain(s[1]):
+            return 'list_basic' if basic(s[1]) else 'list_fixed'
+        return 'list_var'
+    if k == 'vector_of':
+        assert plain(s[1]), s
+        return 'vector_basic' if basic(s[1]) else 'vector_fixed'
+    if k == 'struct':
+        return 'checked'
+    raise ValueError(s)
+
+
+def num_rt(n):
+    a, b = n
+    return str(a) if a == b else f'pick(minimal, {a}, {b})'
+
+
+def num_sp(n, m):
+    a, b = n
+    return str(a) if a == b else f'(cond {m} {a} {b})'
+
+
+def rtype(s):
+    k = kind(s)
+    if k == 'fixed':
+        return rust_type(s)
+    if k == 'bitvector':
+        return 'Vec<bool>'
+    if k == 'bitlist':
+        return 'Bitlist'
+    if k == 'bytes':
+        return 'Vec<u8>'
+    if k == 'txs':
+        return 'Vec<Transaction>'
+    if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
+        return f'Vec<{rust_type(s[1])}>'
+    if k == 'list_var':
+        return f'Vec<{s[1][1]}>'
+    if k == 'checked':
+        return s[1]
+    raise ValueError(s)
+
+
+def cmodel(s, v):
+    """The model of field `v` of schema `s`, as a `Value` (with `specs.`)."""
+    k = kind(s)
+    if k == 'fixed':
+        return model(s, v)
+    if k == 'bitvector':
+        return f'specs.bits_value {v}'
+    if k == 'bytes':
+        return f'specs.octets {v}'
+    if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
+        return f'specs.sequence (specs.values (map (λ x. {model(s[1], "x")}) {v}))'
+    if k in ('txs', 'list_var'):
+        return f'specs.sequence (specs.values (map (λ x. x) {v}))'
+    return v
+
+
+class Names:
+    """The names Rattle gives the calls of one function, in order: `f`, then `f-2`, `f-3`, ..."""
+
+    def __init__(self):
+        self.seen = {}
+        self.matches = 0
+
+    def call(self, base):
+        n = self.seen.get(base, 0) + 1
+        self.seen[base] = n
+        return base if n == 1 else f'{base}-{n}'
+
+    def ok(self, callee):
+        """The facts of the `Ok` arm of a `match` on a call: the first match of a function is bare."""
+        self.matches += 1
+        if self.matches == 1:
+            return 'in-Ok', 'in-Err'
+        n = self.seen.get('in:' + callee, 0) + 1
+        self.seen['in:' + callee] = n
+        sfx = '' if n == 1 else f'-{n}'
+        return f'in-Ok-{callee}{sfx}', f'in-Err-{callee}{sfx}'
+
+
+def size_call(s, f, N):
+    """The call that sizes field `f`: (code, callee base) or None for a fixed field."""
+    k = kind(s)
+    if k == 'fixed':
+        return None
+    lim = lambda n: num_rt(n)
+    if k == 'bitvector':
+        return f'bitvector_size(&self.{f}, {lim(s[1])})', 'bitvector_size', True
+    if k == 'bitlist':
+        return f'self.{f}.size({lim(s[1])})', 'size', False
+    if k == 'bytes':
+        return f'bytelist_size(&self.{f}, {lim(s[1])})', 'bytelist_size', True
+    if k in ('list_basic', 'list_fixed'):
+        return f'list_size(&self.{f}, {lim(s[2])})', 'list_size', True
+    if k in ('vector_basic', 'vector_fixed'):
+        return f'vector_size(&self.{f}, {lim(s[2])})', 'vector_size', True
+    if k in ('txs', 'list_var'):
+        return f'var_list_size(&self.{f}, {lim(s[2])})', 'var_list_size', True
+    return f'self.{f}.size_at(minimal)', 'size_at', False
+
+
+def write_call(s, f):
+    """(code, callee base, takes a slice, its ensures is a Fixed triple)."""
+    k = kind(s)
+    lim = num_rt
+    if k == 'fixed':
+        return f'self.{f}.write(out)', 'write', False, True
+    if k == 'bitvector':
+        return f'write_bitvector(&self.{f}, {lim(s[1])}, out)', 'write_bitvector', True, False
+    if k == 'bitlist':
+        return f'self.{f}.write({lim(s[1])}, out)', 'write', False, False
+    if k == 'bytes':
+        return f'write_bytelist(&self.{f}, {lim(s[1])}, out)', 'write_bytelist', True, False
+    if k in ('list_basic', 'list_fixed'):
+        return f'write_list(&self.{f}, {lim(s[2])}, out)', 'write_list', True, False
+    if k in ('vector_basic', 'vector_fixed'):
+        return f'write_vector(&self.{f}, {lim(s[2])}, out)', 'write_vector', True, False
+    if k in ('txs', 'list_var'):
+        return f'write_var_list(&self.{f}, {lim(s[2])}, out)', 'write_var_list', True, False
+    return f'self.{f}.write_at(minimal, out)', 'write_at', False, False
+
+
+def read_call(s, x):
+    k = kind(s)
+    lim = num_rt
+    if k == 'fixed':
+        return f'<{rust_type(s)} as Fixed>::read({x})', 'read'
+    if k == 'bitvector':
+        return f'read_bitvector({x}, {lim(s[1])})', 'read_bitvector'
+    if k == 'bitlist':
+        return f'Bitlist::read({x}, {lim(s[1])})', 'read'
+    if k == 'bytes':
+        return f'read_bytelist({x}, {lim(s[1])})', 'read_bytelist'
+    if k in ('list_basic', 'list_fixed'):
+        return f'read_list({x}, {lim(s[2])})', 'read_list'
+    if k in ('vector_basic', 'vector_fixed'):
+        return f'read_vector({x}, {lim(s[2])})', 'read_vector'
+    if k in ('txs', 'list_var'):
+        return f'read_var_list({x}, {lim(s[2])})', 'read_var_list'
+    return f'{s[1]}::read_at({x}, minimal)', 'read_at'
+
+
+def root_call(s, f):
+    """(code, callee base, returns a Result, takes a slice)."""
+    k = kind(s)
+    lim = num_rt
+    if k == 'fixed':
+        return f'self.{f}.root()', 'root', False, False
+    if k == 'bitvector':
+        return f'bitvector_root(&self.{f}, {lim(s[1])})', 'bitvector_root', False, True
+    if k == 'bitlist':
+        return f'self.{f}.root({lim(s[1])})', 'root', True, False
+    if k == 'bytes':
+        return f'bytelist_root(&self.{f}, {lim(s[1])})', 'bytelist_root', False, True
+    if k == 'list_basic':
+        return f'basic_list_root(&self.{f}, {lim(s[2])})', 'basic_list_root', True, True
+    if k == 'list_fixed':
+        return f'list_root(&self.{f}, {lim(s[2])})', 'list_root', True, True
+    if k == 'vector_basic':
+        return f'basic_vector_root(&self.{f}, {lim(s[2])})', 'basic_vector_root', True, True
+    if k == 'vector_fixed':
+        return f'vector_root(&self.{f}, {lim(s[2])})', 'vector_root', True, True
+    if k in ('txs', 'list_var'):
+        return f'var_list_root(&self.{f}, {lim(s[2])})', 'var_list_root', True, True
+    return f'self.{f}.root_at(minimal)', 'root_at', True, False
+
+
+def cons_eq(n):
+    """`[ v0, … ] ≡ [ w0, … ]` from `y0 : v0 ≡ w0`, …."""
+    out = 'refl'
+    for i in reversed(range(n)):
+        out = f'ap₂ (λ a l. a ∷ l) y{i} ({out})'
+    return out
+
+
+def rspec(t):
+    """A schema's AnTT text as a Rattle contract writes it."""
+    return re.sub(r'\b(unsigned|byte_vector|byte_list|bit_vector|bit_list|boolean|list_of|vector_of|deneb_\w+)\b', r'specs.\1', t)
+
+
+def plus(terms):
+    return ' + '.join(terms)
+
+
+def checked_type(name, variable_item):
+    fields = SCHEMAS[name][1]
+    names = FIELDS[name]
+    assert len(fields) == len(names), name
+    n = len(fields)
+    d = depth(n)
+    pre = any(preset(f) for f in fields)
+    ws = [width(f) for f in fields]
+    ptrs = [i for i in range(n) if ws[i] is None]
+    head = (sum(4 if w is None else w[0] for w in ws), sum(4 if w is None else w[1] for w in ws))
+    S = f'specs.deneb_{name} minimal'
+    rt, sp, pf = [], [], []
+
+    # ---- the type
+    rt.append(f'#[derive(Clone, Debug, PartialEq)]\npub struct {name} {{')
+    for f, s in zip(names, fields):
+        rt.append(f'    pub {f}: {rtype(s)},')
+    rt.append('}\n')
+    lam = ' '.join(an(f) for f in names)
+    models = ', '.join(cmodel(s, an(f)) for f, s in zip(names, fields))
+    rt.append(f'impl core::marker::Model for {name} {{\n    ghost Value = {{ specs.Value }};\n'
+              f'    ghost {name} = {{ λ {lam}. specs.sequence (specs.values [ {models} ]) }};\n}}\n')
+    rt.append(f'impl {name} {{')
+
+    # size
+    zn = Names()
+    zfacts = {}    # field index: what its size gives
+    zorder = []    # the matches, in order
+    rt.append(f'    #[total]\n    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>\n'
+              f'        ensures {{ let w = specs.write_value ({S}) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{')
+    for i, (f, s) in enumerate(zip(names, fields)):
+        c = size_call(s, f, None)
+        if c is None:
+            rt.append(f'        self.{f}.valid();')
+            zfacts[i] = ('valid', zn.call('valid'))
+            continue
+        picks = [zn.call('pick') for _ in range(c[0].count('pick('))]
+        derefs = [zn.call('deref')] if c[2] else []
+        cn = zn.call(c[1])
+        okn, errn = zn.ok(c[1])
+        zorder.append(('size', i, zn.matches))
+        rt.append(f'        let n{i} = match {c[0]} {{ Ok(n) => n, Err(e) => return Err(e) }};')
+        chk = None
+        if ws[i] is not None:
+            wr_ = num_rt(ws[i])
+            if 'pick(' in wr_:
+                pk = zn.call('pick')
+                chk = (f'if-n{i}-pick', pk)
+            else:
+                chk = (f'if-n{i}-ne{wr_}', None)
+            rt.append(f'        if n{i} != {wr_} {{ return Err(Error::Length); }}')
+        zfacts[i] = ('size', cn, okn, picks + derefs, chk, errn)
+    prev = num_rt(head)
+    hpick = None
+    adds = []
+    for j, i in enumerate(ptrs):
+        if j == 0 and 'pick(' in prev:
+            hpick = zn.call('pick')
+        an_ = zn.call('add')
+        aok, aerr = zn.ok('add')
+        adds.append((an_, aok))
+        zorder.append(('add', j, zn.matches, an_, aerr, i))
+        rt.append(f'        let t{j} = match crate::add({prev}, n{i}) {{ Ok(t) => t, Err(e) => return Err(e) }};')
+        prev = f't{j}'
+    if not ptrs and 'pick(' in prev:
+        hpick = zn.call('pick')
+    rt.append(f'        Ok({prev})\n    }}\n')
+
+    # write
+    wn = Names()
+    rt.append(f'    #[total]\n    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)\n'
+              f'        requires {{ (specs.write_value ({S}) self.now).0 }}\n'
+              f'        ensures {{ out.new ≡ out.old ++ (specs.write_value ({S}) self.now).1 }}\n    {{')
+    wfacts = []    # (kind, known name, field index)
+    offs = []      # per pointer j: the known facts that give its offset
+    for i, (f, s) in enumerate(zip(names, fields)):
+        if ws[i] is None:
+            j = ptrs.index(i)
+            if j == 0:
+                if head[0] == head[1]:
+                    rt.append(f'        crate::append_bytes(out, &crate::encode_uint32({head[0]}));')
+                    enc = wn.call('encode_uint32')
+                    offs.append(('const', enc))
+                else:
+                    pk = 'pick-o0'
+                    rt.append(f'        let o0 = {num_rt(head)};')
+                    rt.append(f'        crate::append_bytes(out, &crate::encode_uint32(o0 as u32));')
+                    enc = wn.call('encode_uint32')
+                    offs.append(('pick', enc, pk))
+            else:
+                q = ptrs[j - 1]
+                c = size_call(fields[q], names[q], None)
+                spk = []
+                for _ in range(c[0].count('pick(')):
+                    spk.append(wn.call('pick'))
+                    wfacts.append(('pick', spk[-1], q))
+                sc = wn.call(c[1])
+                sd = wn.call('deref') if c[2] else None
+                okn, errn = wn.ok(c[1])
+                mn = wn.call('match-' + c[1])
+                rt.append(f'        let s{j} = match {c[0]} {{ Ok(n) => n, Err(_) => 0 }};')
+                prevo = 'o0' if j == 1 and head[0] != head[1] else (str(head[0]) if j == 1 else f'o{j - 1}')
+                ad = wn.call('add')
+                aokn, aerrn = wn.ok('add')
+                amn = wn.call('match-add')
+                rt.append(f'        let o{j} = match crate::add({prevo}, s{j}) {{ Ok(t) => t, Err(_) => 0 }};')
+                rt.append(f'        crate::append_bytes(out, &crate::encode_uint32(o{j} as u32));')
+                enc = wn.call('encode_uint32')
+                offs.append(('add', enc, q, sc, okn, errn, mn, ad, aokn, aerrn, amn, j, sd, spk))
+            wfacts.append(('append', wn.call('append_bytes'), i))
+        else:
+            c = write_call(s, f)
+            ex = []
+            for _ in range(c[0].count('pick(')):
+                ex.append(wn.call('pick'))
+                wfacts.append(('pick', ex[-1], i))
+            if c[2]:
+                ex.append(wn.call('deref'))
+                wfacts.append(('deref', ex[-1], i))
+            wfacts.append(('fixed' if c[3] else 'write', wn.call(c[1]), i, ex))
+            rt.append(f'        {c[0]};')
+    for i in ptrs:
+        c = write_call(fields[i], names[i])
+        ex = []
+        for _ in range(c[0].count('pick(')):
+            ex.append(wn.call('pick'))
+            wfacts.append(('pick', ex[-1], i))
+        if c[2]:
+            ex.append(wn.call('deref'))
+            wfacts.append(('deref', ex[-1], i))
+        wfacts.append(('fixed' if c[3] else 'write', wn.call(c[1]), i, ex))
+        rt.append(f'        {c[0]};')
+    rt.append('    }\n')
+
+    # read
+    dn = Names()
+    rt.append(f'    #[total]\n    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<{name}, Error>\n'
+              f'        ensures {{ let r = specs.read_value ({S}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{')
+    rt.append('        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }')
+    wl = ', '.join('None' if w is None else f'Some({num_rt(w)})' for w in ws)
+    wpicks = [dn.call('pick') for _ in range(wl.count('pick('))]
+    rt.append(f'        let widths = [{wl}];')
+    dn.call('parse_fields')
+    dn.ok('parse_fields')
+    rt.append('        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };')
+    rt.append(f'        if parts.len() != {n} {{ return Err(Error::Length); }}')
+    for i in range(n):
+        src = 'parts' if i == 0 else 'rest'
+        nxt = '_' if i == n - 1 else 'rest'
+        rt.append(f'        let (x{i}, {nxt}) = {src}.split_first().unwrap();')
+    rs_ = lambda i: rspec(spec(fields[i], 'minimal'))
+    rt.append(f'        prove! {{ (specs.read_value ({S}) bytes.now).0 → {" × ".join(f"(specs.read_value ({rs_(i)}) x{i}.now.now).0" for i in range(n))} }};')
+    dfacts = {}
+    for i, (f, s) in enumerate(zip(names, fields)):
+        c = read_call(s, f"x{i}")
+        picks = [dn.call('pick') for _ in range(c[0].count('pick('))]
+        cn = dn.call(c[1])
+        okn, _ = dn.ok(c[1])
+        dfacts[i] = (cn, okn, picks)
+        rt.append(f'        let {f} = match {c[0]} {{ Ok(v) => v, Err(e) => return Err(e) }};')
+    vmods = ', '.join(cmodel(s, an(f)) for f, s in zip(names, fields))
+    rt.append(f'        prove! {{ let r = specs.read_value ({S}) bytes.now in r.0 × (specs.sequence (specs.values [ {vmods} ]) ≡ r.1) }};')
+    rt.append(f'        Ok({name} {{ {", ".join(names)} }})\n    }}\n')
+
+    # root
+    rn = Names()
+    rt.append(f'    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
+              f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ ((specs.write_value ({S}) self.now).0 → ⊥) ] }}\n    {{')
+    rfacts = []
+    leaves = []
+    for i, (f, s) in enumerate(zip(names, fields)):
+        c = root_call(s, f)
+        if c[2]:
+            for _ in range(c[0].count('pick(')):
+                rfacts.append(('pick', rn.call('pick')))
+            cn = rn.call(c[1])
+            if c[3]:
+                rfacts.append(('deref', rn.call('deref')))
+            okn, _ = rn.ok(c[1])
+            rfacts.append(('ok', okn, cn, c[1], i))
+            rt.append(f'        let r{i} = match {c[0]} {{ Ok(r) => r, Err(e) => return Err(e) }};')
+            leaves.append(f'r{i}')
+        else:
+            leaves.append(c[0])
+    # the plain roots are evaluated in the array, after the matches
+    for i, (f, s) in enumerate(zip(names, fields)):
+        c = root_call(s, f)
+        if not c[2]:
+            for _ in range(c[0].count('pick(')):
+                rfacts.append(('pick', rn.call('pick')))
+            if c[3]:
+                rfacts.append(('deref', rn.call('deref')))
+            rfacts.append(('plain', rn.call(c[1])))
+    rt.append(f'        Ok(merkle(&[{", ".join(leaves)}], {d}))\n    }}\n')
+
+    # the public codec
+    mp = 'minimal: bool' if pre else ''
+    ma = 'minimal' if pre else 'false'
+    Sp = S if pre else f'specs.deneb_{name} false'
+    rt.append(f'    /// The SSZ bytes of the value, if it has them.\n    #[total]\n    pub fn ssz_encode(&self{", " + mp if mp else ""}) -> Result<Vec<u8>, Error>\n'
+              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
+              f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
+              f'        let mut out = Vec::with_capacity(n);\n        self.write_at({ma}, &mut out);\n        Ok(out)\n    }}\n')
+    rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
+              f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
+              f'        {name}::read_at(bytes, {ma})\n    }}\n')
+    rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
+              f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({Sp}) self.now false []) | Err e ↦ ((specs.write_value ({Sp}) self.now).0 → ⊥) ] }}\n    {{\n'
+              f'        self.root_at({ma})\n    }}\n}}\n')
+    if variable_item:
+        rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ specs.deneb_{name} false }};\n    ghost value = {{ λ it. it }};\n\n'
+                  f'    #[total]\n    fn facts() {{}}\n\n'
+                  f'    #[total]\n    fn size(&self) -> Result<usize, Error> {{\n        self.size_at(false)\n    }}\n\n'
+                  f'    #[total]\n    fn write(&self, out: &mut Vec<u8>) {{\n        self.write_at(false, out);\n    }}\n\n'
+                  f'    #[total]\n    fn read(bytes: &[u8]) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, false)\n    }}\n\n'
+                  f'    #[total]\n    fn root(&self) -> Result<Root, Error> {{\n        self.root_at(false)\n    }}\n}}\n')
+
+    # ---- specs
+    def body(m):
+        sch = [spec(s, m) for s in fields]
+        W = [None if w is None else num_sp(w, m) for w in ws]
+        H = num_sp(head, m)
+        return sch, W, H
+
+    sch, W, H = body('m')
+    vs = '[ ' + ', '.join(f'v{i}' for i in range(n)) + ' ]'
+    vars_ = ' '.join(f'v{i}' for i in range(n))
+    wr = lambda i, sch=sch: f'(write_value ({sch[i]}) v{i})'
+    total = plus([H] + [f'length {wr(i)}.1' for i in ptrs])
+    hyps = []
+    for i in range(n):
+        hyps.append(f'{wr(i)}.0 →')
+        if W[i] is not None:
+            hyps.append(f'length {wr(i)}.1 ≡ {W[i]} →')
+    items = []
+    for i in range(n):
+        if W[i] is None:
+            j = ptrs.index(i)
+            items.append(f'little_endian 4 ({plus([H] + [f"length {wr(q)}.1" for q in ptrs[:j]])})')
+        else:
+            items.append(f'{wr(i)}.1')
+    items += [f'{wr(i)}.1' for i in ptrs]
+    wire = right_concat(items)
+    T = f'deneb_{name}'
+    clauses = ['false', 'true'] if pre else ['m']
+
+    def clause(lemma, args, text):
+        out = []
+        for c in clauses:
+            t = text if c == 'm' else re.sub(r'\bm\b', c, text)
+            out.append(f'{lemma} {c} {args} =\n{t}')
+        return '\n'.join(out)
+
+    ss_txt = '[ ' + ', '.join(sch) + ' ]'
+    oks = [f'o{i}' for i in range(n)]
+    fits = [f'grind (small)' if W[i] is None else f'l{i}' for i in range(n)]
+    lens = [f'l{i}' for i in range(n) if W[i] is not None]
+    hargs = ' '.join(f'o{i}' + (f' l{i}' if W[i] is not None else '') for i in range(n))
+    sp.append(f'-- {name}\n')
+    sp.append(f'pub {T}_write : (m : Bool) ({vars_} : Value) →\n    {" ".join(hyps)}\n    {total} < 2 ^ 32 →\n'
+              f'    let w = write_value ({T} m) (sequence (values {vs})) in w.0 × (w.1 ≡ {wire}) × (length w.1 ≡ {total})\n' +
+              clause(f'{T}_write', f'{vars_} {hargs} small',
+                     f'    let ss = {ss_txt} in let vs = {vs} in\n'
+                     f'    let wire = write_struct_wire ss vs in\n'
+                     f'    let ok = write_struct_ok ss vs grind refl grind {nest(oks)} {nest(fits)}\n'
+                     f'        (grind (small, {", ".join(lens + ["length-append", "encoded_length"])})) in\n'
+                     f'    (ok, wire ∙ grind (append-nil, append_assoc), grind (wire, {", ".join(["length-append", "encoded_length"] + lens)}))') + '\n')
+    concl = []
+    for i in range(n):
+        concl.append(f'{wr(i)}.0')
+        if W[i] is not None:
+            concl.append(f'(length {wr(i)}.1 ≡ {W[i]})')
+    concl.append(f'({total} < 2 ^ 32)')
+    projs = []
+    for i in range(n):
+        projs.append('p.0' + '.1' * i + '.0')
+        if W[i] is not None:
+            projs.append('p.1' + '.1' * i + '.0')
+    projs.append('grind (p.2, p.1, length-append, encoded_length)')
+    sp.append(f'pub {T}_unwrite : (m : Bool) ({vars_} : Value) →\n    (write_value ({T} m) (sequence (values {vs}))).0 →\n    {" × ".join(concl)}\n' +
+              clause(f'{T}_unwrite', f'{vars_} ok',
+                     f'    let ss = {ss_txt} in let vs = {vs} in\n    let p = write_struct_parts ss vs ok in\n    ({", ".join(projs)})') + '\n')
+    wd = '[ ' + ', '.join('none' if w is None else f'some {w}' for w in W) + ' ]'
+    xs = ' '.join(f'x{i}' for i in range(n))
+    xl = '[ ' + ', '.join(f'x{i}' for i in range(n)) + ' ]'
+    rd = lambda i: f'(read_value ({sch[i]}) x{i})'
+    rhyps = ' '.join(f'{rd(i)}.0 → v{i} ≡ {rd(i)}.1 →' for i in range(n))
+    sp.append(f'pub {T}_read : (m : Bool) (b {xs} : List ℕ) ({vars_} : Value) →\n'
+              f'    parse_fields (widths {wd}) b ≡ {xl} → AcceptFields (widths {wd}) b → length b < 2 ^ 32 →\n'
+              f'    {rhyps}\n    let r = read_value ({T} m) b in r.0 × (sequence (values {vs}) ≡ r.1)\n' +
+              clause(f'{T}_read', f'b {xs} {vars_} parts accept small {" ".join(f"o{i} y{i}" for i in range(n))}',
+                     f'    let ss = {ss_txt} in\n    let at = read_struct_at ss b {xl} (grind only (parts)) in\n'
+                     f'    let eq : {vs} ≡ [ {", ".join(f"{rd(i)}.1" for i in range(n))} ] = {cons_eq(n)} in\n'
+                     f'    (at.0.1 (small, grind only (tt), grind only (accept), (grind only (accept), grind only (tt), grind only (accept), {nest(oks)})),\n'
+                     f'     sym (at.1 ∙ sym (ap (λ l. sequence (values l)) eq)))') + '\n')
+    sp.append(f'pub {T}_reject : (m : Bool) (b : List ℕ) → (read_value ({T} m) b).0 → AcceptFields (widths {wd}) b\n' +
+              clause(f'{T}_reject', 'b ok', f'    let ss = {ss_txt} in grind ((read_struct_ok ss b).0 ok)') + '\n')
+    fconcl = ' × '.join(f'{rd(i)}.0' for i in range(n))
+    sp.append(f'pub {T}_fields : (m : Bool) (b {xs} : List ℕ) → parse_fields (widths {wd}) b ≡ {xl} → (read_value ({T} m) b).0 →\n    {fconcl}\n' +
+              clause(f'{T}_fields', f'b {xs} parts ok',
+                     f'    let ss = {ss_txt} in\n    let at = read_struct_at ss b {xl} (grind (parts)) in\n'
+                     f'    let f = (at.0.0 ok).3.3 in ({", ".join("f" + ".1" * i + ".0" for i in range(n))})') + '\n')
+    inl = [i for i in range(n) if W[i] is not None]
+    iconcl = ' × '.join(f'(length x{i} ≡ {W[i]})' for i in inl) or 'Unit {0}'
+    sp.append(f'pub {T}_inline : (m : Bool) (b {xs} : List ℕ) → parse_fields (widths {wd}) b ≡ {xl} → AcceptFields (widths {wd}) b → Bytes b →\n    {iconcl}\n' +
+              clause(f'{T}_inline', f'b {xs} parts accept bytes',
+                     f'    let ws = widths {wd} in let a = accepted_fields ws b bytes accept in\n'
+                     f'    let fits = subst (λ xs. Fits ws xs (head_size ws)) parts a.0 in ({", ".join("fits" + ".1" * i + ".0" for i in inl) or "tt"})') + '\n')
+    sp.append(f'pub {T}_count : (m : Bool) (b : List ℕ) → AcceptFields (widths {wd}) b → Bytes b → length (parse_fields (widths {wd}) b) ≡ {n}\n' +
+              clause(f'{T}_count', 'b accept bytes',
+                     f'    let ws = widths {wd} in grind (fits_count ws (parse_fields ws b) (head_size ws) (accepted_fields ws b bytes accept).0)') + '\n')
+    rootlist = ', '.join(f'root (build_tree ({sch[i]}) v{i} false [])' for i in range(n))
+    sp.append(f'pub {T}_root : (m : Bool) ({vars_} : Value) →\n'
+              f'    root (build_tree ({T} m) (sequence (values {vs})) false []) ≡ merkle_roots {d} [ {rootlist} ]\n' +
+              clause(f'{T}_root', vars_, f'    let ss = {ss_txt} in let vs = {vs} in\n    ap root (struct_tree ss vs) ∙ tree_roots {d} _') + '\n')
+
+    # ---- proofs
+    fm = lambda i: '(' + cmodel(fields[i], f's.{an(names[i])}').replace('specs.', '') + ')'
+    mv = ' '.join(fm(i) for i in range(n))
+    wp = lambda i: f'(write_value ({sch[i]}) {fm(i)})'
+    p = f'structs-deneb-impl-{name}'
+    nu = len(concl)
+    upos, k = {}, 0
+    for i in range(n):
+        upos[i] = k
+        k += 2 if W[i] is not None else 1
+    lines = [f'pub {p}-write_at-returns {{𝓁}} : needs.{p}-write_at-returns-goal {{𝓁}}\n{p}-write_at-returns known =',
+             '    let s = known.fields_of-self in let m = known.args.minimal in',
+             f'    let u = {T}_unwrite m {mv} (rw s.is at known.requires) in',
+             f'    let w = {T}_write m {mv} {" ".join(f"u.{k}" for k in range(nu))} in']
+    facts = ['w.1', 'append_assoc']
+    hp = None
+    for o in offs:
+        if o[0] == 'const':
+            facts.append(f'known.{o[1]}.ensures.value')
+        elif o[0] == 'pick':
+            hp = f'known.{o[2]}.ensures.value'
+            lines.append(f'    let below0 : known.{o[2]}.result < 2 ^ 32 = grind ({hp}, u.{nu - 1}) in')
+            lines.append(f'    let enc0 = rw (mod-eq_of_lt below0, {hp}) at known.{o[1]}.ensures.value in')
+            facts.append('enc0')
+        else:
+            _, enc, q, sc, okn, errn, mn, ad, aokn, aerrn, amn, j, sd, spk = o
+            sdf = ''.join(f', known.{x}.ensures.value' for x in ([sd] if sd else []) + spk)
+            closed = plus([H] + [f'length {wp(r)}.1' for r in ptrs[:j]])
+            prev = 'known.' + offs[j - 1][10] + f'.o{j - 1}' if j > 1 else (f'known.{offs[0][2]}.result' if offs[0][0] == 'pick' else H)
+            prevfact = f'off{j - 1}' if j > 1 else (hp if hp else 'refl')
+            lines.append(f'    let size{j} : known.{mn}.s{j} ≡ length {wp(q)}.1 = elim known.{mn}.branch [\n'
+                         f'        inl way ↦ grind (way.s{j}-is, (rw way.{okn}.is at known.{sc}.ensures.value).1{sdf})\n'
+                         f'      | inr way ↦ absurd ((rw way.{errn}.is at known.{sc}.ensures.value) (grind (u.{upos[q]}{sdf}))) ] in')
+            lines.append(f'    let off{j} : known.{amn}.o{j} ≡ {closed} = elim known.{amn}.branch [\n'
+                         f'        inl way ↦ grind (way.o{j}-is, (rw way.{aokn}.is at known.{ad}.ensures.value).0, size{j}, {prevfact})\n'
+                         f'      | inr way ↦ absurd (grind ((rw way.{aerrn}.is at known.{ad}.ensures.value).1, size{j}, {prevfact}, u.{nu - 1})) ] in')
+            lines.append(f'    let below{j} : known.{amn}.o{j} < 2 ^ 32 = grind (off{j}, u.{nu - 1}) in')
+            lines.append(f'    let enc{j} = rw (mod-eq_of_lt below{j}, off{j}) at known.{enc}.ensures.value in')
+            facts.append(f'enc{j}')
+    for kd, nm, i, *_ in wfacts:
+        if kd == 'fixed':
+            facts.append(f'known.{nm}.ensures.value.1')
+        else:
+            facts.append(f'known.{nm}.ensures.value')
+    lines.append(f'    rw (s.is) (grind ({", ".join(facts)}))')
+    pf.append('\n'.join(lines) + '\n')
+
+    # size_at: the value writes, at the size the adds reach
+    lines = [f'pub {p}-size_at-returns {{𝓁}} : needs.{p}-size_at-returns-goal {{𝓁}}\n{p}-size_at-returns known =',
+             '    let s = known.fields_of-self in let m = known.args.minimal in']
+    wargs = []
+    sfacts = []
+    for i in range(n):
+        z = zfacts[i]
+        if z[0] == 'valid':
+            wargs += [f'known.{z[1]}.ensures.value.0', f'known.{z[1]}.ensures.value.1']
+            continue
+        _, cn, okn, extra, chk, _ = z
+        ex = ''.join(f', known.{x}.ensures.value' for x in extra)
+        lines.append(f'    let e{i} : {wp(i)}.0 × (known.{okn}.field-0 ≡ length {wp(i)}.1) = grind (rw known.{okn}.is at known.{cn}.ensures.value{ex}) in')
+        wargs.append(f'e{i}.0')
+        sfacts.append(f'e{i}.1')
+        if W[i] is not None:
+            cf = f'known.{chk[0]}.is' + (f', known.{chk[1]}.ensures.value' if chk[1] else '')
+            lines.append(f'    let l{i} : length {wp(i)}.1 ≡ {W[i]} = grind (e{i}.1, {cf}) in')
+            wargs.append(f'l{i}')
+    hf = [f'known.{hpick}.ensures.value'] if hpick else []
+    for an_, aok in adds:
+        lines.append(f'    let a{an_.replace("-", "")} = rw known.{aok}.is at known.{an_}.ensures.value in')
+        sfacts.append(f'a{an_.replace("-", "")}')
+    afs = ', '.join(sfacts + hf)
+    lines.append(f'    let small : {plus([H] + [f"length {wp(i)}.1" for i in ptrs])} < 2 ^ 32 = grind ({afs or "refl"}) in')
+    lines.append(f'    let w = {T}_write m {mv} {" ".join(wargs)} small in')
+    lines.append(f'    rw (s.is) (w.0, grind (w.2{", " + afs if afs else ""}))')
+    pf.append('\n'.join(lines) + '\n')
+
+    # size_at: each way it refuses, the value does not write
+    head_l = ['    let s = known.fields_of-self in let m = known.args.minimal in',
+              f'    rw (s.is) (λ ok. let u = {T}_unwrite m {mv} ok in']
+    elets = {}
+    for i in range(n):
+        z = zfacts[i]
+        if z[0] == 'size':
+            _, cn, okn, extra, chk, errn = z
+            ex = ''.join(f', known.{x}.ensures.value' for x in extra)
+            elets[i] = (f'        let e{i} : {wp(i)}.0 × (known.{okn}.field-0 ≡ length {wp(i)}.1) = '
+                        f'grind (rw known.{okn}.is at known.{cn}.ensures.value{ex}) in', ex)
+    def ret(k):
+        return 'returns-in-Err' if k == 1 else f'returns-in-Err-{k}'
+    seen_e = []
+    for z in zorder:
+        if z[0] == 'size':
+            _, i, k = z
+            _, cn, okn, extra, chk, errn = zfacts[i]
+            ex = elets[i][1]
+            g = f'{p}-size_at-{ret(k)}'
+            pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n' + '\n'.join(head_l) + '\n'
+                      f'        (rw known.{errn}.is at known.{cn}.ensures.value) (grind (u.{upos[i]}{ex})))\n')
+            if chk:
+                g = f'{p}-size_at-returns-then-{chk[0][3:]}'
+                cf = f', known.{chk[1]}.ensures.value' if chk[1] else ''
+                pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n' + '\n'.join(head_l) + '\n'
+                          + elets[i][0] + '\n'
+                          f'        absurd (known.{chk[0]}.is (grind (e{i}.1, u.{upos[i] + 1}{cf}))))\n')
+            seen_e.append(i)
+        else:
+            _, j, k, an_, aerr, i = z
+            g = f'{p}-size_at-{ret(k)}'
+            lets = '\n'.join(elets[q][0] for q in seen_e)
+            prev = ''.join(f', (rw known.{adds[q][1]}.is at known.{adds[q][0]}.ensures.value).0' for q in range(j))
+            hf_ = f', known.{hpick}.ensures.value' if hpick else ''
+            pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n' + '\n'.join(head_l) + '\n' + lets + '\n'
+                      f'        absurd (grind ((rw known.{aerr}.is at known.{an_}.ensures.value).1, u.{nu - 1}{prev}{hf_}'
+                      f'{"".join(f", e{q}.1" for q in seen_e)})))\n')
+
+    # write_at: each field's write has what it requires
+    for kd, nm, i, *rest in wfacts:
+        if kd != 'write':
+            continue
+        ex = ''.join(f', known.{x}.ensures.value' for x in rest[0])
+        pf.append(f'pub {p}-write_at-{nm}-requires {{𝓁}} : needs.{p}-write_at-{nm}-requires-goal {{𝓁}}\n{p}-write_at-{nm}-requires known =\n'
+                  '    let s = known.fields_of-self in let m = known.args.minimal in\n'
+                  f'    let u = {T}_unwrite m {mv} (rw s.is at known.requires) in grind (u.{upos[i]}{ex})\n')
+
+    # read_at: the parts, their widths, and the fields read from them
+    wpf = ''.join(f', known.{x}.ensures.value' for x in wpicks)
+    common = ['    let b = known.args.bytes.now in let m = known.args.minimal in',
+              '    let pf = rw known.in-Ok.is at known.parse_fields.ensures.value in',
+              f'    let accept : AcceptFields (widths {wd}) b = grind (pf.0{wpf}) in',
+              f'    let pmap : map (λ it. it.now) known.in-Ok.field-0 ≡ parse_fields (widths {wd}) b = grind (pf.1{wpf}) in',
+              '    let bytes = bytes_of_items b known.ranges.bytes-items in']
+    pf.append(f'pub {p}-read_at-returns-then-len-ne{n} {{𝓁}} : needs.{p}-read_at-returns-then-len-ne{n}-goal {{𝓁}}\n{p}-read_at-returns-then-len-ne{n} known =\n'
+              + '\n'.join(common) + '\n'
+              f'    λ ok. absurd (known.if-len-ne{n}.is (grind (known.len-2.ensures.value, pmap, {T}_count m b accept bytes, length-map known.in-Ok.field-0 (λ it. it.now))))\n')
+    X = [f'known.unwrap-x{i}.result.0.now.now' for i in range(n)]
+    chain = []
+    for i in range(n):
+        src = 'known.deref.result.now' if i == 0 else f'known.unwrap-x{i - 1}.result.1.now'
+        sf = 'split_first' if i == 0 else f'split_first-{i + 1}'
+        chain.append(f'    let c{i} : {src} ≡ known.unwrap-x{i}.result.0.now ∷ known.unwrap-x{i}.result.1.now = grind (known.{sf}.ensures.value, known.unwrap-x{i}.ensures.value) in')
+    xl_k = '[ ' + ', '.join(X) + ' ]'
+    after = common + chain + [
+        f'    let cnt : length known.deref.result.now ≡ {n} = grind (known.len-2.ensures.value, known.if-len-ne{n}.is, known.deref.ensures.value) in',
+        f'    let all : parse_fields (widths {wd}) b ≡ {xl_k} = grind (pmap, known.deref.ensures.value, cnt, {", ".join(f"c{i}" for i in range(n))}, length-eq-zero_iff known.unwrap-x{n - 1}.result.1.now) in']
+    inl_i = [i for i in range(n) if W[i] is not None]
+    for i in range(n):
+        if kind(fields[i]) != 'fixed':
+            continue
+        cn = dfacts[i][0]
+        k = inl_i.index(i)
+        proj = 'inl' if len(inl_i) == 1 else 'inl.' + str(k)
+        pf.append(f'pub {p}-read_at-{cn}-requires {{𝓁}} : needs.{p}-read_at-{cn}-requires-goal {{𝓁}}\n{p}-read_at-{cn}-requires known =\n'
+                  + '\n'.join(after) + '\n'
+                  f'    let inl = {T}_inline m b {" ".join(X)} all accept bytes in grind ({proj})\n')
+    rl = list(after) + [f'    let x{i} = {X[i]} in' for i in range(n)]
+    rargs = []
+    for i in range(n):
+        cn, okn, picks = dfacts[i]
+        ex = ''.join(f', known.{x}.ensures.value' for x in picks)
+        mvi = cmodel(fields[i], f'known.{okn}.field-0').replace('specs.', '')
+        rl.append(f'    let e{i} : {rd(i)}.0 × ({mvi} ≡ {rd(i)}.1) = grind only (rw known.{okn}.is at known.{cn}.ensures.value{ex}) in')
+        rargs.append(f'e{i}.0 e{i}.1')
+    rl.append('    let small : length b < 2 ^ 32 = grind (known.if-len-truncating_cast.is, known.len.ensures.value) in')
+    vm = ' '.join('(' + cmodel(fields[i], f'known.{dfacts[i][1]}.field-0').replace('specs.', '') + ')' for i in range(n))
+    rl.append(f'    {T}_read m b {" ".join(X)} {vm} all accept small {" ".join(rargs)}')
+    pf.append(f'pub {p}-read_at-prove-2 {{𝓁}} : needs.{p}-read_at-prove-2-goal {{𝓁}}\n{p}-read_at-prove-2 known =\n' + '\n'.join(rl) + '\n')
+    pf.append(f'pub {p}-read_at-prove {{𝓁}} : needs.{p}-read_at-prove-goal {{𝓁}}\n{p}-read_at-prove known =\n' + '\n'.join(after) + '\n'
+              f'    λ ok. {T}_fields m b {" ".join(X)} all ok\n')
+
+    lines = [f'pub {p}-root_at-returns {{𝓁}} : needs.{p}-root_at-returns-goal {{𝓁}}\n{p}-root_at-returns known =',
+             '    let s = known.fields_of-self in let m = known.args.minimal in',
+             f'    let t = {T}_root m {mv} in']
+    facts = ['t', 'known.merkle.ensures.value']
+    for r in rfacts:
+        if r[0] == 'deref':
+            facts.append(f'known.{r[1]}.ensures.value')
+        elif r[0] == 'ok':
+            okn, callee = r[1], r[3]
+            lines.append(f'    let r{r[4]} = rw known.{okn}.is at known.{r[2]}.ensures.value in')
+            facts.append(f'r{r[4]}')
+        else:
+            facts.append(f'known.{r[1]}.ensures.value')
+    lines.append(f'    rw (s.is) (grind ({", ".join(facts)}))')
+    pf.append('\n'.join(lines) + '\n')
+    return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
+
+
 RT_HEAD = '''#![dialect(Rust)]
 
 //! Generated by tools/structs.py from the Deneb schemas of specs/Lib.antt. Do not edit.
 
+ghost { from std.List use map };
+ghost { from std.Bool use cond };
+
 use crate::{Error, Root, Value};
-use super::{Fixed, U256, bytes_value, merkle};
+use super::{Fixed, Variable, Bitlist, Transaction, DepositProof, U256, bytes_value, merkle, pick};
+use super::{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root};
+use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
+use super::{bitvector_size, write_bitvector, read_bitvector, bitvector_root};
 '''
 
 SPEC_HEAD = '''-- Generated by tools/structs.py from the Deneb schemas in Lib.antt. Do not edit.
@@ -430,6 +1196,10 @@ from native.List use length, length-append, replicate, drop_of_length-le
 from package.Rattle.ssz.specs use Schema, Value, write_value, read_value, build_tree, root, sequence, values
 from package.Rattle.ssz.specs use unsigned, byte_vector, byte_list, bit_vector, bit_list, boolean, list_of, vector_of
 from package.Rattle.ssz.specs.Structs use write_struct_ok, write_struct_wire, read_struct_at, struct_parts_of, struct_tree, tree_roots, merkle_roots, field_reads
+from package.Rattle.ssz.specs.Structs use read_struct_ok, write_struct_parts
+from package.Rattle.ssz.specs use little_endian, encoded_length, parse_fields, widths, AcceptFields, Bytes, Fits, head_size, accepted_fields, fits_count
+from std.Option use some, none
+from std.Path use subst, ap₂
 from package.Rattle.ssz.specs use {imports}
 '''
 
@@ -439,29 +1209,54 @@ from RattleGenerated.Prelude use ThisTarget
 mod StructsDeneb ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Prim.Native.Nat use ℕ
-from std.List use append_assoc, ◌++◌
+from std.List use append_assoc, ◌++◌, [], ◌∷◌
 from std.Path use ◌≡◌, ap, ◌∙◌
-from std.Bool use false
+from std.Bool use false, cond
+from std.List use map
+from native.Nat use mod-eq_of_lt
+from std.Logic use inl, inr
+from std.Path use refl, sym
+from native.List use length-map, length-eq-zero_iff
+from Rattle.ssz.specs use AcceptFields, parse_fields, widths
+from std.Option use some, none
+from Rattle.ssz.specs.StructsBits use bytes_of_items
+from Prim.Native.Nat use ◌^◌, ◌<◌, ◌+◌
+from native.List use length
 use Rattle.ssz.crate.needs as needs
-from Rattle.ssz.specs use read_value, number, octets, truth, unsigned, byte_vector, boolean
+from Rattle.ssz.specs use read_value, write_value, number, octets, truth, unsigned, byte_vector, boolean, bits_value
+from Rattle.ssz.specs use sequence, values, little_endian, byte_list, bit_list, bit_vector, list_of, vector_of
 from Rattle.ssz.specs use {imports}
 from Rattle.ssz.specs.Structs use split_cat, split_len
 from Rattle.ssz.specs.StructsDeneb use {lemmas}
 '''
 
 
+# The checked containers this run generates, in dependency order, and those that are items of lists.
+CHECKED = ['IndexedAttestation', 'AttesterSlashing', 'Attestation', 'SyncAggregate', 'ExecutionPayload', 'ExecutionPayloadHeader',
+           'SyncCommittee', 'BeaconBlockBody', 'BeaconBlock', 'SignedBeaconBlock', 'BeaconState']
+ITEMS = {'Attestation', 'AttesterSlashing'}
+
+
 def main():
+    plain_types = [t for t in TYPES if t in SCHEMAS and all(plain(f) for f in SCHEMAS[t][1])] if len(sys.argv) > 1 else TYPES
+    checked = [t for t in sys.argv[1:] if t not in plain_types] if len(sys.argv) > 1 else CHECKED
     rts, sps, pfs = [], [], []
-    for name in TYPES:
-        assert all(plain(f) for f in SCHEMAS[name][1]), name
+    for name in plain_types:
         r, s, p = plain_type(name)
         rts.append(r)
         sps.append(s)
         pfs.append(p)
+    for name in checked:
+        r, s, p = checked_type(name, name in ITEMS)
+        rts.append(r)
+        sps.append(s)
+        pfs.append(p)
+    every = plain_types + checked
     (ROOT / 'src/structs/deneb.rt').write_text(RT_HEAD + '\n' + '\n'.join(rts))
-    imports = ', '.join(f'deneb_{t}' for t in TYPES)
+    imports = ', '.join(f'deneb_{t}' for t in every)
     (ROOT / 'specs/StructsDeneb.antt').write_text(SPEC_HEAD.format(imports=imports) + '\n' + '\n'.join(sps))
-    lemmas = ', '.join(f'deneb_{t}_{k}' for t in TYPES for k in ('write', 'read', 'reject', 'root'))
+    lemmas = ', '.join([f'deneb_{t}_{k}' for t in plain_types for k in ('write', 'read', 'reject', 'root')] +
+                       [f'deneb_{t}_{k}' for t in checked for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')])
     (ROOT / 'proofs/StructsDeneb.antt').write_text(PROOF_HEAD.format(imports=imports, lemmas=lemmas) + '\n' + '\n'.join(pfs))
 
 
