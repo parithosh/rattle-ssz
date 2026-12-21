@@ -56,21 +56,52 @@ impl core::marker::Model for Plan {
     ghost Plan = { λ leaves levels zeros. specs.schedule leaves (map (λ js. map (λ x. (x.0, x.1)) js) levels) zeros };
 }
 
-// Inline children consume fixed bytes. Offset children already own a packed record.
-fn next_field<'a, 's>(parent: &'a Schema, index: usize, bytes: &'a [u8], fields: &'a [(usize, Packed<'s>)])
-    -> (&'a Schema, &'a [u8], &'a [(usize, Packed<'s>)], &'a [u8], &'a [(usize, Packed<'s>)])
+// The plan of a schema that `unpack` reads, at a position: each node's fixed width, from `Schema::plan`.
+type Tab<'t> = Option<(&'t [(usize, usize, usize)], usize)>;
+
+// Where the plans of a schema's children start: right after its own node.
+#[total]
+fn first_cursor(tab: Tab, _schema: &Schema) -> usize
+    requires { elim tab [ None ↦ ⊤ | Some q ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 _schema.now × specs.NativeSchema _schema.now ] }
+    ensures { elim tab [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 _schema.now 0 result × specs.NativeSchema _schema.now ] }
+{
+    match tab { Some((_, p)) => p + 1, None => 0 }
+}
+
+// The plan of child `index` and the cursor past it, from the parent's plan and the cursor at the child.
+#[total]
+fn child_plan<'t>(parent: &Schema, tab: Tab<'t>, cursor: usize, index: usize, child: &Schema) -> (Tab<'t>, usize)
+    requires { elim tab [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 parent.now index cursor × specs.NativeSchema parent.now ] × (specs.child parent.now index ≡ Some child.now) }
+    ensures { elim result.0 [ None ↦ ⊤ | Some r ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) r.0.now) r.1 child.now × specs.NativeSchema child.now ] × elim tab [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 parent.now (index + 1) result.1 × specs.NativeSchema parent.now ] }
+{
+    match tab {
+        Some(_) => (parent.plan_child(tab, cursor, index, child), parent.plan_next(tab, cursor, index, child)),
+        None => (None, cursor),
+    }
+}
+
+// Inline children consume fixed bytes. Offset children already own a packed record. A plan, with the cursor over
+// the parent's children's plans, gives the child's width without `fixed`, and the child's own plan.
+fn next_field<'a, 's, 't>(parent: &'a Schema, index: usize, bytes: &'a [u8], fields: &'a [(usize, Packed<'s>)], tab: Tab<'t>, cursor: usize)
+    -> (&'a Schema, &'a [u8], &'a [(usize, Packed<'s>)], &'a [u8], &'a [(usize, Packed<'s>)], Tab<'t>, usize)
+    requires { elim tab [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 parent.now index cursor × specs.NativeSchema parent.now ] }
     total_if { (t : specs.Tree) × (ts : List specs.Tree) × specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) }
     panics_only_if { (t : specs.Tree) (ts : List specs.Tree) → specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) → ⊥ }
-    ensures { (t : specs.Tree) (ts : List specs.Tree) → specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) → let fs : specs.Inserts = map (λ x. (x.0, x.1)) result.2.now in specs.FieldStep parent.now index result.0.now result.1.now fs result.3.now (map (λ x. (x.0, x.1)) result.4.now) t ts × specs.NextVisit result.0.now result.1.now fs × specs.NextUnpacked result.0.now result.1.now fs }
+    ensures { (t : specs.Tree) (ts : List specs.Tree) → specs.Walk parent.now index bytes.now (map (λ x. (x.0, x.1)) fields.now) (t ∷ ts) → let fs : specs.Inserts = map (λ x. (x.0, x.1)) result.2.now in specs.FieldStep parent.now index result.0.now result.1.now fs result.3.now (map (λ x. (x.0, x.1)) result.4.now) t ts × specs.NextVisit result.0.now result.1.now fs × specs.NextUnpacked result.0.now result.1.now fs × elim result.5 [ None ↦ ⊤ | Some r ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) r.0.now) r.1 result.0.now × specs.NativeSchema result.0.now ] × elim tab [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 parent.now (index + 1) result.6 ] }
 {
     let child = parent.child(index).unwrap();
-    if let Some(width) = child.fixed().unwrap() {
+    let (below, next) = child_plan(parent, tab, cursor, index, child);
+    let width = match below {
+        Some((t, c)) => super::planned(t, c, child).0,
+        None => child.fixed().unwrap(),
+    };
+    if let Some(width) = width {
         let (part, rest) = bytes.split_at(width);
-        (child, part, &[], rest, fields)
+        (child, part, &[], rest, fields, below, next)
     } else {
         let (entry, more) = fields.split_first().unwrap();
         let value = &entry.1;
-        (value.schema, value.fixed_bytes.as_slice(), value.fields.as_slice(), bytes, more)
+        (value.schema, value.fixed_bytes.as_slice(), value.fields.as_slice(), bytes, more, below, next)
     }
 }
 
@@ -340,25 +371,28 @@ impl Plan {
     }
 
     #[total]
-    fn children<'a, 's>(&mut self, schema: &'a Schema, bytes: &'a [u8], fields: &'a [(usize, Packed<'s>)], count: usize, limit: usize) -> Ref
-        requires { let fs : specs.Inserts = map (λ x. (x.0, x.1)) fields.now in let b = specs.packed_wire bytes.now fs in specs.Sound self.old × specs.Visit schema.now bytes.now fs × specs.Collection schema.now × (count ≡ specs.wire_count schema.now b) }
+    fn children<'a, 's>(&mut self, schema: &'a Schema, bytes: &'a [u8], fields: &'a [(usize, Packed<'s>)], count: usize, limit: usize, tab: Tab) -> Ref
+        requires { let fs : specs.Inserts = map (λ x. (x.0, x.1)) fields.now in let b = specs.packed_wire bytes.now fs in specs.Sound self.old × specs.Visit schema.now bytes.now fs × specs.Collection schema.now × (count ≡ specs.wire_count schema.now b) × elim tab [ None ↦ ⊤ | Some q ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 schema.now × specs.NativeSchema schema.now ] }
         ensures { let b = specs.packed_wire bytes.now (map (λ x. (x.0, x.1)) fields.now) in specs.Builds self.old self.new result (specs.root (specs.reduce_nodes (specs.wire_children schema.now b) limit)) }
     {
-        let nodes = self.nodes(schema, bytes, fields, count);
+        let nodes = self.nodes(schema, bytes, fields, count, tab);
         self.reduce(&nodes, limit)
     }
 
     #[total]
-    fn nodes<'a, 's>(&mut self, schema: &'a Schema, mut bytes: &'a [u8], mut fields: &'a [(usize, Packed<'s>)], count: usize) -> Vec<Ref>
-        requires { let fs : specs.Inserts = map (λ x. (x.0, x.1)) fields.now in let b = specs.packed_wire bytes.now fs in specs.Sound self.old × specs.Visit schema.now bytes.now fs × specs.Collection schema.now × (count ≡ specs.wire_count schema.now b) }
+    fn nodes<'a, 's>(&mut self, schema: &'a Schema, mut bytes: &'a [u8], mut fields: &'a [(usize, Packed<'s>)], count: usize, tab: Tab) -> Vec<Ref>
+        requires { let fs : specs.Inserts = map (λ x. (x.0, x.1)) fields.now in let b = specs.packed_wire bytes.now fs in specs.Sound self.old × specs.Visit schema.now bytes.now fs × specs.Collection schema.now × (count ≡ specs.wire_count schema.now b) × elim tab [ None ↦ ⊤ | Some q ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 schema.now × specs.NativeSchema schema.now ] }
         ensures { let b = specs.packed_wire bytes.now (map (λ x. (x.0, x.1)) fields.now) in specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result (specs.wire_children schema.now b) }
     {
         let mut nodes = Vec::with_capacity(count);
+        // The cursor over the children's plans: a container's fields' plans follow its node in turn.
+        let mut cursor = first_cursor(tab, schema);
         while nodes.len() < count {
-            let (child, part, nested, rest, more) = next_field(schema, nodes.len(), bytes, fields);
-            nodes.push(self.visit(child, part, nested));
+            let (child, part, nested, rest, more, below, next) = next_field(schema, nodes.len(), bytes, fields, tab, cursor);
+            nodes.push(self.visit(child, part, nested, below));
             bytes = rest;
             fields = more;
+            cursor = next;
         }
         nodes
     }
@@ -371,7 +405,7 @@ impl Plan {
     {
         match inner {
             Schema::Container(parts) => {
-                let nodes = self.nodes(inner, data, fields, parts.len());
+                let nodes = self.nodes(inner, data, fields, parts.len(), None);
                 let zero = self.zero_at(0);
                 let spine = self.spine(&spread(mask, &nodes, zero), 0);
                 let mut bits = Vec::new();
@@ -389,7 +423,7 @@ impl Plan {
                     Some(width) => data.len() / width,
                     None => fields.len(),
                 };
-                let nodes = self.nodes(inner, data, fields, count);
+                let nodes = self.nodes(inner, data, fields, count, None);
                 let node = self.spine(&nodes, 0);
                 return self.mix(node, count);
             }
@@ -449,7 +483,7 @@ impl Plan {
                 let (bytes, dirty) = row_field(row, old, start, end);
                 changed[n + i] = dirty;
                 if dirty {
-                    nodes[n + i] = self.visit(&parts[i], bytes, &[]);
+                    nodes[n + i] = self.visit(&parts[i], bytes, &[], None);
                 }
                 i += 1;
             }
@@ -470,8 +504,8 @@ impl Plan {
     }
 
     #[total]
-    fn visit(&mut self, schema: &Schema, data: &[u8], fields: &[(usize, Packed<'_>)]) -> Ref
-        requires { specs.Sound self.old × specs.Visit schema.now «data».now (map (λ x. (x.0, x.1)) fields.now) × specs.Unpacked schema.now «data».now (map (λ x. (x.0, x.1)) fields.now) }
+    fn visit(&mut self, schema: &Schema, data: &[u8], fields: &[(usize, Packed<'_>)], tab: Tab) -> Ref
+        requires { specs.Sound self.old × specs.Visit schema.now «data».now (map (λ x. (x.0, x.1)) fields.now) × specs.Unpacked schema.now «data».now (map (λ x. (x.0, x.1)) fields.now) × elim tab [ None ↦ ⊤ | Some q ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 schema.now × specs.NativeSchema schema.now ] }
         ensures { specs.Builds self.old self.new result (specs.root (specs.wire_tree schema.now (specs.packed_wire «data».now (map (λ x. (x.0, x.1)) fields.now)))) }
     {
         match schema {
@@ -481,10 +515,10 @@ impl Plan {
                 let (&id, tail) = data.split_first().unwrap();
                 let option = schema.option(id).unwrap();
                 let record = option.unpack(tail).unwrap();
-                let node = self.visit(option, record.fixed_bytes.as_slice(), record.fields.as_slice());
+                let node = self.visit(option, record.fixed_bytes.as_slice(), record.fields.as_slice(), None);
                 return self.mix(node, id as usize);
             }
-            Schema::Container(parts) => return self.children(schema, data, fields, parts.len(), parts.len()),
+            Schema::Container(parts) => return self.children(schema, data, fields, parts.len(), parts.len(), tab),
             Schema::List(item, max) | Schema::Vector(item, max) => {
                 if let Some(width) = item.fixed().unwrap() {
                     let count = data.len() / width;
@@ -502,11 +536,11 @@ impl Plan {
                             return self.sequence(schema, root, count);
                         }
                     }
-                    let node = self.children(schema, data, fields, count, *max);
+                    let node = self.children(schema, data, fields, count, *max, tab);
                     return self.sequence(schema, node, count);
                 }
                 let count = fields.len();
-                let node = self.children(schema, data, fields, count, *max);
+                let node = self.children(schema, data, fields, count, *max, tab);
                 return self.sequence(schema, node, count);
             }
             Schema::ByteList(n) => {
@@ -766,8 +800,11 @@ impl Packed<'_> {
     pub(crate) fn root_with(&self, wide: bool) -> Root
         ensures { let s = self.now.kind in let b = self.now.wire in let r = specs.read_value s b in let w = specs.write_value s r.1 in r.0 × w.0 × (w.1 ≡ b) × (result ≡ specs.root (specs.build_tree s r.1 false [])) }
     {
+        // The schema's plan gives each node's width, so the walk need not ask `fixed` at every field.
+        let mut t = Vec::with_capacity(256);
+        let tab = match self.schema.plan(&mut t) { Some(_) => Some((t.as_slice(), 0)), None => None };
         let mut plan = start(self.size);
-        let answer = plan.visit(self.schema, self.fixed_bytes.as_slice(), self.fields.as_slice());
+        let answer = plan.visit(self.schema, self.fixed_bytes.as_slice(), self.fields.as_slice(), tab);
         finish(plan, answer, wide)
     }
 }
