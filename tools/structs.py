@@ -1104,7 +1104,7 @@ def checked_type(name, variable_item, fixed_item=False):
              f'        let r = self.plan_at({ma}, &mut plan);\n'
              f'        Ok(finish(plan, r, crate::lanes::WIDE))\n')
     rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
-              f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({Sp}) self.now false []) | Err e ↦ ((specs.write_value ({Sp}) self.now).0 → ⊥) ] }}\n    {{\n'
+              f'        ensures {{ let writes = (specs.write_value ({Sp}) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree ({Sp}) self.now false [])) | Err e ↦ (writes → ⊥) ] }}\n    {{\n'
               + body_ + '    }\n}\n')
     if variable_item:
         rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n\n'
@@ -1731,8 +1731,8 @@ def exotic_type(name, variable_item, fixed_item=False):
               f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
               f'        {name}::read_at(bytes, {ma})\n    }}\n')
     rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
-              f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({Sp}) self.now false []) | Err e ↦ ((specs.write_value ({Sp}) self.now).0 → ⊥) ] }}\n    {{\n'
-              f'        self.root_at({ma})\n    }}\n}}\n')
+              f'        ensures {{ let writes = (specs.write_value ({Sp}) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree ({Sp}) self.now false [])) | Err e ↦ (writes → ⊥) ] }}\n    {{\n'
+              f'        if let Err(e) = self.size_at({ma}) {{ return Err(e); }}\n        self.root_at({ma})\n    }}\n}}\n')
     if variable_item:
         rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n\n'
                   f'    #[total]\n    fn facts(minimal: bool) {{}}\n\n'
