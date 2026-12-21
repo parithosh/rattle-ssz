@@ -610,10 +610,16 @@ def write_call(s, f):
         return f'self.{f}.write({lim(s[1])}, out)', 'write', False, False
     if k == 'bytes':
         return f'write_bytelist(&self.{f}, {lim(s[1])}, out)', 'write_bytelist', True, False
-    if k in ('list_basic', 'list_fixed'):
-        return f'write_list(&self.{f}, {lim(s[2])}, out)', 'write_list', True, False
-    if k in ('vector_basic', 'vector_fixed'):
-        return f'write_vector(&self.{f}, {lim(s[2])}, out)', 'write_vector', True, False
+    if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
+        # Byte arrays and uint8 items write as their bytes, in one append.
+        item = s[1]
+        if item[0] == 'byte_vector':
+            fn = 'write_list_bytes' if k.startswith('list') else 'write_vector_bytes'
+        elif item == ('uint', 1) and k.startswith('list'):
+            fn = 'write_list_u8'
+        else:
+            fn = 'write_list' if k.startswith('list') else 'write_vector'
+        return f'{fn}(&self.{f}, {lim(s[2])}, out)', fn, True, False
     if k in ('txs', 'list_var'):
         return f'write_var_list(&self.{f}, {lim(s[2])}, out)', 'write_var_list', True, False
     return f'self.{f}.write_at(minimal, out)', 'write_at', False, False
@@ -1242,6 +1248,7 @@ ghost { from std.Bool use cond };
 
 use crate::{Error, Root, Value};
 use super::{Fixed, Variable, Bitlist, Transaction, DepositProof, U256, bytes_value, merkle, pick};
+use super::{write_list_bytes, write_vector_bytes, write_list_u8};
 use super::{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root};
 use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
 use super::{bitvector_size, write_bitvector, read_bitvector, bitvector_root, native_items, native_var_items};
