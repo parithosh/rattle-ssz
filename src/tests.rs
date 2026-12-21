@@ -606,6 +606,33 @@ fn legacy_union_none_option() {
     assert_eq!(Schema::None.encode(&Value::Bool(true)), Err(Error::Type));
 }
 
+// simple-serialize.md: types are compatible with themselves, and "all other types are incompatible", which leaves a
+// legacy union compatible only with itself.
+#[test]
+fn legacy_unions_in_compatible_unions() {
+    let optional = || Schema::Union(vec![(0, Schema::None), (1, Schema::Uint64)]);
+    let limited = |n: usize| Schema::Union(vec![(0, Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint8), n)), vec![])), (1, Schema::Bool)]);
+    let pair = |a: Schema, b: Schema| Schema::CompatibleUnion(vec![(1, a), (2, b)]);
+    let deep = |s: Schema| Schema::Container(vec![Schema::Vector(Box::new(s), 2)]);
+    // A progressive list has no limit in SSZ: our bound on it does not make another type.
+    for good in [pair(optional(), optional()), pair(deep(optional()), deep(optional())), pair(limited(4), limited(9))] {
+        assert_eq!(good.fixed(), Ok(None));
+    }
+    let schema = pair(optional(), optional());
+    let value = Value::CompatibleSelected(2, Box::new(Value::Selected(0, Box::new(Value::None))));
+    assert_eq!(schema.encode(&value), Ok(vec![2, 0]));
+    assert_eq!(schema.decode(&[2, 0]), Ok(value));
+
+    let one = || Schema::Union(vec![(0, Schema::Uint64)]);
+    let two = || Schema::Union(vec![(0, Schema::Uint64), (1, Schema::Uint64)]);
+    let moved = Schema::Union(vec![(0, Schema::Uint64), (2, Schema::Uint64)]);
+    let bytes = Schema::Union(vec![(0, Schema::Vector(Box::new(Schema::Uint8), 4))]);
+    let alias = Schema::Union(vec![(0, Schema::ByteVector(4))]);
+    for bad in [pair(one(), two()), pair(two(), one()), pair(two(), moved), pair(bytes, alias), pair(deep(one()), deep(two()))] {
+        assert_eq!(bad.fixed(), Err(Error::Schema));
+    }
+}
+
 #[test]
 fn compatible_union_rules_and_progressive_byte_list() {
     let byte_list = || Schema::Progressive(Box::new(Schema::ByteList(usize::MAX)), vec![]);

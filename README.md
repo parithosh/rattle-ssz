@@ -187,8 +187,11 @@ the loops to the mathematical recurrences.
   only: `converse_fails` shows a `Shared` union of a bool and a uint16 that
   EthLib finds compatible with itself and our rule does not (it is not
   `Valid`); whether the converse holds on valid schemas is not proved. Our
-  rule is symmetric on `Shared` (`compatible_symmetric`) and reflexive on
-  valid schemas (`compatible_reflexive`). Compatible unions have no default.
+  rule is symmetric on every schema (`compatible_symmetric`) and reflexive on
+  every valid one (`compatible_reflexive`, both in
+  [specs/CompatLaws.antt](specs/CompatLaws.antt)). A legacy union is
+  compatible only with itself, option for option. Compatible unions have no
+  default.
 - [Electra, Fulu and Gloas constructors](src/forks.rt) produce every container
   reachable from `BeaconBlock`, `SignedBeaconBlock` and `BeaconState` for both
   presets, from [consensus-specs v1.6.0-beta.0](https://github.com/ethereum/consensus-specs/tree/34ed95a58164d22b200df7ef4fb6dc1301599474)
