@@ -333,13 +333,17 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   composites, byte and bit arrays, the length, layout and selector mix-ins,
   progressive lists and containers, and compatible-union options. Its
   premises are `Shared`, `Valid`, SSZ integer widths, distinct field names
-  and progressive limits of at most 2^64; `deneb_paths` and `forks_paths`
-  discharge them for every shipped block and state. `path_selects` carries
-  EthLib's `PathSelects.reads` over: the node EthLib selects along one of our
-  paths is our tree's node at our index. The two differ in two places, both
-  proved: EthLib ignores a progressive list's limit, so it indexes positions
-  past it that our model refuses (`progressive_absent`), and our progressive
-  tree ends after 2^64 chunks while EthLib's spine continues (`spine_cap`).
+  and progressive limits of at most 2^64. `path_gindex_back` is the
+  converse under the canonical naming: every path EthLib indexes on one of
+  our types is one of our paths with the same index, or it names a
+  progressive list's position at or past its limit. EthLib ignores that
+  limit, so it indexes positions our model refuses (`progressive_absent`).
+  On schemas without progressive lists the two agree exactly
+  (`path_gindex_iff`); `deneb_paths_exact` and `forks_paths_exact` give this
+  for every shipped block and state. Our progressive tree ends after 2^64
+  chunks while EthLib's spine continues (`spine_cap`), hence the limit
+  premise. `path_selects` carries EthLib's `PathSelects.reads` over: the node
+  EthLib selects along one of our paths is our tree's node at our index.
   `progressive_element_index` and `progressive_element_depth` give the
   progressive case in EthLib's level arithmetic: the elements of spine level
   `l` sit at depth `3l + 2`. `progressive_field_address` and

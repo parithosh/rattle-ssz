@@ -3,6 +3,12 @@
 -- `PathStep`s step by step and splices the relative indices with `gindexConcat`. `ml_path` reads one of our paths as
 -- EthLib's: a field by the name the naming gives it (by slot in a progressive container), an element or a union
 -- option by its position, and the three mixed-in words by their steps.
+--   path_gindex          where we give a path an index, EthLib gives it the same index (every naming without repeats)
+--   path_gindex_back     where EthLib gives a path an index, it is one of ours with that index, or it names a
+--                        progressive position past the list's limit (canonical naming)
+--   path_gindex_iff      both, exactly, on schemas without progressive lists; deneb_paths_exact, forks_paths_exact
+--   path_selects         EthLib's PathSelects along our path selects our tree's node at our index
+--   progressive_absent   EthLib's index past a progressive limit; spine_cap, our spine's end after 2 ^ 64 chunks
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌, log2
 from std.Bool use Bool, true, false, cond
 from std.List use List, [], ◌∷◌, ◌++◌, append-nil
@@ -92,7 +98,7 @@ from ml.Init.Data.Nat.Log2 use Nat-log2
 from Refine.Merkle use log_native
 from Refine.Inherit use descs_at
 from Refine.Embed use descs, ml_bools, chain_selectors
-from Rattle.ssz.specs use member_at, select, active_slot
+from Rattle.ssz.specs use member_at, select, active_slot, union_of
 from std.Logic use ◌≢◌
 from ml.EthLib.Serialization.Ssz.Type'.Paths use active_position, layout_position
 from ml.EthLib.Serialization.Ssz.Error use Err-bad_declaration-con, Err-no_such_field-con
@@ -1723,3 +1729,168 @@ path_gindex_exact s steps g shared valid wd spine =
     let dom = addressed canon false s shared valid (widths_sound s wd) (canon_distinct s) spine in
     (λ f. subst (λ x. eth_index (desc canon s) x ≡ Except-ok-con g) f.1 (path_gindex_addressed canon s f.0 g dom f.2),
      λ e. path_gindex_back s steps g dom e)
+
+-- ---- without progressive lists the two agree exactly
+
+-- No progressive list or bitlist anywhere in the schema: EthLib then names no position our model refuses.
+abbrev pub capped : Schema → Bool
+capped (progressive_of (list_of _ _) _) = false
+capped (progressive_of (bit_list _) _) = false
+capped (union_of _) = false
+capped (progressive_of s _) = capped s
+capped (vector_of s _) = capped s
+capped (list_of s _) = capped s
+capped (container ss) = capped ss
+capped (compatible_union ss) = capped ss
+capped (field _ s ss) = capped s && capped ss
+capped _ = true
+
+capped_spine : (s : Schema) → capped s ≡ true → spine_ok s ≡ true
+capped_spine (vector_of s _) cap = capped_spine s cap
+capped_spine (list_of s _) cap = capped_spine s cap
+capped_spine (container ss) cap = capped_spine ss cap
+capped_spine (compatible_union ss) cap = capped_spine ss cap
+capped_spine (field _ s ss) cap =
+    let l : capped s ≡ true = grind (cap) in let r : capped ss ≡ true = grind (cap) in
+    grind (capped_spine s l, capped_spine ss r)
+capped_spine (progressive_of (list_of _ _) _) cap = absurd (grind (cap))
+capped_spine (progressive_of (bit_list _) _) cap = absurd (grind (cap))
+capped_spine (progressive_of s _) cap = capped_spine s cap
+capped_spine s cap = grind (cap)
+
+member_capped : (ss : Schema) (i : ℕ) (t : Schema) → capped ss ≡ true → member_at ss i ≡ some t → capped t ≡ true
+member_capped (field _ u rest) zero t cap hit = subst (λ x. capped x ≡ true) (some_schema u t hit) (grind (cap))
+member_capped (field _ u rest) (suc i) t cap hit = member_capped rest i t (grind (cap)) hit
+member_capped ss i t cap hit = absurd (grind (hit))
+
+select_capped : (ss : Schema) (tag : ℕ) (t : Schema) → capped ss ≡ true → select ss tag ≡ some t → capped t ≡ true
+select_capped (field x u rest) tag t cap hit =
+    let split : (x ≡ tag) ⊎ (x ≢ tag) = omega in
+    elim split
+      [ inl same ↦ subst (λ y. capped y ≡ true) (some_schema u t (grind only (hit, same))) (grind (cap))
+      | inr other ↦ select_capped rest tag t (grind (cap)) (grind only (hit, other)) ]
+select_capped ss tag t cap hit = absurd (grind (hit))
+
+child_at : (o : Option Schema) (b : List Bool) (t : Schema) → ◌≡◌ {A = Option (List Bool × Option Schema)}
+    (elim o as (λ _. Option (List Bool × Option Schema)) [ none ↦ none | some u ↦ some (b, some u) ]) (some (b, some t)) →
+    o ≡ some t
+child_at none b t bad = absurd (none_some_route b (some t) bad)
+child_at (some u) b t hit = ap some (ap (λ r. elim r as (λ _. Schema) [ none ↦ u | some x ↦ elim x.1 as (λ _. Schema) [ none ↦ u | some y ↦ y ] ]) hit)
+
+opt_none_some : (t : Schema) → ◌≡◌ {A = Option Schema} none (some t) → ⊥
+opt_none_some t e = subst (λ o. elim o as (λ _. Type 0) [ none ↦ Unit {0} | some _ ↦ ⊥ ]) e tt
+
+abbrev second : Option (List Bool × Option Schema) → Option Schema
+second r = elim r as (λ _. Option Schema) [ none ↦ none | some x ↦ x.1 ]
+
+-- The child a sequence's route steps into is its element type.
+vector_child : (e : Schema) (n i : ℕ) (b : List Bool) (t : Schema) → route_step (vector_of e n) (element_at i) ≡ some (b, some t) →
+    (kb : Bool) → basic e ≡ kb → t ≡ e
+vector_child e n i b t rs true isb =
+    let lt = seq_below (vector_of e n) (element_at i) i n (λ ge. grind only (isb, ge)) b (some t) rs in
+    let mine : route_step (vector_of e n) (element_at i) ≡ some (turns (32 / slot_size (fixed e)) n i, none) = grind only (isb, lt) in
+    absurd (opt_none_some t (sym (ap second (sym rs ∙ mine))))
+vector_child e n i b t rs false notb =
+    let lt = seq_below (vector_of e n) (element_at i) i n (λ ge. grind only (notb, ge)) b (some t) rs in
+    let mine : route_step (vector_of e n) (element_at i) ≡ some (turns 1 n i, some e) = grind only (notb, lt) in
+    some_schema t e (ap second (sym rs ∙ mine))
+
+list_child : (e : Schema) (n i : ℕ) (b : List Bool) (t : Schema) → route_step (list_of e n) (element_at i) ≡ some (b, some t) →
+    (kb : Bool) → basic e ≡ kb → t ≡ e
+list_child e n i b t rs true isb =
+    let lt = seq_below (list_of e n) (element_at i) i n (λ ge. grind only (isb, ge)) b (some t) rs in
+    let mine : route_step (list_of e n) (element_at i) ≡ some (false ∷ turns (32 / slot_size (fixed e)) n i, none) = grind only (isb, lt) in
+    absurd (opt_none_some t (sym (ap second (sym rs ∙ mine))))
+list_child e n i b t rs false notb =
+    let lt = seq_below (list_of e n) (element_at i) i n (λ ge. grind only (notb, ge)) b (some t) rs in
+    let mine : route_step (list_of e n) (element_at i) ≡ some (false ∷ turns 1 n i, some e) = grind only (notb, lt) in
+    some_schema t e (ap second (sym rs ∙ mine))
+
+cond_no_child : (c : Bool) (B b : List Bool) (t : Schema) →
+    ◌≡◌ {A = Option (List Bool × Option Schema)} (cond c (some (B, none)) none) (some (b, some t)) → ⊥
+cond_no_child true B b t e = opt_none_some t (ap second e)
+cond_no_child false B b t e = none_some_route b (some t) e
+
+-- A child our route steps into keeps the schema free of progressive lists.
+child_capped : (s : Schema) (p : PathPart) (b : List Bool) (t : Schema) → capped s ≡ true → route_step s p ≡ some (b, some t) → capped t ≡ true
+child_capped (container ss) (field_at i) b t cap rs =
+    member_capped ss i t cap (child_at (member_at ss i) (binary_path (depth (field_count ss)) i) t (grind only (rs)))
+child_capped (progressive_of (container ss) mask) (field_at i) b t cap rs =
+    member_capped ss i t cap (child_at (member_at ss i) (false ∷ spine_path 33 0 (active_slot mask i)) t (grind only (rs)))
+child_capped (vector_of e n) (element_at i) b t cap rs = subst (λ x. capped x ≡ true) (sym (vector_child e n i b t rs (basic e) refl)) cap
+child_capped (list_of e n) (element_at i) b t cap rs = subst (λ x. capped x ≡ true) (sym (list_child e n i b t rs (basic e) refl)) cap
+child_capped (compatible_union ss) (union_payload tag) b t cap rs =
+    select_capped ss tag t cap (child_at (select ss tag) (false ∷ []) t (grind only (rs)))
+child_capped (byte_vector n) (element_at i) b t cap rs = absurd (cond_no_child (ltb i n) _ b t rs)
+child_capped (byte_list n) (element_at i) b t cap rs = absurd (cond_no_child (ltb i n) _ b t rs)
+child_capped (bit_vector n) (element_at i) b t cap rs = absurd (cond_no_child (ltb i n) _ b t rs)
+child_capped (bit_list n) (element_at i) b t cap rs = absurd (cond_no_child (ltb i n) _ b t rs)
+child_capped (progressive_of (list_of e n) mask) p b t cap rs = absurd (true_ne_false (sym cap))
+child_capped (progressive_of (bit_list n) mask) p b t cap rs = absurd (true_ne_false (sym cap))
+child_capped (progressive_of (byte_list n) mask) (element_at i) b t cap rs = absurd (cond_no_child (ltb i n) _ b t rs)
+child_capped (progressive_of (container ss) mask) active_fields b t cap rs = absurd (opt_none_some t (ap second rs))
+child_capped (list_of e n) list_length b t cap rs = absurd (opt_none_some t (ap second rs))
+child_capped (byte_list n) list_length b t cap rs = absurd (opt_none_some t (ap second rs))
+child_capped (bit_list n) list_length b t cap rs = absurd (opt_none_some t (ap second rs))
+child_capped (progressive_of (byte_list n) mask) list_length b t cap rs = absurd (opt_none_some t (ap second rs))
+child_capped (compatible_union ss) union_selector b t cap rs = absurd (opt_none_some t (ap second rs))
+child_capped (union_of ss) p b t cap rs = absurd (true_ne_false (sym cap))
+child_capped s p b t cap rs = absurd (none_some_route b (some t) rs)
+
+no_beyond : (s : Schema) (steps : Steps) → capped s ≡ true → Beyond s steps → ⊥
+no_beyond s List-nil-con cap beyond = beyond
+no_beyond s (List-cons-con st rest) cap (inl past) = grind (cap, past)
+no_beyond s (List-cons-con st rest) cap (inr step) = no_beyond step.2 rest (child_capped s step.0 step.1 step.2 cap step.4) step.5
+
+-- So on a schema without progressive lists EthLib gives a path an index exactly when it is one of our paths, at the
+-- index our model gives it.
+pub path_gindex_iff : (s : Schema) (steps : Steps) (g : ℕ) → Shared s → Valid s → widths_ok s ≡ true → capped s ≡ true →
+    (Found s steps g → eth_index (desc canon s) steps ≡ Except-ok-con g) ×
+    (eth_index (desc canon s) steps ≡ Except-ok-con g → Found s steps g)
+path_gindex_iff s steps g shared valid wd cap =
+    let both = path_gindex_exact s steps g shared valid wd (capped_spine s cap) in
+    (both.0, λ e. elim (both.1 e) [ inl found ↦ found | inr beyond ↦ absurd (no_beyond s steps cap beyond) ])
+
+abbrev pub PathsExact : Schema → Type 0
+PathsExact s = (steps : Steps) (g : ℕ) →
+    (Found s steps g → eth_index (desc canon s) steps ≡ Except-ok-con g) × (eth_index (desc canon s) steps ≡ Except-ok-con g → Found s steps g)
+
+exact_shipped : (s : Schema) → Shared s → valid_ok s ≡ true → widths_ok s ≡ true → capped s ≡ true → PathsExact s
+exact_shipped s shared valid wd cap steps g = path_gindex_iff s steps g shared (valid_sound s valid) wd cap
+
+-- Every block and state we ship has no progressive list: EthLib indexes exactly our paths into them, at our indices.
+pub deneb_paths_exact : (minimal : Bool) →
+    PathsExact (deneb_BeaconBlock minimal) × PathsExact (deneb_SignedBeaconBlock minimal) × PathsExact (deneb_BeaconState minimal)
+deneb_paths_exact true =
+    (exact_shipped (deneb_BeaconBlock true) (deneb_shared true).0 refl (deneb_widths true).0 refl,
+     exact_shipped (deneb_SignedBeaconBlock true) (deneb_shared true).1 refl (deneb_widths true).1 refl,
+     exact_shipped (deneb_BeaconState true) (deneb_shared true).2 refl (deneb_widths true).2 refl)
+deneb_paths_exact false =
+    (exact_shipped (deneb_BeaconBlock false) (deneb_shared false).0 refl (deneb_widths false).0 refl,
+     exact_shipped (deneb_SignedBeaconBlock false) (deneb_shared false).1 refl (deneb_widths false).1 refl,
+     exact_shipped (deneb_BeaconState false) (deneb_shared false).2 refl (deneb_widths false).2 refl)
+
+pub forks_paths_exact : (minimal : Bool) →
+    PathsExact (electra_BeaconBlock minimal) × PathsExact (electra_SignedBeaconBlock minimal) × PathsExact (electra_BeaconState minimal) ×
+    PathsExact (fulu_BeaconBlock minimal) × PathsExact (fulu_SignedBeaconBlock minimal) × PathsExact (fulu_BeaconState minimal) ×
+    PathsExact (gloas_BeaconBlock minimal) × PathsExact (gloas_SignedBeaconBlock minimal) × PathsExact (gloas_BeaconState minimal)
+forks_paths_exact true =
+    (exact_shipped (electra_BeaconBlock true) (forks_shared true).0 refl (forks_widths true).0 refl,
+     exact_shipped (electra_SignedBeaconBlock true) (forks_shared true).1 refl (forks_widths true).1 refl,
+     exact_shipped (electra_BeaconState true) (forks_shared true).2 refl (forks_widths true).2 refl,
+     exact_shipped (fulu_BeaconBlock true) (forks_shared true).3 refl (forks_widths true).3 refl,
+     exact_shipped (fulu_SignedBeaconBlock true) (forks_shared true).4 refl (forks_widths true).4 refl,
+     exact_shipped (fulu_BeaconState true) (forks_shared true).5 refl (forks_widths true).5 refl,
+     exact_shipped (gloas_BeaconBlock true) (forks_shared true).6 refl (forks_widths true).6 refl,
+     exact_shipped (gloas_SignedBeaconBlock true) (forks_shared true).7 refl (forks_widths true).7 refl,
+     exact_shipped (gloas_BeaconState true) (forks_shared true).8 refl (forks_widths true).8 refl)
+forks_paths_exact false =
+    (exact_shipped (electra_BeaconBlock false) (forks_shared false).0 refl (forks_widths false).0 refl,
+     exact_shipped (electra_SignedBeaconBlock false) (forks_shared false).1 refl (forks_widths false).1 refl,
+     exact_shipped (electra_BeaconState false) (forks_shared false).2 refl (forks_widths false).2 refl,
+     exact_shipped (fulu_BeaconBlock false) (forks_shared false).3 refl (forks_widths false).3 refl,
+     exact_shipped (fulu_SignedBeaconBlock false) (forks_shared false).4 refl (forks_widths false).4 refl,
+     exact_shipped (fulu_BeaconState false) (forks_shared false).5 refl (forks_widths false).5 refl,
+     exact_shipped (gloas_BeaconBlock false) (forks_shared false).6 refl (forks_widths false).6 refl,
+     exact_shipped (gloas_SignedBeaconBlock false) (forks_shared false).7 refl (forks_widths false).7 refl,
+     exact_shipped (gloas_BeaconState false) (forks_shared false).8 refl (forks_widths false).8 refl)
