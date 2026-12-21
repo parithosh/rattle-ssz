@@ -1037,8 +1037,8 @@ def checked_type(name, variable_item, fixed_item=False):
               f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
               f'        {name}::read_at(bytes, {ma})\n    }}\n')
     # The plan of hashes, from the fields: the wide kernel batches every level of the whole tree.
-    body_ = (f'        match self.size_at({ma}) {{ Ok(_) => {{}} Err(e) => return Err(e) }}\n'
-             f'        let mut plan = start(0);\n'
+    body_ = (f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
+             f'        let mut plan = start(n);\n'
              f'        let r = self.plan_at({ma}, &mut plan);\n'
              f'        Ok(finish(plan, r, crate::lanes::WIDE))\n')
     rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
