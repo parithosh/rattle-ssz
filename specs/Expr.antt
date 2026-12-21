@@ -287,3 +287,86 @@ array t (d ∷ ds) = dim_shape d (array t ds)
 pub array_snoc : (t : Shape) (ds : List Dim) (d : Dim) → array t (ds ++ [ d ]) ≡ array (dim_shape d t) ds
 array_snoc t [] d = refl
 array_snoc t (x ∷ xs) d = ap (dim_shape x) (array_snoc t xs d)
+
+-- ---- Config values, as consensus-specs config files write them: `0x` and hex digits, or a number in
+-- quotes, as well as expressions.
+
+abbrev pub hex_value : ℕ → Option ℕ
+hex_value c = cond (is_digit c) (some (c - 48))
+    (cond (leb 97 c && leb c 102) (some (c - 87)) (cond (leb 65 c && leb c 70) (some (c - 55)) none))
+
+-- The hex digits that lead the text, read onto n: the number and how many digits. 2 ^ 64 and up fail.
+abbrev pub hex_digits : ℕ → List ℕ → Option (ℕ × ℕ)
+hex_digits n [] = some (n, 0)
+hex_digits n (c ∷ cs) = elim (hex_value c) [
+  | none ↦ some (n, 0)
+  | some d ↦ cond (ltb (16 * n + d) (2 ^ 64))
+      (elim (hex_digits (16 * n + d) cs) [ none ↦ none | some q ↦ some (q.0, suc q.1) ])
+      none ]
+
+abbrev pub hex_prefix : List ℕ → Bool
+hex_prefix (a ∷ b ∷ _) = eqb a 48 && (eqb b 120 || eqb b 88)
+hex_prefix _ = false
+
+-- At least one hex digit, then only spaces.
+abbrev pub hex_number : List ℕ → Option ℕ
+hex_number t = elim (hex_digits 0 t) [
+  | none ↦ none
+  | some q ↦ cond (ltb 0 q.1 && eqb (q.1 + spaces (drop q.1 t)) (length t)) (some q.0) none ]
+
+abbrev pub number : Env → List ℕ → Option ℕ
+number env v = cond (hex_prefix (drop (spaces v) v)) (hex_number (drop 2 (drop (spaces v) v))) (eval env v)
+
+-- After the opening quote q: the number up to the closing one, then only spaces.
+abbrev pub quoted : Env → ℕ → List ℕ → Option ℕ
+quoted env q rest = cond (ltb (until q rest) (length rest) && eqb (until q rest + 1 + spaces (drop (until q rest + 1) rest)) (length rest))
+    (number env (take (until q rest) rest)) none
+
+abbrev pub config_value : Env → List ℕ → Option ℕ
+config_value env v = elim (drop (spaces v) v) [
+  | [] ↦ none
+  | c ∷ rest ↦ cond (eqb c 39 || eqb c 34) (quoted env c rest) (number env v) ]
+
+abbrev pub config_entry : Env → List ℕ → List ℕ → Line
+config_entry env name after = elim (drop (spaces after) after) [
+  | [] ↦ bad
+  | d ∷ value ↦ cond (eqb d 58) (elim (config_value env value) [ none ↦ bad | some v ↦ entry name v ]) bad ]
+
+abbrev pub read_config_line : Env → List ℕ → Line
+read_config_line env l = elim (drop (spaces (take (until 35 l) l)) (take (until 35 l) l)) [
+  | [] ↦ blank
+  | c ∷ rest ↦ cond (is_letter c)
+      (config_entry env (take (word_len (c ∷ rest)) (c ∷ rest)) (drop (word_len (c ∷ rest)) (c ∷ rest)))
+      bad ]
+
+-- Reading a file a character at a time with any line reader.
+abbrev pub add_line_by : (Env → List ℕ → Line) → Env × ℕ → List ℕ → Env × ℕ
+add_line_by read st l = elim (read st.0 l) [
+  | blank ↦ st
+  | entry n v ↦ (st.0 ++ [ (n, v) ], st.1)
+  | bad ↦ (st.0, suc st.1) ]
+
+abbrev pub load_by : (Env → List ℕ → Line) → Env × ℕ → List ℕ → List ℕ → Env × ℕ
+load_by read st l [] = add_line_by read st l
+load_by read st l (c ∷ cs) = cond (eqb c 10) (load_by read (add_line_by read st l) [] cs) (load_by read st (l ++ [ c ]) cs)
+
+pub load_by_line : (read : Env → List ℕ → Line) (st : Env × ℕ) (l cs : List ℕ) →
+    load_by read st l cs ≡ cond (ltb (until 10 cs) (length cs))
+        (load_by read (add_line_by read st (l ++ take (until 10 cs) cs)) [] (drop (suc (until 10 cs)) cs))
+        (add_line_by read st (l ++ cs))
+load_by_line read st l [] = grind (append-nil l)
+load_by_line read st l (c ∷ cs) = elim (eqb c 10) as (λ b. eqb c 10 ≡ b → load_by read st l (c ∷ cs) ≡ cond (ltb (until 10 (c ∷ cs)) (length (c ∷ cs)))
+        (load_by read (add_line_by read st (l ++ take (until 10 (c ∷ cs)) (c ∷ cs))) [] (drop (suc (until 10 (c ∷ cs))) (c ∷ cs)))
+        (add_line_by read st (l ++ (c ∷ cs)))) [
+  | true ↦ λ e. grind (append-nil l)
+  | false ↦ λ e. grind (load_by_line read st (l ++ [ c ]) cs, append_assoc l [ c ] cs, append_assoc l [ c ] (take (until 10 cs) cs))
+  ] refl
+
+-- A count of digits already read, put in front of a reading of the rest.
+abbrev pub bump : ℕ → Option (ℕ × ℕ) → Option (ℕ × ℕ)
+bump k none = none
+bump k (some q) = some (q.0, k + q.1)
+
+pub bump_step : (k : ℕ) (x : Option (ℕ × ℕ)) → bump k (bump 1 x) ≡ bump (k + 1) x
+bump_step k none = refl
+bump_step k (some q) = grind

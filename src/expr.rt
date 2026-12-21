@@ -793,3 +793,132 @@ impl core::marker::Model for Dim {
     ghost Vector = { Expr.vector_dim };
 }
 
+
+// ---- Config values
+
+#[total]
+fn hex_value(c: u8) -> Option<u64>
+    ensures { result ≡ Expr.hex_value c }
+{
+    if is_digit(c) {
+        Some((c - 48) as u64)
+    } else if 97 <= c && c <= 102 {
+        Some((c - 87) as u64)
+    } else if 65 <= c && c <= 70 {
+        Some((c - 55) as u64)
+    } else {
+        None
+    }
+}
+
+#[total]
+fn hex_digits(mut n: u64, text: &[u8]) -> Option<(u64, usize)>
+    ensures { Expr.Gives (Expr.hex_digits n text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    let mut k: usize = 0;
+    let mut rest = text;
+    loop {
+        let Some((&c, more)) = rest.split_first() else { return Some((n, k)); };
+        let Some(d) = hex_value(c) else { return Some((n, k)); };
+        if n > (u64::MAX - d) / 16 {
+            return None;
+        }
+        n = 16 * n + d;
+        k += 1;
+        rest = more;
+    }
+}
+
+#[total]
+fn hex_number(text: &[u8]) -> Option<u64>
+    ensures { result ≡ Expr.hex_number text.now }
+{
+    let Some((v, k)) = hex_digits(0, text) else { return None; };
+    if 0 < k && k + spaces(text.split_at(k).1) == text.len() { Some(v) } else { None }
+}
+
+#[total]
+fn number(text: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
+    ensures { result ≡ Expr.number (map (λ x. (x.0, x.1)) constants.now) text.now }
+{
+    let start = text.split_at(spaces(text)).1;
+    if start.len() >= 2 && start[0] == 48 && (start[1] == 120 || start[1] == 88) {
+        hex_number(start.split_at(2).1)
+    } else {
+        eval(text, constants)
+    }
+}
+
+#[total]
+fn quoted(q: u8, rest: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
+    ensures { result ≡ Expr.quoted (map (λ x. (x.0, x.1)) constants.now) q rest.now }
+{
+    let k = until(q, rest);
+    if k < rest.len() && k + 1 + spaces(rest.split_at(k + 1).1) == rest.len() {
+        number(rest.split_at(k).0, constants)
+    } else {
+        None
+    }
+}
+
+/// A config value: `0x` and hex digits, a number in single or double quotes, or an expression.
+#[total]
+pub fn config_value(text: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
+    ensures { result ≡ Expr.config_value (map (λ x. (x.0, x.1)) constants.now) text.now }
+{
+    let Some((&c, rest)) = text.split_at(spaces(text)).1.split_first() else { return None; };
+    if c == 39 || c == 34 { quoted(c, rest, constants) } else { number(text, constants) }
+}
+
+#[total]
+fn config_entry(name: &[u8], after: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
+    ensures { result ≡ Expr.config_entry (map (λ x. (x.0, x.1)) constants.now) name.now after.now }
+{
+    let Some((&d, value)) = after.split_at(spaces(after)).1.split_first() else { return Line::Bad; };
+    if d != 58 {
+        return Line::Bad;
+    }
+    match config_value(value, constants) {
+        None => Line::Bad,
+        Some(v) => Line::Entry(copy_bytes(name), v),
+    }
+}
+
+/// Reads one line of a config file against the constants above it.
+#[total]
+pub fn read_config_line(line: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
+    ensures { result ≡ Expr.read_config_line (map (λ x. (x.0, x.1)) constants.now) line.now }
+{
+    let body = line.split_at(until(35, line)).0;
+    let start = body.split_at(spaces(body)).1;
+    let Some((&c, _)) = start.split_first() else { return Line::Blank; };
+    if !is_letter(c) {
+        return Line::Bad;
+    }
+    let (name, after) = start.split_at(word_len(start));
+    config_entry(name, after, constants)
+}
+
+/// `load_preset` for consensus-specs config files (and presets): a value may also be `0x` and hex digits,
+/// such as `GENESIS_FORK_VERSION: 0x00000000`, or a number in quotes. Returns how many lines it could not
+/// read, such as quoted names or numbers from 2^64 up.
+#[total]
+pub fn load_config(text: &[u8], constants: &mut Vec<(Vec<u8>, u64)>) -> usize
+    ensures { Expr.load_by Expr.read_config_line (map (λ x. (x.0, x.1)) constants.old, 0) [] text.now ≡ (map (λ x. (x.0, x.1)) constants.new, result) }
+{
+    let mut skipped: usize = 0;
+    let mut rest = text;
+    loop {
+        let k = until(10, rest);
+        let (line, after) = rest.split_at(k);
+        match read_config_line(line, constants) {
+            Line::Blank => {}
+            Line::Entry(name, v) => constants.push((name, v)),
+            Line::Bad => skipped += 1,
+        }
+        if after.is_empty() {
+            return skipped;
+        }
+        rest = after.split_at(1).1;
+    }
+}

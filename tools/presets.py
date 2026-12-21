@@ -14,4 +14,9 @@ for preset in ["mainnet", "minimal"]:
         out.append(f'    b"{text}",')
     out.append("];")
     out.append("")
+for preset in ["mainnet", "minimal"]:
+    data = (root / "tools/presets/config" / f"{preset}.yaml").read_bytes()
+    text = "".join(chr(b) if 32 <= b < 127 and b not in (34, 92) else f"\\x{b:02x}" for b in data)
+    out.append(f'pub(crate) const {preset.upper()}_CONFIG: &[u8] = b"{text}";')
+    out.append("")
 (root / "src/preset_files.rs").write_text("\n".join(out))

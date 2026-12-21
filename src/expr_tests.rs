@@ -150,3 +150,32 @@ fn shape_arrays_per_dimension() {
     assert!(same_schema(&Shape::array(Shape::Exact(Schema::Bool), vec![]).resolve(&table).unwrap(), &Schema::Bool));
     assert!(Shape::array(Shape::Exact(Schema::Bool), vec![Dim::List(b"MISSING".to_vec())]).resolve(&table).is_none());
 }
+
+#[test]
+fn config_files_hex_and_quotes() {
+    use crate::expr::{config_value, load_config};
+    use crate::preset_files::{MAINNET_CONFIG, MINIMAL_CONFIG};
+    let none = constants(&[("A", 3)]);
+    for (text, want) in [
+        ("0x04000000", Some(0x0400_0000u64)), ("0X1f", Some(31)), (" 0xffffffffffffffff ", Some(u64::MAX)),
+        ("0x10000000000000000", None), ("0x", None), ("0xg1", None), ("0x1 2", None),
+        ("'12'", Some(12)), ("\"0x10\" ", Some(16)), ("'A*2'", Some(6)), ("'mainnet'", None), ("'12", None), ("'1' x", None),
+        ("7", Some(7)), ("A+1", Some(4)), ("", None),
+    ] {
+        assert_eq!(config_value(text.as_bytes(), &none), want, "{text:?}");
+    }
+    for (file, deneb_version, seconds) in [(MAINNET_CONFIG, 0x0400_0000, 12), (MINIMAL_CONFIG, 0x0400_0001, 6)] {
+        let mut table = Vec::new();
+        let skipped = load_config(file, &mut table);
+        assert_eq!(lookup(b"DENEB_FORK_VERSION", &table), Some(deneb_version));
+        assert_eq!(lookup(b"SECONDS_PER_SLOT", &table), Some(seconds));
+        assert_eq!(lookup(b"TERMINAL_BLOCK_HASH", &table), Some(0));
+        // The quoted names and the 20-byte deposit contract address do not read as numbers.
+        assert_eq!(lookup(b"PRESET_BASE", &table), None);
+        assert_eq!(lookup(b"DEPOSIT_CONTRACT_ADDRESS", &table), None);
+        assert!(skipped >= 3 && skipped < 10, "{skipped}");
+        // load_preset still skips what it skipped before.
+        let mut plain = Vec::new();
+        assert!(load_preset(file, &mut plain) > skipped);
+    }
+}
