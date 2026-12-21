@@ -23,6 +23,14 @@ from ml.Init.Data.List.Lemmas use List-mem-cons_self, List-mem-cons_of_mem
 from ml.Init.Data.List.Pairwise use List-nodup_cons
 from ml.Init.Data.String.Compare use String-inst_linear_order_package
 from Refine.Compatible use same_name, names_same, names_differ
+from ml.Init.Prelude use Char, Char-coded, Char-of_nat, of_decide-eq_true
+from ml.Init.Data.List.Basic use List-replicate
+from ml.Init.Data.String.Basic use String-of_list_injective
+from ml.Init.Data.Repr use Nat-to_digits, Nat-repr
+from ml.Init.Data.Nat.ToString use Nat-to_string-eq-of_list-to_digits, Nat-is_digit_of_mem-to_digits
+from ml.Init.Data.Char.Basic use Char-is_digit
+from ml.Base.Explicit use ≡ᵖ_elim
+from Refine.Codec use true_ne_false
 from ml.Init.Control.Except use Except-bind, Except-pure
 from ml.Base.Nat use Nat-add, Nat-mul, Nat-sub, Nat-div, Nat-pow
 from ml.Base.Data use Prod
@@ -33,6 +41,7 @@ from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Gindex use gindex_concat-root_rig
 from ml.EthLib.Serialization.Ssz.Merkle.Gindex use progressive_chunk_gindex
 from ml.EthLib.Serialization.Ssz.Merkle.Chunk use bytes_per_chunk, closed-4635a94ad817
 from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-uint, Desc-bool
+from ml.Base.NatLaws use ble_of_le
 from ml.EthLib.Serialization.Ssz.Merkle.Merkleize use depth_for
 from ml.EthLib.Serialization.Ssz.Type'.Paths use PathStep, PathStep-field-con, PathStep-position-con, PathStep-length-con,
     PathStep-active_fields-con, PathStep-selector-con, Desc-resolve_step, get_generalized_index as eth_index, next_pow2, Desc-item_length
@@ -41,8 +50,13 @@ from ml.EthLib.Serialization.Proofs.Ssz.Type'.PathSteps use resolve_step-vector,
     resolve_step-container, resolve_step-progressive_container, resolve_step-compatible_union
 from Refine.Codec use lt_in
 from ml.EthLib.Serialization.Proofs.Ssz.Type'.PathLaws use get_generalized_index_step, get_generalized_index_terminal, get_generalized_index-nil,
-    get_generalized_index-cons
-from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc
+    get_generalized_index-cons, get_generalized_index_after_terminal
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, EthLib-Serialization-Ssz-Desc-coded
+from ml.Base.Nat use Nat-beq
+from Refine.Codec use beq_self
+from Refine.Decode use beq_ne
+from ml.Init.Prelude use List-map
+from ml.Init.Data.List.Basic use List-range
 from Rattle.ssz.specs use Schema, PathPart, field_at, element_at, list_length, active_fields, union_selector, union_payload,
     boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of, container, progressive_of,
     compatible_union, no_fields, field, field_count, active,
@@ -60,7 +74,7 @@ from Refine.Embed use embed
 from Refine.Merkle use tree_of, tree_node
 from Refine.Nodes use Domain, node_root_answers_iff
 from Refine.Bind use pair_is_sha
-from Refine.Decode use ok_inj, ok_ne_error
+from Refine.Decode use ok_inj, ok_ne_error, ex_cases
 from Refine.Domain use widths_ok, deneb_shared, deneb_widths, forks_shared, forks_widths
 from Refine.WellFormed use valid_ok, valid_sound
 from Rattle.ssz.specs use members, nested_packed_index, progressive_gap_index, deneb_BeaconBlock, deneb_SignedBeaconBlock, deneb_BeaconState
@@ -81,7 +95,11 @@ from Refine.Embed use descs, ml_bools, chain_selectors
 from Rattle.ssz.specs use member_at, select, active_slot
 from std.Logic use ◌≢◌
 from ml.EthLib.Serialization.Ssz.Type'.Paths use active_position, layout_position
-from ml.EthLib.Serialization.Ssz.Error use Err-bad_declaration-con
+from ml.EthLib.Serialization.Ssz.Error use Err-bad_declaration-con, Err-no_such_field-con
+from ml.EthLib.Serialization.Ssz.Type'.Paths use field_ordinal
+from ml.EthLib.Serialization.Proofs.Ssz.Type'.CompatiblePaths use resolve_step-container-inv, resolve_step-progressive_container-inv,
+    resolve_step-compatible_union-inv
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-container, Desc-progressive_container, Desc-compatible_union
 use Refine.Gindex as RG
 
 abbrev Steps : Type 0
@@ -1004,3 +1022,704 @@ spine_cap ν =
         ∙ ap (λ x. resolved (progressive_chunk_gindex x 0 2) (desc ν (byte_vector 32))) chunk in
     let pos : 1 ≤ g = deep_pos g deep in
     (refl, (g, packed_end (desc ν s) (PathStep-position-con i) g (desc ν (byte_vector 32)) r pos, deep))
+
+
+-- ---- the converse: what EthLib resolves on our type is one of our paths, or passes a progressive limit
+
+-- A number spells no canonical field name: its digits are never `f`.
+pub repr_not_name : (i m : ℕ) → Nat-repr i ≡ field_name m → ⊥
+repr_not_name i m same =
+    let f = Char-of_nat 102 in
+    let spelled : Nat-to_digits 10 i ≡ List-replicate {0} {α = Char} ⦃cα = Char-coded⦄ (suc m) f =
+        String-of_list_injective (Nat-to_digits 10 i) (List-replicate {0} {α = Char} ⦃cα = Char-coded⦄ (suc m) f)
+            (sym (Nat-to_string-eq-of_list-to_digits i) ∙ same) in
+    let inside : Membership-mem {0, 0} {α = Char} {γ = P.List {0} Char} ⦃i = List-inst_membership {0} {α = Char}⦄ (Nat-to_digits 10 i) f =
+        subst (λ l. Membership-mem {0, 0} {α = Char} {γ = P.List {0} Char} ⦃i = List-inst_membership {0} {α = Char}⦄ l f) (sym spelled)
+            (List-mem-cons_self Char f (List-replicate {0} {α = Char} ⦃cα = Char-coded⦄ m f)) in
+    let digit : Char-is_digit f ≡ true = Nat-is_digit_of_mem-to_digits 10 i f (lt_in 0 10 omega) (le_in (let e : 10 ≤ 10 = omega in e)) inside in
+    true_ne_false (sym digit)
+
+-- EthLib's equality test on names says equal only of equal names.
+same_name_eq : (a b : String) → same_name a b ≡ true → a ≡ b
+same_name_eq a b hit = ≡ᵖ_elim {0} String P.String-coded a b (of_decide-eq_true (Eqᵖ {0} String a b) (P.inst_decidable_eq_string a b) hit)
+
+later_some : (o : Pick) (j : ℕ) → later_of o ≡ Option-some-con (suc j) → o ≡ Option-some-con j
+later_some Option-none-con j bad = absurd (grind (bad))
+later_some (Option-some-con k) j hit =
+    let v : Nat-add k 1 ≡ suc j = ap (λ o. elim o as (λ _. ℕ) [ Option-none-con ↦ 0 | Option-some-con z ↦ z ]) hit in
+    ap Option-some-con (omega only (Nat-add_native k 1, v))
+
+-- Where EthLib finds a name, the list holds that name.
+pub found_get : (l : P.List {0} String) (x : String) (j : ℕ) → find x l ≡ Option-some-con j →
+    List-get?internal {0} {α = String} ⦃cα = P.String-coded⦄ l j ≡ Option-some-con x
+found_get List-nil-con x j hit = absurd (grind (hit))
+found_get (List-cons-con a xs) x j hit =
+    let cons = List-idx_of?-cons String (String-inst_linear_order_package).to_linear_preorder_package.to_preorder_package.to_b_eq a xs x in
+    found_test a xs x j (same_name a x) refl (sym cons ∙ hit) (λ k h. found_get xs x k h)
+  where
+    found_test : (a : String) (xs : P.List {0} String) (x : String) (j : ℕ) (c : Bool) → same_name a x ≡ c →
+        chosen (Option-some-con 0) c (later_of (find x xs)) ≡ Option-some-con j →
+        ((k : ℕ) → find x xs ≡ Option-some-con k → List-get?internal {0} {α = String} ⦃cα = P.String-coded⦄ xs k ≡ Option-some-con x) →
+        List-get?internal {0} {α = String} ⦃cα = P.String-coded⦄ (List-cons-con a xs) j ≡ Option-some-con x
+    found_test a xs x zero true same hit rec = ap Option-some-con (same_name_eq a x same)
+    found_test a xs x (suc j) true same hit rec = absurd (grind (hit))
+    found_test a xs x zero false same hit rec = absurd (grind (hit))
+    found_test a xs x (suc j) false same hit rec = rec j (later_some (find x xs) j hit)
+
+-- The canonical names are all of the form `field_name m`.
+abbrev Canonical : P.List {0} String → Type 0
+Canonical l = (j : ℕ) (y : String) → List-get?internal {0} {α = String} ⦃cα = P.String-coded⦄ l j ≡ Option-some-con y →
+    (m : ℕ) × (y ≡ field_name m)
+
+map_canonical : (l : P.List {0} ℕ) → Canonical (List-map {0, 0} {α = ℕ} {β = String} ⦃cβ = P.String-coded⦄ field_name l)
+map_canonical List-nil-con j y hit = absurd (name_none_some y hit)
+map_canonical (List-cons-con a l) zero y hit = (a, sym (name_some_inj (field_name a) y hit))
+map_canonical (List-cons-con a l) (suc j) y hit = map_canonical l j y hit
+
+canon_canonical : (n : ℕ) → Canonical (canon n)
+canon_canonical n = map_canonical (List-range n)
+
+placed_canonical : (mask : List Bool) (names : P.List {0} String) → Canonical names → Canonical (placed_names mask names)
+placed_canonical [] names c j y hit = absurd (name_none_some y hit)
+placed_canonical (true ∷ m) List-nil-con c j y hit = absurd (name_none_some y hit)
+placed_canonical (false ∷ m) List-nil-con c j y hit = absurd (name_none_some y hit)
+placed_canonical (true ∷ m) (List-cons-con x xs) c zero y hit = c zero y hit
+placed_canonical (true ∷ m) (List-cons-con x xs) c (suc j) y hit = placed_canonical m xs (λ k z h. c (suc k) z h) j y hit
+placed_canonical (false ∷ m) (List-cons-con x xs) c j y hit = placed_canonical m xs (λ k z h. c (suc k) z h) j y hit
+
+-- So EthLib finds no field by a number among canonical names.
+repr_absent : (names : P.List {0} String) → Canonical names → (i : ℕ) → (o : Pick) → find (Nat-repr i) names ≡ o → o ≡ Option-none-con
+repr_absent names c i Option-none-con hit = refl
+repr_absent names c i (Option-some-con j) hit =
+    let named = c j (Nat-repr i) (found_get names (Nat-repr i) j hit) in
+    absurd (repr_not_name i named.0 named.1)
+
+desc_some_inj : (a b : EthLib-Serialization-Ssz-Desc) → ◌≡◌ {A = P.Option {0} EthLib-Serialization-Ssz-Desc} (Option-some-con a) (Option-some-con b) → a ≡ b
+desc_some_inj a b e = ap (λ o. elim o as (λ _. EthLib-Serialization-Ssz-Desc) [ Option-none-con ↦ a | Option-some-con z ↦ z ]) e
+
+-- The field EthLib reads at a position of a chain's types is a member of the chain.
+descs_member : (ν : Naming) (ss : Schema) (j : ℕ) (d : EthLib-Serialization-Ssz-Desc) →
+    List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (descs ν ss) j ≡ Option-some-con d →
+    (t : Schema) × (member_at ss j ≡ some t) × (d ≡ desc ν t)
+descs_member ν (field _ u rest) zero d hit = (u, refl, sym (desc_some_inj (desc ν u) d hit))
+descs_member ν (field _ u rest) (suc j) d hit = descs_member ν rest j d hit
+descs_member ν ss j d hit = absurd (grind (hit))
+
+union_back_later : (ν : Naming) (x : ℕ) (u rest : Schema) (tag slot : ℕ) (d : EthLib-Serialization-Ssz-Desc) → x ≢ tag →
+    later_of (List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors rest)) ≡ Option-some-con slot →
+    List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (descs ν (field x u rest)) slot ≡ Option-some-con d →
+    ((k : ℕ) → List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors rest) ≡ Option-some-con k →
+        List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (descs ν rest) k ≡ Option-some-con d →
+        (v : Schema) × (select rest tag ≡ some v) × (d ≡ desc ν v)) →
+    (v : Schema) × (select (field x u rest) tag ≡ some v) × (d ≡ desc ν v)
+union_back_later ν x u rest tag zero d other later picked rec = absurd (grind (later))
+union_back_later ν x u rest tag (suc k) d other later picked rec =
+    let inner = rec k (later_some (List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors rest)) k later) picked in
+    (inner.0, grind only (other, inner.1), inner.2)
+
+-- The option EthLib reads for a selector is the option our union selects.
+union_back : (ν : Naming) (ss : Schema) (tag slot : ℕ) (d : EthLib-Serialization-Ssz-Desc) →
+    List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors ss) ≡ Option-some-con slot →
+    List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (descs ν ss) slot ≡ Option-some-con d →
+    (u : Schema) × (select ss tag ≡ some u) × (d ≡ desc ν u)
+union_back ν (field x u rest) tag slot d found picked =
+    let cons = List-idx_of?-cons ℕ P.closed-1b866a419d70 x (chain_selectors rest) tag in
+    let split : (x ≡ tag) ⊎ (x ≢ tag) = omega in
+    elim split
+      [ inl same ↦
+          let b : Nat-beq x tag ≡ true = ap (Nat-beq x) (sym same) ∙ beq_self x in
+          let first : Option-some-con 0 ≡ Option-some-con slot =
+              sym (ap (λ c. chosen (Option-some-con 0) c (later_of (List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors rest)))) b)
+              ∙ sym cons ∙ found in
+          let at0 : slot ≡ 0 = sym (ap (λ o. elim o as (λ _. ℕ) [ Option-none-con ↦ 0 | Option-some-con z ↦ z ]) first) in
+          let picked0 = subst (λ k. List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄
+              (descs ν (field x u rest)) k ≡ Option-some-con d) at0 picked in
+          (u, grind only (same), sym (desc_some_inj (desc ν u) d picked0))
+      | inr other ↦
+          let b : Nat-beq x tag ≡ false = beq_ne x tag other in
+          let later : later_of (List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors rest)) ≡ Option-some-con slot =
+              sym (ap (λ c. chosen (Option-some-con 0) c (later_of (List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors rest)))) b)
+              ∙ sym cons ∙ found in
+          union_back_later ν x u rest tag slot d other later picked (λ k h p. union_back ν rest tag k d h p) ]
+union_back ν ss tag slot d found picked = absurd (grind (found))
+
+-- ---- one step of EthLib's walk, read back
+
+abbrev Pair : Type 0
+Pair = Prod {0, 0} ℕ (P.Option {0} EthLib-Serialization-Ssz-Desc)
+
+-- A type EthLib resolves no step of: a boolean or an integer.
+abbrev pub Inert : EthLib-Serialization-Ssz-Desc → Type 0
+Inert d = (st : PathStep) (x : Pair) → Desc-resolve_step d st ≡ Except-ok-con x → ⊥
+
+inert_bool : Inert Desc-bool
+inert_bool st x r = grind (r)
+
+inert_uint : (w : ℕ) → Inert (Desc-uint w)
+inert_uint w st x r = grind (r)
+
+basic_inert : (ν : Naming) (e : Schema) → Addressed ν false e → basic e ≡ true → Inert (desc ν e)
+basic_inert ν boolean dom isb = inert_bool
+basic_inert ν (unsigned w) dom isb = inert_uint w
+basic_inert ν e dom isb = absurd (grind (dom, isb))
+
+pair_parts : (a b : ℕ) (x y : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    ◌≡◌ {A = Resolved} (Except-ok-con (record { 0 = a; 1 = x })) (Except-ok-con (record { 0 = b; 1 = y })) → (a ≡ b) × (x ≡ y)
+pair_parts a b x y same = let e = ok_inj {α = Pair} same in (ap (λ q. q.0) e, ap (λ q. q.1) e)
+
+-- What a resolved first step leaves of EthLib's index: nothing after a mixed-in word, the rest of the path in a child.
+abbrev pub After : P.Option {0} EthLib-Serialization-Ssz-Desc → Steps → ℕ → ℕ → Type 0
+After Option-none-con rest i g = (rest ≡ List-nil-con) × (g ≡ i)
+After (Option-some-con a) rest i g = (tail : ℕ) × (eth_index a rest ≡ Except-ok-con tail) × (gindex_concat i tail ≡ Except-ok-con g)
+
+abbrev pub Stepped : EthLib-Serialization-Ssz-Desc → PathStep → Steps → ℕ → Type 0
+Stepped d st rest g = (i : ℕ) × (target : P.Option {0} EthLib-Serialization-Ssz-Desc) ×
+    (Desc-resolve_step d st ≡ Except-ok-con (record { 0 = i; 1 = target })) × After target rest i g
+
+stepped_at : (d : EthLib-Serialization-Ssz-Desc) (st : PathStep) (rest : Steps) (g i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    Desc-resolve_step d st ≡ Except-ok-con (record { 0 = i; 1 = target }) → eth_index d (List-cons-con st rest) ≡ Except-ok-con g →
+    Stepped d st rest g
+stepped_at d st List-nil-con g i Option-none-con r ok =
+    (i, Option-none-con, r, (refl, ok_inj (sym ok ∙ get_generalized_index_terminal d st i r)))
+stepped_at d st (List-cons-con next rest) g i Option-none-con r ok =
+    absurd (ok_ne_error (sym ok ∙ get_generalized_index_after_terminal d st next i r rest))
+stepped_at d st rest g i (Option-some-con c) r ok =
+    let unfolded = get_generalized_index-cons d c st i r rest in
+    elim (ex_cases (eth_index c rest))
+      [ inl bad ↦ absurd (ok_ne_error (sym ok ∙ unfolded ∙ ap (λ m. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = ℕ} {β = ℕ} m (gindex_concat i)) bad.1))
+      | inr good ↦ (i, Option-some-con c, r,
+            (good.0, good.1, sym (ap (λ m. Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = ℕ} {β = ℕ} m (gindex_concat i)) good.1) ∙ sym unfolded ∙ ok)) ]
+
+-- EthLib's index of a path that starts with a step: the step resolves, and the rest goes on from it.
+pub stepped : (d : EthLib-Serialization-Ssz-Desc) (st : PathStep) (rest : Steps) (g : ℕ) →
+    eth_index d (List-cons-con st rest) ≡ Except-ok-con g → Stepped d st rest g
+stepped d st rest g ok =
+    elim (ex_cases (Desc-resolve_step d st))
+      [ inl bad ↦
+          let down : eth_index d (List-cons-con st rest) ≡ Except-error-con bad.0 = grind only (bad.1) in
+          absurd (ok_ne_error (sym ok ∙ down))
+      | inr good ↦ stepped_at d st rest g good.0.0 good.0.1 good.1 ok ]
+
+-- A progressive list's position at or past its limit: EthLib resolves it, our model does not (`progressive_absent`).
+abbrev pub PastAt : Schema → PathStep → Type 0
+PastAt (progressive_of (list_of _ n) _) (PathStep-position-con i) = n ≤ i
+PastAt (progressive_of (bit_list n) _) (PathStep-position-con i) = n ≤ i
+PastAt _ _ = ⊥
+
+-- What a step's EthLib child must be for our step: the child's type, or for a step that ends the walk, nothing to
+-- resolve further.
+abbrev pub Fits : Option Schema → P.Option {0} EthLib-Serialization-Ssz-Desc → Type 0
+Fits (some t) target = (target ≡ Option-some-con (desc canon t)) × Addressed canon false t
+Fits none Option-none-con = Unit {0}
+Fits none (Option-some-con d) = Inert d
+
+-- One EthLib step on our type, read back: a progressive position past the limit, or one of our steps at our turns.
+abbrev pub Back1 : Schema → PathStep → ℕ → P.Option {0} EthLib-Serialization-Ssz-Desc → Type 0
+Back1 s st i target = PastAt s st ⊎ ((p : PathPart) × (b : List Bool) × (c : Option Schema) × (ml_part canon s p ≡ st) ×
+    (route_step s p ≡ some (b, c)) × (i ≡ path_index 1 b) × Fits c target)
+
+abbrev Resolves : Schema → PathStep → ℕ → P.Option {0} EthLib-Serialization-Ssz-Desc → Type 0
+Resolves s st i target = Desc-resolve_step (desc canon s) st ≡ Except-ok-con (record { 0 = i; 1 = target })
+
+back_child : (s : Schema) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) (p : PathPart) (b : List Bool)
+    (t : Schema) (X : ℕ) → ml_part canon s p ≡ st → route_step s p ≡ some (b, some t) →
+    Desc-resolve_step (desc canon s) st ≡ resolved X (desc canon t) → X ≡ path_index 1 b → Addressed canon false t →
+    Resolves s st i target → Back1 s st i target
+back_child s st i target p b t X mp rs f xe dom r =
+    let parts = pair_parts i X target (Option-some-con (desc canon t)) (sym r ∙ f) in
+    inr (p, b, some t, mp, rs, parts.0 ∙ xe, (parts.1, dom))
+
+back_end : (s : Schema) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) (p : PathPart) (b : List Bool)
+    (d : EthLib-Serialization-Ssz-Desc) (X : ℕ) → ml_part canon s p ≡ st → route_step s p ≡ some (b, none) →
+    Desc-resolve_step (desc canon s) st ≡ resolved X d → X ≡ path_index 1 b → Inert d →
+    Resolves s st i target → Back1 s st i target
+back_end s st i target p b d X mp rs f xe dead r =
+    let parts = pair_parts i X target (Option-some-con d) (sym r ∙ f) in
+    inr (p, b, none, mp, rs, parts.0 ∙ xe, subst (λ o. Fits none o) (sym parts.1) dead)
+
+back_mix : (s : Schema) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) (p : PathPart) →
+    ml_part canon s p ≡ st → route_step s p ≡ some (true ∷ [], none) →
+    Desc-resolve_step (desc canon s) st ≡ Except-ok-con (record { 0 = 3; 1 = Option-none-con }) →
+    Resolves s st i target → Back1 s st i target
+back_mix s st i target p mp rs f r =
+    let parts = pair_parts i 3 target Option-none-con (sym r ∙ f) in
+    inr (p, true ∷ [], none, mp, rs, parts.0, subst (λ o. Fits none o) (sym parts.1) tt)
+
+refused : (s : Schema) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) (e : EthLib-Serialization-Ssz-Err) →
+    Desc-resolve_step (desc canon s) st ≡ Except-error-con e → Resolves s st i target → Back1 s st i target
+refused s st i target e bad r = absurd (ok_ne_error (sym r ∙ bad))
+
+-- ---- arrays of bytes and bits
+
+back_byte_vector : (n : ℕ) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Resolves (byte_vector n) st i target →
+    Back1 (byte_vector n) st i target
+back_byte_vector n (PathStep-position-con k) i target r =
+    let split : (k < n) ⊎ (n ≤ k) = omega in
+    elim split
+      [ inl lt ↦
+          let B = packed_turns 32 n k in
+          let mine : route_step (byte_vector n) (element_at k) ≡ some (B, none) = grind only (lt) in
+          let f = resolve_step-byte_vector n k (lt_in k n lt) ∙ ap (λ x. resolved x (Desc-uint 1)) (packed_leaf bytes_per_chunk 32 n k refl (omega only (lt))) in
+          back_end (byte_vector n) _ i target (element_at k) B (Desc-uint 1) _ refl mine f refl (inert_uint 1) r
+      | inr ge ↦ absurd (grind (r, ble_of_le ge)) ]
+back_byte_vector n st i target r = absurd (grind (r))
+
+back_byte_list : (n : ℕ) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Resolves (byte_list n) st i target →
+    Back1 (byte_list n) st i target
+back_byte_list n (PathStep-position-con k) i target r =
+    let split : (k < n) ⊎ (n ≤ k) = omega in
+    elim split
+      [ inl lt ↦
+          let B = false ∷ packed_turns 32 n k in
+          let mine : route_step (byte_list n) (element_at k) ≡ some (B, none) = grind only (lt) in
+          let leaf = ap (gindex_concat 2) (packed_leaf bytes_per_chunk 32 n k refl (omega only (lt))) ∙ splice (false ∷ []) (packed_turns 32 n k) in
+          let f = resolve_step-byte_list n k (lt_in k n lt) ∙ ap (bind_child (Desc-uint 1)) leaf in
+          back_end (byte_list n) _ i target (element_at k) B (Desc-uint 1) _ refl mine f refl (inert_uint 1) r
+      | inr ge ↦ absurd (grind (r, ble_of_le ge)) ]
+back_byte_list n PathStep-length-con i target r = back_mix (byte_list n) _ i target list_length refl refl refl r
+back_byte_list n st i target r = absurd (grind (r))
+
+back_bit_vector : (n : ℕ) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Resolves (bit_vector n) st i target →
+    Back1 (bit_vector n) st i target
+back_bit_vector n (PathStep-position-con k) i target r =
+    let split : (k < n) ⊎ (n ≤ k) = omega in
+    elim split
+      [ inl lt ↦
+          let B = packed_turns 256 n k in
+          let mine : route_step (bit_vector n) (element_at k) ≡ some (B, none) = grind only (lt) in
+          let f = resolve_step-bit_vector n k (lt_in k n lt) ∙ ap (λ x. resolved x Desc-bool) (packed_leaf closed-4635a94ad817 256 n k bits_per (omega only (lt))) in
+          back_end (bit_vector n) _ i target (element_at k) B Desc-bool _ refl mine f refl inert_bool r
+      | inr ge ↦ absurd (grind (r, ble_of_le ge)) ]
+back_bit_vector n st i target r = absurd (grind (r))
+
+back_bit_list : (n : ℕ) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Resolves (bit_list n) st i target →
+    Back1 (bit_list n) st i target
+back_bit_list n (PathStep-position-con k) i target r =
+    let split : (k < n) ⊎ (n ≤ k) = omega in
+    elim split
+      [ inl lt ↦
+          let B = false ∷ packed_turns 256 n k in
+          let mine : route_step (bit_list n) (element_at k) ≡ some (B, none) = grind only (lt) in
+          let leaf = ap (gindex_concat 2) (packed_leaf closed-4635a94ad817 256 n k bits_per (omega only (lt))) ∙ splice (false ∷ []) (packed_turns 256 n k) in
+          let f = resolve_step-bit_list n k (lt_in k n lt) ∙ ap (bind_child Desc-bool) leaf in
+          back_end (bit_list n) _ i target (element_at k) B Desc-bool _ refl mine f refl inert_bool r
+      | inr ge ↦ absurd (grind (r, ble_of_le ge)) ]
+back_bit_list n PathStep-length-con i target r = back_mix (bit_list n) _ i target list_length refl refl refl r
+back_bit_list n st i target r = absurd (grind (r))
+
+back_progressive_bits : (n : ℕ) (mask : List Bool) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → n ≤ 2 ^ 64 →
+    Resolves (progressive_of (bit_list n) mask) st i target → Back1 (progressive_of (bit_list n) mask) st i target
+back_progressive_bits n mask (PathStep-position-con k) i target limit r =
+    let s = progressive_of (bit_list n) mask in
+    let split : (k < n) ⊎ (n ≤ k) = omega in
+    elim split
+      [ inl lt ↦
+          let B = false ∷ spine_path 33 0 (k / 256) in
+          let mine : route_step s (element_at k) ≡ some (B, none) = grind only (lt) in
+          let chunk = ap (λ q. progressive_chunk_gindex (k / q) 0 2) bits_per ∙ spine_leaf (k / 256) (omega only (lt, limit)) in
+          let f = resolve_step-progressive_bit_list (Option-some-con n) k ∙ ap (λ x. resolved x Desc-bool) chunk in
+          back_end s _ i target (element_at k) B Desc-bool _ refl mine f refl inert_bool r
+      | inr ge ↦ inl ge ]
+back_progressive_bits n mask PathStep-length-con i target limit r =
+    back_mix (progressive_of (bit_list n) mask) _ i target list_length refl refl refl r
+back_progressive_bits n mask st i target limit r = absurd (grind (r))
+
+-- ---- sequences of elements
+
+back_vector_at : (e : Schema) (n k i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Addressed canon false e → k < n →
+    Resolves (vector_of e n) (PathStep-position-con k) i target → (kb : Bool) → basic e ≡ kb →
+    Back1 (vector_of e n) (PathStep-position-con k) i target
+back_vector_at e n k i target dom lt r true isb =
+    let per = 32 / slot_size (fixed e) in
+    let mine : route_step (vector_of e n) (element_at k) ≡ some (turns per n k, none) = grind only (isb, lt) in
+    let f = vector_resolve canon e n k per (basic_packing canon e dom isb) lt in
+    back_end (vector_of e n) _ i target (element_at k) (turns per n k) (desc canon e) _ refl mine f refl (basic_inert canon e dom isb) r
+back_vector_at e n k i target dom lt r false notb =
+    let mine : route_step (vector_of e n) (element_at k) ≡ some (turns 1 n k, some e) = grind only (notb, lt) in
+    let f = vector_resolve canon e n k 1 (composite_packing canon e dom notb) lt in
+    back_child (vector_of e n) _ i target (element_at k) (turns 1 n k) e _ refl mine f refl dom r
+
+back_vector : (e : Schema) (n : ℕ) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Addressed canon false e →
+    Resolves (vector_of e n) st i target → Back1 (vector_of e n) st i target
+back_vector e n (PathStep-position-con k) i target dom r =
+    let split : (k < n) ⊎ (n ≤ k) = omega in
+    elim split
+      [ inl lt ↦ back_vector_at e n k i target dom lt r (basic e) refl
+      | inr ge ↦ absurd (grind (r, ble_of_le ge)) ]
+back_vector e n st i target dom r = absurd (grind (r))
+
+back_list_at : (e : Schema) (n k i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Addressed canon false e → k < n →
+    Resolves (list_of e n) (PathStep-position-con k) i target → (kb : Bool) → basic e ≡ kb →
+    Back1 (list_of e n) (PathStep-position-con k) i target
+back_list_at e n k i target dom lt r true isb =
+    let per = 32 / slot_size (fixed e) in
+    let mine : route_step (list_of e n) (element_at k) ≡ some (false ∷ turns per n k, none) = grind only (isb, lt) in
+    let f = list_resolve canon e n k per (basic_packing canon e dom isb) lt in
+    back_end (list_of e n) _ i target (element_at k) (false ∷ turns per n k) (desc canon e) _ refl mine f refl (basic_inert canon e dom isb) r
+back_list_at e n k i target dom lt r false notb =
+    let mine : route_step (list_of e n) (element_at k) ≡ some (false ∷ turns 1 n k, some e) = grind only (notb, lt) in
+    let f = list_resolve canon e n k 1 (composite_packing canon e dom notb) lt in
+    back_child (list_of e n) _ i target (element_at k) (false ∷ turns 1 n k) e _ refl mine f refl dom r
+
+back_list : (e : Schema) (n : ℕ) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Addressed canon false e →
+    Resolves (list_of e n) st i target → Back1 (list_of e n) st i target
+back_list e n (PathStep-position-con k) i target dom r =
+    let split : (k < n) ⊎ (n ≤ k) = omega in
+    elim split
+      [ inl lt ↦ back_list_at e n k i target dom lt r (basic e) refl
+      | inr ge ↦ absurd (grind (r, ble_of_le ge)) ]
+back_list e n PathStep-length-con i target dom r = back_mix (list_of e n) _ i target list_length refl refl refl r
+back_list e n st i target dom r = absurd (grind (r))
+
+back_progressive_at : (e : Schema) (n : ℕ) (mask : List Bool) (k i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    Addressed canon false e → k < n → k < 2 ^ 64 →
+    Resolves (progressive_of (list_of e n) mask) (PathStep-position-con k) i target → (kb : Bool) → basic e ≡ kb →
+    Back1 (progressive_of (list_of e n) mask) (PathStep-position-con k) i target
+back_progressive_at e n mask k i target dom lt small r true isb =
+    let s = progressive_of (list_of e n) mask in
+    let per = 32 / slot_size (fixed e) in
+    let B = false ∷ spine_path 33 0 (k / per) in
+    let mine : route_step s (element_at k) ≡ some (B, none) = grind only (isb, lt) in
+    let f = progressive_resolve canon e n k per mask (basic_packing canon e dom isb) small in
+    back_end s _ i target (element_at k) B (desc canon e) _ refl mine f refl (basic_inert canon e dom isb) r
+back_progressive_at e n mask k i target dom lt small r false notb =
+    let s = progressive_of (list_of e n) mask in
+    let B = false ∷ spine_path 33 0 (k / 1) in
+    let mine : route_step s (element_at k) ≡ some (B, some e) = grind only (notb, lt) in
+    let f = progressive_resolve canon e n k 1 mask (composite_packing canon e dom notb) small in
+    back_child s _ i target (element_at k) B e _ refl mine f refl dom r
+
+back_progressive : (e : Schema) (n : ℕ) (mask : List Bool) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    Addressed canon false e → n ≤ 2 ^ 64 →
+    Resolves (progressive_of (list_of e n) mask) st i target → Back1 (progressive_of (list_of e n) mask) st i target
+back_progressive e n mask (PathStep-position-con k) i target dom limit r =
+    let split : (k < n) ⊎ (n ≤ k) = omega in
+    elim split
+      [ inl lt ↦ back_progressive_at e n mask k i target dom lt (omega only (lt, limit)) r (basic e) refl
+      | inr ge ↦ inl ge ]
+back_progressive e n mask PathStep-length-con i target dom limit r =
+    back_mix (progressive_of (list_of e n) mask) _ i target list_length refl refl refl r
+back_progressive e n mask st i target dom limit r = absurd (grind (r))
+
+-- ---- fields and options
+
+name_found_eq : (names : P.List {0} String) (nm : String) (j : ℕ) → find nm names ≡ Option-some-con j → name_at names j ≡ nm
+name_found_eq names nm j hit =
+    ap (λ o. elim o as (λ _. String) [ Option-none-con ↦ field_name 0 | Option-some-con x ↦ x ]) (found_get names nm j hit)
+
+-- EthLib refuses a step whose name it does not find: its own inversion lemmas, against the ordinal it would read.
+abbrev StepKind : PathStep → ℕ
+StepKind st = elim st as (λ _. ℕ) [ PathStep-field-con _ ↦ 0 | PathStep-position-con _ ↦ 1 | PathStep-length-con ↦ 2
+    | PathStep-active_fields-con ↦ 3 | PathStep-selector-con ↦ 4 ]
+
+position_inj : (a b : ℕ) → PathStep-position-con a ≡ PathStep-position-con b → a ≡ b
+position_inj a b e = ap (λ st. elim st as (λ _. ℕ) [ PathStep-field-con _ ↦ a | PathStep-position-con x ↦ x | PathStep-length-con ↦ a
+    | PathStep-active_fields-con ↦ a | PathStep-selector-con ↦ a ]) e
+
+pick_none_some : (j : ℕ) → ◌≡◌ {A = Pick} Option-none-con (Option-some-con j) → ⊥
+pick_none_some j e = subst (λ o. elim o as (λ _. Type 0) [ Option-none-con ↦ Unit {0} | Option-some-con _ ↦ ⊥ ]) e tt
+
+field_unknown : (names : P.List {0} String) (nm : String) → find nm names ≡ Option-none-con →
+    (o : ℕ) → field_ordinal names (PathStep-field-con nm) ≡ Except-ok-con o → ⊥
+field_unknown names nm miss o hit =
+    let refused : field_ordinal names (PathStep-field-con nm) ≡ Except-error-con (Err-no_such_field-con nm) = grind only (miss) in
+    ok_ne_error (sym hit ∙ refused)
+
+number_unknown : (names : P.List {0} String) (k : ℕ) → find (Nat-repr k) names ≡ Option-none-con →
+    (o : ℕ) → field_ordinal names (PathStep-position-con k) ≡ Except-ok-con o → ⊥
+number_unknown names k miss o hit =
+    let spelled : field_ordinal names (PathStep-position-con k) ≡ field_ordinal names (PathStep-field-con (Nat-repr k)) = refl in
+    field_unknown names (Nat-repr k) miss o (sym spelled ∙ hit)
+
+kind_field : (nm : String) → StepKind (PathStep-field-con nm) ≢ 3
+kind_field nm e = absurd (omega only (e))
+
+kind_position : (k : ℕ) → StepKind (PathStep-position-con k) ≢ 3
+kind_position k e = absurd (omega only (e))
+
+no_field : (names : P.List {0} String) (fields : P.List {0} EthLib-Serialization-Ssz-Desc) (st : PathStep) (i : ℕ)
+    (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → ((o : ℕ) → field_ordinal names st ≡ Except-ok-con o → ⊥) →
+    Desc-resolve_step (Desc-container names fields) st ≡ Except-ok-con (record { 0 = i; 1 = target }) → ⊥
+no_field names fields st i target bad r =
+    ∥∥₁_elim (resolve_step-container-inv names fields st i target r) ⊥_prop (λ w. ∥∥₁_elim w.1 ⊥_prop (λ v. bad w.0 v.1.0))
+
+no_pfield : (active : P.List {0} Bool) (names : P.List {0} String) (fields : P.List {0} EthLib-Serialization-Ssz-Desc) (st : PathStep) (i : ℕ)
+    (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → ((o : ℕ) → field_ordinal names st ≡ Except-ok-con o → ⊥) → StepKind st ≢ 3 →
+    Desc-resolve_step (Desc-progressive_container active names fields) st ≡ Except-ok-con (record { 0 = i; 1 = target }) → ⊥
+no_pfield active names fields st i target bad kind r =
+    ∥∥₁_elim (resolve_step-progressive_container-inv active names fields st i target r) ⊥_prop (λ s. elim s
+      [ inl a ↦ ∥∥₁_elim a ⊥_prop (λ w. ∥∥₁_elim w.1 ⊥_prop (λ v. ∥∥₁_elim v.1 ⊥_prop (λ u. bad w.0 u.1.0)))
+      | inr b ↦ kind (ap StepKind b.0) ])
+
+no_option : (selectors : P.List {0} ℕ) (options : P.List {0} EthLib-Serialization-Ssz-Desc) (tag i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag selectors ≡ Option-none-con →
+    Desc-resolve_step (Desc-compatible_union selectors options) (PathStep-position-con tag) ≡ Except-ok-con (record { 0 = i; 1 = target }) → ⊥
+no_option selectors options tag i target miss r =
+    ∥∥₁_elim (resolve_step-compatible_union-inv selectors options (PathStep-position-con tag) i target r) ⊥_prop (λ s. elim s
+      [ inl a ↦ ∥∥₁_elim a ⊥_prop (λ w. ∥∥₁_elim w.1 ⊥_prop (λ v. ∥∥₁_elim v.1 ⊥_prop (λ u.
+            let same : tag ≡ w.0 = position_inj tag w.0 u.1.0 in
+            pick_none_some v.0 (sym miss ∙ ap (λ x. List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ x selectors) same ∙ u.1.1.0))))
+      | inr b ↦ absurd (omega only (ap StepKind b.0)) ])
+
+desc_none_some : (d : EthLib-Serialization-Ssz-Desc) → ◌≡◌ {A = P.Option {0} EthLib-Serialization-Ssz-Desc} Option-none-con (Option-some-con d) → ⊥
+desc_none_some d e = subst (λ o. elim o as (λ _. Type 0) [ Option-none-con ↦ Unit {0} | Option-some-con _ ↦ ⊥ ]) e tt
+
+field_known : (names : P.List {0} String) (nm : String) (j : ℕ) → find nm names ≡ Option-some-con j →
+    field_ordinal names (PathStep-field-con nm) ≡ Except-ok-con j
+field_known names nm j hit = grind only (hit)
+
+abbrev Get : P.List {0} EthLib-Serialization-Ssz-Desc → ℕ → P.Option {0} EthLib-Serialization-Ssz-Desc
+Get fields j = List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ fields j
+
+no_entry : (names : P.List {0} String) (fields : P.List {0} EthLib-Serialization-Ssz-Desc) (st : PathStep) (i j : ℕ)
+    (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → field_ordinal names st ≡ Except-ok-con j → Get fields j ≡ Option-none-con →
+    Desc-resolve_step (Desc-container names fields) st ≡ Except-ok-con (record { 0 = i; 1 = target }) → ⊥
+no_entry names fields st i j target ord gone r =
+    ∥∥₁_elim (resolve_step-container-inv names fields st i target r) ⊥_prop (λ w. ∥∥₁_elim w.1 ⊥_prop (λ v.
+        let same : w.0 ≡ j = ok_inj (sym v.1.0 ∙ ord) in
+        desc_none_some v.0 (sym gone ∙ ap (Get fields) (sym same) ∙ v.1.1.0)))
+
+no_pentry : (active : P.List {0} Bool) (names : P.List {0} String) (fields : P.List {0} EthLib-Serialization-Ssz-Desc) (st : PathStep) (i j : ℕ)
+    (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → field_ordinal names st ≡ Except-ok-con j → Get fields j ≡ Option-none-con → StepKind st ≢ 3 →
+    Desc-resolve_step (Desc-progressive_container active names fields) st ≡ Except-ok-con (record { 0 = i; 1 = target }) → ⊥
+no_pentry active names fields st i j target ord gone kind r =
+    ∥∥₁_elim (resolve_step-progressive_container-inv active names fields st i target r) ⊥_prop (λ s. elim s
+      [ inl a ↦ ∥∥₁_elim a ⊥_prop (λ w. ∥∥₁_elim w.1 ⊥_prop (λ v. ∥∥₁_elim v.1 ⊥_prop (λ u.
+            let same : w.0 ≡ j = ok_inj (sym u.1.0 ∙ ord) in
+            desc_none_some u.0 (sym gone ∙ ap (Get fields) (sym same) ∙ u.1.1.0))))
+      | inr b ↦ kind (ap StepKind b.0) ])
+
+no_option_entry : (selectors : P.List {0} ℕ) (options : P.List {0} EthLib-Serialization-Ssz-Desc) (tag slot i : ℕ)
+    (target : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag selectors ≡ Option-some-con slot → Get options slot ≡ Option-none-con →
+    Desc-resolve_step (Desc-compatible_union selectors options) (PathStep-position-con tag) ≡ Except-ok-con (record { 0 = i; 1 = target }) → ⊥
+no_option_entry selectors options tag slot i target found gone r =
+    ∥∥₁_elim (resolve_step-compatible_union-inv selectors options (PathStep-position-con tag) i target r) ⊥_prop (λ s. elim s
+      [ inl a ↦ ∥∥₁_elim a ⊥_prop (λ w. ∥∥₁_elim w.1 ⊥_prop (λ v. ∥∥₁_elim v.1 ⊥_prop (λ u.
+            let same : tag ≡ w.0 = position_inj tag w.0 u.1.0 in
+            let slots : ◌≡◌ {A = Pick} (Option-some-con slot) (Option-some-con v.0) =
+                sym found ∙ ap (λ x. List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ x selectors) same ∙ u.1.1.0 in
+            let at : slot ≡ v.0 = ap (λ o. elim o as (λ _. ℕ) [ Option-none-con ↦ slot | Option-some-con z ↦ z ]) slots in
+            desc_none_some u.0 (sym gone ∙ ap (Get options) at ∙ u.1.1.1.0))))
+      | inr b ↦ absurd (omega only (ap StepKind b.0)) ])
+
+abbrev DescAt : Schema → ℕ → P.Option {0} EthLib-Serialization-Ssz-Desc
+DescAt ss j = List-get?internal {0} {α = EthLib-Serialization-Ssz-Desc} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ (descs canon ss) j
+
+back_field : (ss : Schema) (nm : String) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Addressed canon false (container ss) →
+    Resolves (container ss) (PathStep-field-con nm) i target → (o : Pick) → find nm (canon (field_count ss)) ≡ o →
+    (od : P.Option {0} EthLib-Serialization-Ssz-Desc) → DescAt ss (elim o as (λ _. ℕ) [ Option-none-con ↦ 0 | Option-some-con j ↦ j ]) ≡ od →
+    Back1 (container ss) (PathStep-field-con nm) i target
+back_field ss nm i target dom r Option-none-con miss od picked =
+    absurd (no_field (canon (field_count ss)) (descs canon ss) (PathStep-field-con nm) i target (field_unknown (canon (field_count ss)) nm miss) r)
+back_field ss nm i target dom r (Option-some-con j) found Option-none-con missing =
+    absurd (no_entry (canon (field_count ss)) (descs canon ss) (PathStep-field-con nm) i j target
+        (field_known (canon (field_count ss)) nm j found) missing r)
+back_field ss nm i target dom r (Option-some-con j) found (Option-some-con d) picked =
+    let names = canon (field_count ss) in
+    let m = descs_member canon ss j d picked in
+    let f = resolve_step-container names (descs canon ss) nm j d found picked ∙ ap (λ y. resolved (Nat-add (next_pow2 (List-length {0} {α = EthLib-Serialization-Ssz-Desc} (descs canon ss))) j) y) m.2 in
+    let B = binary_path (depth (field_count ss)) j in
+    let mine : route_step (container ss) (field_at j) ≡ some (B, some m.0) = grind only (m.1) in
+    let xe = ap (λ L. Nat-add (next_pow2 L) j) (chain_count canon ss dom.1) ∙ leaf_index (field_count ss) j (member_lt ss j m.0 m.1) in
+    back_child (container ss) _ i target (field_at j) B m.0 _ (ap PathStep-field-con (name_found_eq names nm j found)) mine f xe
+        (member_addressed canon ss j m.0 dom.1 m.1) r
+
+back_numbered : (ss : Schema) (k i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    Resolves (container ss) (PathStep-position-con k) i target → Back1 (container ss) (PathStep-position-con k) i target
+back_numbered ss k i target r =
+    let names = canon (field_count ss) in
+    let miss = repr_absent names (canon_canonical (field_count ss)) k (find (Nat-repr k) names) refl in
+    absurd (no_field names (descs canon ss) (PathStep-position-con k) i target (number_unknown names k miss) r)
+
+back_container : (ss : Schema) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Addressed canon false (container ss) →
+    Resolves (container ss) st i target → Back1 (container ss) st i target
+back_container ss (PathStep-field-con nm) i target dom r =
+    back_field ss nm i target dom r (find nm (canon (field_count ss))) refl _ refl
+back_container ss (PathStep-position-con k) i target dom r = back_numbered ss k i target r
+back_container ss st i target dom r = absurd (grind (r))
+
+abbrev Placed : List Bool → P.List {0} String
+Placed mask = placed_names mask (canon (length mask))
+
+back_pfield : (ss : Schema) (mask : List Bool) (nm : String) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    Addressed canon false (progressive_of (container ss) mask) →
+    Resolves (progressive_of (container ss) mask) (PathStep-field-con nm) i target → (o : Pick) → find nm (Placed mask) ≡ o →
+    (od : P.Option {0} EthLib-Serialization-Ssz-Desc) → DescAt ss (elim o as (λ _. ℕ) [ Option-none-con ↦ 0 | Option-some-con j ↦ j ]) ≡ od →
+    Back1 (progressive_of (container ss) mask) (PathStep-field-con nm) i target
+back_pfield ss mask nm i target dom r Option-none-con miss od picked =
+    absurd (no_pfield (ml_bools mask) (Placed mask) (descs canon ss) (PathStep-field-con nm) i target (field_unknown (Placed mask) nm miss) (kind_field nm) r)
+back_pfield ss mask nm i target dom r (Option-some-con j) found Option-none-con missing =
+    absurd (no_pentry (ml_bools mask) (Placed mask) (descs canon ss) (PathStep-field-con nm) i j target
+        (field_known (Placed mask) nm j found) missing (kind_field nm) r)
+back_pfield ss mask nm i target dom r (Option-some-con j) found (Option-some-con d) picked =
+    let s = progressive_of (container ss) mask in
+    let m = descs_member canon ss j d picked in
+    let lt : j < active mask = omega only (member_lt ss j m.0 m.1, dom.1) in
+    let placed : layout_position (ml_bools mask) j ≡ Except-ok-con (active_slot mask j) =
+        ap (λ o. elim o as (λ _. Index) [ Option-none-con ↦ Except-error-con Err-bad_declaration-con | Option-some-con v ↦ Except-ok-con v ])
+            (active_found mask j lt) in
+    let f = resolve_step-progressive_container (ml_bools mask) (Placed mask) (descs canon ss) nm j (active_slot mask j) d found picked placed
+        ∙ ap (λ y. resolved (progressive_chunk_gindex (active_slot mask j) 0 2) y) m.2 in
+    let B = false ∷ spine_path 33 0 (active_slot mask j) in
+    let mine : route_step s (field_at j) ≡ some (B, some m.0) = grind only (m.1) in
+    let xe = spine_leaf (active_slot mask j) (omega only (slot_below mask j lt, dom.2)) in
+    back_child s _ i target (field_at j) B m.0 _ (ap PathStep-field-con (name_found_eq (Placed mask) nm j found)) mine f xe
+        (member_addressed canon ss j m.0 dom.3 m.1) r
+
+back_pnumbered : (ss : Schema) (mask : List Bool) (k i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    Resolves (progressive_of (container ss) mask) (PathStep-position-con k) i target →
+    Back1 (progressive_of (container ss) mask) (PathStep-position-con k) i target
+back_pnumbered ss mask k i target r =
+    let canonical = placed_canonical mask (canon (length mask)) (canon_canonical (length mask)) in
+    let miss = repr_absent (Placed mask) canonical k (find (Nat-repr k) (Placed mask)) refl in
+    absurd (no_pfield (ml_bools mask) (Placed mask) (descs canon ss) (PathStep-position-con k) i target (number_unknown (Placed mask) k miss) (kind_position k) r)
+
+back_pcontainer : (ss : Schema) (mask : List Bool) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    Addressed canon false (progressive_of (container ss) mask) →
+    Resolves (progressive_of (container ss) mask) st i target → Back1 (progressive_of (container ss) mask) st i target
+back_pcontainer ss mask (PathStep-field-con nm) i target dom r =
+    back_pfield ss mask nm i target dom r (find nm (Placed mask)) refl _ refl
+back_pcontainer ss mask (PathStep-position-con k) i target dom r = back_pnumbered ss mask k i target r
+back_pcontainer ss mask PathStep-active_fields-con i target dom r =
+    back_mix (progressive_of (container ss) mask) _ i target active_fields refl refl refl r
+back_pcontainer ss mask st i target dom r = absurd (grind (r))
+
+abbrev Slot? : Type 0
+Slot? = P.Option {0} ℕ
+
+back_option : (ss : Schema) (tag i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Addressed canon false (compatible_union ss) →
+    Resolves (compatible_union ss) (PathStep-position-con tag) i target →
+    (o : Slot?) → List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors ss) ≡ o →
+    (od : P.Option {0} EthLib-Serialization-Ssz-Desc) → DescAt ss (elim o as (λ _. ℕ) [ Option-none-con ↦ 0 | Option-some-con j ↦ j ]) ≡ od →
+    Back1 (compatible_union ss) (PathStep-position-con tag) i target
+back_option ss tag i target dom r Option-none-con miss od picked = absurd (no_option (chain_selectors ss) (descs canon ss) tag i target miss r)
+back_option ss tag i target dom r (Option-some-con slot) found Option-none-con missing =
+    absurd (no_option_entry (chain_selectors ss) (descs canon ss) tag slot i target found missing r)
+back_option ss tag i target dom r (Option-some-con slot) found (Option-some-con d) picked =
+    let ub = union_back canon ss tag slot d found picked in
+    let f = resolve_step-compatible_union (chain_selectors ss) (descs canon ss) tag slot d found picked ∙ ap (λ y. resolved 2 y) ub.2 in
+    let mine : route_step (compatible_union ss) (union_payload tag) ≡ some (false ∷ [], some ub.0) = grind only (ub.1) in
+    back_child (compatible_union ss) _ i target (union_payload tag) (false ∷ []) ub.0 2 refl mine f refl
+        (select_addressed canon ss tag ub.0 dom ub.1) r
+
+back_union : (ss : Schema) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Addressed canon false (compatible_union ss) →
+    Resolves (compatible_union ss) st i target → Back1 (compatible_union ss) st i target
+back_union ss (PathStep-position-con tag) i target dom r =
+    back_option ss tag i target dom r (List-idx_of? {0} {α = ℕ} ⦃i1 = P.closed-1b866a419d70⦄ tag (chain_selectors ss)) refl _ refl
+back_union ss PathStep-selector-con i target dom r = back_mix (compatible_union ss) _ i target union_selector refl refl refl r
+back_union ss st i target dom r = absurd (grind (r))
+
+-- Every step EthLib resolves on one of our types, under the canonical naming, is read back.
+pub step_back : (s : Schema) (st : PathStep) (i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) → Addressed canon false s →
+    Resolves s st i target → Back1 s st i target
+step_back boolean st i target dom r = absurd (inert_bool st _ r)
+step_back (unsigned w) st i target dom r = absurd (inert_uint w st _ r)
+step_back (byte_vector n) st i target dom r = back_byte_vector n st i target r
+step_back (byte_list n) st i target dom r = back_byte_list n st i target r
+step_back (bit_vector n) st i target dom r = back_bit_vector n st i target r
+step_back (bit_list n) st i target dom r = back_bit_list n st i target r
+step_back (vector_of e n) st i target dom r = back_vector e n st i target dom r
+step_back (list_of e n) st i target dom r = back_list e n st i target dom r
+step_back (container ss) st i target dom r = back_container ss st i target dom r
+step_back (progressive_of (list_of e n) mask) st i target dom r = back_progressive e n mask st i target dom.1 dom.0 r
+step_back (progressive_of (bit_list n) mask) st i target dom r = back_progressive_bits n mask st i target dom r
+step_back (progressive_of (container ss) mask) st i target dom r = back_pcontainer ss mask st i target dom r
+step_back (compatible_union ss) st i target dom r = back_union ss st i target dom r
+step_back s st i target dom r = absurd (grind (dom))
+
+-- ---- the converse, whole paths
+
+-- One of our paths that EthLib's path reads as, with our index equal to EthLib's.
+abbrev pub Found : Schema → Steps → ℕ → Type 0
+Found s steps g = (q : List PathPart) × (ml_path canon s q ≡ steps) × (get_generalized_index s q ≡ some g)
+
+-- EthLib's path follows our steps into children and then names a progressive position at or past the list's limit.
+abbrev pub Beyond : Schema → Steps → Type 0
+Beyond s List-nil-con = ⊥
+Beyond s (List-cons-con st rest) = PastAt s st ⊎
+    ((p : PathPart) × (b : List Bool) × (t : Schema) × (ml_part canon s p ≡ st) × (route_step s p ≡ some (b, some t)) × Beyond t rest)
+
+abbrev Backs : Steps → Type 0
+Backs rest = (t : Schema) (tail : ℕ) → Addressed canon false t → eth_index (desc canon t) rest ≡ Except-ok-con tail →
+    Found t rest tail ⊎ Beyond t rest
+
+one_step : (s : Schema) (p : PathPart) (b : List Bool) → route_step s p ≡ some (b, none) →
+    get_generalized_index s (p ∷ []) ≡ some (path_index 1 b)
+one_step s p b rs = grind only (rs, append-nil b)
+
+two_step : (s : Schema) (p : PathPart) (q : List PathPart) (b bs : List Bool) (t : Schema) → route_step s p ≡ some (b, some t) →
+    route (some t) q ≡ some bs → get_generalized_index s (p ∷ q) ≡ some (path_index 1 (b ++ bs))
+two_step s p q b bs t rs rq = grind only (rs, rq)
+
+-- A step that ends the walk: EthLib's path is that one step.
+found_end : (s : Schema) (st : PathStep) (p : PathPart) (b : List Bool) (g : ℕ) → ml_part canon s p ≡ st →
+    route_step s p ≡ some (b, none) → g ≡ path_index 1 b → Found s (List-cons-con st List-nil-con) g
+found_end s st p b g mp rs ge = (p ∷ [], ap (λ x. List-cons-con x List-nil-con) mp, one_step s p b rs ∙ ap some (sym ge))
+
+inert_rest : (d : EthLib-Serialization-Ssz-Desc) → Inert d → (rest : Steps) (tail : ℕ) → eth_index d rest ≡ Except-ok-con tail →
+    (rest ≡ List-nil-con) × (tail ≡ 1)
+inert_rest d dead List-nil-con tail ok = (refl, sym (ok_inj ok))
+inert_rest d dead (List-cons-con st rest) tail ok =
+    let sp = stepped d st rest tail ok in absurd (dead st (record { 0 = sp.0; 1 = sp.1 }) sp.2)
+
+back_end_path : (s : Schema) (st : PathStep) (rest : Steps) (g i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) (p : PathPart) (b : List Bool) →
+    ml_part canon s p ≡ st → route_step s p ≡ some (b, none) → i ≡ path_index 1 b → Fits none target → After target rest i g →
+    Found s (List-cons-con st rest) g
+back_end_path s st rest g i Option-none-con p b mp rs ie fits after =
+    subst (λ r. Found s (List-cons-con st r) g) (sym after.0) (found_end s st p b g mp rs (after.1 ∙ ie))
+back_end_path s st rest g i (Option-some-con d) p b mp rs ie fits after =
+    let ended = inert_rest d fits rest after.0 after.1 in
+    let pos : 1 ≤ i = omega only (ie, index_pos b) in
+    let joined : Except-ok-con i ≡ Except-ok-con g =
+        sym (gindex_concat-root_right i (le_in pos)) ∙ ap (gindex_concat i) (sym ended.1) ∙ after.2 in
+    subst (λ r. Found s (List-cons-con st r) g) (sym ended.0) (found_end s st p b g mp rs (sym (ok_inj joined) ∙ ie))
+
+back_child_path : (s : Schema) (st : PathStep) (rest : Steps) (g i : ℕ) (p : PathPart) (b : List Bool) (t : Schema) →
+    ml_part canon s p ≡ st → route_step s p ≡ some (b, some t) → i ≡ path_index 1 b → Addressed canon false t →
+    After (Option-some-con (desc canon t)) rest i g → Backs rest → Found s (List-cons-con st rest) g ⊎ Beyond s (List-cons-con st rest)
+back_child_path s st rest g i p b t mp rs ie dom after ih =
+    elim (ih t after.0 dom after.1)
+      [ inl found ↦
+          let r = index_route t found.0 after.0 (route (some t) found.0) refl found.2 in
+          let next : next_schema s p ≡ t = grind (rs) in
+          let steps : ml_path canon s (p ∷ found.0) ≡ List-cons-con st rest =
+              ap₂ (λ x y. List-cons-con x y) mp (ap (λ u. ml_path canon u found.0) next ∙ found.1) in
+          let joined : Except-ok-con (path_index 1 (b ++ r.0)) ≡ Except-ok-con g =
+              sym (splice b r.0) ∙ ap₂ gindex_concat (sym ie) (sym r.2) ∙ after.2 in
+          inl (p ∷ found.0, steps, two_step s p found.0 b r.0 t rs r.1 ∙ ap some (ok_inj joined))
+      | inr beyond ↦ inr (inr (p, b, t, mp, rs, beyond)) ]
+
+back_read : (s : Schema) (st : PathStep) (rest : Steps) (g i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) →
+    Back1 s st i target → After target rest i g → Backs rest → Found s (List-cons-con st rest) g ⊎ Beyond s (List-cons-con st rest)
+back_read s st rest g i target (inl past) after ih = inr (inl past)
+back_read s st rest g i target (inr step) after ih = back_choice s st rest g i target step.0 step.1 step.2 step.3 step.4 step.5 step.6 after ih
+  where
+    back_choice : (s : Schema) (st : PathStep) (rest : Steps) (g i : ℕ) (target : P.Option {0} EthLib-Serialization-Ssz-Desc) (p : PathPart)
+        (b : List Bool) (c : Option Schema) → ml_part canon s p ≡ st → route_step s p ≡ some (b, c) → i ≡ path_index 1 b → Fits c target →
+        After target rest i g → Backs rest → Found s (List-cons-con st rest) g ⊎ Beyond s (List-cons-con st rest)
+    back_choice s st rest g i target p b none mp rs ie fits after ih = inl (back_end_path s st rest g i target p b mp rs ie fits after)
+    back_choice s st rest g i target p b (some t) mp rs ie fits after ih =
+        back_child_path s st rest g i p b t mp rs ie fits.1 (subst (λ o. After o rest i g) fits.0 after) ih
+
+-- The converse of `path_gindex`, under the canonical naming: wherever EthLib's `getGeneralizedIndex` gives a path an
+-- index on one of our types, the path is one of ours, read by `ml_path`, with the same index in our
+-- `get_generalized_index`, or it follows our steps and then names a progressive position at or past the list's limit,
+-- where our model has no index and EthLib's is the one `progressive_absent` gives.
+pub path_gindex_back : (s : Schema) (steps : Steps) (g : ℕ) → Addressed canon false s →
+    eth_index (desc canon s) steps ≡ Except-ok-con g → Found s steps g ⊎ Beyond s steps
+path_gindex_back s List-nil-con g dom ok = inl ([], refl, ap some (ok_inj ok))
+path_gindex_back s (List-cons-con st rest) g dom ok =
+    let sp = stepped (desc canon s) st rest g ok in
+    back_read s st rest g sp.0 sp.1 (step_back s st sp.0 sp.1 dom sp.2) sp.3 (λ t tail d e. path_gindex_back t rest tail d e)
+
+-- Both directions on the shared domain under the canonical naming: EthLib gives a path an index exactly when it is one
+-- of our paths with that index in our model, or a path past a progressive list's limit (`Beyond`), which a schema
+-- without progressive lists has none of.
+pub path_gindex_exact : (s : Schema) (steps : Steps) (g : ℕ) → Shared s → Valid s → widths_ok s ≡ true → spine_ok s ≡ true →
+    (Found s steps g → eth_index (desc canon s) steps ≡ Except-ok-con g) ×
+    (eth_index (desc canon s) steps ≡ Except-ok-con g → Found s steps g ⊎ Beyond s steps)
+path_gindex_exact s steps g shared valid wd spine =
+    let dom = addressed canon false s shared valid (widths_sound s wd) (canon_distinct s) spine in
+    (λ f. subst (λ x. eth_index (desc canon s) x ≡ Except-ok-con g) f.1 (path_gindex_addressed canon s f.0 g dom f.2),
+     λ e. path_gindex_back s steps g dom e)
