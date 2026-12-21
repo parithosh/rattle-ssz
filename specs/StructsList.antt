@@ -5,7 +5,7 @@ from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
 from std.Logic use ◌↔◌, ◌⊎◌, inl, inr
 from std.Option use Option, some, none
 from native.List use replicate, length, take, drop, get_elem?, length-take_of_le, length-drop, length-append, length-map, take-append-drop
-from native.Nat use mod-eq_of_lt
+from native.Nat use mod-eq_of_lt, mul-div_left
 from package.Rattle.ssz.specs use Bytes, number, unsigned, NativeValue, byte_list, bit_list, bit_vector, bits_value, pack_bits
 from native.Nat use div-add-mod', mul_comm, le-mul_of_pos_right
 from package.Rattle.ssz.specs use Schema, Value, sequence, values, more_values, empty_values, list_of, vector_of, child, fixed, Valid
@@ -20,6 +20,8 @@ from native.Bool use ltb, eqb
 from std.Bool use cond
 from package.Rattle.ssz.specs use Slot, widths, field_widths, fixed_slots, interleave, parse_fields, serialize_fields, header, variables, head_size, Fits
 from package.Rattle.ssz.specs use inline_bytes, pointer, split, starts, pointers_length, count_bound, list_count, pointers, table_width, payload, little_endian, encoded_length, slot_size, AcceptFields, Countable, Children, homogeneous, uniform_children, row_fields, fields_round_trip, encoded_fields, fixed_width
+from package.Rattle.ssz.specs use Rows, row_trees, NativeSchema, typed_round_trip, FixedRow, container, members
+from native.List use take_left, drop_left
 
 -- What the items of a sequence of one schema write, item by item.
 abbrev pub uniform_writes : Schema → Value → Type 0 × List (List ℕ)
@@ -717,3 +719,49 @@ pub basic_vector_node : (s : Schema) (k w : ℕ) (vs : List Value) → basic s �
     build_tree (vector_of s k) (sequence (values vs)) false [] ≡ reduce_nodes (chunk_roots b) ((k + (32 / w - 1)) / (32 / w))
 basic_vector_node s k w vs plain hit =
     rw (build_tree, tree_step, sequence_tree, plain, hit) refl
+
+-- ---- rows of written items, as the packed hasher's row trees
+
+-- Written native items read back as themselves, row by row: their rows are valid, and their row trees are the items' trees.
+pub rows_written : (s : Schema) (w : ℕ) (vs : List Value) → NativeSchema s → NativeValue (values vs) →
+    let f = uniform_writes s (values vs) in f.0 → Widths w f.1 →
+    Rows s w (length vs) (joined f.1) × (row_trees s w (length vs) (joined f.1) ≡ uniform_trees s vs)
+rows_written s w [] ns nv ok ws = (refl, refl)
+rows_written s w (v ∷ vs) ns nv ok ws =
+    let a = (write_value s v).1 in let rest = joined (uniform_writes s (values vs)).1 in
+    let rt = typed_round_trip s ns v nv.0 ok.0 in
+    let len : length a ≡ w = ws.0 in
+    let tk : take w (a ++ rest) ≡ a = rw (← len) (take_left a rest) in
+    let dr : drop w (a ++ rest) ≡ rest = rw (← len) (drop_left a rest) in
+    let ih = rows_written s w vs ns nv.1 ok.1 ws.1 in
+    let fits : w < suc (length (a ++ rest)) = grind (len, length-append a rest) in
+    let tree : build_tree s (read_value s (take w (a ++ rest))).1 false [] ≡ build_tree s v false [] =
+        ap (λ x. build_tree s x false []) (ap (λ b. (read_value s b).1) tk ∙ rt.1) in
+    ((fits, rw (tk) rt.0, rw (dr) ih.0), rw (dr, ih.1, tree) refl)
+
+-- What the packed hasher's rows need of written items, and the trees they then hash: the items'.
+pub rows_ready : (s : Schema) (ps : List Schema) (w : ℕ) (vs : List Value) (b : List ℕ) →
+    container (members ps) ≡ s → fixed s ≡ some w → Valid s → 0 < w → NativeSchema s → NativeValue (values vs) →
+    let f = uniform_writes s (values vs) in f.0 → Widths w f.1 → b ≡ joined f.1 →
+    FixedRow ps w × (length b / w ≡ length vs) × Rows s w (length vs) b × (row_trees s w (length vs) b ≡ uniform_trees s vs)
+rows_ready s ps w vs b same hit valid pos ns nv ok ws eq =
+    let f = uniform_writes s (values vs) in
+    let r = rows_written s w vs ns nv ok ws in
+    let len : length b ≡ length vs * w = rw (eq) (joined_length w f.1 ws) ∙ ap (λ k. k * w) (uniform_count s vs) in
+    let n : length b / w ≡ length vs = rw (len) (mul-div_left (length vs) pos) in
+    let v : Valid (container (members ps)) = rw (← same) at valid in
+    let fx : fixed (container (members ps)) ≡ some w = rw (← same) at hit in
+    ((v.1, fx), n, rw (eq) r.0, rw (eq) r.1)
+
+-- A list's root from the root of its items' trees, reduced in one step, and its count mixed in.
+pub rows_list : (s : Schema) (m : ℕ) (vs : List Value) (p r t : Schedule) (i j : Id) →
+    basic s ≡ false → length vs < suc m →
+    Builds p r i (root (reduce_nodes (uniform_trees s vs) m)) →
+    Adds r t j (pair (fetch (table r) i) (length_chunk (length vs))) →
+    Builds p t j (root (build_tree (list_of s m) (sequence (values vs)) false []))
+rows_list s m vs p r t i j plain le b a =
+    let ext : Extends (table p) (table t) = λ x h hit. a.1 x h (b.1 x h hit) in
+    let top : fetch (table r) i ≡ root (reduce_nodes (uniform_trees s vs) m) = b.2.1 in
+    let h : pair (fetch (table r) i) (length_chunk (length vs)) ≡ root (build_tree (list_of s m) (sequence (values vs)) false []) =
+        ap (λ x. pair x (length_chunk (length vs))) top ∙ sym (ap root (list_node s m vs plain le)) in
+    (a.0, ext, subst (λ x. Holds (table t) j x) h a.3)

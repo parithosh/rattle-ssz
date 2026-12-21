@@ -11,7 +11,7 @@ ghost { from std.List use map };
 ghost { from std.Bool use cond };
 
 use crate::packed::hash::{Plan, Ref};
-use crate::{Error, Root, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding, pair};
+use crate::{Error, Root, Schema, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding, pair};
 
 pub mod deneb;
 pub mod electra;
@@ -663,6 +663,33 @@ pub(crate) fn plan_vector<T: Fixed>(items: &[T], count: usize, plan: &mut Plan) 
 {
     let refs = plan_items(items, plan);
     plan.reduce(&refs, count)
+}
+
+/// A fixed container of a power of two of fields, which the packed hasher can lay out as rows.
+pub trait Rowed: Fixed {
+    /// The schemas of its fields.
+    fn parts() -> Vec<Schema>
+        ensures { (specs.container (specs.members result) ≡ Self-Fixed.schema) × (2 ^ specs.depth (length result) ≡ length result) × specs.NativeSchema Self-Fixed.schema × specs.Packable Self-Fixed.schema }
+    ;
+}
+
+/// A list of fixed containers, as a node in a plan of hashes: their bytes as rows, so that a field equal to the one
+/// above it, as most of the validators' are, joins the plan once.
+#[total]
+pub(crate) fn plan_rows<T: Rowed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
+{
+    if items.len() < 8 {
+        return plan_list(items, limit, plan);
+    }
+    let w = T::width();
+    native_items(items);
+    let parts = T::parts();
+    let mut bytes = Vec::with_capacity(items.len().saturating_mul(w));
+    write_items(items, &mut bytes);
+    let node = plan.rows(&parts, &bytes, w, limit);
+    plan.mix(node, items.len())
 }
 
 /// A byte list, as a node in a plan of hashes: the chunks of its bytes, mixed with their count.

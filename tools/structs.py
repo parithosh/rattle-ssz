@@ -241,6 +241,27 @@ def plain(s):
     return s == DEPOSIT_PROOF
 
 
+def runtime_schema(s):
+    """The runtime `Schema` of a leaf field, or None."""
+    k = s[0]
+    if k == 'uint':
+        return {1: 'Schema::Uint8', 8: 'Schema::Uint64', 32: 'Schema::Uint256'}.get(s[1])
+    if k == 'bool':
+        return 'Schema::Bool'
+    if k == 'byte_vector' and s[1][0] == s[1][1]:
+        return f'Schema::ByteVector({s[1][0]})'
+    return None
+
+
+def rowed(s):
+    """A plain container of a power of two of leaf fields: the packed hasher lays a list of them out as rows."""
+    if s[0] != 'struct' or not plain(s):
+        return False
+    fields = SCHEMAS[s[1]][1]
+    n = len(fields)
+    return n >= 2 and n & (n - 1) == 0 and all(runtime_schema(f) for f in fields)
+
+
 def rust_type(s):
     k = s[0]
     if k == 'uint':
@@ -341,6 +362,9 @@ def plain_type(name):
     for i, f in enumerate(names):
         rt.append(f'        let r{i} = self.{f}.plan(plan);')
     rt.append(f'        plan.reduce(&[{", ".join(f"r{i}" for i in range(n))}], {n})\n    }}\n')
+    if rowed(('struct', name)):
+        parts = ', '.join(runtime_schema(f) for f in fields)
+        rt.insert(0, f'impl Rowed for {name} {{\n    #[total]\n    fn parts() -> Vec<Schema> {{\n        vec![{parts}]\n    }}\n}}\n')
     rt.append('    #[total]\n    fn put(&self, out: &mut [u8]) {')
     for i, f in enumerate(names[:-1]):
         src = 'out' if i == 0 else 'rest'
@@ -767,6 +791,8 @@ def plan_call(s, f):
     if k == 'vector_basic':
         return f'plan_basic_vector(&self.{f}, {lim(s[2])}, plan)', 'plan_basic_vector'
     if k == 'list_fixed':
+        if rowed(s[1]):
+            return f'plan_rows(&self.{f}, {lim(s[2])}, plan)', 'plan_rows'
         return f'plan_list(&self.{f}, {lim(s[2])}, plan)', 'plan_list'
     if k == 'vector_fixed':
         return f'plan_vector(&self.{f}, {lim(s[2])}, plan)', 'plan_vector'
@@ -1459,9 +1485,9 @@ RT_HEAD = '''#![dialect(Rust)]
 ghost {{ from std.List use map }};
 ghost {{ from std.Bool use cond }};
 {forks_use}
-use crate::{{Error, Root, Value}};
+use crate::{{Error, Root, Schema, Value}};
 use crate::packed::hash::{{Plan, Ref, start, finish}};
-use super::{{plan_list, plan_vector, plan_basic_list, plan_basic_vector, plan_bytelist, plan_var_list, plan_checked_list}};
+use super::{{Rowed, plan_rows, plan_list, plan_vector, plan_basic_list, plan_basic_vector, plan_bytelist, plan_var_list, plan_checked_list}};
 use super::{{Fixed, Variable, Checked, Bitlist, Bitvector, Transaction, DepositProof, U256, bytes_value, merkle, pick}};
 use super::{{write_list_bytes, write_vector_bytes, write_list_u8, read_list_bytes, read_vector_bytes}};
 use super::{{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root}};
