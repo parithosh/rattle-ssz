@@ -160,6 +160,51 @@ fn unpack_refusals_match_decode() {
     }
 }
 
+// A prepared schema reads as `unpack` does: the same records and the same refusals, whether its plan covers the
+// schema or `fixed` checked it; an invalid schema is refused when it is prepared.
+#[test]
+fn prepared_unpack_matches_unpack() {
+    let plain = Schema::Container(vec![Schema::Uint16, Schema::ByteList(4)]);
+    let late = Schema::Container(vec![Schema::ByteList(1), Schema::Bool]);
+    let nested = Schema::List(Box::new(Schema::Container(vec![Schema::ByteList(1), Schema::Bool, Schema::Uint8])), 4);
+    let rows = Schema::List(Box::new(Schema::Container(vec![Schema::Uint8, Schema::Bool])), 4);
+    let vector = Schema::Vector(Box::new(Schema::Container(vec![Schema::ByteVector(2), Schema::BitVector(3)])), 2);
+    let union = Schema::Container(vec![Schema::Uint8, Schema::CompatibleUnion(vec![(1, Schema::Uint8)])]);
+    let cases: Vec<(&Schema, Vec<u8>)> = vec![
+        (&plain, vec![2, 1, 6, 0, 0, 0, 7, 9]),
+        (&plain, vec![2, 1, 6, 0]),
+        (&late, vec![5, 0, 0, 0, 2, 1, 2]),
+        (&late, vec![5, 0, 0, 0, 1, 1]),
+        (&nested, vec![4, 0, 0, 0, 6, 0, 0, 0, 1, 3, 2]),
+        (&nested, vec![4, 0, 0, 0, 6, 0, 0, 0, 2, 3, 2]),
+        (&nested, vec![4, 0, 0, 0, 9, 0, 0, 0, 2]),
+        (&rows, vec![1, 0, 2, 1]),
+        (&rows, vec![1, 2]),
+        (&vector, vec![1, 2, 7, 3, 4, 5]),
+        (&vector, vec![1, 2, 8, 3, 4, 5]),
+        (&union, vec![9, 5, 0, 0, 0, 1, 7]),
+        (&union, vec![9, 5, 0, 0, 0, 2, 7]),
+    ];
+    for (schema, bytes) in cases {
+        let prepared = schema.prepare().unwrap();
+        let once = schema.unpack(&bytes);
+        let twice = prepared.unpack(&bytes);
+        assert_eq!(once.is_ok(), twice.is_ok());
+        match (once, twice) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!(a.encode(), bytes);
+                assert_eq!(b.encode(), bytes);
+                assert_eq!(a.hash_tree_root(), b.hash_tree_root());
+            }
+            (Err(a), Err(b)) => assert_eq!(a, b),
+            _ => unreachable!(),
+        }
+    }
+    let empty = Schema::Container(vec![]);
+    assert_eq!(empty.prepare().err(), empty.unpack(&[]).err());
+    assert!(Schema::Vector(Box::new(Schema::Uint8), 0).prepare().is_err());
+}
+
 // The packed path holds compatible unions: a record keeps the union's bytes, and expands, writes and hashes as the
 // value `decode` reads. It refuses what `decode` refuses, for the same reason.
 #[test]
