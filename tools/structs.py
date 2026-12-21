@@ -679,10 +679,10 @@ def read_call(s, x):
         return f'Bitlist::read({x}, {lim(s[1])})', 'read'
     if k == 'bytes':
         return f'read_bytelist({x}, {lim(s[1])})', 'read_bytelist'
-    if k in ('list_basic', 'list_fixed'):
-        return f'read_list({x}, {lim(s[2])})', 'read_list'
-    if k in ('vector_basic', 'vector_fixed'):
-        return f'read_vector({x}, {lim(s[2])})', 'read_vector'
+    if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
+        # Byte arrays read in one copy.
+        fn = ('read_list' if k.startswith('list') else 'read_vector') + ('_bytes' if s[1][0] == 'byte_vector' else '')
+        return f'{fn}({x}, {lim(s[2])})', fn
     if k in ('txs', 'list_var'):
         return f'read_var_list({x}, {lim(s[2])}, minimal)', 'read_var_list'
     if k == 'list_checked':
@@ -1361,7 +1361,7 @@ ghost {{ from std.Bool use cond }};
 {forks_use}
 use crate::{{Error, Root, Value}};
 use super::{{Fixed, Variable, Checked, Bitlist, Bitvector, Transaction, DepositProof, U256, bytes_value, merkle, pick}};
-use super::{{write_list_bytes, write_vector_bytes, write_list_u8}};
+use super::{{write_list_bytes, write_vector_bytes, write_list_u8, read_list_bytes, read_vector_bytes}};
 use super::{{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root}};
 use super::{{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root}};
 use super::{{checked_list_size, write_checked_list, read_checked_list, checked_list_root, native_checked_items}};
