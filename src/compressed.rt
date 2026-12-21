@@ -1,0 +1,106 @@
+#![dialect(Rust)]
+
+//! Compressed multiproofs: a helper that is the root of an all-zero subtree goes as its depth.
+
+ghost { use Rattle.ssz.specs.Compressed };
+use crate::merkle::padding;
+use crate::{MultiProof, Root};
+
+/// A helper hash of a compressed proof.
+pub enum Helper {
+    Hash(Root),
+    /// The root of an all-zero subtree of this depth.
+    Zero(u8),
+}
+
+impl Drop for Helper {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Helper {
+    ghost Value = { Compressed.Helper };
+    ghost Hash = { Compressed.hash };
+    ghost Zero = { Compressed.zero };
+}
+
+pub struct CompressedMultiProof {
+    pub leaves: Vec<Root>,
+    pub helpers: Vec<Helper>,
+}
+
+/// The depth below 65 whose zero root this is.
+#[total]
+fn zero_level(hash: &Root) -> Option<u8>
+    ensures { elim result [ None ↦ (d : ℕ) → d < 65 → hash.now ≡ specs.zero_root d → ⊥ | Some d ↦ (d < 65) × (specs.zero_root d ≡ hash.now) ] }
+{
+    let mut d: u8 = 0;
+    while d < 65 {
+        if crate::equal_root(hash, &padding(d as u32)) {
+            return Some(d);
+        }
+        d += 1;
+    }
+    None
+}
+
+#[total]
+fn copy_roots(mut roots: &[Root]) -> Vec<Root>
+    ensures { result ≡ roots.now }
+{
+    let mut out = Vec::new();
+    while !roots.is_empty() {
+        let (&root, rest) = roots.split_first().unwrap();
+        out.push(root);
+        roots = rest;
+    }
+    out
+}
+
+impl MultiProof {
+    /// The same proof with every zero-subtree root among the helpers sent as its depth.
+    #[total]
+    pub fn compress(&self) -> CompressedMultiProof
+        ensures { (result.leaves ≡ self.now.leaves) × (Compressed.expand result.helpers ≡ self.now.helpers) × Compressed.Compressed result.helpers }
+    {
+        let mut helpers = Vec::new();
+        let mut rest = self.helpers.as_slice();
+        while !rest.is_empty() {
+            let (hash, more) = rest.split_first().unwrap();
+            helpers.push(match zero_level(hash) {
+                Some(d) => Helper::Zero(d),
+                None => Helper::Hash(*hash),
+            });
+            rest = more;
+        }
+        CompressedMultiProof { leaves: copy_roots(&self.leaves), helpers }
+    }
+}
+
+impl CompressedMultiProof {
+    /// The proof with the zero-subtree roots put back.
+    #[total]
+    pub fn decompress(&self) -> MultiProof
+        ensures { (result.leaves ≡ self.now.leaves) × (result.helpers ≡ Compressed.expand self.now.helpers) }
+    {
+        let mut helpers = Vec::new();
+        let mut rest = self.helpers.as_slice();
+        while !rest.is_empty() {
+            let (helper, more) = rest.split_first().unwrap();
+            helpers.push(match helper {
+                Helper::Hash(hash) => *hash,
+                Helper::Zero(d) => padding(*d as u32),
+            });
+            rest = more;
+        }
+        MultiProof { leaves: copy_roots(&self.leaves), helpers }
+    }
+
+    /// Whether the proof shows these leaves at `indices` under `expected`, as `MultiProof::verify`.
+    #[total]
+    pub fn verify(&self, indices: &[u64], expected: Root) -> bool
+        ensures { (result ≡ true) ↔ specs.Collect [] indices.now self.now.leaves (Compressed.expand self.now.helpers) expected }
+    {
+        self.decompress().verify(indices, expected)
+    }
+}

@@ -131,3 +131,22 @@ fn preset_devnet_override() {
     assert!(deneb_state().resolve(&deneb_constants()).is_none());
     assert!(Shape::ByteList(b"1/0".to_vec()).resolve(&table).is_none());
 }
+
+#[test]
+fn shape_arrays_per_dimension() {
+    use crate::expr::Dim;
+    let table = constants(&[("MAX_ROWS", 16), ("WIDTH", 4)]);
+    // [[u64; WIDTH * 8]; ≤ MAX_ROWS]
+    let shape = Shape::array(Shape::Exact(Schema::Uint64), vec![Dim::List(b"MAX_ROWS".to_vec()), Dim::Vector(b"WIDTH*8".to_vec())]);
+    let want = Schema::List(Box::new(Schema::Vector(Box::new(Schema::Uint64), 32)), 16);
+    assert!(same_schema(&shape.resolve(&table).unwrap(), &want));
+    // Three dimensions over byte lists: [[[ByteList ≤ 2]; 3]; ≤ 5]
+    let bytes = Shape::array(
+        Shape::ByteList(b"2".to_vec()),
+        vec![Dim::List(b"5".to_vec()), Dim::Vector(b"3".to_vec())],
+    );
+    let want = Schema::List(Box::new(Schema::Vector(Box::new(Schema::ByteList(2)), 3)), 5);
+    assert!(same_schema(&bytes.resolve(&table).unwrap(), &want));
+    assert!(same_schema(&Shape::array(Shape::Exact(Schema::Bool), vec![]).resolve(&table).unwrap(), &Schema::Bool));
+    assert!(Shape::array(Shape::Exact(Schema::Bool), vec![Dim::List(b"MISSING".to_vec())]).resolve(&table).is_none());
+}
