@@ -128,6 +128,12 @@ fn main() {
             };
             (schema, block, input)
         }
+        // Held-out inputs: consensus-specs' Electra mainnet ssz_static random cases, never seen while tuning.
+        c if c.starts_with("electra-block-") || c.starts_with("electra-state-") => {
+            let input = std::fs::read(format!("{}/{}.ssz", dir, case)).unwrap();
+            let schema = if c.starts_with("electra-block-") { forks::electra_beacon_block(false) } else { forks::electra_beacon_state(false) };
+            (schema, false, input)
+        }
         // fork-<name>: the Deneb mainnet state carried into that fork. Only
         // fork-deneb has the fixture's root; the others check the packed root
         // against the recursive one.
