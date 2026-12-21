@@ -25,7 +25,7 @@ from native.List use replicate-append-replicate, take-replicate, drop-replicate
 from native.Nat use min-eq_left, min-eq_right
 from native.List use length, get_or, set, replicate
 from native.List use length-set, length-replicate, length-take
-from native.List use get_or-set_same, get_or-set-ne
+from native.List use get_or-set_same, get_or-set-ne, take-set_of_le, take-append_of_le, take_left, map-set
 from native.List use get_or-drop, get_or-take, take-suc, get_elem?
 from native.List use drop-take, take-take, take-append, drop-drop, take_of_length-le
 from native.List use take-add, get_or-drop, drop-append, drop_of_length-le
@@ -4539,6 +4539,274 @@ pub free_pick : (p s : Schema) (i : ℕ) (r : Option ℕ) → child p i ≡ some
 free_pick p s i none hit h = tt
 free_pick p s i (some w) hit h = grind
 
+-- What one walk of a checked schema plans for `unpack`, in preorder: at each node, its fixed width and the width at
+-- which it accepts any bytes, each coded as 0 for none, and how many nodes its subtree holds. A chain of fields has
+-- no node of its own.
+abbrev pub plan_size : Schema → ℕ
+plan_size no_fields = 0
+plan_size (field _ s ss) = plan_size s + plan_size ss
+plan_size (container ss) = suc (plan_size ss)
+plan_size (list_of s _) = suc (plan_size s)
+plan_size (vector_of s _) = suc (plan_size s)
+plan_size _ = 1
+
+abbrev pub code : Option ℕ → ℕ
+code none = 0
+code (some n) = n
+
+abbrev pub uncode : ℕ → Option ℕ
+uncode zero = none
+uncode (suc n) = some (suc n)
+
+pub unplan_code : (w : Option ℕ) → Positive w → uncode (code w) ≡ w
+unplan_code none ok = refl
+unplan_code (some zero) bad = absurd (grind (bad))
+unplan_code (some (suc n)) ok = refl
+
+pub code_cases : (w : Option ℕ) (a : ℕ) → Positive w → a ≡ code w → ((a ≡ 0) → w ≡ none) × ((a ≢ 0) → w ≡ some a)
+code_cases none a ok eq = (λ z. refl, λ nz. absurd (nz (grind (eq))))
+code_cases (some n) a ok eq = (λ z. absurd (grind (ok, eq, z)), λ nz. grind (eq))
+
+pub uncode_nz : (a : ℕ) → a ≢ 0 → uncode a ≡ some a
+uncode_nz zero nz = absurd (nz refl)
+uncode_nz (suc a) nz = refl
+
+abbrev pub FreeOK : Schema → Option ℕ → Type 0
+FreeOK _ none = Unit {0}
+FreeOK s (some w) = FreeAt s w
+
+abbrev pub Plan : Type 0
+Plan = List (ℕ × ℕ × ℕ)
+
+abbrev pub NodeAt : Plan → ℕ → Schema → Type 0
+NodeAt t i s = (i < length t) × Positive (fixed s) × ((get_or t i (0, 0, 0)).0 ≡ code (fixed s)) ×
+    FreeOK s (uncode (get_or t i (0, 0, 0)).1) × ((get_or t i (0, 0, 0)).2 ≡ plan_size s)
+
+abbrev pub PlanAt : Plan → ℕ → Schema → Type 0
+PlanAt t i no_fields = Unit {0}
+PlanAt t i (field _ s ss) = NodeAt t i s × PlanAt t i s × PlanAt t (i + plan_size s) ss
+PlanAt t i (container ss) = NodeAt t i (container ss) × PlanAt t (suc i) ss
+PlanAt t i (list_of s n) = NodeAt t i (list_of s n) × NodeAt t (suc i) s × PlanAt t (suc i) s
+PlanAt t i (vector_of s n) = NodeAt t i (vector_of s n) × NodeAt t (suc i) s × PlanAt t (suc i) s
+PlanAt t i s = NodeAt t i s
+
+-- A plan position for a schema that `unpack` reads: its node and everything below it.
+abbrev pub PlanFor : Plan → ℕ → Schema → Type 0
+PlanFor t p s = PlanAt t p s × NodeAt t p s
+
+-- The walk extends the plan it was given by one subtree, keeping what was planned before.
+abbrev pub Planned : Plan → Plan → Schema → Type 0
+Planned t t' s = (length t' ≡ length t + plan_size s) × (take (length t) t' ≡ t) × PlanAt t' (length t) s
+
+pub node_prefix : (t t' : Plan) (i : ℕ) (s : Schema) → take (length t) t' ≡ t → NodeAt t i s → NodeAt t' i s
+node_prefix t t' i s pre h =
+    let lt = length-take (length t) t' in
+    let g = get_or-take (length t) t' i (0, 0, 0) h.0 in
+    grind (lt, g)
+
+pub plan_prefix : (t t' : Plan) (i : ℕ) (s : Schema) → take (length t) t' ≡ t → PlanAt t i s → PlanAt t' i s
+plan_prefix t t' i no_fields pre h = tt
+plan_prefix t t' i (field n s ss) pre h =
+    (node_prefix t t' i s pre h.0, plan_prefix t t' i s pre h.1, plan_prefix t t' (i + plan_size s) ss pre h.2)
+plan_prefix t t' i (container ss) pre h = (node_prefix t t' i (container ss) pre h.0, plan_prefix t t' (suc i) ss pre h.1)
+plan_prefix t t' i (list_of s n) pre h =
+    (node_prefix t t' i (list_of s n) pre h.0, node_prefix t t' (suc i) s pre h.1, plan_prefix t t' (suc i) s pre h.2)
+plan_prefix t t' i (vector_of s n) pre h =
+    (node_prefix t t' i (vector_of s n) pre h.0, node_prefix t t' (suc i) s pre h.1, plan_prefix t t' (suc i) s pre h.2)
+plan_prefix t t' i s pre h = node_prefix t t' i s pre h
+
+pub node_set : (t : Plan) (j i : ℕ) (x : ℕ × ℕ × ℕ) (s : Schema) → j < i → NodeAt t i s → NodeAt (set t j x) i s
+node_set t j i x s lt h =
+    let ne : j ≢ i = λ eq. grind (eq, lt) in
+    grind (length-set t j x, get_or-set-ne t j i x (0, 0, 0) ne)
+
+pub plan_set : (t : Plan) (j i : ℕ) (x : ℕ × ℕ × ℕ) (s : Schema) → j < i → PlanAt t i s → PlanAt (set t j x) i s
+plan_set t j i x no_fields lt h = tt
+plan_set t j i x (field n s ss) lt h =
+    (node_set t j i x s lt h.0, plan_set t j i x s lt h.1, plan_set t j (i + plan_size s) x ss (omega) h.2)
+plan_set t j i x (container ss) lt h = (node_set t j i x (container ss) lt h.0, plan_set t j (suc i) x ss (omega) h.1)
+plan_set t j i x (list_of s n) lt h =
+    (node_set t j i x (list_of s n) lt h.0, node_set t j (suc i) x s (omega) h.1, plan_set t j (suc i) x s (omega) h.2)
+plan_set t j i x (vector_of s n) lt h =
+    (node_set t j i x (vector_of s n) lt h.0, node_set t j (suc i) x s (omega) h.1, plan_set t j (suc i) x s (omega) h.2)
+plan_set t j i x s lt h = node_set t j i x s lt h
+
+-- What the walk plans below a node that it has pushed at the end of the plan: its fields', its item's, or nothing.
+abbrev pub KidsPlanned : Plan → Plan → Schema → Type 0
+KidsPlanned t t' (container ss) = Planned t t' ss
+KidsPlanned t t' (list_of s _) = Planned t t' s × NodeAt t' (length t) s
+KidsPlanned t t' (vector_of s _) = Planned t t' s × NodeAt t' (length t) s
+KidsPlanned t t' no_fields = ⊥
+KidsPlanned t t' (field _ _ _) = ⊥
+KidsPlanned t t' _ = t' ≡ t
+
+pub plan_nil : (t : Plan) → Planned t t no_fields
+plan_nil t = (grind, take-length t, tt)
+
+-- The plan of a field, then that of the fields after it, is the plan of the chain.
+pub plan_cons : (s : Schema) (fs : List Schema) (t0 t1 t2 : Plan) →
+    Planned t0 t1 s → NodeAt t1 (length t0) s → Planned t1 t2 (members fs) → Planned t0 t2 (members (s ∷ fs))
+plan_cons s fs t0 t1 t2 a node b =
+    let tt' = take-take (length t0) (length t1) t2 in
+    let m = min-eq_left {n = length t0} {m = length t1} (omega) in
+    let pre : take (length t0) t2 ≡ t0 = grind (tt', m, a.1, b.1) in
+    (grind, pre, (node_prefix t1 t2 (length t0) s b.1 node, plan_prefix t1 t2 (length t0) s b.1 a.2, grind (b.2)))
+
+pub members_fields_only : (fs : List Schema) → FieldsOnly (members fs)
+members_fields_only [] = tt
+members_fields_only (s ∷ fs) = members_fields_only fs
+
+-- A chain of fields that are each native has a positive width when it has one.
+pub native_positive : (ss : Schema) → NativeSchema ss → ss ≢ no_fields → FieldsOnly ss → Positive (fixed ss)
+native_positive (field t s no_fields) ok ne only = grind (ok.0)
+native_positive (field t s (field u a b)) ok ne only =
+    let rest = native_positive (field u a b) ok.2 (λ bad. grind (bad)) only in grind (ok.0, rest)
+native_positive (field t s ss) ok ne only = absurd (grind (only))
+native_positive no_fields ok ne only = absurd (ne refl)
+native_positive ss ok ne only = absurd (grind (only))
+
+-- The fields of a container, and a chain as a list.
+abbrev pub fields_of : Schema → Schema
+fields_of (container ss) = ss
+fields_of _ = no_fields
+
+abbrev pub chain_list : Schema → List Schema
+chain_list (field _ s ss) = s ∷ chain_list ss
+chain_list _ = []
+
+pub chain_members : (fs : List Schema) → chain_list (members fs) ≡ fs
+chain_members [] = refl
+chain_members (s ∷ fs) = grind (chain_members fs)
+
+pub combine_zero : (w : Option ℕ) → combine (some 0) w ≡ w
+combine_zero none = refl
+combine_zero (some n) = grind
+
+-- The fields of a chain from the `i`th on.
+abbrev pub fields_from : Schema → ℕ → Schema
+fields_from ss zero = ss
+fields_from (field _ _ rest) (suc i) = fields_from rest i
+fields_from _ (suc _) = no_fields
+
+-- A subtree's nodes stay within the plan.
+pub plan_bound : (t : Plan) (j : ℕ) (s : Schema) → PlanAt t j s → j ≤ length t → j + plan_size s ≤ length t
+plan_bound t j no_fields h le = grind
+plan_bound t j (field n a b) h le =
+    let x = plan_bound t j a h.1 le in
+    let y = plan_bound t (j + plan_size a) b h.2 x in
+    grind
+plan_bound t j (container ss) h le = grind (plan_bound t (suc j) ss h.1 (grind (h.0)))
+plan_bound t j (list_of a n) h le = grind (plan_bound t (suc j) a h.2 (grind (h.0)))
+plan_bound t j (vector_of a n) h le = grind (plan_bound t (suc j) a h.2 (grind (h.0)))
+plan_bound t j s h le = grind (h)
+
+-- Where the plan of a container's fields, or of a list's item, is found while its children are read.
+abbrev pub Cursor : Plan → ℕ → Schema → ℕ → ℕ → Type 0
+Cursor t p (container ss) i j = PlanAt t j (fields_from ss i) × (j ≤ length t)
+Cursor t p (list_of s _) i j = NodeAt t (suc p) s × PlanAt t (suc p) s
+Cursor t p (vector_of s _) i j = NodeAt t (suc p) s × PlanAt t (suc p) s
+Cursor _ _ _ _ _ = Unit {0}
+
+pub cursor_init : (t : Plan) (p : ℕ) (s : Schema) → PlanAt t p s → Cursor t p s 0 (suc p)
+cursor_init t p (container ss) h = (h.1, grind (h.0))
+cursor_init t p (list_of a n) h = (h.1, h.2)
+cursor_init t p (vector_of a n) h = (h.1, h.2)
+cursor_init t p s h = tt
+
+-- The cursor at the `i`th field gives that field's plan, and moves past its subtree to the next field.
+pub cursor_field : (t : Plan) (j : ℕ) (ss : Schema) (i : ℕ) (s : Schema) → member_at ss i ≡ some s →
+    PlanAt t j (fields_from ss i) → j ≤ length t →
+    NodeAt t j s × PlanAt t j s × PlanAt t (j + plan_size s) (fields_from ss (suc i)) × (j + plan_size s ≤ length t)
+cursor_field t j (field n a rest) zero s hit h le =
+    let same : a ≡ s = grind (hit) in
+    let b = plan_bound t j a h.1 le in
+    grind (same, h, b)
+cursor_field t j (field n a rest) (suc i) s hit h le = cursor_field t j rest i s hit (grind (h)) le
+cursor_field t j ss i s hit h le = absurd (grind (hit))
+
+-- What the cursor gives the child it is at: a container's field gets the plan there and the cursor moves past it;
+-- a list's or vector's item gets the plan after its parent's node.
+abbrev pub ChildPlan : Plan → ℕ → Schema → ℕ → ℕ → Schema → Type 0
+ChildPlan t p (container ss) i j c =
+    PlanFor t j c × (j + plan_size c ≤ length t) × Cursor t p (container ss) (suc i) (j + plan_size c)
+ChildPlan t p (list_of u n) i j c = PlanFor t (suc p) c
+ChildPlan t p (vector_of u n) i j c = PlanFor t (suc p) c
+ChildPlan _ _ _ _ _ _ = Unit {0}
+
+pub cursor_child : (t : Plan) (p : ℕ) (s : Schema) (i j : ℕ) (c : Schema) → Cursor t p s i j →
+    child s i ≡ some c → ChildPlan t p s i j c
+cursor_child t p (container ss) i j c h hit =
+    let r = cursor_field t j ss i c (grind (hit)) h.0 h.1 in ((r.1, r.0), r.3, (r.2, r.3))
+cursor_child t p (list_of u n) i j c h hit = let same : c ≡ u = grind (hit) in grind (h, same)
+cursor_child t p (vector_of u n) i j c h hit = let same : c ≡ u = grind (hit) in grind (h, same)
+cursor_child t p s i j c h hit = tt
+
+pub plan_item : (t : Plan) (p : ℕ) (s u : Schema) → Repeats s u → PlanFor t p s → PlanFor t (suc p) u
+plan_item t p (list_of a n) u same h = grind (h.0.2, h.0.1, same)
+plan_item t p (vector_of a n) u same h = grind (h.0.2, h.0.1, same)
+plan_item t p s u bad h = absurd (grind (bad))
+
+-- A schema with no node below it in a plan.
+abbrev pub Leaf : Schema → Type 0
+Leaf (container _) = ⊥
+Leaf (list_of _ _) = ⊥
+Leaf (vector_of _ _) = ⊥
+Leaf no_fields = ⊥
+Leaf (field _ _ _) = ⊥
+Leaf _ = Unit {0}
+
+pub leaf_kids : (t : Plan) (s : Schema) → Leaf s → KidsPlanned t t s
+leaf_kids t (container _) bad = absurd bad
+leaf_kids t (list_of _ _) bad = absurd bad
+leaf_kids t (vector_of _ _) bad = absurd bad
+leaf_kids t no_fields bad = absurd bad
+leaf_kids t (field _ _ _) bad = absurd bad
+leaf_kids t s ok = refl
+
+-- The node pushed before its children, set once they are planned, completes the plan of its subtree.
+pub plan_finish : (t t' : Plan) (s : Schema) (w f : ℕ) →
+    KidsPlanned (t ++ [ (0, 0, 1) ]) t' s → Positive (fixed s) → w ≡ code (fixed s) → FreeOK s (uncode f) →
+    let k = length t' - length t in
+    Planned t (set t' (length t) (w, f, k)) s × NodeAt (set t' (length t) (w, f, k)) (length t) s
+plan_finish t t' no_fields w f kids pos fw ff = absurd kids
+plan_finish t t' (field n a b) w f kids pos fw ff = absurd kids
+plan_finish t t' (container ss) w f kids pos fw ff =
+    let i = length t in let k = length t' - i in let x : ℕ × ℕ × ℕ = (w, f, k) in
+    let l1 = length-append t [ (0, 0, 1) ] in
+    let tk = take-take i (suc i) t' in
+    let pt = take-append_of_le i t [ (0, 0, 1) ] (omega) in let tl = take_left t [ (0, 0, 1) ] in
+    let st = take-set_of_le i t' i x (omega) in
+    let node : NodeAt (set t' i x) i (container ss) = grind (length-set t' i x, get_or-set_same t' i x (0, 0, 0) (grind)) in
+    let below = plan_set t' i (suc i) x ss (omega) (grind (kids.2)) in
+    ((grind (length-set t' i x), grind, (node, below)), node)
+plan_finish t t' (list_of s m) w f kids pos fw ff =
+    let i = length t in let k = length t' - i in let x : ℕ × ℕ × ℕ = (w, f, k) in
+    let l1 = length-append t [ (0, 0, 1) ] in
+    let tk = take-take i (suc i) t' in
+    let pt = take-append_of_le i t [ (0, 0, 1) ] (omega) in let tl = take_left t [ (0, 0, 1) ] in
+    let st = take-set_of_le i t' i x (omega) in
+    let node : NodeAt (set t' i x) i (list_of s m) = grind (length-set t' i x, get_or-set_same t' i x (0, 0, 0) (grind)) in
+    let item = node_set t' i (suc i) x s (omega) (grind (kids.1)) in
+    let below = plan_set t' i (suc i) x s (omega) (grind (kids.0.2)) in
+    ((grind (length-set t' i x), grind, (node, item, below)), node)
+plan_finish t t' (vector_of s m) w f kids pos fw ff =
+    let i = length t in let k = length t' - i in let x : ℕ × ℕ × ℕ = (w, f, k) in
+    let l1 = length-append t [ (0, 0, 1) ] in
+    let tk = take-take i (suc i) t' in
+    let pt = take-append_of_le i t [ (0, 0, 1) ] (omega) in let tl = take_left t [ (0, 0, 1) ] in
+    let st = take-set_of_le i t' i x (omega) in
+    let node : NodeAt (set t' i x) i (vector_of s m) = grind (length-set t' i x, get_or-set_same t' i x (0, 0, 0) (grind)) in
+    let item = node_set t' i (suc i) x s (omega) (grind (kids.1)) in
+    let below = plan_set t' i (suc i) x s (omega) (grind (kids.0.2)) in
+    ((grind (length-set t' i x), grind, (node, item, below)), node)
+plan_finish t t' s w f kids pos fw ff =
+    let i = length t in let k = length t' - i in let x : ℕ × ℕ × ℕ = (w, f, k) in
+    let l1 = length-append t [ (0, 0, 1) ] in let tl = take_left t [ (0, 0, 1) ] in
+    let st = take-set_of_le i t' i x (omega) in
+    let node : NodeAt (set t' i x) i s =
+        grind (kids, length-set t' i x, get_or-set_same t' i x (0, 0, 0) (grind (kids))) in
+    ((grind (kids, length-set t' i x), grind (kids), node), node)
+
 abbrev pub sequence_layout : Schema → List ℕ → ℕ → List ℕ × Inserts
 sequence_layout p b n = let ss = widths (field_widths p n) in compact p 0 ss (parse_fields ss b) 0
 
@@ -5951,7 +6219,7 @@ pub countable_ok_iff : (w : Option ℕ) (limit : ℕ) (bs : List ℕ) →
 countable_ok_iff (some w) limit bs = grind
 countable_ok_iff none limit bs = grind (length-eq-zero_iff bs)
 
--- The model of `Schema::decode`'s error at a valid schema, in the order EthLib meets the faults:
+-- The model of `Schema::uncode`'s error at a valid schema, in the order EthLib meets the faults:
 -- the 2 ^ 32 bound, the exact width, the fixed part, the fields written in place (a struct with offsets only),
 -- the offset table, then each part in turn.
 
@@ -6168,7 +6436,7 @@ accepted_below (suc n) s lt = accepted_step s (λ t smaller. accepted_below n t 
 pub accepted_kind : (s : Schema) → Accepted s
 accepted_kind s = accepted_below (suc (schema_size s)) s omega
 
--- The packed path's refusals. `unpack` reads as `decode` does, compatible unions included, except that it holds no
+-- The packed path's refusals. `unpack` reads as `uncode` does, compatible unions included, except that it holds no
 -- legacy union: one is refused as a schema, wherever it stands and whatever its bytes are, when it is reached.
 abbrev pub pack_body : ErrReader → ErrReader
 pack_body er (union_of _) _ = some err_schema
@@ -6195,7 +6463,7 @@ parts_inline_none er p i [] xs quiet = refl
 parts_inline_none er p i (inline_bytes _ ∷ _) [] quiet = refl
 parts_inline_none er p i (pointer ∷ _) [] quiet = refl
 
--- On a schema without a legacy union anywhere (`Packable`), the packed path refuses exactly as `decode` does.
+-- On a schema without a legacy union anywhere (`Packable`), the packed path refuses exactly as `uncode` does.
 abbrev pub PackAgrees : Schema → Type 0
 PackAgrees s = (b : List ℕ) → pack_kind s b ≡ decode_kind s b
 
@@ -6271,7 +6539,7 @@ pub table_accepted : (p : Schema) (bs : List ℕ) (n : ℕ) (early : Bool) →
     (read_sequence (smaller_reads p) p bs n).0 → table_kind (smaller_kind p) p bs n early ≡ none
 table_accepted p = sequence_accepted p (λ s _. accepted_kind s)
 
--- A legacy union is refused as a schema below 2 ^ 32 bytes, and the packed path reads what `decode` reads elsewhere.
+-- A legacy union is refused as a schema below 2 ^ 32 bytes, and the packed path reads what `uncode` reads elsewhere.
 pub pack_union : (ss : Schema) (b : List ℕ) → length b < 2 ^ 32 → pack_kind (union_of ss) b ≡ some err_schema
 pack_union ss b small = grind
 

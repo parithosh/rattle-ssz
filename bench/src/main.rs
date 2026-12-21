@@ -129,9 +129,17 @@ fn main() {
             (schema, block, input)
         }
         // Held-out inputs: consensus-specs' Electra mainnet ssz_static random cases, never seen while tuning.
-        c if c.starts_with("electra-block-") || c.starts_with("electra-state-") => {
+        // Fulu and Gloas: the same suite's random cases for the later forks.
+        c if ["electra-", "fulu-", "gloas-"].iter().any(|f| c.starts_with(f)) && (c.contains("-block-") || c.contains("-state-")) => {
             let input = std::fs::read(format!("{}/{}.ssz", dir, case)).unwrap();
-            let schema = if c.starts_with("electra-block-") { forks::electra_beacon_block(false) } else { forks::electra_beacon_state(false) };
+            let schema = match (c.split('-').next().unwrap(), c.contains("-block-")) {
+                ("electra", true) => forks::electra_beacon_block(false),
+                ("electra", false) => forks::electra_beacon_state(false),
+                ("fulu", true) => forks::fulu_beacon_block(false),
+                ("fulu", false) => forks::fulu_beacon_state(false),
+                ("gloas", true) => forks::gloas_beacon_block(false),
+                _ => forks::gloas_beacon_state(false),
+            };
             (schema, false, input)
         }
         // fork-<name>: the Deneb mainnet state carried into that fork. Only

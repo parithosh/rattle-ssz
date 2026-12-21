@@ -149,19 +149,26 @@ impl Schema {
         ensures { let ok = (specs.read_value self.now bytes.now).0 in let refusal = specs.pack_kind self.now bytes.now in let total = Refusal.pack_refusal self.now bytes.now in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) × (refusal ≡ None) × (total ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.Valid self.now → specs.Packable self.now → specs.decode_kind self.now bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (specs.Valid self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (total ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         if let Err(e) = crate::add(0, bytes.len()) { return Err(e); }
-        if let Err(e) = self.fixed() { return Err(e); }
+        // One walk checks the schema and plans each node's widths; a schema that it does not know is left to `fixed`.
+        let mut t = Vec::with_capacity(256);
+        let planned = self.plan(&mut t);
+        let width = match planned {
+            Some((w, _)) => if w == 0 { None } else { Some(w) },
+            None => match self.fixed() { Ok(w) => w, Err(e) => return Err(e) },
+        };
+        let plan = match planned { Some(_) => Some((t.as_slice(), 0)), None => None };
         // A small input is copied once, and its records share that copy; a large one is copied as it is checked.
-        if bytes.len() > SHARED_LIMIT { return self.unpack_valid(bytes, None, 0, None, None); }
+        if bytes.len() > SHARED_LIMIT { return self.unpack_valid(bytes, None, 0, None, Some(width), plan); }
         let mut copy = Vec::with_capacity(bytes.len());
         crate::append_bytes(&mut copy, bytes);
         let wire = Rc::new(copy);
-        self.unpack_valid(bytes, Some(&wire), 0, None, None)
+        self.unpack_valid(bytes, Some(&wire), 0, None, Some(width), plan)
     }
 
     /// `unpack` for a schema that `fixed` has checked: a child of a checked schema needs no check of its own.
     #[total]
-    fn unpack_valid(&self, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, hint: Option<(&[Option<usize>], &[Option<usize>])>, known: Option<Option<usize>>) -> Result<Packed<'_>, Error>
-        requires { specs.Valid self.now × specs.NativeSchema self.now × specs.Positive (specs.fixed self.now) × (specs.fixed_err self.now ≡ None) × elim hint [ None ↦ ⊤ | Some h ↦ specs.HintFor self.now h.0.now h.1.now ] × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] × elim known [ None ↦ ⊤ | Some w ↦ w ≡ specs.fixed self.now ] }
+    fn unpack_valid(&self, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, hint: Option<(&[Option<usize>], &[Option<usize>])>, known: Option<Option<usize>>, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<Packed<'_>, Error>
+        requires { specs.Valid self.now × specs.NativeSchema self.now × specs.Positive (specs.fixed self.now) × (specs.fixed_err self.now ≡ None) × elim hint [ None ↦ ⊤ | Some h ↦ specs.HintFor self.now h.0.now h.1.now ] × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] × elim known [ None ↦ ⊤ | Some w ↦ w ≡ specs.fixed self.now ] × elim plan [ None ↦ ⊤ | Some p ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) p.0.now) p.1 self.now ] }
         ensures { let ok = (specs.read_value self.now bytes.now).0 in let refusal = specs.pack_kind self.now bytes.now in let total = Refusal.pack_refusal self.now bytes.now in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) × (refusal ≡ None) × (total ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.Valid self.now → specs.Packable self.now → specs.decode_kind self.now bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (specs.Valid self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (total ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         let size = bytes.len();
@@ -178,6 +185,8 @@ impl Schema {
         }
         // A progressive schema has its inner schema's wire format and layout.
         let kind = if let Self::Progressive(inner, _) = self { inner.as_ref() } else { self };
+        // A progressive schema has no plan below its node.
+        let below = if let Self::Progressive(_, _) = self { None } else { plan };
         // A container or a vector of a fixed size has exactly that size; a leaf checks its own.
         let sized = match kind { Self::Container(_) | Self::Vector(_, _) => width, _ => None };
         if let Some(w) = sized {
@@ -185,6 +194,11 @@ impl Schema {
         }
         // Only a container with an offset has fields written in place whose refusals come before its table's.
         let early = matches!(kind, Self::Container(_)) && width.is_none();
+        // A list's items have one width, read once for its count and its rows.
+        let iw = match kind {
+            Self::List(item, _) => match below { Some((t, p)) => Some(planned(t, p + 1, item).0), None => Some(item.width_of()) },
+            _ => None,
+        };
         let count = match kind {
             Self::Progressive(_, _) | Self::Union(_) => return Err(Error::Schema),
             Self::CompatibleUnion(_) => {
@@ -196,14 +210,15 @@ impl Schema {
             }
             Self::Container(parts) => Some(parts.len()),
             Self::Vector(_, n) => Some(*n),
-            Self::List(item, max) => {
-                match list_count(item.width_of(), *max, bytes) { Ok(k) => Some(k), Err(e) => return Err(e) }
+            Self::List(_, max) => {
+                let Some(w) = iw else { return Err(Error::Schema); };
+                match list_count(w, *max, bytes) { Ok(k) => Some(k), Err(e) => return Err(e) }
             }
             _ => None,
         };
         let (fixed_bytes, fields) = if let Some(n) = count {
             let sub = container_hint(kind, n, hint);
-            match kind.pack_sequence(bytes, wire, at, n, early, sub) { Ok(layout) => layout, Err(e) => return Err(e) }
+            match kind.pack_sequence(bytes, wire, at, n, early, sub, iw, below) { Ok(layout) => layout, Err(e) => return Err(e) }
         } else {
             if let Err(e) = kind.check_leaf(bytes) { return Err(e); }
             (Bytes::shared(bytes, wire, at), Vec::new())
@@ -228,12 +243,104 @@ impl Schema {
         Some(Packed { schema: self, fixed_bytes: Bytes::shared(bytes, wire, at), fields: Kids::owned(Vec::new()), size })
     }
 
-    /// `field_widths` for a schema already checked: its children need no check of their own.
+    /// One walk that checks the common schemas, as `fixed` does, and plans what `unpack` reads: in preorder, each
+    /// node's fixed width, the width at which it accepts any bytes (each 0 for none) and how many nodes its subtree
+    /// holds. It is sound, not complete: a schema that it does not know, such as a union, is left to `fixed`.
     #[total]
-    fn valid_widths(&self, count: usize) -> Result<Vec<Option<usize>>, Error>
-        requires { specs.Valid self.now × specs.NativeSchema self.now }
+    fn plan(&self, t: &mut Vec<(usize, usize, usize)>) -> Option<(usize, usize)>
+        ensures { elim result [ None ↦ ⊤ | Some r ↦ specs.Valid self.now × specs.NativeSchema self.now × specs.Positive (specs.fixed self.now) × (r.0 ≡ specs.code (specs.fixed self.now)) × specs.FreeOK self.now (specs.uncode r.1) × specs.Planned (map (λ x. (x.0, x.1, x.2)) t.old) (map (λ x. (x.0, x.1, x.2)) t.new) self.now × specs.NodeAt (map (λ x. (x.0, x.1, x.2)) t.new) (length t.old) self.now ] }
+    {
+        let i = t.len();
+        t.push((0, 0, 1));
+        let found = match self {
+            Self::List(item, _) => {
+                let Some(_) = item.plan(t) else { return None; };
+                (0, 0)
+            }
+            Self::Vector(item, n) => {
+                let Some((w, f)) = item.plan(t) else { return None; };
+                if *n == 0 { return None; }
+                let slot = if w == 0 { 4 } else { w };
+                let Some(total) = slot.checked_mul(*n) else { return None; };
+                if total > u32::MAX as usize { return None; }
+                (if w == 0 { 0 } else { total }, if f == 0 { 0 } else { total })
+            }
+            Self::Container(fields) => {
+                if fields.is_empty() { return None; }
+                // The header so far, whether a field so far has an offset, and whether one accepts only some bytes.
+                let mut size = 0;
+                let mut var = false;
+                let mut unfree = false;
+                let mut rest = fields.as_slice();
+                while !rest.is_empty() {
+                    let (first, more) = rest.split_first().unwrap();
+                    let Some((a, fa)) = first.plan(t) else { return None; };
+                    let slot = if a == 0 { 4 } else { a };
+                    if slot > u32::MAX as usize || size > u32::MAX as usize - slot { return None; }
+                    if a == 0 { var = true; }
+                    if fa == 0 { unfree = true; }
+                    size += slot;
+                    rest = more;
+                }
+                (if var { 0 } else { size }, if var || unfree { 0 } else { size })
+            }
+            _ => match self.plan_leaf() { Some(r) => r, None => return None },
+        };
+        let n = t.len() - i;
+        t[i] = (found.0, found.1, n);
+        Some(found)
+    }
+
+    /// `plan` at a leaf: its width, and the width at which it accepts any bytes, each 0 for none.
+    #[total]
+    fn plan_leaf(&self) -> Option<(usize, usize)>
+        ensures { elim result [ None ↦ ⊤ | Some r ↦ specs.Valid self.now × specs.NativeSchema self.now × specs.Positive (specs.fixed self.now) × (r.0 ≡ specs.code (specs.fixed self.now)) × specs.FreeOK self.now (specs.uncode r.1) × specs.Leaf self.now ] }
+    {
+        match self {
+            Self::Bool => Some((1, 0)),
+            Self::BitVector(n) => {
+                if *n == 0 || *n > u32::MAX as usize { return None; }
+                Some((1 + (*n - 1) / 8, 0))
+            }
+            Self::ByteList(_) => Some((0, 0)),
+            Self::BitList(_) => Some((0, 0)),
+            Self::Uint8 => { let Some(w) = plain_width(self) else { return None; }; Some((w, w)) }
+            Self::Uint16 => { let Some(w) = plain_width(self) else { return None; }; Some((w, w)) }
+            Self::Uint32 => { let Some(w) = plain_width(self) else { return None; }; Some((w, w)) }
+            Self::Uint64 => { let Some(w) = plain_width(self) else { return None; }; Some((w, w)) }
+            Self::Uint128 => { let Some(w) = plain_width(self) else { return None; }; Some((w, w)) }
+            Self::Uint256 => { let Some(w) = plain_width(self) else { return None; }; Some((w, w)) }
+            Self::ByteVector(_) => { let Some(w) = plain_width(self) else { return None; }; Some((w, w)) }
+            _ => None,
+        }
+    }
+
+    /// `valid_widths` read from this schema's plan at `p`.
+    #[total]
+    fn plan_widths(&self, t: &[(usize, usize, usize)], p: usize, count: usize) -> Result<Vec<Option<usize>>, Error>
+        requires { specs.Valid self.now × specs.NativeSchema self.now × specs.PlanFor (map (λ x. (x.0, x.1, x.2)) t.now) p self.now }
         ensures { elim result [ Ok ws ↦ specs.Children self.now count × (ws ≡ specs.field_widths self.now count) | Err e ↦ (specs.Children self.now count → ⊥) ] }
     {
+        let mut widths = Vec::with_capacity(count);
+        let mut cursor = p + 1;
+        let mut i = 0;
+        while i < count {
+            let field = match self.child(i) { Ok(s) => s, Err(e) => return Err(e) };
+            let below = self.plan_child(Some((t, p)), cursor, i, field);
+            widths.push(match below { Some((t2, c)) => planned(t2, c, field).0, None => field.width_of() });
+            cursor = self.plan_next(Some((t, p)), cursor, i, field);
+            i += 1;
+        }
+        Ok(widths)
+    }
+
+    /// `field_widths` for a schema already checked: its children need no check of their own.
+    #[total]
+    fn valid_widths(&self, count: usize, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<Vec<Option<usize>>, Error>
+        requires { specs.Valid self.now × specs.NativeSchema self.now × elim plan [ None ↦ ⊤ | Some p ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) p.0.now) p.1 self.now ] }
+        ensures { elim result [ Ok ws ↦ specs.Children self.now count × (ws ≡ specs.field_widths self.now count) | Err e ↦ (specs.Children self.now count → ⊥) ] }
+    {
+        if let Some((t, p)) = plan { return self.plan_widths(t, p, count); }
         if let Self::List(item, max) | Self::Vector(item, max) = self {
             if count <= *max { return Ok(repeat_width(item.width_of(), count)); }
         }
@@ -273,7 +380,7 @@ impl Schema {
     }
 
     /// The width of a fixed value at the start of `bytes`, when this check accepts it in place, without allocating.
-    /// It is sound, not complete: a schema it does not know, such as a bit vector, is refused.
+    /// It is sound, not complete: a schema it does not know, such as a bit list, is refused.
     #[total]
     fn accept_prefix(&self, bytes: &[u8]) -> Option<usize>
         requires { specs.Valid self.now }
@@ -288,10 +395,15 @@ impl Schema {
             Self::Uint128 => { if bytes.len() >= 16 { return Some(16); } }
             Self::Uint256 => { if bytes.len() >= 32 { return Some(32); } }
             Self::ByteVector(n) => { if *n > 0 && bytes.len() >= *n { return Some(*n); } }
+            // Bits past the length in the last byte must be zero.
+            Self::BitVector(n) => {
+                let w = 1 + (*n - 1) / 8;
+                if bytes.len() >= w && crate::bitvector_padding(bytes[w - 1], *n) { return Some(w); }
+            }
             Self::Vector(item, n) => {
                 let Some(w) = item.accept_prefix(bytes) else { return None; };
                 let Some(total) = n.checked_mul(w) else { return None; };
-                if total <= bytes.len() && total <= u32::MAX as usize && rows_accepted(item, w, *n, bytes.split_at(total).0) {
+                if total <= bytes.len() && total <= u32::MAX as usize && rows_accepted(item, w, *n, bytes.split_at(total).0, None) {
                     return Some(total);
                 }
             }
@@ -326,32 +438,31 @@ impl Schema {
     }
 
     #[total]
-    fn pack_sequence(&self, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, count: usize, early: bool, hint: Option<(&[Option<usize>], &[Option<usize>])>) -> Result<(Bytes, Vec<(usize, Packed<'_>)>), Error>
-        requires { specs.Valid self.now × specs.NativeSchema self.now × (length bytes.now < 2 ^ 32) × specs.Sized self.now bytes.now × specs.SequenceInput self.now count bytes.now × elim hint [ None ↦ ⊤ | Some h ↦ specs.Children self.now count × (h.0.now ≡ specs.field_widths self.now count) × specs.Frees self.now h.1.now ] × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] }
+    fn pack_sequence(&self, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, count: usize, early: bool, hint: Option<(&[Option<usize>], &[Option<usize>])>, iw: Option<Option<usize>>, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<(Bytes, Vec<(usize, Packed<'_>)>), Error>
+        requires { specs.Valid self.now × specs.NativeSchema self.now × (length bytes.now < 2 ^ 32) × specs.Sized self.now bytes.now × specs.SequenceInput self.now count bytes.now × elim hint [ None ↦ ⊤ | Some h ↦ specs.Children self.now count × (h.0.now ≡ specs.field_widths self.now count) × specs.Frees self.now h.1.now ] × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] × elim iw [ None ↦ ⊤ | Some w ↦ (s : specs.Schema) → specs.Repeats self.now s → specs.fixed s ≡ w ] × elim plan [ None ↦ ⊤ | Some p ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) p.0.now) p.1 self.now ] }
         ensures { let ok = (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 in let refusal = specs.table_kind (specs.smaller_pack self.now) self.now bytes.now count early in elim result [ Ok r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in ok × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         if let Self::List(item, _) | Self::Vector(item, _) = self {
-            if let Some(_w) = item.width_of() {
+            let item_width = match iw { Some(w) => w, None => item.width_of() };
+            if let Some(_w) = item_width {
                 if matches!(item.as_ref(), Self::Uint8 | Self::Uint16 | Self::Uint32 | Self::Uint64 |
                     Self::Uint128 | Self::Uint256 | Self::ByteVector(_)) {
                     return Ok((Bytes::shared(bytes, wire, at), Vec::new()));
                 }
                 // Rows that are each accepted in place need no field table either.
-                if count > 0 && rows_accepted(item, _w, count, bytes) {
+                let free = match plan { Some((t, p)) => planned(t, p + 1, item).1, None => None };
+                if count > 0 && rows_accepted(item, _w, count, bytes, free) {
                     return Ok((Bytes::shared(bytes, wire, at), Vec::new()));
                 }
-            }
-        }
-        if let Self::List(item, _) | Self::Vector(item, _) = self {
-            if !early && count > 0 && item.width_of().is_none() {
-                return self.pack_list(item, bytes, wire, at, count);
+            } else if !early && count > 0 {
+                return self.pack_list(item, bytes, wire, at, count, plan);
             }
         }
         if count > bytes.len() { return Err(Error::Length); }
         // A list reads its items' field widths once, and gives them to each item.
         let computed = match hint {
             Some(_) => Vec::new(),
-            None => match self.valid_widths(count) { Ok(ws) => ws, Err(e) => return Err(e) },
+            None => match self.valid_widths(count, plan) { Ok(ws) => ws, Err(e) => return Err(e) },
         };
         let widths = match hint { Some(h) => h.0, None => computed.as_slice() };
         let small = leading_three(widths, bytes);
@@ -382,6 +493,8 @@ impl Schema {
         // Where the next slot of the header starts, and where the next part at an offset starts.
         let mut head = 0;
         let mut tail = match crate::header_size(widths) { Ok(n) => n, Err(e) => return Err(e) };
+        // Where the plan of the field being read starts: a container's fields follow one another, a list's items share one.
+        let mut cursor = match plan { Some((_, p)) => p + 1, None => 0 };
         while !rest.is_empty() {
             let (part, more) = rest.split_first().unwrap();
             let (width, next) = slots.split_first().unwrap();
@@ -390,16 +503,18 @@ impl Schema {
                 None => { let s = tail; head += 4; tail += part.len(); s }
             };
             let field = match self.child(i) { Ok(s) => s, Err(_) => return Err(Error::Length) };
+            let below = self.plan_child(plan, cursor, i, field);
+            let node = match below { Some((t, c)) => Some(planned(t, c, field)), None => None };
             // A fixed field that is accepted in place needs no record of its own.
             let accepted = match *width {
-                Some(_) => accepts(field, *part, free_at(self, hint, i)),
+                Some(_) => accepts(field, *part, match node { Some(e) => e.1, None => free_at(self, hint, i) }),
                 None => false,
             };
             if accepted {
                 crate::append_bytes(&mut bs, *part);
             } else {
                 let child = if let Some(record) = field.packed_leaf(*part, wire, at + start) { record } else {
-                    match field.unpack_valid(*part, wire, at + start, item_hint, Some(*width)) {
+                    match field.unpack_valid(*part, wire, at + start, item_hint, Some(*width), below) {
                         Ok(c) => c,
                         Err(e) => {
                             // A field written in place that is refused comes first, wherever it stands.
@@ -416,6 +531,7 @@ impl Schema {
                     fields.push((bs.len(), child));
                 }
             }
+            cursor = self.plan_next(plan, cursor, i, field);
             i += 1;
             slots = next;
             rest = more;
@@ -423,10 +539,34 @@ impl Schema {
         Ok((Bytes::owned(bs), fields))
     }
 
+    /// Where the plan of child `i` is, from this schema's plan at `p` and the cursor over its fields' plans.
+    #[total]
+    fn plan_child<'p>(&self, plan: Option<(&'p [(usize, usize, usize)], usize)>, cursor: usize, i: usize, _child: &Schema) -> Option<(&'p [(usize, usize, usize)], usize)>
+        requires { elim plan [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 self.now i cursor ] × (specs.child self.now i ≡ Some _child.now) }
+        ensures { elim result [ None ↦ ⊤ | Some r ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) r.0.now) r.1 _child.now ] }
+    {
+        let Some((t, p)) = plan else { return None; };
+        match self {
+            Self::Container(_) => Some((t, cursor)),
+            Self::List(_, _) | Self::Vector(_, _) => Some((t, p + 1)),
+            _ => None,
+        }
+    }
+
+    /// The cursor past child `i`'s plan: a container's next field's plan follows it, a list's items share one.
+    #[total]
+    fn plan_next(&self, plan: Option<(&[(usize, usize, usize)], usize)>, cursor: usize, i: usize, _child: &Schema) -> usize
+        requires { elim plan [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 self.now i cursor ] × (specs.child self.now i ≡ Some _child.now) }
+        ensures { elim plan [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 self.now (i + 1) result ] }
+    {
+        if let (Some((t, _)), Self::Container(_)) = (plan, self) { return cursor + t[cursor].2; }
+        cursor
+    }
+
     /// The items of a list or vector of variable-size items, read straight from their offsets.
     #[total]
-    fn pack_list<'s>(&'s self, item: &'s Schema, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, count: usize) -> Result<(Bytes, Vec<(usize, Packed<'s>)>), Error>
-        requires { specs.Valid self.now × specs.NativeSchema self.now × (length bytes.now < 2 ^ 32) × specs.Repeats self.now item.now × specs.Arity self.now count × (specs.fixed item.now ≡ None) × (0 < count) × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] }
+    fn pack_list<'s>(&'s self, item: &'s Schema, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, count: usize, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<(Bytes, Vec<(usize, Packed<'s>)>), Error>
+        requires { specs.Valid self.now × specs.NativeSchema self.now × (length bytes.now < 2 ^ 32) × specs.Repeats self.now item.now × specs.Arity self.now count × (specs.fixed item.now ≡ None) × (0 < count) × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] × elim plan [ None ↦ ⊤ | Some p ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) p.0.now) p.1 self.now ] }
         ensures { let ok = (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 in let refusal = specs.table_kind (specs.smaller_pack self.now) self.now bytes.now count false in elim result [ Ok r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in ok × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
         let size = bytes.len();
@@ -449,6 +589,7 @@ impl Schema {
         // Items with an offset and two fields in place, such as attestations, share one vector of their
         // variable children: it is read first, and each item takes its child from it.
         let kids = match wire { Some(w) => Some(item.three_kids(bytes, w, at, count)), None => None };
+        let below = match plan { Some((t, p)) => Some((t, p + 1)), None => None };
         let mut fields = Vec::with_capacity(count);
         let mut i: usize = 0;
         let mut start = head;
@@ -456,7 +597,7 @@ impl Schema {
             let end = if i + 1 < count { match crate::offset(bytes, 4 * (i + 1)) { Ok(n) => n, Err(e) => return Err(e) } } else { size };
             let part = bytes.split_at(end).0.split_at(start).1;
             let child = if let Some(record) = item.three_node(part, wire, at + start, item_hint, kids.as_ref(), i) { record } else {
-                match item.unpack_valid(part, wire, at + start, item_hint, Some(None)) { Ok(c) => c, Err(e) => return Err(e) }
+                match item.unpack_valid(part, wire, at + start, item_hint, Some(None), below) { Ok(c) => c, Err(e) => return Err(e) }
             };
             fields.push((0, child));
             start = end;
@@ -641,7 +782,7 @@ fn items_hint(p: &Schema) -> Option<(Vec<Option<usize>>, Vec<Option<usize>>)>
     let (Schema::List(item, _) | Schema::Vector(item, _)) = p else { return None; };
     let Schema::Container(fields) = item.as_ref() else { return None; };
     if item.width_of().is_some() { return None; }
-    let widths = match item.valid_widths(fields.len()) { Ok(ws) => ws, Err(_) => return None };
+    let widths = match item.valid_widths(fields.len(), None) { Ok(ws) => ws, Err(_) => return None };
     Some((widths, free_list(fields)))
 }
 
@@ -668,6 +809,17 @@ fn fixed_total(widths: &[Option<usize>]) -> usize {
         rest = more;
     }
     total
+}
+
+/// What a plan says of the schema at `i`: its fixed width, the width at which it accepts any bytes, and how many
+/// nodes its subtree holds.
+#[total]
+fn planned(t: &[(usize, usize, usize)], i: usize, _s: &Schema) -> (Option<usize>, Option<usize>, usize)
+    requires { specs.NodeAt (map (λ x. (x.0, x.1, x.2)) t.now) i _s.now }
+    ensures { (result.0 ≡ specs.fixed _s.now) × specs.FreeOK _s.now result.1 × (result.2 ≡ specs.plan_size _s.now) }
+{
+    let (w, f, n) = t[i];
+    (if w == 0 { None } else { Some(w) }, if f == 0 { None } else { Some(f) }, n)
 }
 
 /// The width of a plain leaf, whose every byte string of that width is accepted.
@@ -774,12 +926,13 @@ fn rows_bools(fields: &[Schema], plan: &[usize], width: usize, count: usize, byt
 /// Whether each of `count` rows of `width` bytes is accepted in place. It is sound, not complete:
 /// a refusal sends the caller down the general path, which finds the verdict.
 #[total]
-fn rows_accepted(item: &Schema, width: usize, count: usize, bytes: &[u8]) -> bool
-    requires { specs.Valid item.now × (specs.fixed item.now ≡ Some width) × (length bytes.now < 2 ^ 32) × (length bytes.now ≡ count * width) }
+fn rows_accepted(item: &Schema, width: usize, count: usize, bytes: &[u8], known: Option<usize>) -> bool
+    requires { specs.Valid item.now × (specs.fixed item.now ≡ Some width) × (length bytes.now < 2 ^ 32) × (length bytes.now ≡ count * width) × elim known [ None ↦ ⊤ | Some w ↦ specs.FreeAt item.now w ] }
     ensures { (result ≡ true) → specs.Rows item.now width count bytes.now × (0 < count → specs.Packable item.now) }
 {
     // A schema that accepts every byte string of its width needs no row checked.
-    if let Some(w) = free_width(item) {
+    let free = match known { Some(w) => Some(w), None => free_width(item) };
+    if let Some(w) = free {
         if w == width { return true; }
     }
     // A container of plain leaves needs only its boolean bytes checked, at offsets read once.
