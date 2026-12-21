@@ -383,7 +383,7 @@ def plain_type(name):
               f'    let s = known.fields_of-self in\n'
               + ''.join(f'    let e{i} = {ns("valid", i)}.ensures.value in\n' for i in range(n)) +
               f'    let w = deneb_{name}_write {" ".join(f"({fm(i)})" for i in range(n))} {" ".join(f"e{i}.0 e{i}.1" for i in range(n))} in\n'
-              f'    rw (s.is) (w.0, w.2)\n')
+              f'    rw (s.is) (w.0, w.2, {nest([f"e{i}.2" for i in range(n)])})\n')
     pf.append(f'pub {p}-root-returns {{𝓁}} : needs.{p}-root-returns-goal {{𝓁}}\n{p}-root-returns known =\n'
               f'    let s = known.fields_of-self in\n'
               f'    let t = deneb_{name}_root {" ".join(f"({fm(i)})" for i in range(n))} in\n'
@@ -863,6 +863,23 @@ def checked_type(name, variable_item):
             rfacts.append(('plain', rn.call(c[1])))
     rt.append(f'        Ok(merkle(&[{", ".join(leaves)}], {d}))\n    }}\n')
 
+    # nativeness: the value reads back as itself
+    rt.append(f'    /// Nothing at run time: the value reads back as itself.\n    #[total]\n    pub(crate) fn native_at(&self)\n'
+              f'        ensures {{ specs.NativeValue self.now }}\n    {{')
+    for f, s_ in zip(names, fields):
+        k = kind(s_)
+        if k == 'fixed':
+            rt.append(f'        self.{f}.valid();')
+        elif k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
+            rt.append(f'        native_items(&self.{f});')
+        elif k in ('list_var', 'txs'):
+            rt.append(f'        native_var_items(&self.{f});')
+        elif k == 'bitlist':
+            rt.append(f'        self.{f}.native();')
+        elif k == 'checked':
+            rt.append(f'        self.{f}.native_at();')
+    rt.append('    }\n')
+
     # the public codec
     mp = 'minimal: bool' if pre else ''
     ma = 'minimal' if pre else 'false'
@@ -874,16 +891,26 @@ def checked_type(name, variable_item):
     rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
               f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
               f'        {name}::read_at(bytes, {ma})\n    }}\n')
+    if name in PACKED_ROOT:
+        # The packed hasher batches the whole tree's hashes: write the value, then root its bytes.
+        body_ = (f'        self.native_at();\n'
+                 f'        let bytes = match self.ssz_encode({ma}) {{ Ok(b) => b, Err(e) => return Err(e) }};\n'
+                 f'        let schema = crate::deneb::{PACKED_ROOT[name]}({ma});\n'
+                 f'        let packed = match schema.unpack(&bytes) {{ Ok(p) => p, Err(e) => return Err(e) }};\n'
+                 f'        Ok(packed.hash_tree_root())\n')
+    else:
+        body_ = f'        self.root_at({ma})\n'
     rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
               f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({Sp}) self.now false []) | Err e ↦ ((specs.write_value ({Sp}) self.now).0 → ⊥) ] }}\n    {{\n'
-              f'        self.root_at({ma})\n    }}\n}}\n')
+              + body_ + '    }\n}\n')
     if variable_item:
         rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ specs.deneb_{name} false }};\n    ghost value = {{ λ it. it }};\n\n'
                   f'    #[total]\n    fn facts() {{}}\n\n'
                   f'    #[total]\n    fn size(&self) -> Result<usize, Error> {{\n        self.size_at(false)\n    }}\n\n'
                   f'    #[total]\n    fn write(&self, out: &mut Vec<u8>) {{\n        self.write_at(false, out);\n    }}\n\n'
                   f'    #[total]\n    fn read(bytes: &[u8]) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, false)\n    }}\n\n'
-                  f'    #[total]\n    fn root(&self) -> Result<Root, Error> {{\n        self.root_at(false)\n    }}\n}}\n')
+                  f'    #[total]\n    fn root(&self) -> Result<Root, Error> {{\n        self.root_at(false)\n    }}\n\n'
+                  f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
 
     # ---- specs
     def body(m):
@@ -979,6 +1006,9 @@ def checked_type(name, variable_item):
     sp.append(f'pub {T}_count : (m : Bool) (b : List ℕ) → AcceptFields (widths {wd}) b → Bytes b → length (parse_fields (widths {wd}) b) ≡ {n}\n' +
               clause(f'{T}_count', 'b accept bytes',
                      f'    let ws = widths {wd} in grind (fits_count ws (parse_fields ws b) (head_size ws) (accepted_fields ws b bytes accept).0)') + '\n')
+    if name in PACKED_ROOT:
+        sp.append(f'pub {T}_native : (m : Bool) → NativeSchema ({T} m) × Packable ({T} m)\n' +
+                  clause(f'{T}_native', '', '    (grind, grind)').replace(f'{T}_native false  =', f'{T}_native false =').replace(f'{T}_native true  =', f'{T}_native true =') + '\n')
     rootlist = ', '.join(f'root (build_tree ({sch[i]}) v{i} false [])' for i in range(n))
     sp.append(f'pub {T}_root : (m : Bool) ({vars_} : Value) →\n'
               f'    root (build_tree ({T} m) (sequence (values {vs})) false []) ≡ merkle_roots {d} [ {rootlist} ]\n' +
@@ -1153,6 +1183,25 @@ def checked_type(name, variable_item):
     pf.append(f'pub {p}-read_at-prove {{𝓁}} : needs.{p}-read_at-prove-goal {{𝓁}}\n{p}-read_at-prove known =\n' + '\n'.join(after) + '\n'
               f'    λ ok. {T}_fields m b {" ".join(X)} all ok\n')
 
+    if name in PACKED_ROOT:
+        sc = f'known.{PACKED_ROOT[name]}-schema.ensures.value'
+        hl = ['    let m = known.args.minimal in let v = known.args.self.now in',
+              '    let e = rw known.in-Ok.is at known.ssz_encode.ensures.value in',
+              f'    let ns = {T}_native m in',
+              f'    let rt = typed_round_trip ({T} m) ns.0 v known.native_at.ensures.value e.0 in']
+        g = f'{p}-hash_tree_root-returns-in-Err-2'
+        pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n' + '\n'.join(hl) + '\n'
+                  '    let bad = rw known.in-Err-unpack.is at known.unpack.ensures.value in\n'
+                  f'    λ ok. bad.0 (grind only (ns.1, {sc})) (grind only (rt.0, {sc}, known.deref.ensures.value, e.1))\n')
+        g = f'{p}-hash_tree_root-returns'
+        pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n' + '\n'.join(hl) + '\n'
+                  '    let u = rw known.in-Ok-unpack.is at known.unpack.ensures.value in\n'
+                  '    let h = known.hash_tree_root.ensures.value in\n'
+                  f'    let kind : known.in-Ok-unpack.field-0.kind ≡ {T} m = grind only (u.1, {sc}) in\n'
+                  f'    let wire : known.in-Ok-unpack.field-0.wire ≡ (write_value ({T} m) v).1 = grind only (u.2, known.deref.ensures.value, e.1) in\n'
+                  f'    let h2 : known.hash_tree_root.result ≡ root (build_tree ({T} m) (read_value ({T} m) (write_value ({T} m) v).1).1 false []) = rw (kind, wire) at h.3 in\n'
+                  f'    h2 ∙ ap (λ x. root (build_tree ({T} m) x false [])) rt.1\n')
+
     lines = [f'pub {p}-root_at-returns {{𝓁}} : needs.{p}-root_at-returns-goal {{𝓁}}\n{p}-root_at-returns known =',
              '    let s = known.fields_of-self in let m = known.args.minimal in',
              f'    let t = {T}_root m {mv} in']
@@ -1182,7 +1231,7 @@ use crate::{Error, Root, Value};
 use super::{Fixed, Variable, Bitlist, Transaction, DepositProof, U256, bytes_value, merkle, pick};
 use super::{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root};
 use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
-use super::{bitvector_size, write_bitvector, read_bitvector, bitvector_root};
+use super::{bitvector_size, write_bitvector, read_bitvector, bitvector_root, native_items, native_var_items};
 '''
 
 SPEC_HEAD = '''-- Generated by tools/structs.py from the Deneb schemas in Lib.antt. Do not edit.
@@ -1198,6 +1247,7 @@ from package.Rattle.ssz.specs use unsigned, byte_vector, byte_list, bit_vector, 
 from package.Rattle.ssz.specs.Structs use write_struct_ok, write_struct_wire, read_struct_at, struct_parts_of, struct_tree, tree_roots, merkle_roots, field_reads
 from package.Rattle.ssz.specs.Structs use read_struct_ok, write_struct_parts
 from package.Rattle.ssz.specs use little_endian, encoded_length, parse_fields, widths, AcceptFields, Bytes, Fits, head_size, accepted_fields, fits_count
+from package.Rattle.ssz.specs use NativeSchema, Packable
 from std.Option use some, none
 from std.Path use subst, ap₂
 from package.Rattle.ssz.specs use {imports}
@@ -1220,6 +1270,7 @@ from native.List use length-map, length-eq-zero_iff
 from Rattle.ssz.specs use AcceptFields, parse_fields, widths
 from std.Option use some, none
 from Rattle.ssz.specs.StructsBits use bytes_of_items
+from Rattle.ssz.specs use typed_round_trip, root, build_tree
 from Prim.Native.Nat use ◌^◌, ◌<◌, ◌+◌
 from native.List use length
 use Rattle.ssz.crate.needs as needs
@@ -1235,6 +1286,8 @@ from Rattle.ssz.specs.StructsDeneb use {lemmas}
 CHECKED = ['IndexedAttestation', 'AttesterSlashing', 'Attestation', 'SyncAggregate', 'ExecutionPayload', 'ExecutionPayloadHeader',
            'SyncCommittee', 'BeaconBlockBody', 'BeaconBlock', 'SignedBeaconBlock', 'BeaconState']
 ITEMS = {'Attestation', 'AttesterSlashing'}
+# The types whose hash_tree_root goes through the packed hasher, and the function of src/deneb.rt for their schema.
+PACKED_ROOT = {'SignedBeaconBlock': 'block', 'BeaconBlock': 'message', 'BeaconState': 'state'}
 
 
 def main():
@@ -1256,7 +1309,8 @@ def main():
     imports = ', '.join(f'deneb_{t}' for t in every)
     (ROOT / 'specs/StructsDeneb.antt').write_text(SPEC_HEAD.format(imports=imports) + '\n' + '\n'.join(sps))
     lemmas = ', '.join([f'deneb_{t}_{k}' for t in plain_types for k in ('write', 'read', 'reject', 'root')] +
-                       [f'deneb_{t}_{k}' for t in checked for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')])
+                       [f'deneb_{t}_{k}' for t in checked for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
+                       [f'deneb_{t}_native' for t in checked if t in PACKED_ROOT])
     (ROOT / 'proofs/StructsDeneb.antt').write_text(PROOF_HEAD.format(imports=imports, lemmas=lemmas) + '\n' + '\n'.join(pfs))
 
 
