@@ -300,14 +300,6 @@ branch_depth i x (y ∷ ys) root (_, rest) =
     let (lo, hi) = branch_depth (i / 2) parent ys root rest in
     (omega only (lo, pow-suc 2 (length ys)), omega only (hi, pow-suc 2 (suc (length ys))))
 
-pub left_branch : (i : ℕ) (x y : List ℕ) (ys : List (List ℕ)) (root : List ℕ) →
-    0 < i → Branch i (pair x y) ys root → Branch (2 * i) x (y ∷ ys) root
-left_branch i x y ys root pos rest = (omega, grind)
-
-pub right_branch : (i : ℕ) (x y : List ℕ) (ys : List (List ℕ)) (root : List ℕ) →
-    0 < i → Branch i (pair x y) ys root → Branch (2 * i + 1) y (x ∷ ys) root
-right_branch i x y ys root pos rest = (omega, grind)
-
 -- Absolute field ends are the subsequent offsets followed by the message size.
 abbrev pub ends : ℕ → List (List ℕ) → List ℕ
 ends p [] = []
@@ -474,15 +466,6 @@ fields_round_trip ss xs valid =
     let cuts : drop 1 (starts ss (take p (h ++ payload vs)) ++ [ length (h ++ payload vs) ]) ≡ ends p vs =
         rw (first, length-append h (payload vs), width, offsets) refl in
     grind (framing_round_trip p vs).1
-
-pub record FieldEncoding (ss : List Slot) (wire : List ℕ) : Type 0 where
-    pub parts : List (List ℕ)
-    pub valid : Fits ss parts (head_size ss)
-    pub bytes : serialize_fields ss parts ≡ wire
-
-pub fields_canonical : (ss : List Slot) (wire : List ℕ) → FieldEncoding ss wire →
-    serialize_fields ss (parse_fields ss wire) ≡ wire
-fields_canonical ss wire enc = rw (← enc.bytes, fields_round_trip ss enc.parts enc.valid) refl
 
 pub bytes_cut : (n : ℕ) (b : List ℕ) → Bytes b → Bytes (take n b) × Bytes (drop n b)
 bytes_cut zero b ok = (tt, ok)
@@ -680,12 +663,6 @@ encoded_fields ss xs valid =
         rw (first, size, width, offsets) refl in
     (omega, grind, grind (framing_round_trip p vs).0)
 
-pub exact_fields : (ss : List Slot) (wire : List ℕ) → Bytes wire → AcceptFields ss wire ↔ FieldEncoding ss wire
-exact_fields ss wire valid =
-    (λ ok. let (fit, back) = accepted_fields ss wire valid ok in
-        record { parts = parse_fields ss wire; valid = fit; bytes = back },
-     λ enc. rw (← enc.bytes) (encoded_fields ss enc.parts enc.valid))
-
 -- Layouts after resolving sequence counts. Each leaf holds its serialized
 -- primitive bytes; nested containers restart their own offset origin.
 pub data Layout : Type 0 where
@@ -742,10 +719,6 @@ decode_layout l b = unpack_fields l (parse_fields (slots l) b)
 pub layout_round_trip : (l : Layout) (v : Fields) → WellFormed l v → decode_layout l (encode_layout l v) ≡ v
 layout_round_trip l v (ok, fit) =
     ap (unpack_fields l) (fields_round_trip (slots l) (pack_fields l v) fit) ∙ unpack_pack l v ok
-
-pub layout_injective : (l : Layout) (v w : Fields) → WellFormed l v → WellFormed l w →
-    encode_layout l v ≡ encode_layout l w → v ≡ w
-layout_injective l v w a b same = grind (layout_round_trip l v a, layout_round_trip l w b)
 
 abbrev AllBytes : List (List ℕ) → Type 0
 AllBytes [] = Unit {0}
@@ -1034,30 +1007,6 @@ framed_refuse n b k prev next lt inside at f =
     let step = framed_step prev next (drop (suc (suc k)) T) b inside in
     let r = step.0 (subst (λ v. Framed prev v (drop prev b)) {y = next ∷ drop (suc (suc k)) T} (grind (cons, at)) f) in (r.0, r.1)
 
-
-abbrev pub read_count : List ℕ → ℕ
-read_count wire = of_little_endian (take 4 wire) / 4
-
-pub count_inverse : (xs : List (List ℕ)) →
-    Fits (pointers (length xs)) xs (head_size (pointers (length xs))) →
-    read_count (serialize_fields (pointers (length xs)) xs) ≡ length xs
-count_inverse [] _ = refl
-count_inverse (x ∷ xs) (bound, valid) =
-    let ss = pointers (suc (length xs)) in
-    let p = head_size ss in
-    let w = little_endian 4 p in
-    let rest = header (pointers (length xs)) xs (p + length x) in
-    let b = payload (variables ss (x ∷ xs)) in
-    let head : take 4 ((w ++ rest) ++ b) ≡ w =
-        take-append_of_le 4 (w ++ rest) b (omega only (length-append w rest, encoded_length 4 p)) ∙
-        (prefix w rest 4 (encoded_length 4 p)).0 in
-    grind (inverse 4 p bound, table_width (suc (length xs)))
-
-pub variable_list_round_trip : (xs : List (List ℕ)) →
-    Fits (pointers (length xs)) xs (head_size (pointers (length xs))) →
-    let wire = serialize_fields (pointers (length xs)) xs in parse_fields (pointers (read_count wire)) wire ≡ xs
-variable_list_round_trip xs fit = rw (count_inverse xs fit) (fields_round_trip (pointers (length xs)) xs fit)
-
 abbrev pub fixed_slots : ℕ → ℕ → List Slot
 fixed_slots w zero = []
 fixed_slots w (suc n) = inline_bytes w ∷ fixed_slots w n
@@ -1104,10 +1053,6 @@ node _ (some children) _ = fork children.0 children.1
 abbrev pub Consistent : List ℕ → Option (Tree × Tree) → ℕ → Type 0
 Consistent r none d = (d ≡ 0) ⊎ (r ≡ zero_root d)
 Consistent r (some children) d = (d ≡ 0) × (r ≡ pair (root children.0) (root children.1))
-
-pub cached_root : (r : List ℕ) (cs : Option (Tree × Tree)) (d : ℕ) → Consistent r cs d → root (node r cs d) ≡ r
-cached_root r none d _ = refl
-cached_root r (some children) d (_, same) = grind
 
 abbrev pub length_chunk : ℕ → List ℕ
 length_chunk n = little_endian 8 n ++ replicate 24 0
@@ -4396,14 +4341,12 @@ repeats_child (vector_of t k) s n i same arity lt = grind (same)
 repeats_child (container ss) s n i same arity lt = absurd same
 repeats_child _ s n i same arity lt = absurd same
 
-
 pub repeated_rows : (p s : Schema) (w n : ℕ) (b : List ℕ) → Valid p → Sized p b → SequenceInput p n b →
     Repeats p s → fixed s ≡ some w → 0 < w → (length b ≡ n * w) ×
     ((read_sequence (smaller_reads p) p b n).0 ↔ Rows s w n b)
 repeated_rows (list_of t m) s w n b ok size count same hit pos = grind (list_rows t m w n b ok.0 grind grind grind)
 repeated_rows (vector_of t k) s w n b ok size count same hit pos = grind (vector_rows t w k b ok.1 grind pos grind)
 repeated_rows _ _ _ _ _ _ _ _ bad _ _ = absurd bad
-
 
 -- A fixed container whose fields are each accepted in place reads without a field table.
 abbrev pub fixed_list : List Schema → List (Option ℕ)
@@ -4487,15 +4430,6 @@ LeafRowsAt fs base w os = (b : List ℕ) → length b ≡ base + w → Bytes b �
 pub bools_snoc : (os : List ℕ) (o : ℕ) (b : List ℕ) → BoolsAt (os ++ [ o ]) b → BoolsAt os b × (at b o < 2)
 bools_snoc [] o b h = (tt, h.0)
 bools_snoc (p ∷ ps) o b h = let ih = bools_snoc ps o b h.1 in ((h.0, ih.0), ih.1)
-
-pub leaf_rows_nil : (base : ℕ) → LeafRowsAt [] base 0 []
-leaf_rows_nil base = λ b size valid bools. grind (length-drop base b, length-eq-zero_iff (drop base b))
-
-pub free_unsigned : (n : ℕ) → n < 2 ^ 32 → (x : List ℕ) → length x ≡ n → Bytes x → (read_value (unsigned n) x).0
-free_unsigned n small x size valid = grind
-
-pub free_bytes : (n : ℕ) → 0 < n → n < 2 ^ 32 → (x : List ℕ) → length x ≡ n → Bytes x → (read_value (byte_vector n) x).0
-free_bytes n pos small x size valid = grind
 
 pub leaf_rows_free : (s : Schema) (fs : List Schema) (base n w : ℕ) (os : List ℕ) → fixed s ≡ some n → 0 < n → Packable s →
     ((x : List ℕ) → length x ≡ n → Bytes x → (read_value s x).0) → LeafRowsAt fs (base + n) w os →
@@ -5818,10 +5752,6 @@ visit_bit_list n b pre x top valid ok split eq =
     let count : bit_count b ≡ length pre * 8 + top = grind in
     grind (bitlist_strip pre x top left grind right.0 eq, unpack_length b (bit_count b))
 
-pub visit_byte_list : (n : ℕ) (b : List ℕ) → Bytes b → (read_value (byte_list n) b).0 →
-    root (wire_tree (byte_list n) b) ≡ pair (root (reduce_nodes (chunk_roots b) (chunk_count n))) (length_chunk (length b))
-visit_byte_list n b valid ok = grind (typed_canonical (byte_list n) b valid ok)
-
 abbrev pub DirectLeaf : Schema → Type 0
 DirectLeaf boolean = Unit {0}
 DirectLeaf (unsigned _) = Unit {0}
@@ -6641,10 +6571,6 @@ pub table_accepted : (p : Schema) (bs : List ℕ) (n : ℕ) (early : Bool) →
     (read_sequence (smaller_reads p) p bs n).0 → table_kind (smaller_kind p) p bs n early ≡ none
 table_accepted p = sequence_accepted p (λ s _. accepted_kind s)
 
--- A legacy union is refused as a schema below 2 ^ 32 bytes, and the packed path reads what `uncode` reads elsewhere.
-pub pack_union : (ss : Schema) (b : List ℕ) → length b < 2 ^ 32 → pack_kind (union_of ss) b ≡ some err_schema
-pack_union ss b small = grind
-
 -- A compatible union is held: its selector, then what the packed path makes of the option it selects.
 pub pack_compatible_union : (ss : Schema) (tag : ℕ) (tail : List ℕ) (s : Schema) → select ss tag ≡ some s →
     length tail + 1 < 2 ^ 32 → pack_kind (compatible_union ss) (tag ∷ tail) ≡ pack_kind s tail
@@ -6719,4 +6645,3 @@ row_unpacked ss w b i fixed-row native pack ok full lt =
     let found : child p i ≡ some s = grind (members_at ss i, package.native.List.get_elem?-eq-get_or ss boolean lt) in
     let visit = (row_child ss w b i fixed-row native pack ok full lt).1 in
     packable_unpacked s (packed_wire x []) (packable_child p i s found pack) visit.1
-
