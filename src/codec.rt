@@ -360,6 +360,8 @@ impl Schema {
         Err(Error::Type)
     }
 
+    /// The encoded size when it is fixed, once the schema is legal. None stands only where simple-serialize.md allows it,
+    /// as a legacy union's first option; a bare `Schema::None` is that option's own type.
     #[total]
     pub(crate) fn fixed(&self) -> Result<Option<usize>, Error>
         ensures { elim result [ Ok w ↦ specs.Valid self.now × (w ≡ specs.fixed self.now) × specs.Positive w × specs.NativeSchema self.now × (specs.fixed_err self.now ≡ None) | Err e ↦ (specs.Valid self.now → ⊥) × (specs.fixed_err self.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
@@ -421,10 +423,11 @@ impl Schema {
             }
             Self::ByteList(_) | Self::BitList(_) => Ok(None),
             Self::List(item, _) => {
+                if matches!(**item, Self::None) { return Err(Error::Schema); }
                 match item.fixed() { Ok(_) => Ok(None), Err(e) => Err(e) }
             }
             Self::Vector(item, n) => {
-                if *n == 0 { return Err(Error::Schema); }
+                if *n == 0 || matches!(**item, Self::None) { return Err(Error::Schema); }
                 let width = match item.fixed() { Ok(w) => w, Err(e) => return Err(e) };
                 let slot = match width { Some(k) => k, None => 4 };
                 match crate::vector_size(slot, *n) {
@@ -439,6 +442,7 @@ impl Schema {
                 let mut variable = false;
                 while !members.is_empty() {
                     let (field, more) = members.split_first().unwrap();
+                    if matches!(field, Self::None) { return Err(Error::Schema); }
                     let slot = match field.fixed() {
                         Ok(Some(n)) => n,
                         Ok(None) => { variable = true; 4 }

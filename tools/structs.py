@@ -1837,7 +1837,7 @@ def exotic_type(name, variable_item, fixed_item=False):
              f'    h2 ∙ ap (λ x. root (build_tree ({T} m) x false [])) rt.1')
     if variable_item:
         q = f'structs-{F}-impl-Variable-for-{name}-facts-returns'
-        pf.append(f'pub {q} {{𝓁}} : needs.{q}-goal {{𝓁}}\n{q} known =\n    (grind, {T}_valid known.args.minimal, grind)\n')
+        pf.append(f'pub {q} {{𝓁}} : needs.{q}-goal {{𝓁}}\n{q} known =\n    (grind, {T}_valid known.args.minimal, grind, grind)\n')
     if fixed_item:
         # A progressive container of one width, as an item of lists and vectors: its width and size are its container's.
         inner = t[1]

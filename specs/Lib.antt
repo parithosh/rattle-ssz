@@ -1665,13 +1665,24 @@ pub compat_child : (p s t : Schema) → schema_size s < schema_size p →
     smaller_compat p s t ≡ compatible s t
 compat_child p s t less = ap (λ f. f t) (stable compat_step (λ _. false) (schema_size p) s less)
 
+abbrev pub is_none_option : Schema → Bool
+is_none_option none_option = true
+is_none_option _ = false
+
+-- Whether a chain of fields has None among them.
+abbrev pub has_none : Schema → Bool
+has_none (field _ s rest) = cond (is_none_option s) true (has_none rest)
+has_none _ = false
+
+-- None is legal only as a legacy union's first option (simple-serialize.md), which `Tags` checks. A bare
+-- `none_option` is valid as that option's own type, and nothing else may hold one.
 abbrev pub Valid : Schema → Type 0
 Valid (byte_vector n) = (0 < n) × (n < 2 ^ 32)
 Valid (bit_vector n) = (0 < n) × (1 + (n - 1) / 8 < 2 ^ 32)
-Valid (vector_of s n) = (0 < n) × Valid s × (slot_size (fixed s) * n < 2 ^ 32)
-Valid (list_of s _) = Valid s
+Valid (vector_of s n) = (0 < n) × Valid s × (slot_size (fixed s) * n < 2 ^ 32) × (is_none_option s ≡ false)
+Valid (list_of s _) = Valid s × (is_none_option s ≡ false)
 Valid (progressive_of s mask) = Progressive s mask × Valid s
-Valid (container ss) = (ss ≢ no_fields) × Valid ss × (section_size ss < 2 ^ 32)
+Valid (container ss) = (ss ≢ no_fields) × Valid ss × (section_size ss < 2 ^ 32) × (has_none ss ≡ false)
 Valid (union_of ss) = (ss ≢ no_fields) × Valid ss × Tags ss (replicate 128 false)
 Valid (compatible_union ss) =
     (ss ≢ no_fields) × Valid ss × Tags ss (replicate 128 false) × PositiveTags ss ×
@@ -4382,7 +4393,7 @@ repeats_child _ s n i same arity lt = absurd same
 pub repeated_rows : (p s : Schema) (w n : ℕ) (b : List ℕ) → Valid p → Sized p b → SequenceInput p n b →
     Repeats p s → fixed s ≡ some w → 0 < w → (length b ≡ n * w) ×
     ((read_sequence (smaller_reads p) p b n).0 ↔ Rows s w n b)
-repeated_rows (list_of t m) s w n b ok size count same hit pos = grind (list_rows t m w n b ok grind grind grind)
+repeated_rows (list_of t m) s w n b ok size count same hit pos = grind (list_rows t m w n b ok.0 grind grind grind)
 repeated_rows (vector_of t k) s w n b ok size count same hit pos = grind (vector_rows t w k b ok.1 grind pos grind)
 repeated_rows _ _ _ _ _ _ _ _ bad _ _ = absurd bad
 
@@ -6023,10 +6034,6 @@ prog_ok_iff no_fields _ = grind
 prog_ok_iff (field _ _ _) _ = grind
 prog_ok_iff none_option _ = grind
 
-abbrev pub is_none_option : Schema → Bool
-is_none_option none_option = true
-is_none_option _ = false
-
 abbrev pub is_empty_fields : Schema → Bool
 is_empty_fields no_fields = true
 is_empty_fields _ = false
@@ -6047,11 +6054,11 @@ fixed_union_err _ _ _ = some err_schema
 abbrev pub fixed_members_err : (Schema → Option ErrKind) → ℕ → Schema → Option ErrKind
 fixed_members_err _ _ no_fields = none
 fixed_members_err fe size (field _ s rest) =
-    elim (fe s) [
+    cond (is_none_option s) (some err_schema) (elim (fe s) [
         some e ↦ some e
       | none ↦ let next = size + slot_size (fixed s) in
             cond (ltb next (2 ^ 32)) (fixed_members_err fe next rest) (some err_overflow)
-    ]
+    ])
 fixed_members_err _ _ _ = some err_schema
 
 abbrev pub fixed_compat_union_err : (Schema → Option ErrKind) → Schema → List Bool → Option ErrKind
@@ -6076,10 +6083,10 @@ fixed_err_step _ (bit_vector n) =
     cond (eqb n 0) (some err_schema) (cond (ltb (1 + (n - 1) / 8) (2 ^ 32)) none (some err_overflow))
 fixed_err_step _ (byte_vector n) =
     cond (eqb n 0) (some err_schema) (cond (ltb n (2 ^ 32)) none (some err_overflow))
-fixed_err_step fe (list_of s _) = fe s
+fixed_err_step fe (list_of s _) = cond (is_none_option s) (some err_schema) (fe s)
 fixed_err_step fe (vector_of s n) =
-    cond (eqb n 0) (some err_schema)
-        (elim (fe s) [ some e ↦ some e | none ↦ cond (ltb (slot_size (fixed s) * n) (2 ^ 32)) none (some err_overflow) ])
+    cond (eqb n 0) (some err_schema) (cond (is_none_option s) (some err_schema)
+        (elim (fe s) [ some e ↦ some e | none ↦ cond (ltb (slot_size (fixed s) * n) (2 ^ 32)) none (some err_overflow) ]))
 fixed_err_step fe (container ss) = cond (is_empty_fields ss) (some err_schema) (fixed_members_err fe 0 ss)
 fixed_err_step _ _ = none
 

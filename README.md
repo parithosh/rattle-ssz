@@ -169,7 +169,9 @@ the loops to the mathematical recurrences.
 - Legacy unions accept `Union[None, T, …]`: selector 0 only as the first
   option, holding `None`, with at least one other option. `None` encodes as
   the selector byte alone and roots as `mix_in_selector(zero_chunk, 0)`
-  (`union_none_wire_root`). EthLib has no legacy unions, so these stay proved
+  (`union_none_wire_root`). `None` stands nowhere else: a list, vector or container
+  that holds it is refused as `Error::Schema`. A bare `Schema::None` is that
+  option's own type, and encodes as no bytes. EthLib has no legacy unions, so these stay proved
   against the local model only.
 - Compatible unions (EIP-8016) are `Schema::CompatibleUnion`: selectors 1 to
   127, distinct, no `None` option, options pairwise compatible under the

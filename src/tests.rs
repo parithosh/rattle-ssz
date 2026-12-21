@@ -606,6 +606,34 @@ fn legacy_union_none_option() {
     assert_eq!(Schema::None.encode(&Value::Bool(true)), Err(Error::Type));
 }
 
+// simple-serialize.md: "The None type option in a Union type is only legal as the first option".
+#[test]
+fn none_only_in_legacy_unions() {
+    use crate::expr::copy_schema;
+    let hold = |s: Schema| vec![
+        Schema::Container(vec![copy_schema(&s)]),
+        Schema::Container(vec![Schema::Uint8, copy_schema(&s), Schema::Bool]),
+        Schema::List(Box::new(copy_schema(&s)), 4),
+        Schema::Vector(Box::new(copy_schema(&s)), 1),
+        Schema::Progressive(Box::new(Schema::List(Box::new(copy_schema(&s)), 4)), vec![]),
+        Schema::Progressive(Box::new(Schema::Container(vec![copy_schema(&s)])), vec![true]),
+    ];
+    let one = || Value::Sequence(vec![Value::None]);
+    for bad in hold(Schema::None) {
+        assert_eq!(bad.fixed(), Err(Error::Schema));
+        assert_eq!(bad.encode(&one()), Err(Error::Schema));
+        assert_eq!(bad.decode(&[]), Err(Error::Schema));
+        assert_eq!(bad.hash_tree_root(&one()), Err(Error::Schema));
+        assert_eq!(bad.unpack(&[]).err(), Some(Error::Schema));
+        assert_eq!(bad.default_value(), Err(Error::Schema));
+        assert_eq!(Schema::Union(vec![(0, Schema::None), (1, bad)]).fixed(), Err(Error::Schema));
+    }
+    // An optional value stands anywhere.
+    for good in hold(Schema::Union(vec![(0, Schema::None), (1, Schema::Uint8)])) {
+        assert!(good.fixed().is_ok());
+    }
+}
+
 // simple-serialize.md: types are compatible with themselves, and "all other types are incompatible", which leaves a
 // legacy union compatible only with itself.
 #[test]

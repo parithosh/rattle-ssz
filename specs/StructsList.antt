@@ -8,7 +8,7 @@ from native.List use replicate, length, take, drop, get_elem?, length-take_of_le
 from native.Nat use mod-eq_of_lt, mul-div_left
 from package.Rattle.ssz.specs use Bytes, number, unsigned, NativeValue, byte_list, bit_list, bit_vector, bits_value, pack_bits
 from native.Nat use div-add-mod', mul_comm, le-mul_of_pos_right
-from package.Rattle.ssz.specs use Schema, Value, sequence, values, more_values, empty_values, list_of, vector_of, child, fixed, Valid
+from package.Rattle.ssz.specs use Schema, Value, sequence, values, more_values, empty_values, list_of, vector_of, child, fixed, Valid, is_none_option, none_option
 from package.Rattle.ssz.specs use write_value, write_parts, smaller_writes, write_child, child_smaller, values_length
 from package.Rattle.ssz.specs use read_value, read_parts, smaller_reads, read_child, read_step, read_body, read_sequence
 from package.Rattle.ssz.specs use chunk_at, chunks, chunk_roots, chunk_count, chunks_length, tip, byte_vector, octets
@@ -92,7 +92,11 @@ list_fixed_shape s m w b valid hit count =
     let reads = uniform_parts_read p s 0 xs (λ j lt. grind (all j (rw (rows_length w n b) at lt))) in
     rw (same) (parse, accept, uniform_children p s n valid all, rw (parse) reads, grind (le-mul_of_pos_right n count.0))
 
--- A list of items of width `w` reads its rows, item by item.
+-- None has no fixed size, so what has one is not None.
+pub fixed_data : (s : Schema) (w : ℕ) → fixed s ≡ some w → is_none_option s ≡ false
+fixed_data none_option w bad = absurd grind
+fixed_data s w hit = grind
+
 -- A list of items of width `w` reads its rows, item by item.
 pub read_list_fixed : (s : Schema) (m w : ℕ) (b : List ℕ) → Valid s → fixed s ≡ some w → 0 < w →
     let n = length b / w in let f = uniform_reads s (rows w n b) in let r = read_value (list_of s m) b in
@@ -101,7 +105,7 @@ pub read_list_fixed : (s : Schema) (m w : ℕ) (b : List ℕ) → Valid s → fi
 read_list_fixed s m w b valid hit pos =
     let shape = list_fixed_shape s m w b valid hit in
     rw (hit) ((λ ok. (ok.3.0, rw ((shape ok.3.0).3) at ok.3.1.3), λ count small each. let sh = shape count in
-        (small, valid, tt, (count, (sh.4, sh.2, sh.1, rw (sh.3) each)))), λ count. ap (λ x. sequence (values x.1)) (shape count).3)
+        (small, (valid, fixed_data s w hit), tt, (count, (sh.4, sh.2, sh.1, rw (sh.3) each)))), λ count. ap (λ x. sequence (values x.1)) (shape count).3)
 
 pub vector_fixed_shape : (s : Schema) (k w : ℕ) (b : List ℕ) → fixed s ≡ some w → length b ≡ w * k →
     let p = vector_of s k in let ss = widths (field_widths p k) in
@@ -129,7 +133,7 @@ read_vector_fixed s k w b valid hit pos =
     let all : (j : ℕ) → j < k → child p j ≡ some s = λ j lt. grind in
     rw (hit) ((λ ok. (ok.2, rw ((vector_fixed_shape s k w b hit ok.2).2) at ok.3.3),
         λ size small each. let sh = vector_fixed_shape s k w b hit size in
-          (small, subst (λ x. (0 < k) × Valid s × (slot_size x * k < 2 ^ 32)) hit valid, size, (grind (le-mul_of_pos_right k pos, mul_comm w k), uniform_children p s k valid.1 all, sh.1, rw (sh.2) each))),
+          (small, subst (λ x. (0 < k) × Valid s × (slot_size x * k < 2 ^ 32) × (is_none_option s ≡ false)) hit valid, size, (grind (le-mul_of_pos_right k pos, mul_comm w k), uniform_children p s k valid.1 all, sh.1, rw (sh.2) each))),
       λ size. ap (λ x. sequence (values x.1)) (vector_fixed_shape s k w b hit size).2)
 
 -- The wires of some items, one after another.
@@ -179,7 +183,7 @@ write_list_fixed s m w vs hit =
     (λ le. let sh = shape le in rw (values_length vs, sh.1) (sh.2),
      λ ok. let flat = rw (values_length vs) at ok in let le = flat.1.0.0 in (le, rw ((shape le).1) at flat.1.0.2),
      λ le valid each wide small. let sh = shape le in
-        rw (values_length vs, sh.1) (valid, ((le, uniform_children p s (length vs) valid (λ j lt. grind), each, sh.3 wide), rw (sh.2) small)))
+        rw (values_length vs, sh.1) ((valid, fixed_data s w hit), ((le, uniform_children p s (length vs) valid (λ j lt. grind), each, sh.3 wide), rw (sh.2) small)))
 
 -- A vector of items of width `w` writes their wires one after another.
 pub write_vector_fixed : (s : Schema) (k w : ℕ) (vs : List Value) → fixed s ≡ some w →
@@ -384,7 +388,7 @@ payload_joined (x ∷ xs) = ap (λ r. x ++ r) (payload_joined xs)
 pub write_list_var : (s : Schema) (m : ℕ) (vs : List Value) → fixed s ≡ none →
     let f = uniform_writes s (values vs) in let r = write_value (list_of s m) (sequence (values vs)) in let k = length vs in
     (k < suc m → r.1 ≡ header (pointers k) f.1 (4 * k) ++ joined f.1) × (r.0 → (k < suc m) × f.0) ×
-    (k < suc m → Valid s → f.0 → 4 * k + length (joined f.1) < 2 ^ 32 → r.0)
+    (k < suc m → Valid (list_of s m) → f.0 → 4 * k + length (joined f.1) < 2 ^ 32 → r.0)
 write_list_var s m vs hit =
     let p = list_of s m in let f = uniform_writes s (values vs) in let k = length vs in
     let count = uniform_count s vs in
@@ -398,7 +402,7 @@ write_list_var s m vs hit =
      λ le valid each small. let sh = shape le in
         let total : length (header (pointers k) f.1 (4 * k) ++ joined f.1) ≡ 4 * k + length (joined f.1) =
             grind (length-append (header (pointers k) f.1 (4 * k)) (joined f.1), header_pointers_length f.1 (4 * k), count) in
-        rw (values_length vs, sh.0, sh.1) (valid, ((le, uniform_children p s k valid (λ j lt. grind), each,
+        rw (values_length vs, sh.0, sh.1) (valid, ((le, uniform_children p s k valid.0 (λ j lt. grind), each,
             rw (← count) (grind (pointers_fit f.1 (4 * length f.1) (grind (small, count)), table_width (length f.1)))),
             rw (wire) (grind (total, small)))))
 
@@ -426,13 +430,13 @@ list_var_shape s m b valid hit count =
     (same, uniform_children p s n valid all, small,
      rw (same) (uniform_parts_read p s 0 parts (λ j lt. grind (all j (omega only (lt, len))))))
 
-pub read_list_var : (s : Schema) (m : ℕ) (b : List ℕ) → Valid s → fixed s ≡ none →
+pub read_list_var : (s : Schema) (m : ℕ) (b : List ℕ) → Valid (list_of s m) → fixed s ≡ none →
     let n = list_count none b in let f = uniform_reads s (parse_fields (pointers n) b) in let r = read_value (list_of s m) b in
     ((r.0 → Countable none m b × AcceptFields (pointers n) b × f.0) ×
      (Countable none m b → AcceptFields (pointers n) b → length b < 2 ^ 32 → f.0 → r.0)) ×
     (Countable none m b → r.1 ≡ sequence (values f.1))
 read_list_var s m b valid hit =
-    let shape = list_var_shape s m b valid hit in
+    let shape = list_var_shape s m b valid.0 hit in
     rw (hit) ((λ ok. let sh = shape ok.3.0 in (ok.3.0, rw (sh.0) at ok.3.1.2, rw (sh.3) at ok.3.1.3),
                λ count accept small each. let sh = shape count in
                  (small, valid, tt, (count, (sh.2, sh.1, rw (sh.0) accept, rw (sh.3) each)))),

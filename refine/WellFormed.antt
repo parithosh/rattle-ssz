@@ -59,7 +59,7 @@ from Refine.Decode use ex_cases, ok_ne_error
 from Refine.Embed use chain_selectors
 from Refine.Compatible use Slotted, options_compatible_ok
 from ml.Init.Data.List.Basic use List-range-loop
-from Rattle.ssz.specs use Tags, PositiveTags
+from Rattle.ssz.specs use Tags, PositiveTags, is_none_option, has_none
 from native.List use set, replicate, get_or-set_same, get_or-set-ne, length-set
 from ml.Base.Cases use or_rec
 from ml.Base.Classes use Membership-mem
@@ -358,12 +358,12 @@ formed ν false (bit_list n) sh valid widths names = refl
 formed ν false (vector_of s n) sh valid widths names =
     Desc-well_formed-eq_2 (desc ν s) n ∙ if_false (P.inst_decidable_eq_bool (Nat-beq n 0) true) (beq_pos n valid.0)
     ∙ formed ν false s sh valid.1 widths names
-formed ν false (list_of s n) sh valid widths names = Desc-well_formed-eq_5 (desc ν s) n ∙ formed ν false s sh valid widths names
+formed ν false (list_of s n) sh valid widths names = Desc-well_formed-eq_5 (desc ν s) n ∙ formed ν false s sh valid.0 widths names
 formed ν false (container ss) sh valid widths names =
     container_ok (ν (field_count ss)) (descs ν ss) (descs_some ν ss sh valid.0)
         (names.0.0 ∙ sym (descs_length ν ss sh)) names.0.1 (formed ν true ss sh valid.1 widths names.1)
 formed ν false (progressive_of (list_of s n) mask) sh valid widths names =
-    Desc-well_formed-eq_6 (desc ν s) (Option-some-con n) ∙ formed ν false s sh valid.1 widths names
+    Desc-well_formed-eq_6 (desc ν s) (Option-some-con n) ∙ formed ν false s sh valid.1.0 widths names
 formed ν false (progressive_of (bit_list n) mask) sh valid widths names = refl
 formed ν false (progressive_of (container ss) mask) sh valid widths names =
     progressive_ok mask (placed_names mask (ν (length mask))) (descs ν ss) valid.0.0 valid.0.1 valid.0.2
@@ -590,7 +590,7 @@ mask_sound mask n h =
     let d : p4 ≡ true = both_right p3 p4 r2 in
     (grind, grind, c, grind)
 
--- `Valid` decided on the codec domain: unions, which `Shared` excludes, are refused.
+-- `Valid` decided on the codec domain: unions and None, which `Shared` excludes, are refused.
 abbrev pub valid_ok : Schema → Bool
 valid_ok (byte_vector n) = both (ltb 0 n) (ltb n (2 ^ 32))
 valid_ok (bit_vector n) = both (ltb 0 n) (ltb (1 + (n - 1) / 8) (2 ^ 32))
@@ -606,6 +606,7 @@ valid_ok (container ss) = both (fields_some ss) (both (valid_ok ss) (ltb (sectio
 valid_ok (union_of _) = false
 valid_ok (compatible_union _) = false
 valid_ok (field _ s ss) = both (valid_ok s) (valid_ok ss)
+valid_ok none_option = false
 valid_ok _ = true
 
 below : (n : ℕ) → ltb n (2 ^ 32) ≡ true → n < 2 ^ 32
@@ -614,19 +615,30 @@ below n h = grind
 above : (n : ℕ) → ltb 0 n ≡ true → 0 < n
 above n h = grind
 
+none_refused : (s : Schema) → valid_ok s ≡ true → is_none_option s ≡ false
+none_refused none_option h = absurd (true_ne_false (sym h))
+none_refused s h = grind
+
+nones_refused : (ss : Schema) → valid_ok ss ≡ true → has_none ss ≡ false
+nones_refused (field _ s rest) h =
+    grind (none_refused s (both_left _ _ h), nones_refused rest (both_right _ _ h))
+nones_refused ss h = grind
+
 pub valid_sound : (s : Schema) → valid_ok s ≡ true → Valid s
 valid_sound (byte_vector n) h = (above n (both_left _ _ h), below n (both_right _ _ h))
 valid_sound (bit_vector n) h = (above n (both_left _ _ h), below _ (both_right _ _ h))
 valid_sound (vector_of s n) h =
-    (above n (both_left _ _ h), valid_sound s (both_left _ _ (both_right _ _ h)), below _ (both_right _ _ (both_right _ _ h)))
-valid_sound (list_of s _) h = valid_sound s h
-valid_sound (progressive_of (list_of s _) mask) h = (nil_sound mask (both_left _ _ h), valid_sound s (both_right _ _ h))
+    (above n (both_left _ _ h), valid_sound s (both_left _ _ (both_right _ _ h)), below _ (both_right _ _ (both_right _ _ h)),
+     none_refused s (both_left _ _ (both_right _ _ h)))
+valid_sound (list_of s _) h = (valid_sound s h, none_refused s h)
+valid_sound (progressive_of (list_of s _) mask) h = (nil_sound mask (both_left _ _ h), (valid_sound s (both_right _ _ h), none_refused s (both_right _ _ h)))
 valid_sound (progressive_of (bit_list _) mask) h = (nil_sound mask h, tt)
 valid_sound (progressive_of (byte_list _) mask) h = (nil_sound mask h, tt)
 valid_sound (progressive_of (container ss) mask) h =
     let r = both_right _ _ h in
     (mask_sound mask (field_count ss) (both_left _ _ h),
-     (some_sound ss (both_left _ _ r), valid_sound ss (both_left _ _ (both_right _ _ r)), below _ (both_right _ _ (both_right _ _ r))))
+     (some_sound ss (both_left _ _ r), valid_sound ss (both_left _ _ (both_right _ _ r)), below _ (both_right _ _ (both_right _ _ r)),
+      nones_refused ss (both_left _ _ (both_right _ _ r))))
 valid_sound (progressive_of boolean _) h = absurd (true_ne_false (sym h))
 valid_sound (progressive_of (unsigned _) _) h = absurd (true_ne_false (sym h))
 valid_sound (progressive_of (byte_vector _) _) h = absurd (true_ne_false (sym h))
@@ -639,7 +651,8 @@ valid_sound (progressive_of no_fields _) h = absurd (true_ne_false (sym h))
 valid_sound (progressive_of (field _ _ _) _) h = absurd (true_ne_false (sym h))
 valid_sound (progressive_of none_option _) h = absurd (true_ne_false (sym h))
 valid_sound (container ss) h =
-    (some_sound ss (both_left _ _ h), valid_sound ss (both_left _ _ (both_right _ _ h)), below _ (both_right _ _ (both_right _ _ h)))
+    (some_sound ss (both_left _ _ h), valid_sound ss (both_left _ _ (both_right _ _ h)), below _ (both_right _ _ (both_right _ _ h)),
+     nones_refused ss (both_left _ _ (both_right _ _ h)))
 valid_sound (union_of _) h = absurd (true_ne_false (sym h))
 valid_sound (compatible_union _) h = absurd (true_ne_false (sym h))
 valid_sound (field _ s ss) h = (valid_sound s (both_left _ _ h), valid_sound ss (both_right _ _ h))
