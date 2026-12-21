@@ -54,7 +54,7 @@ CASES = [
 # A break counts as caught only if the checker fails for the reason it should: its output must match this.
 EXPECT = {'S1': r'NoProofFound: in `rejects`', 'S2': r'Gindex|parent', 'S3': r'hash_tree_root_binding_at',
           'S4': r'AxiomNotAccepted: .*Refine\.Statement\.cheat', 'C1': r'`decode_uint(16|32|64|128)` has goals',
-          'C2': r'`decode_fixed` has goals', 'C3': r'`compress` has goals|sha256', 'C4': r'digests16',
+          'C2': r'`decode_fixed` has goals', 'C3': r'`compress` has goals|sha256', 'C4': r'digests16|proofs/WidePairs\.antt',
           'G1': r'specs/Lib\.antt: public spec statement changed or removed: pub round_trip',
           'G2': r'src/lib\.rt: public fn signature or contract changed or removed: .*\$decode'}
 

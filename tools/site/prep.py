@@ -29,4 +29,6 @@ with open(os.path.join(out, 'typed.csv'), 'w') as fh:
     for r in rd('rattle-typed.csv'): w.writerow([r['variant'], r['case'], r['op'], r['sample_ns']])
 
 for f in ('METHODS.md', 'env.txt'): shutil.copy(os.path.join(src, f), out)
+if os.path.isdir(os.path.join(src, 'second-machine')):
+    shutil.copytree(os.path.join(src, 'second-machine'), os.path.join(out, 'second-machine'), dirs_exist_ok=True)
 print('sizes', sizes)

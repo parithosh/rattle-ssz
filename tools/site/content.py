@@ -180,7 +180,7 @@ def proofs_page(data):
 <div class="fig">{chart}<div class="cap">The two typed-value groups are about EthLib\u2019s Lean type classes, which have no counterpart in a schema-driven library. Full theorem names are in the <a href="appendix.html#coverage">appendix</a>.</div></div>
 
 <h2 id="tamper">We planted {len(breaks)} bugs, and the checks caught all {caught}</h2>
-<p>A checker that accepts everything proves nothing. So we copied the published code, made one change at a time and reran the checks. Each change is a mistake someone could really make, from a wrong byte order to one wrong instruction in the assembly. The unchanged copy passes, as a control.</p>
+<p>A checker that accepts everything proves nothing. So we copied the published code, made one change at a time and reran the checks. Each change is a mistake someone could really make, from a wrong byte order to one wrong instruction in the assembly. The unchanged copy passes, as a control. A break only counts as caught if the checker fails for the right reason: each one has an expected diagnostic, such as the name of the theorem that should stop holding, and the run is scored against it. The assembly break changes one byte of the fused kernel the benchmark actually runs.</p>
 <div class="scroll"><table class="t"><tr><th>What we broke</th><th>Caught by</th><th>Result</th></tr>{rows}</table></div>
 <p class="muted">The exact diffs and the checker\u2019s error messages are in the <a href="appendix.html#tamper">appendix</a>.</p>
 

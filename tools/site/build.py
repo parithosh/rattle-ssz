@@ -242,7 +242,7 @@ def performance(t, var, libs, data):
     nlib = len(libs)
     close = [(c, o) for (c, o) in cols if t[(US, c, o)] >= best_rival[(c, o)][0] / 1.03]
     closes = '; '.join(f'{CNAME[c].lower()} {ONAME[o].lower()}: {t[(US, c, o)] / best_rival[(c, o)][0]:.2f}× {best_rival[(c, o)][1]}' for c, o in close)
-    b = f"""<h1>On its packed path with AVX-512, rattle-ssz beats every other library in {wins} of 12 cases, and is level with libssz on block hashing</h1>
+    b = f"""<h1>On the benchmark\u2019s own data, rattle-ssz\u2019s packed path beats every other library in {wins} of 12 cases and is level on block hashing. On blocks it never saw, it falls behind.</h1>
 <p class="lede">We ran pk910\u2019s SSZ benchmark (commit fbd02026) on one quiet machine: the same Deneb blocks and states, one CPU core, 10 samples each.
 Every Go library ran through the benchmark\u2019s own harness. We built each of the four Rust libraries twice, for the native CPU and for the native CPU without AVX, and kept whichever was faster in each case. For libssz (lambdaclass/libssz 054c12e, default features) that meant the build without AVX for hashing, and the native one for the rest. The Rust harness is on the <a href="https://github.com/parithosh/rattle-ssz/tree/rust-competitors">rust-competitors</a> branch.</p>
 <div class="keys">
