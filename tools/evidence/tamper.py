@@ -3,16 +3,16 @@
 
 Usage: tamper.py COMMIT OUTDIR
 Spec cases run tools/check-spec.sh (our specs + the EthLib refinement + translated EthLib) on a scratch copy.
-Contract cases run `bazel test --define=processor=avx512 //:ssz_test //bench:deneb` in the evaluator's checkout,
-holding ~/climb/eval.lock, and restore the checkout afterwards. Guard cases run tools/climb/guard.py.
+Contract cases run `bazel test --define=processor=avx512 //:ssz_test //bench:deneb` in REPO's
+checkout of COMMIT, holding ~/climb/eval.lock, and restore it afterwards. Guard cases run tools/theorems.py.
 Each result is one JSON line in OUTDIR/results.jsonl, with the mutation's diff and the checker's own words.
 """
 import json, os, re, shutil, subprocess, sys, time, fcntl
 
 commit, out = sys.argv[1], os.path.abspath(sys.argv[2])
 os.makedirs(out, exist_ok=True)
-# Paths: REPO is a checkout with a warm Bazel cache (contract cases copy files into it and restore them);
-# RATTLE the built Rattle; ETHLIB the translated EthLib; CLIMB a folder holding keep.txt and eval.lock.
+# Paths: REPO is a checkout with a warm Bazel cache (contract cases change a file in it and restore it);
+# RATTLE the built Rattle; ETHLIB the translated EthLib; CLIMB a folder holding eval.lock.
 repo = os.environ.get('REPO', '/home/user/workspace/repo')
 rattle = os.environ.get('RATTLE', '/home/user/rattle/rattle')
 ethlib = os.environ.get('ETHLIB', '/home/user/climb/ethlib/tree')
@@ -44,6 +44,11 @@ CASES = [
      'One bit flipped in SHA-256\'s first round constant'),
     ('C4', 'contract', 'src/sha256.rt', 'asm fn digests16|vpternlogd zmm26 zmm21 zmm22 0xCA,', 'vpternlogd zmm26 zmm21 zmm22 0xE8,',
      'In the fused AVX-512 kernel the benchmark runs (digests16), SHA-256\'s choose function swapped for majority: one byte of one instruction'),
+    ('C5', 'contract', 'src/packed/hash.rt', ' && ready[q.left] && ready[q.right]', '',
+     'The hash planner no longer checks that a pair\'s children are hashed before it hashes the pair'),
+    ('C6', 'contract', 'src/packed/hash.rt',
+     '.max(peek(&after, q.right.wrapping_sub(base))).max(low);', '.min(low);',
+     'Control: a wrong schedule that hashes pairs too early. Only a hint is wrong, so it must cost time, not roots'),
     ('G1', 'guard', 'specs/Lib.antt', None, None, 'Theorem round_trip deleted from the specs'),
     ('G2', 'guard', 'src/lib.rt',
      'ensures { elim result [ Ok n ↦ (length input.now ≡ $width) × (n ≡',
@@ -54,9 +59,9 @@ CASES = [
 # A break counts as caught only if the checker fails for the reason it should: its output must match this.
 EXPECT = {'S1': r'NoProofFound: in `rejects`', 'S2': r'Gindex|parent', 'S3': r'hash_tree_root_binding_at',
           'S4': r'AxiomNotAccepted: .*Refine\.Statement\.cheat', 'C1': r'`decode_uint(16|32|64|128)` has goals',
-          'C2': r'`decode_fixed` has goals', 'C3': r'`compress` has goals|sha256', 'C4': r'digests16|proofs/WidePairs\.antt',
-          'G1': r'specs/Lib\.antt: public spec statement changed or removed: pub round_trip',
-          'G2': r'src/lib\.rt: public fn signature or contract changed or removed: .*\$decode'}
+          'C2': r'`decode_fixed` has goals', 'C3': r'`compress` has goals|sha256', 'C4': r'digests16|proofs/WidePairs\.antt', 'C5': r'packed-hash-loaded',
+          'G1': r'THEOREM gone: specs/Lib\.antt: round_trip',
+          'G2': r'THEOREM changed: src/lib\.rt: .*\$decode'}
 
 def tree(dst):
     shutil.rmtree(dst, ignore_errors=True); os.makedirs(dst)
@@ -112,26 +117,26 @@ for case in CASES:
         excerpt = summary + '\naxioms: ' + ', '.join(axioms) + '\n' + '\n'.join(re.sub(r'.*/tmp\.[A-Za-z0-9]+/', '', l) for l in errs)
         record(case, 'passed' if clean else 'rejected', not clean if cid != 'S0' else None, excerpt, d, time.time() - t)
     elif layer == 'contract':
-        keep = open(f'{home}/climb/keep.txt').read().split()
         with open(f'{home}/climb/eval.lock', 'w') as lk:
-            open(f'{home}/climb/priority.tamper', 'w').close()
             fcntl.flock(lk, fcntl.LOCK_EX)
             try:
-                for k in keep: shutil.copy(os.path.join(work, k), os.path.join(repo, k))
+                subprocess.run(['git', '-C', repo, 'checkout', '-q', '-f', '--detach', commit], check=True)
+                if f: shutil.copy(os.path.join(work, f), os.path.join(repo, f))
                 r = subprocess.run(f'source $HOME/.cargo/env; taskset -c 2-15 bazel test --override_module=rattle={rattle} '
                                    '--define=processor=avx512 //:ssz_test //bench:deneb', shell=True, cwd=repo,
                                    capture_output=True, text=True, executable='/bin/bash')
             finally:
-                subprocess.run(['git', '-C', repo, 'checkout', '-q', '--'] + keep)
-                os.remove(f'{home}/climb/priority.tamper')
+                subprocess.run(['git', '-C', repo, 'checkout', '-q', '--', '.'])
+                # Its server would keep the lock.
+                subprocess.run('source $HOME/.cargo/env; bazel shutdown', shell=True, cwd=repo, capture_output=True, executable='/bin/bash')
         txt = r.stdout + r.stderr; open(os.path.join(out, cid + '.log'), 'w').write(txt)
         tests = (re.findall(r'(\d+) passed, (\d+) failed', open(f'{repo}/bazel-testlogs/ssz_test/test.log').read()) or [('?', '?')])[-1] if r.returncode == 0 else None
         lines = txt.splitlines()
         idx = [i for i, l in enumerate(lines) if re.search(r'^(error|ERROR)|does not hold|not proved|cannot prove|failed', l)]
         excerpt = '\n'.join(lines[i] for i in sorted({j for i in idx[:4] for j in range(i, min(i + 6, len(lines)))}))
         if r.returncode == 0: excerpt = f'bazel test passed: {tests[0]} tests passed, {tests[1]} failed'
-        record(case, 'passed' if r.returncode == 0 else 'rejected', (r.returncode != 0) if cid != 'C0' else None, excerpt, d, time.time() - t)
+        record(case, 'passed' if r.returncode == 0 else 'rejected', (r.returncode != 0) if cid not in ('C0', 'C6') else None, excerpt, d, time.time() - t)
     else:
-        r = subprocess.run(['python3', f'{repo}/tools/climb/guard.py', base, work], capture_output=True, text=True)
+        r = subprocess.run(['python3', f'{repo}/tools/theorems.py', base, work], capture_output=True, text=True)
         txt = r.stdout + r.stderr; open(os.path.join(out, cid + '.log'), 'w').write(txt)
         record(case, 'passed' if r.returncode == 0 else 'rejected', r.returncode != 0, txt.strip()[:1200], d, time.time() - t)

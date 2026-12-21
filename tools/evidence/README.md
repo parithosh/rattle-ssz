@@ -1,11 +1,10 @@
 # Evidence tools
 
-- `tamper.py COMMIT OUTDIR`: negative controls. Copies the tree at COMMIT, makes one change at a time
-  (a broken spec, a broken refinement to EthLib, a smuggled axiom, a wrong decoder, a flipped SHA-256
-  constant, a changed AVX-512 instruction, a deleted theorem, a weakened contract) and records whether
-  check-spec, the Rattle build or the statement guard rejects it. The controls rerun the unchanged tree.
-  The run on 49e2648 is in `docs/evidence/tamper-49e2648/`: both controls pass and all 10 breaks are caught.
-- `proofs.py`, `bench.py`, `common.py`: build the proof ledger and benchmark pages from those logs and
-  from `tools/climb/official.sh` output, in the Stone theme of parithosh/design-language-collection.
+`tamper.py COMMIT OUTDIR` runs negative controls. It copies the tree at COMMIT and makes one change at a time: a
+broken spec, a broken refinement to EthLib, a smuggled axiom, a wrong decoder, a flipped SHA-256 constant, a changed
+AVX-512 instruction, a missing check in the hash planner, a deleted theorem, a weakened contract. It records whether
+check-spec, the Rattle build or [theorems.py](../theorems.py) rejects each. Three controls have to pass: the unchanged
+tree in both checkers, and a wrong hashing schedule, which can only cost time. The newest run is in
+[docs/evidence](../../docs/evidence).
 
-Paths default to the hub orb's layout (`~/climb`, `~/rattle/rattle`); edit them for another machine.
+Paths default to one machine's layout (`~/climb`, `~/rattle/rattle`); set `REPO`, `RATTLE`, `ETHLIB` and `CLIMB` on another.
