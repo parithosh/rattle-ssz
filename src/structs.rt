@@ -665,6 +665,41 @@ pub(crate) fn plan_vector<T: Fixed>(items: &[T], count: usize, plan: &mut Plan) 
     plan.reduce(&refs, count)
 }
 
+/// A byte list, as a node in a plan of hashes: the chunks of its bytes, mixed with their count.
+#[total]
+pub(crate) fn plan_bytelist(bytes: &[u8], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.byte_list limit) (specs.octets bytes.now) false [])) }
+{
+    let node = plan.bytes(bytes, limit / 32 + (limit % 32 != 0) as usize);
+    plan.mix(node, bytes.len())
+}
+
+/// A list of basic items, as a node in a plan of hashes: the chunks of their bytes, mixed with their count.
+#[total]
+pub(crate) fn plan_basic_list<T: Fixed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ true) × (T-Fixed.width < 33) × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
+{
+    let per = 32 / T::width();
+    let mut raw = Vec::new();
+    write_items(items, &mut raw);
+    let node = plan.bytes(&raw, limit / per + (limit % per != 0) as usize);
+    plan.mix(node, items.len())
+}
+
+/// A vector of basic items, as a node in a plan of hashes: the chunks of their bytes.
+#[total]
+pub(crate) fn plan_basic_vector<T: Fixed>(items: &[T], count: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ true) × (T-Fixed.width < 33) × (length items.now ≡ count) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
+{
+    let per = 32 / T::width();
+    let mut raw = Vec::new();
+    write_items(items, &mut raw);
+    plan.bytes(&raw, count / per + (count % per != 0) as usize)
+}
+
 /// Nothing at run time: every item reads back as itself.
 #[total]
 pub(crate) fn native_items<T: Fixed>(mut items: &[T])
@@ -1000,6 +1035,24 @@ impl Bitlist {
         let _ = &self.bytes;
     }
 
+    /// The bitlist as a node in a plan of hashes: the chunks of its bits without the marker, mixed with their count.
+    #[total]
+    pub(crate) fn plan(&self, limit: usize, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (specs.bit_list limit) self.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.bit_list limit) self.now false [])) }
+    {
+        let mut bits = Vec::with_capacity(self.bytes.len());
+        append_bytes(&mut bits, &self.bytes);
+        let last = bits.pop().unwrap();
+        let top = 7 - last.leading_zeros() as usize;
+        let len = bits.len() * 8 + top;
+        if top != 0 {
+            bits.push(last ^ (1 << top));
+        }
+        let node = plan.bytes(&bits, limit / 256 + (limit % 256 != 0) as usize);
+        plan.mix(node, len)
+    }
+
     /// The root of the bitlist: the chunks of its bits, and their count, if they fit `limit`.
     #[total]
     pub(crate) fn root(&self, limit: usize) -> Result<Root, Error>
@@ -1099,6 +1152,15 @@ impl Bitvector {
         Ok(merkle(&chunks, fit_depth(cap, chunks.len())))
     }
 
+    /// The bitvector as a node in a plan of hashes: the chunks of its bytes.
+    #[total]
+    pub(crate) fn plan(&self, n: usize, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.bit_vector n) self.now false [])) }
+    {
+        plan.bytes(&self.bytes, n / 256 + (n % 256 != 0) as usize)
+    }
+
     /// Nothing at run time: the bitvector reads back as itself.
     #[total]
     pub(crate) fn native(&self)
@@ -1133,6 +1195,12 @@ pub trait Variable: Sized {
 
     fn root(&self, minimal: bool) -> Result<Root, Error>
         ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (schema minimal) (value self.now) false []) | Err e ↦ ((specs.write_value (schema minimal) (value self.now)).0 → ⊥) ] }
+    ;
+
+    /// The value's node in a plan of hashes, when it writes.
+    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (schema minimal) (value self.now)).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (schema minimal) (value self.now) false [])) }
     ;
 
     /// Nothing at run time: the value is one that reads back as itself.
@@ -1175,6 +1243,11 @@ impl Variable for Transaction {
     #[total]
     fn root(&self, minimal: bool) -> Result<Root, Error> {
         Ok(bytelist_root(&self.0, 1073741824))
+    }
+
+    #[total]
+    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {
+        plan_bytelist(&self.0, 1073741824, plan)
     }
 
     #[total]
@@ -1301,6 +1374,12 @@ pub trait Checked: Sized {
         ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (schema minimal) (value self.now) false []) | Err e ↦ ((specs.write_value (schema minimal) (value self.now)).0 → ⊥) ] }
     ;
 
+    /// The value's node in a plan of hashes, when it writes.
+    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (schema minimal) (value self.now)).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (schema minimal) (value self.now) false [])) }
+    ;
+
     /// Nothing at run time: the value is one that reads back as itself.
     fn native(&self)
         ensures { specs.NativeValue (value self.now) }
@@ -1397,4 +1476,62 @@ pub(crate) fn native_checked_items<T: Checked>(mut items: &[T])
         x.native();
         items = rest;
     }
+}
+
+/// Items of variable size that write, as nodes in a plan of hashes, one after another.
+#[total]
+pub(crate) fn plan_var_items<T: Variable>(items: &[T], minimal: bool, plan: &mut Plan) -> Vec<Ref>
+    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-Variable.schema minimal) (specs.values (map T-Variable.value items.now))).0 }
+    ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees (T-Variable.schema minimal) (map T-Variable.value items.now)) }
+{
+    let mut refs = Vec::with_capacity(items.len());
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        let r = x.plan(minimal, plan);
+        refs.push(r);
+        rest = more;
+    }
+    refs
+}
+
+/// A list of items of variable size that writes, as a node in a plan of hashes.
+#[total]
+pub(crate) fn plan_var_list<T: Variable>(items: &[T], limit: usize, minimal: bool, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.write_value (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now))) false [])) }
+{
+    T::facts(minimal);
+    let refs = plan_var_items(items, minimal, plan);
+    let node = plan.reduce(&refs, limit);
+    plan.mix(node, items.len())
+}
+
+/// Checked items that write, as nodes in a plan of hashes, one after another.
+#[total]
+pub(crate) fn plan_checked_items<T: Checked>(items: &[T], minimal: bool, plan: &mut Plan) -> Vec<Ref>
+    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-Checked.schema minimal) (specs.values (map T-Checked.value items.now))).0 }
+    ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees (T-Checked.schema minimal) (map T-Checked.value items.now)) }
+{
+    let mut refs = Vec::with_capacity(items.len());
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        let r = x.plan(minimal, plan);
+        refs.push(r);
+        rest = more;
+    }
+    refs
+}
+
+/// A list of checked items that writes, as a node in a plan of hashes.
+#[total]
+pub(crate) fn plan_checked_list<T: Checked>(items: &[T], limit: usize, minimal: bool, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.write_value (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now))) false [])) }
+{
+    T::width(minimal);
+    let refs = plan_checked_items(items, minimal, plan);
+    let node = plan.reduce(&refs, limit);
+    plan.mix(node, items.len())
 }

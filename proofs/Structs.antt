@@ -17,6 +17,15 @@ from Rattle.ssz.specs use little_endian, header, pointers, widths, parse_fields,
 from std.Option use none
 from Rattle.ssz.specs.StructsList use read_parts_start
 from Rattle.ssz.specs.StructsList use write_list_var, write_list_var_small, write_list_var_length, read_list_var
+from Rattle.ssz.specs.StructsList use bitvector_node, bitlist_node, bytelist_node, basic_list_node, basic_vector_node
+from Rattle.ssz.specs use Builds, reduce_nodes, chunk_roots, mix_node, bit_vector, byte_list, strip_marker
+from Prim.Native.Nat use log2
+from native.List use length-take_of_le
+from RattleGenerated.Prelude use eqb
+from std.Bool use true
+from std.Path use subst
+from Rattle.ssz.specs.Structs use mixed
+from Rattle.ssz.specs.StructsBits use bitlist_stripped
 from Rattle.ssz.specs.StructsList use grown_items_step, grown_items_done, grown_list, grown_vector
 from Rattle.ssz.specs.StructsList use wrote_rows_many, roots_write, Widths, deposit_proof, octets_joined, bytes_joined, widths_of_items
 from Rattle.core.specs.Sequences.Slice.Nested use flattened
@@ -1251,3 +1260,172 @@ structs-plan_vector-returns generics known =
     let b = known.reduce.ensures.value (uniform_trees F.schema vs) g.0 (rw (refs) g.2) in
     grown_vector F.schema known.args.count vs known.args.plan.old known.borrow-plan_items.new known.args.plan.new
         known.plan_items-refs.result known.reduce.result known.requires.1 (grind (known.requires.2, length-map items F.value)) g b
+
+-- ---- byte, bit and basic lists, as nodes in a plan of hashes
+
+pub structs-impl-Bitvector-plan-returns {𝓁} : needs.structs-impl-Bitvector-plan-returns-goal {𝓁}
+structs-impl-Bitvector-plan-returns known =
+    let s = known.fields_of-self in let n = known.args.n in
+    let bw = bitvector_write s.bytes s.bits n known.invariant_of-self.valid in
+    let cap : n / 256 + elim (eqb (n % 256) 0) [ false ↦ 1 | true ↦ 0 ] ≡ (n + 255) / 256 = grind (ceil_div n 256 (omega)) in
+    let b = known.bytes.ensures.value known.requires in
+    let dat : known.deref.result.now ≡ s.bytes = grind (known.deref.ensures.value) in
+    let same : root (reduce_nodes (chunk_roots known.deref.result.now) (n / 256 + elim (eqb (n % 256) 0) [ false ↦ 1 | true ↦ 0 ])) ≡
+        root (build_tree (bit_vector n) (bits_value (unpack_bits s.bytes s.bits)) false []) =
+        grind (dat, cap, bitvector_node (unpack_bits s.bytes s.bits) n, bw.1) in
+    rw (s.is) (subst (λ h. Builds known.args.plan.old known.args.plan.new known.bytes.result h) same (grind (b)))
+
+pub structs-impl-Bitlist-plan-sub-top-allowed {𝓁} : needs.structs-impl-Bitlist-plan-sub-top-allowed-goal {𝓁}
+structs-impl-Bitlist-plan-sub-top-allowed known =
+    let s = known.fields_of-self in let b = s.bytes in let inv = known.invariant_of-self.valid in
+    let copy : known.borrow-append_bytes.new ≡ b = grind (known.append_bytes.ensures.value, known.with_capacity-bits.ensures.value, known.deref.ensures.value) in
+    let last : known.unwrap-last.result ≡ at b (length b - 1) =
+        grind (known.pop.ensures.last, known.unwrap-last.ensures.value, copy, get_elem?-eq-get_or b 0 {n = length b - 1} (grind (inv.0))) in
+    λ bad. absurd (grind (bad, known.leading_zeros.ensures.value, last, inv.1))
+
+pub structs-impl-Bitlist-plan-mul-allowed {𝓁} : needs.structs-impl-Bitlist-plan-mul-allowed-goal {𝓁}
+structs-impl-Bitlist-plan-mul-allowed known =
+    let s = known.fields_of-self in let b = s.bytes in let inv = known.invariant_of-self.valid in
+    let w = bitlist_write b known.args.limit inv in
+    let fits : bit_count b < suc known.args.limit = w.1.0 (rw (known.fields_of-self.is) at known.requires.1) in
+    let copy : known.borrow-append_bytes.new ≡ b = grind (known.append_bytes.ensures.value, known.with_capacity-bits.ensures.value, known.deref.ensures.value) in
+    λ bad. absurd (grind (bad, known.len-2.ensures.value, known.pop.ensures.rest, copy, fits, known.ranges.limit, length-take_of_le (length b - 1) b omega))
+
+pub structs-impl-Bitlist-plan-returns {𝓁} : needs.structs-impl-Bitlist-plan-returns-goal {𝓁}
+structs-impl-Bitlist-plan-returns known =
+    let s = known.fields_of-self in let b = s.bytes in let inv = known.invariant_of-self.valid in let m = known.args.limit in
+    let st = bitlist_stripped b inv in
+    let pre = take (length b - 1) b in let x = at b (length b - 1) in
+    let copy : known.borrow-append_bytes.new ≡ b = grind (known.append_bytes.ensures.value, known.with_capacity-bits.ensures.value, known.deref.ensures.value) in
+    let last : known.unwrap-last.result ≡ x =
+        grind (known.pop.ensures.last, known.unwrap-last.ensures.value, copy, get_elem?-eq-get_or b 0 {n = length b - 1} (grind (inv.0))) in
+    let rest : known.borrow-pop.new ≡ pre = grind (known.pop.ensures.rest, copy) in
+    let top : known.top.result ≡ log2 x = grind (known.top.is, known.leading_zeros.ensures.value, last, inv.1) in
+    let bits : known.deref-2.result.now ≡ strip_marker pre x (log2 x) =
+        elim known.if-top-ne0.branch [
+          inl way ↦ grind (known.deref-2.ensures.value, way.bits-is, way.push.ensures.value, rest, last, top, way.if-top-ne0.is)
+        | inr way ↦ grind (known.deref-2.ensures.value, way.bits-is, rest, top, way.if-top-ne0.is) ] in
+    let count : known.len-3.result ≡ length (unpack_bits b (bit_count b)) = grind (known.len-3.is, known.len-2.ensures.value, rest, top, st.1) in
+    let cap : m / 256 + elim (eqb (m % 256) 0) [ false ↦ 1 | true ↦ 0 ] ≡ (m + 255) / 256 = grind (ceil_div m 256 (omega)) in
+    let bn = known.bytes-node.ensures.value known.requires.0 in
+    let t = reduce_nodes (chunk_roots (pack_bits (unpack_bits b (bit_count b)) false)) ((m + 255) / 256) in
+    let bn' : Builds known.args.plan.old known.borrow-bytes.new known.bytes-node.result (root t) =
+        subst (λ h. Builds known.args.plan.old known.borrow-bytes.new known.bytes-node.result h) (grind (bits, cap, st.0)) bn in
+    let a = rw (count) at (known.mix.ensures.value bn'.0 bn'.2.0) in
+    let mx = mixed known.args.plan.old known.borrow-bytes.new known.args.plan.new known.bytes-node.result known.mix.result t
+        (length (unpack_bits b (bit_count b))) bn' (grind (a, bn'.2.1)) in
+    rw (s.is) (subst (λ h. Builds known.args.plan.old known.args.plan.new known.mix.result h)
+        (ap root (sym (bitlist_node (unpack_bits b (bit_count b)) m))) mx)
+
+pub structs-plan_basic_list-returns {𝓁} : needs.structs-plan_basic_list-returns-goal {𝓁}
+structs-plan_basic_list-returns generics known =
+    let F = generics.T-Fixed in let items = known.args.items.now in let vs = map F.value items in let m = known.args.limit in
+    let fix = known.width.ensures.value in let w = known.width.result in
+    let le : length vs < suc m = grind (known.requires.3, length-map items F.value) in
+    let l = write_list_fixed F.schema m w vs (grind (fix.0, fix.3)) in
+    let wi = known.write_items.ensures.value in
+    let raw : known.deref.result.now ≡ (write_value (list_of F.schema m) (sequence (values vs))).1 =
+        grind (known.deref.ensures.value, wi.2, known.new-raw.ensures.value, l.0 le) in
+    let per : known.per.result ≡ 32 / w = known.per.is in
+    let cap : m / known.per.result + elim (eqb (m % known.per.result) 0) [ false ↦ 1 | true ↦ 0 ] ≡ (m + (32 / w - 1)) / (32 / w) =
+        grind (ceil_div m known.per.result known.div.passed, per) in
+    let bn = known.bytes-node.ensures.value known.requires.0 in
+    let b = (write_value (list_of F.schema m) (sequence (values vs))).1 in
+    let t = reduce_nodes (chunk_roots b) ((m + (32 / w - 1)) / (32 / w)) in
+    let bn' : Builds known.args.plan.old known.borrow-bytes.new known.bytes-node.result (root t) =
+        subst (λ h. Builds known.args.plan.old known.borrow-bytes.new known.bytes-node.result h) (grind (raw, cap)) bn in
+    let len : known.len.result ≡ length vs = grind (known.len.ensures.value, length-map items F.value) in
+    let a = rw (len) at (known.mix.ensures.value bn'.0 bn'.2.0) in
+    let mx = mixed known.args.plan.old known.borrow-bytes.new known.args.plan.new known.bytes-node.result known.mix.result t (length vs) bn' a in
+    subst (λ h. Builds known.args.plan.old known.args.plan.new known.mix.result h)
+        (ap root (sym (basic_list_node F.schema m w vs known.requires.1 (grind (fix.0, fix.3))))) mx
+
+pub structs-plan_basic_vector-returns {𝓁} : needs.structs-plan_basic_vector-returns-goal {𝓁}
+structs-plan_basic_vector-returns generics known =
+    let F = generics.T-Fixed in let items = known.args.items.now in let vs = map F.value items in let k = known.args.count in
+    let fix = known.width.ensures.value in let w = known.width.result in
+    let same : length vs ≡ k = grind (known.requires.3, length-map items F.value) in
+    let l = write_vector_fixed F.schema k w vs (grind (fix.0, fix.3)) in
+    let wi = known.write_items.ensures.value in
+    let raw : known.deref.result.now ≡ (write_value (vector_of F.schema k) (sequence (values vs))).1 =
+        grind (known.deref.ensures.value, wi.2, known.new-raw.ensures.value, l.0 same) in
+    let per : known.per.result ≡ 32 / w = known.per.is in
+    let cap : k / known.per.result + elim (eqb (k % known.per.result) 0) [ false ↦ 1 | true ↦ 0 ] ≡ (k + (32 / w - 1)) / (32 / w) =
+        grind (ceil_div k known.per.result known.div.passed, per) in
+    let bn = known.bytes.ensures.value known.requires.0 in
+    subst (λ h. Builds known.args.plan.old known.args.plan.new known.bytes.result h)
+        (grind (raw, cap) ∙ ap root (sym (basic_vector_node F.schema k w vs known.requires.1 (grind (fix.0, fix.3))))) bn
+
+-- ---- lists of items of variable size and of checked items, as nodes in a plan of hashes
+
+pub structs-plan_var_items-loop-rest-preserved {𝓁} : needs.structs-plan_var_items-loop-rest-preserved-goal {𝓁}
+structs-plan_var_items-loop-rest-preserved generics known =
+    let V = generics.T-Variable in let s = V.schema known.args.minimal in let inv = known.loop-rest.invariant in
+    let x = known.unwrap-x.result.0.now in let more = known.unwrap-x.result.1.now in
+    let cons : known.loop-rest.rest.now ≡ x ∷ more = grind (known.split_first.ensures.value, known.unwrap-x.ensures.value) in
+    let st = grown_items_step s (map V.value known.args.items.now) known.args.plan.old known.loop-rest.plan known.borrow-plan.new
+        known.loop-rest.refs known.plan-r.result (V.value x) (map V.value more) inv.0 (rw cons at inv.1) known.plan-r.ensures.value in
+    rw (known.push.ensures.value) (st.0, st.1, (rw cons at inv.2).1)
+
+pub structs-plan_var_items-returns {𝓁} : needs.structs-plan_var_items-returns-goal {𝓁}
+structs-plan_var_items-returns generics known =
+    let V = generics.T-Variable in let s = V.schema known.args.minimal in let inv = known.loop-rest.invariant in
+    let empty : known.loop-rest.rest.now ≡ [] = grind (known.is_empty.ensures.value, known.loop-rest-test.is, length-eq-zero_iff known.loop-rest.rest.now) in
+    rw (known.end-plan) (grown_items_done s (map V.value known.args.items.now) known.args.plan.old known.loop-rest.plan known.loop-rest.refs inv.0 (rw empty at inv.1))
+
+pub structs-plan_var_list-plan_var_items-refs-requires {𝓁} : needs.structs-plan_var_list-plan_var_items-refs-requires-goal {𝓁}
+structs-plan_var_list-plan_var_items-refs-requires generics known =
+    let V = generics.T-Variable in let s = V.schema known.args.minimal in let vs = map V.value known.args.items.now in
+    let fx = known.facts.ensures.value in
+    let l = write_list_var s known.args.limit vs fx.0 in
+    (known.requires.0, (l.1 known.requires.1).1)
+
+pub structs-plan_var_list-returns {𝓁} : needs.structs-plan_var_list-returns-goal {𝓁}
+structs-plan_var_list-returns generics known =
+    let V = generics.T-Variable in let s = V.schema known.args.minimal in let items = known.args.items.now in let vs = map V.value items in
+    let fx = known.facts.ensures.value in
+    let l = write_list_var s known.args.limit vs fx.0 in
+    let g = known.plan_var_items-refs.ensures.value in
+    let refs : known.deref.result.now ≡ known.plan_var_items-refs.result = grind (known.deref.ensures.value) in
+    let b = known.reduce-node.ensures.value (uniform_trees s vs) g.0 (rw (refs) g.2) in
+    let a = known.mix.ensures.value b.0 b.2.0 in
+    let len : known.len.result ≡ length vs = grind (known.len.ensures.value, length-map items V.value) in
+    grown_list s known.args.limit vs known.args.plan.old known.borrow-plan_var_items.new known.borrow-reduce.new known.args.plan.new
+        known.plan_var_items-refs.result known.reduce-node.result known.mix.result fx.2 (l.1 known.requires.1).0 g b
+        (rw (← len) a)
+
+pub structs-plan_checked_items-loop-rest-preserved {𝓁} : needs.structs-plan_checked_items-loop-rest-preserved-goal {𝓁}
+structs-plan_checked_items-loop-rest-preserved generics known =
+    let C = generics.T-Checked in let s = C.schema known.args.minimal in let inv = known.loop-rest.invariant in
+    let x = known.unwrap-x.result.0.now in let more = known.unwrap-x.result.1.now in
+    let cons : known.loop-rest.rest.now ≡ x ∷ more = grind (known.split_first.ensures.value, known.unwrap-x.ensures.value) in
+    let st = grown_items_step s (map C.value known.args.items.now) known.args.plan.old known.loop-rest.plan known.borrow-plan.new
+        known.loop-rest.refs known.plan-r.result (C.value x) (map C.value more) inv.0 (rw cons at inv.1) known.plan-r.ensures.value in
+    rw (known.push.ensures.value) (st.0, st.1, (rw cons at inv.2).1)
+
+pub structs-plan_checked_items-returns {𝓁} : needs.structs-plan_checked_items-returns-goal {𝓁}
+structs-plan_checked_items-returns generics known =
+    let C = generics.T-Checked in let s = C.schema known.args.minimal in let inv = known.loop-rest.invariant in
+    let empty : known.loop-rest.rest.now ≡ [] = grind (known.is_empty.ensures.value, known.loop-rest-test.is, length-eq-zero_iff known.loop-rest.rest.now) in
+    rw (known.end-plan) (grown_items_done s (map C.value known.args.items.now) known.args.plan.old known.loop-rest.plan known.loop-rest.refs inv.0 (rw empty at inv.1))
+
+pub structs-plan_checked_list-plan_checked_items-refs-requires {𝓁} : needs.structs-plan_checked_list-plan_checked_items-refs-requires-goal {𝓁}
+structs-plan_checked_list-plan_checked_items-refs-requires generics known =
+    let C = generics.T-Checked in let s = C.schema known.args.minimal in let vs = map C.value known.args.items.now in
+    let fx = known.width.ensures.value in
+    let l = write_list_fixed s known.args.limit known.width.result vs fx.3 in
+    (known.requires.0, (l.1 known.requires.1).1)
+
+pub structs-plan_checked_list-returns {𝓁} : needs.structs-plan_checked_list-returns-goal {𝓁}
+structs-plan_checked_list-returns generics known =
+    let C = generics.T-Checked in let s = C.schema known.args.minimal in let items = known.args.items.now in let vs = map C.value items in
+    let fx = known.width.ensures.value in
+    let l = write_list_fixed s known.args.limit known.width.result vs fx.3 in
+    let g = known.plan_checked_items-refs.ensures.value in
+    let refs : known.deref.result.now ≡ known.plan_checked_items-refs.result = grind (known.deref.ensures.value) in
+    let b = known.reduce-node.ensures.value (uniform_trees s vs) g.0 (rw (refs) g.2) in
+    let a = known.mix.ensures.value b.0 b.2.0 in
+    let len : known.len.result ≡ length vs = grind (known.len.ensures.value, length-map items C.value) in
+    grown_list s known.args.limit vs known.args.plan.old known.borrow-plan_checked_items.new known.borrow-reduce.new known.args.plan.new
+        known.plan_checked_items-refs.result known.reduce-node.result known.mix.result fx.5 (l.1 known.requires.1).0 g b
+        (rw (← len) a)

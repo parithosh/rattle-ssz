@@ -749,6 +749,33 @@ def rspec(t):
     return re.sub(r'\b(unsigned|byte_vector|byte_list|bit_vector|bit_list|boolean|list_of|vector_of)\b', r'specs.\1', t).replace(F + '_', SM + F + '_')
 
 
+
+def plan_call(s, f):
+    """The call that puts field `f` into the plan: (code, callee base)."""
+    k = kind(s)
+    lim = num_rt
+    if k == 'fixed':
+        return f'self.{f}.plan(plan)', 'plan'
+    if k == 'bitvector':
+        return f'self.{f}.plan({lim(s[1])}, plan)', 'plan'
+    if k == 'bitlist':
+        return f'self.{f}.plan({lim(s[1])}, plan)', 'plan'
+    if k == 'bytes':
+        return f'plan_bytelist(&self.{f}, {lim(s[1])}, plan)', 'plan_bytelist'
+    if k == 'list_basic':
+        return f'plan_basic_list(&self.{f}, {lim(s[2])}, plan)', 'plan_basic_list'
+    if k == 'vector_basic':
+        return f'plan_basic_vector(&self.{f}, {lim(s[2])}, plan)', 'plan_basic_vector'
+    if k == 'list_fixed':
+        return f'plan_list(&self.{f}, {lim(s[2])}, plan)', 'plan_list'
+    if k == 'vector_fixed':
+        return f'plan_vector(&self.{f}, {lim(s[2])}, plan)', 'plan_vector'
+    if k in ('txs', 'list_var'):
+        return f'plan_var_list(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_var_list'
+    if k == 'list_checked':
+        return f'plan_checked_list(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_checked_list'
+    return f'self.{f}.plan_at(minimal, plan)', 'plan_at'
+
 def plus(terms):
     return ' + '.join(terms)
 
@@ -963,6 +990,22 @@ def checked_type(name, variable_item, fixed_item=False):
             rfacts.append(('plain', rn.call(c[1])))
     rt.append(f'        Ok(merkle(&[{", ".join(leaves)}], {d}))\n    }}\n')
 
+    # plan: the fields' nodes in a plan of hashes, reduced to the container's node
+    rt.append(f'    /// The value as a node in a plan of hashes, when it writes.\n    #[total]\n    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref\n'
+              f'        requires {{ specs.Sound plan.old × (specs.write_value ({S}) self.now).0 }}\n'
+              f'        ensures {{ specs.Builds plan.old plan.new result (specs.root (specs.build_tree ({S}) self.now false [])) }}\n    {{')
+    pn = Names()
+    pfacts = []
+    for i, (f, s_) in enumerate(zip(names, fields)):
+        c = plan_call(s_, f)
+        code_ = c[0]
+        picks = [pn.call('pick') for _ in range(code_.count('pick('))]
+        derefs = [pn.call('deref')] if code_.startswith('plan_') else []
+        cn = pn.call(c[1] + f'-r{i}')
+        pfacts.append((cn, picks, derefs, c[1]))
+        rt.append(f'        let r{i} = {code_};')
+    rt.append(f'        plan.reduce(&[{", ".join(f"r{i}" for i in range(n))}], {n})\n    }}\n')
+
     # nativeness: the value reads back as itself
     rt.append(f'    /// Nothing at run time: the value reads back as itself.\n    #[total]\n    pub(crate) fn native_at(&self)\n'
               f'        ensures {{ specs.NativeValue self.now }}\n    {{')
@@ -993,15 +1036,11 @@ def checked_type(name, variable_item, fixed_item=False):
     rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
               f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
               f'        {name}::read_at(bytes, {ma})\n    }}\n')
-    if name in PACKED_ROOT:
-        # The packed hasher batches the whole tree's hashes: write the value, then root its bytes.
-        body_ = (f'        self.native_at();\n'
-                 f'        let bytes = match self.ssz_encode({ma}) {{ Ok(b) => b, Err(e) => return Err(e) }};\n'
-                 f'        let schema = {PACKED_ROOT[name]}({ma});\n'
-                 f'        let packed = match schema.unpack(&bytes) {{ Ok(p) => p, Err(e) => return Err(e) }};\n'
-                 f'        Ok(packed.hash_tree_root())\n')
-    else:
-        body_ = f'        self.root_at({ma})\n'
+    # The plan of hashes, from the fields: the wide kernel batches every level of the whole tree.
+    body_ = (f'        match self.size_at({ma}) {{ Ok(_) => {{}} Err(e) => return Err(e) }}\n'
+             f'        let mut plan = start(0);\n'
+             f'        let r = self.plan_at({ma}, &mut plan);\n'
+             f'        Ok(finish(plan, r, crate::lanes::WIDE))\n')
     rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
               f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({Sp}) self.now false []) | Err e ↦ ((specs.write_value ({Sp}) self.now).0 → ⊥) ] }}\n    {{\n'
               + body_ + '    }\n}\n')
@@ -1012,6 +1051,7 @@ def checked_type(name, variable_item, fixed_item=False):
                   f'    #[total]\n    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{\n        self.write_at(minimal, out);\n    }}\n\n'
                   f'    #[total]\n    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, minimal)\n    }}\n\n'
                   f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {{\n        self.plan_at(minimal, plan)\n    }}\n\n'
                   f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
 
     if fixed_item:
@@ -1024,6 +1064,7 @@ def checked_type(name, variable_item, fixed_item=False):
                   f'    #[total]\n    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{\n        self.write_at(minimal, out);\n    }}\n\n'
                   f'    #[total]\n    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, minimal)\n    }}\n\n'
                   f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {{\n        self.plan_at(minimal, plan)\n    }}\n\n'
                   f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
 
     # ---- specs
@@ -1301,27 +1342,6 @@ def checked_type(name, variable_item, fixed_item=False):
               + (f'    rw ({", ".join(f"known.pick-lim{i}.ensures.value" for i in sorted(lims))}) (λ ok. {T}_fields m b {" ".join(X)} all ok)\n'
                  if lims else f'    λ ok. {T}_fields m b {" ".join(X)} all ok\n'))
 
-    if name in PACKED_ROOT:
-        sc = f'known.{PACKED_ROOT[name].split("::")[-1]}-schema.ensures.value'
-        hl = ['    let m = known.args.minimal in let v = known.args.self.now in',
-              '    let e = rw known.in-Ok.is at known.ssz_encode.ensures.value in',
-              f'    let ns = {T}_native m in',
-              f'    let rt = typed_round_trip ({T} m) ns.0 v known.native_at.ensures.value e.0 in']
-        g = f'{p}-hash_tree_root-returns-in-Err-2'
-        pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n' + '\n'.join(hl) + '\n'
-                  '    let bad = rw known.in-Err-unpack.is at known.unpack.ensures.value in\n'
-                  f'    let b_eq : known.deref.result.now ≡ (write_value ({T} m) v).1 = grind only (known.deref.ensures.value, e.1) in\n'
-                  f'    let bad0 = rw ({sc}, b_eq) at bad.0 in\n'
-                  '    λ ok. bad0 ns.1 rt.0\n')
-        g = f'{p}-hash_tree_root-returns'
-        pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n' + '\n'.join(hl) + '\n'
-                  '    let u = rw known.in-Ok-unpack.is at known.unpack.ensures.value in\n'
-                  '    let h = known.hash_tree_root.ensures.value in\n'
-                  f'    let kind : known.in-Ok-unpack.field-0.kind ≡ {T} m = grind only (u.1, {sc}) in\n'
-                  f'    let wire : known.in-Ok-unpack.field-0.wire ≡ (write_value ({T} m) v).1 = grind only (u.2, known.deref.ensures.value, e.1) in\n'
-                  f'    let h2 : known.hash_tree_root.result ≡ root (build_tree ({T} m) (read_value ({T} m) (write_value ({T} m) v).1).1 false []) = rw (kind, wire) at h.3 in\n'
-                  f'    h2 ∙ ap (λ x. root (build_tree ({T} m) x false [])) rt.1\n')
-
     # read_at: a nested container that refuses its part refuses the whole; prove! states that every field reads.
     for i in range(n):
         cn, okn, picks, errn, k = dfacts[i]
@@ -1353,6 +1373,67 @@ def checked_type(name, variable_item, fixed_item=False):
                   f'    let u = {T}_unwrite m {mv} e.0 in let w = {T}_write m {mv} {wargs} in\n'
                   '    rw (s.is) (e.0, e.1, e.1 ∙ w.2)\n')
 
+    # plan_at: the fields' nodes grow the plan; each field writes, as the container does
+    bn_ = Names()
+    pcalls = []   # (result fact, borrow, deref facts, pick facts, callee)
+    for i, (f, s_) in enumerate(zip(names, fields)):
+        c = plan_call(s_, f)
+        picks = [bn_.call('pick') for _ in range(c[0].count('pick('))]
+        derefs = [bn_.call('deref')] if c[0].startswith('plan_') else []
+        bor_ = bn_.call('borrow-' + c[1])
+        pcalls.append((f'{c[1]}-r{i}', bor_, derefs, picks, c[1]))
+    ts_ = [f'build_tree ({sch[i]}) {fm(i)} false []' for i in range(n)]
+    before = lambda i: 'known.args.plan.old' if i == 0 else f'known.{pcalls[i - 1][1]}.new'
+    head_ = ['    let s = known.fields_of-self in let m = known.args.minimal in',
+             f'    let u = {T}_unwrite m {mv} (rw s.is at known.requires.1) in',
+             '    let g0 = grown_start known.args.plan.old known.requires.0 in']
+    def chain(k):
+        out = []
+        for i in range(k):
+            res, bor_, derefs, picks, callee = pcalls[i]
+            ids_ = ('[ ' + ', '.join(f'known.{pcalls[j][0]}.result' for j in range(i)) + ' ]') if i else '[]'
+            tss_ = ('[ ' + ', '.join(f'({ts_[j]})' for j in range(i)) + ' ]') if i else '[]'
+            b = f'known.{res}.ensures.value'
+            if derefs or picks:
+                b = f'(rw ({", ".join(f"known.{x}.ensures.value" for x in derefs + picks)}) at {b})'
+            out.append(f'    let g{i + 1} = grown_step known.args.plan.old {before(i)} known.{bor_}.new {ids_} {tss_} known.{res}.result ({ts_[i]}) g{i} {b} in')
+        return out
+    for i in range(n):
+        res, bor_, derefs, picks, callee = pcalls[i]
+        k = kind(fields[i])
+        if k in ('fixed', 'bitvector', 'bytes'):
+            continue
+        ex = ''.join(f', known.{x}.ensures.value' for x in derefs + picks)
+        ok = f'u.{upos[i]}'
+        sf = f's.{an(names[i])}'
+        if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
+            item = fields[i][1]
+            lam = '(λ x. ' + model_antt(item, 'x') + ')'
+            isch = spec(item, 'm')
+            ilim = num_sp(fields[i][2], 'm')
+            facts_ = f'length-map {sf} {lam}{ex}'
+            if k.startswith('list'):
+                cnt = f'write_list_count ({isch}) {ilim} (map {lam} {sf}) {ok}'
+                bound = f'grind only ({cnt}, {facts_})'
+            else:
+                cnt = f'(write_vector_count ({isch}) {ilim} (map {lam} {sf}) {ok}).0'
+                bound = f'grind only ({cnt}, {facts_})'
+            flags = 'refl, grind, ' if k.endswith('basic') else 'refl, '
+            tail = f'(g{i}.0, {flags}{bound})'
+        else:
+            tail = f'(g{i}.0, grind only ({ok}{ex}))'
+        g = f'{p}-plan_at-{res}-requires'
+        pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n' + '\n'.join(head_ + chain(i)) + f'\n    {tail}\n')
+    ss_ = '[ ' + ', '.join(sch) + ' ]'
+    vs_ = '[ ' + ', '.join(fm(i) for i in range(n)) + ' ]'
+    full = '\n'.join(head_ + chain(n))
+    pf.append(f'pub {p}-plan_at-reduce-allowed {{𝓁}} : needs.{p}-plan_at-reduce-allowed-goal {{𝓁}}\n{p}-plan_at-reduce-allowed known =\n'
+              + full + f'\n    λ bad. absurd (bad (field_trees (values {vs_}) {ss_}) g{n}.0 g{n}.2)\n')
+    ids_all = '[ ' + ', '.join(f'known.{pcalls[j][0]}.result' for j in range(n)) + ' ]'
+    pf.append(f'pub {p}-plan_at-returns {{𝓁}} : needs.{p}-plan_at-returns-goal {{𝓁}}\n{p}-plan_at-returns known =\n'
+              + full + f'\n    rw (s.is) (grown_struct {ss_} {vs_} known.args.plan.old {before(n)} known.args.plan.new {ids_all} known.reduce.result g{n}'
+              f' (known.reduce.ensures.value (field_trees (values {vs_}) {ss_}) g{n}.0 g{n}.2))\n')
+
     lines = [f'pub {p}-root_at-returns {{𝓁}} : needs.{p}-root_at-returns-goal {{𝓁}}\n{p}-root_at-returns known =',
              '    let s = known.fields_of-self in let m = known.args.minimal in',
              f'    let t = {T}_root m {mv} in']
@@ -1379,7 +1460,8 @@ ghost {{ from std.List use map }};
 ghost {{ from std.Bool use cond }};
 {forks_use}
 use crate::{{Error, Root, Value}};
-use crate::packed::hash::{{Plan, Ref}};
+use crate::packed::hash::{{Plan, Ref, start, finish}};
+use super::{{plan_list, plan_vector, plan_basic_list, plan_basic_vector, plan_bytelist, plan_var_list, plan_checked_list}};
 use super::{{Fixed, Variable, Checked, Bitlist, Bitvector, Transaction, DepositProof, U256, bytes_value, merkle, pick}};
 use super::{{write_list_bytes, write_vector_bytes, write_list_u8, read_list_bytes, read_vector_bytes}};
 use super::{{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root}};
@@ -1432,6 +1514,7 @@ from Rattle.ssz.specs use read_value, write_value, number, octets, truth, unsign
 from Rattle.ssz.specs use sequence, values, little_endian, byte_list, bit_list, bit_vector, list_of, vector_of
 from Rattle.ssz.{spec_module} use {imports}
 from Rattle.ssz.specs.Structs use split_cat, split_len, grown_start, grown_step, grown_struct, field_trees
+from Rattle.ssz.specs.StructsList use write_list_count, write_vector_count
 from Rattle.ssz.specs.Structs{Fork} use {lemmas}
 '''
 
