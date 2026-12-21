@@ -206,6 +206,20 @@ the loops to the mathematical recurrences.
   overflows the offset space. Compatible unions have no
   default on either side: where one is reached, `default_value` errs and
   EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
+- [Extended types](src/ext.rt), opt-in as in dynamic-ssz's
+  `WithExtendedTypes`: `ExtSchema` adds `int8` to `int64`, `float32`,
+  `float64`, big integers and optional values beside `Schema`, which is
+  unchanged. Each maps onto a standard schema
+  ([specs/Ext.antt](specs/Ext.antt)): a signed integer is the unsigned one
+  of its width holding its two's complement, a float the unsigned one holding
+  its IEEE 754 bits (NaN payloads included), a big integer a byte list of its
+  sign byte and minimal big-endian magnitude, an optional `Union[None, T]`.
+  `encode`, `decode` and `hash_tree_root` are `Schema`'s after the mapping;
+  a big integer's root is dynamic-ssz's (its payload's length, then the
+  payload, as a byte vector). `ext_round_trip` and `ext_canonical` carry the
+  standard round trip and canonicality through the mapping. These types are
+  not SSZ, so EthLib says nothing of them; the tests check bytes and roots
+  against dynamic-ssz.
 - Storage bounds ([specs/Alloc.antt](specs/Alloc.antt)) bound what `decode`,
   `unpack`, `tree` and `hash_tree_root` return. `decode_storage`: fewer than
   `3 + 3 × (schema_size + 1) × n` value constructors. `unpack_storage`: fixed
@@ -325,14 +339,30 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   (`serialize_injective_of_encoding`). `embed_inj` shows by induction on the
   schema that `embed` is injective on encodable values, without our own
   round trip.
-- Generalized indices of progressive lists: `progressive_element_index`
-  shows our `get_generalized_index` of a progressive list's composite element
-  is EthLib's `progressiveChunkGindex` of its position, below 2^64, and
-  `progressive_element_depth` carries EthLib's depth law: the elements of
-  spine level `l` sit at depth `3l + 2`. Other type paths are proved against
-  our tree only, not tied to EthLib's `getGeneralizedIndex`.
-  `progressive_field_address` and `union_option_address` show fields at one
-  layout slot share an index and every union option hangs at node 2.
+- Type paths: `path_gindex` (refine/Paths.antt) shows that wherever our
+  `get_generalized_index` gives a schema path an index, EthLib's
+  `getGeneralizedIndex` gives the same path the same index. It covers
+  container fields (named by the naming, by slot in a progressive
+  container), packed basic elements (their chunk), vectors and lists of
+  composites, byte and bit arrays, the length, layout and selector mix-ins,
+  progressive lists and containers, and compatible-union options. Its
+  premises are `Shared`, `Valid`, SSZ integer widths, distinct field names
+  and progressive limits of at most 2^64. `path_gindex_back` is the
+  converse under the canonical naming: every path EthLib indexes on one of
+  our types is one of our paths with the same index, or it names a
+  progressive list's position at or past its limit. EthLib ignores that
+  limit, so it indexes positions our model refuses (`progressive_absent`).
+  On schemas without progressive lists the two agree exactly
+  (`path_gindex_iff`); `deneb_paths_exact` and `forks_paths_exact` give this
+  for every shipped block and state. Our progressive tree ends after 2^64
+  chunks while EthLib's spine continues (`spine_cap`), hence the limit
+  premise. `path_selects` carries EthLib's `PathSelects.reads` over: the node
+  EthLib selects along one of our paths is our tree's node at our index.
+  `progressive_element_index` and `progressive_element_depth` give the
+  progressive case in EthLib's level arithmetic: the elements of spine level
+  `l` sit at depth `3l + 2`. `progressive_field_address` and
+  `union_option_address` show fields at one layout slot share an index and
+  every union option hangs at node 2.
 - Summaries: `list_summary` and `container_summary` (EthLib's
   `hash_tree_root-list_summary` and `-container_roots`) show EthLib's root
   of the summary value is our root of the full value, as do

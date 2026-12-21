@@ -1,0 +1,121 @@
+-- One pair hashed on its own, as fast as scalar code allows: the round constants are added to the schedule
+-- before the rounds, the padding block's sum is a table, and the rounds run eight at a time.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌*◌, ◌^◌, ◌%◌, ◌≤◌, bit_and, bit_xor
+from std.List use List, [], ◌∷◌, ◌++◌
+from native.List use get_elem?
+from std.Option use some
+from native.List use length, length-append, get_or-append, get_or-append_right, replicate
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
+from native.Bits use eq_of_test_bit-eq, digit_laws
+from package.Rattle.ssz.specs use step, rounds, at, expand, pad_block, constants
+
+-- n rounds from round i, with `kw` holding each round's constant and schedule word already added.
+unfoldable pub run : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+run v kw i zero = v
+run v kw i (suc n) = step (run v kw i n) (at kw (i + n))
+
+-- The rounds with the sums in `kw` are the rounds.
+pub rounds_run : (s k w kw : List ℕ) (n : ℕ) → ((i : ℕ) → i < n → at kw i ≡ (at k i + at w i) % 2 ^ 32) →
+    rounds s k w n ≡ run s kw 0 n
+unfolding rounds run
+rounds_run s k w kw zero sums = refl
+rounds_run s k w kw (suc n) sums =
+    let before = rounds_run s k w kw n (λ i lt. sums i (omega only lt)) in
+    let here : (at k n + at w n) % 2 ^ 32 ≡ at kw (0 + n) = grind (sums n (omega)) in
+    grind (before, here)
+
+-- Rounds run in two stretches.
+pub run_split : (v kw : List ℕ) (i m n : ℕ) → run v kw i (m + n) ≡ run (run v kw i m) kw (i + m) n
+unfolding run
+run_split v kw i m zero = grind
+run_split v kw i m (suc n) =
+    let e : i + (m + n) ≡ i + m + n = omega in
+    grind (run_split v kw i m n, e)
+
+-- The 64 rounds as eight stretches of eight.
+pub run_eights : (v kw : List ℕ) →
+    run v kw 0 64 ≡ run (run (run (run (run (run (run (run v kw 0 8) kw 8 8) kw 16 8) kw 24 8) kw 32 8) kw 40 8) kw 48 8) kw 56 8
+run_eights v kw =
+    let s = λ (u : List ℕ) (m : ℕ). run_split u kw 0 m 8 in
+    grind (s v 56, s v 48, s v 40, s v 32, s v 24, s v 16, s v 8)
+
+-- The majority function with one fewer operation: b ^ c is the previous round's a ^ b.
+pub majority_short : (a b c : ℕ) →
+    bit_xor (bit_xor (bit_and a b) (bit_and a c)) (bit_and b c) ≡ bit_xor (bit_and (bit_xor a b) (bit_xor b c)) b
+majority_short a b c = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf
+
+-- The padding block's round constants plus its schedule.
+abbrev pub pad_kw : List ℕ
+pad_kw = [ 0xc28a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf374,
+    0x649b69c1, 0xf0fe4786, 0x0fe1edc6, 0x240cf254, 0x4fe9346f, 0x6cc984be, 0x61b9411e, 0x16f988fa,
+    0xf2c65152, 0xa88e5a6d, 0xb019fc65, 0xb9d99ec7, 0x9a1231c3, 0xe70eeaa0, 0xfdb1232b, 0xc7353eb0,
+    0x3069bad5, 0xcb976d5f, 0x5a0f118f, 0xdc1eeefd, 0x0a35b689, 0xde0b7a04, 0x58f4ca9d, 0xe15d5b16,
+    0x007f3e86, 0x37088980, 0xa507ea32, 0x6fab9537, 0x17406110, 0x0d8cd6f1, 0xcdaa3b6d, 0xc0bbbe37,
+    0x83613bda, 0xdb48a363, 0x0b02e931, 0x6fd15ca7, 0x521afaca, 0x31338431, 0x6ed41a95, 0x6d437890,
+    0xc39c91f2, 0x9eccabbd, 0xb5c9a0e6, 0x532fb63c, 0xd2c741c6, 0x07237ea3, 0xa4954b68, 0x4c191d76 ]
+
+-- The list of f 0, f 1, ..., f (n - 1).
+abbrev pub tabulate : (ℕ → ℕ) → ℕ → List ℕ
+tabulate f zero = []
+tabulate f (suc n) = tabulate f n ++ [ f n ]
+
+pub tabulate_length : (f : ℕ → ℕ) (n : ℕ) → length (tabulate f n) ≡ n
+tabulate_length f zero = refl
+tabulate_length f (suc n) = grind (length-append (tabulate f n) [ f n ], tabulate_length f n)
+
+pub at_tabulate : (f : ℕ → ℕ) (n i : ℕ) → i < n → at (tabulate f n) i ≡ f i
+at_tabulate f zero i lt = absurd (omega only lt)
+at_tabulate f (suc n) i lt =
+    let cases : (i < n) ⊎ (i ≡ n) = omega in
+    elim cases [
+      inl less ↦ grind (get_or-append (tabulate f n) [ f n ] 0 i (omega only (less, tabulate_length f n)), at_tabulate f n i less)
+    | inr same ↦ grind (get_or-append_right (tabulate f n) [ f n ] 0 i (omega only (same, tabulate_length f n)), tabulate_length f n) ]
+
+abbrev pub pad_sum : ℕ → ℕ
+pad_sum i = (at constants i + at (expand pad_block 48) i) % 2 ^ 32
+
+pub pad_kw_table : pad_kw ≡ tabulate pad_sum 64
+unfolding expand replicate
+pad_kw_table = refl
+
+pub pad_kw_sums : (i : ℕ) → i < 64 → at pad_kw i ≡ (at constants i + at (expand pad_block 48) i) % 2 ^ 32
+pad_kw_sums i lt = ap (λ l. at l i) pad_kw_table ∙ at_tabulate pad_sum 64 i lt
+
+pub eight_list : (v : List ℕ) → length v ≡ 8 → v ≡ [ at v 0, at v 1, at v 2, at v 3, at v 4, at v 5, at v 6, at v 7 ]
+eight_list (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []) _ = refl
+eight_list [] bad = absurd (grind)
+eight_list (a ∷ []) bad = absurd (grind)
+eight_list (a ∷ b ∷ []) bad = absurd (grind)
+eight_list (a ∷ b ∷ c ∷ []) bad = absurd (grind)
+eight_list (a ∷ b ∷ c ∷ d ∷ []) bad = absurd (grind)
+eight_list (a ∷ b ∷ c ∷ d ∷ e ∷ []) bad = absurd (grind)
+eight_list (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) bad = absurd (grind)
+eight_list (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ []) bad = absurd (grind)
+eight_list (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ i ∷ rest) bad = absurd (grind)
+
+-- Eight rounds, one at a time.
+pub run_eight : (v kw : List ℕ) (j : ℕ) →
+    run v kw j 8 ≡ step (step (step (step (step (step (step (step v (at kw j)) (at kw (j + 1))) (at kw (j + 2))) (at kw (j + 3))) (at kw (j + 4))) (at kw (j + 5))) (at kw (j + 6))) (at kw (j + 7))
+unfolding run
+run_eight v kw j = grind
+
+pub at_some : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ some x → at xs i ≡ x
+at_some [] i x bad = absurd (grind)
+at_some (y ∷ ys) zero x hit = grind
+at_some (y ∷ ys) (suc i) x hit = at_some ys i x hit
+
+-- Eight rounds taken one at a time, each with its sum read from `kw`.
+pub run_eight_by : (v kw : List ℕ) (j : ℕ) (r1 r2 r3 r4 r5 r6 r7 r8 : List ℕ) (x1 x2 x3 x4 x5 x6 x7 x8 : ℕ) →
+    at kw (j + 0) ≡ x1 → at kw (j + 1) ≡ x2 → at kw (j + 2) ≡ x3 → at kw (j + 3) ≡ x4 →
+    at kw (j + 4) ≡ x5 → at kw (j + 5) ≡ x6 → at kw (j + 6) ≡ x7 → at kw (j + 7) ≡ x8 →
+    r1 ≡ step v x1 → r2 ≡ step r1 x2 → r3 ≡ step r2 x3 → r4 ≡ step r3 x4 →
+    r5 ≡ step r4 x5 → r6 ≡ step r5 x6 → r7 ≡ step r6 x7 → r8 ≡ step r7 x8 → r8 ≡ run v kw j 8
+run_eight_by v kw j r1 r2 r3 r4 r5 r6 r7 r8 x1 x2 x3 x4 x5 x6 x7 x8 k1 k2 k3 k4 k5 k6 k7 k8 e1 e2 e3 e4 e5 e6 e7 e8 =
+    let z : j + 0 ≡ j = omega in
+    let k1' : at kw j ≡ x1 = ap (at kw) (sym z) ∙ k1 in
+    let chain : r8 ≡ step (step (step (step (step (step (step (step v x1) x2) x3) x4) x5) x6) x7) x8 =
+      e8 ∙ ap (λ u. step u x8) (e7 ∙ ap (λ u. step u x7) (e6 ∙ ap (λ u. step u x6) (e5 ∙ ap (λ u. step u x5)
+        (e4 ∙ ap (λ u. step u x4) (e3 ∙ ap (λ u. step u x3) (e2 ∙ ap (λ u. step u x2) e1)))))) in
+    chain ∙ sym (rw (← k1', ← k2, ← k3, ← k4, ← k5, ← k6, ← k7, ← k8) (run_eight v kw j))

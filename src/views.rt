@@ -1,0 +1,252 @@
+#![dialect(Rust)]
+
+//! SSZ views: a value read under one fork's schema, taken over to another fork's schema by field name,
+//! as dynamic-ssz's views do. `Schema` is positional, so the names live beside it in `Names`; each
+//! function equals its twin in `specs/Views.antt`.
+
+ghost { use Rattle.ssz.specs.Views };
+ghost { from std.List use map };
+ghost { from Rattle.ssz.specs.Defaults use prefix };
+use crate::expr::{copy_bytes, copy_mask, same};
+use crate::{Error, Schema, Value};
+
+/// The field names of a schema. `Fields` names a container's fields in order, with the names of each
+/// field's parts; `Items` names the parts of a list's or vector's items; `Leaf` takes a part over as is.
+pub enum Names {
+    Leaf,
+    Fields(Vec<(Vec<u8>, Names)>),
+    Items(Box<Names>),
+}
+
+impl Drop for Names {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Names {
+    ghost Value = { Views.Names };
+    ghost Leaf = { Views.leaf };
+    ghost Fields = { λ fs. Views.fields_of (Views.name_list (map (λ x. (x.0, x.1)) fs)) };
+    ghost Items = { Views.items };
+}
+
+/// A copy of a value.
+#[total]
+pub fn copy_value(value: &Value) -> Value
+    ensures { result ≡ value.now }
+{
+    match value {
+        Value::Bool(b) => Value::Bool(*b),
+        Value::Uint8(n) => Value::Uint8(*n),
+        Value::Uint16(n) => Value::Uint16(*n),
+        Value::Uint32(n) => Value::Uint32(*n),
+        Value::Uint64(n) => Value::Uint64(*n),
+        Value::Uint128(n) => Value::Uint128(*n),
+        Value::Uint256(bytes) => Value::Uint256(*bytes),
+        Value::Bytes(bytes) => Value::Bytes(copy_bytes(bytes)),
+        Value::Bits(bits) => Value::Bits(copy_mask(bits)),
+        Value::Sequence(items) => Value::Sequence(copy_values(items)),
+        Value::Selected(tag, inner) => Value::Selected(*tag, Box::new(copy_value(inner))),
+        Value::CompatibleSelected(tag, inner) => Value::CompatibleSelected(*tag, Box::new(copy_value(inner))),
+        Value::None => Value::None,
+    }
+}
+
+#[total]
+fn copy_values(mut items: &[Value]) -> Vec<Value>
+    ensures { result ≡ items.now }
+{
+    let mut out = Vec::new();
+    while !items.is_empty() {
+        let (item, rest) = items.split_first().unwrap();
+        out.push(copy_value(item));
+        items = rest;
+    }
+    out
+}
+
+/// The first source field with this name: its names and its value.
+#[total]
+fn find<'a>(name: &[u8], names: &'a [(Vec<u8>, Names)], values: &'a [Value]) -> Option<(&'a Names, &'a Value)>
+    ensures { Views.find name.now (Views.name_list (map (λ x. (x.0, x.1)) names.now)) (specs.values values.now) ≡ elim result [ None ↦ None | Some p ↦ Some (p.0.now, p.1.now) ] }
+{
+    let Some((first, rest)) = names.split_first() else { return None; };
+    let Some((value, more)) = values.split_first() else { return None; };
+    if same(&first.0, name) {
+        return Some((&first.1, value));
+    }
+    find(name, rest, more)
+}
+
+/// The default of a target field that the source lacks.
+#[total]
+fn fill(schema: &Schema) -> Option<Value>
+    ensures { result ≡ Views.fill schema.now }
+{
+    match schema.fixed() {
+        Err(_) => None,
+        Ok(_) => schema.make_default(),
+    }
+}
+
+/// `value`, named by `from`, as the schema `to` named by `names` has it, or `None` when the shapes that
+/// the names describe do not match. Fields go by name, so a target may add, drop or move fields; a field
+/// that the source lacks takes its default. A leaf is taken over as it is, so encode the result with
+/// `to` to check that it fits.
+#[total]
+pub fn project(from: &Names, value: &Value, to: &Schema, names: &Names) -> Option<Value>
+    ensures { result ≡ Views.project from.now value.now to.now names.now }
+{
+    match names {
+        Names::Leaf => Some(copy_value(value)),
+        Names::Fields(fields) => project_record(from, value, to, fields),
+        Names::Items(item) => project_sequence(from, value, to, item),
+    }
+}
+
+#[total]
+fn project_record(from: &Names, value: &Value, to: &Schema, names: &[(Vec<u8>, Names)]) -> Option<Value>
+    ensures { result ≡ Views.project from.now value.now to.now (Views.fields_of (Views.name_list (map (λ x. (x.0, x.1)) names.now))) }
+{
+    let Names::Fields(sources) = from else { return None; };
+    let Value::Sequence(values) = value else { return None; };
+    let Schema::Container(fields) = to else { return None; };
+    let Some(out) = project_fields(sources, values, fields, names) else { return None; };
+    Some(Value::Sequence(out))
+}
+
+#[total]
+fn project_sequence(from: &Names, value: &Value, to: &Schema, names: &Names) -> Option<Value>
+    ensures { result ≡ Views.project from.now value.now to.now (Views.items names.now) }
+{
+    let Names::Items(source) = from else { return None; };
+    let Value::Sequence(values) = value else { return None; };
+    let item = match to {
+        Schema::List(item, _) => item,
+        Schema::Vector(item, _) => item,
+        _ => return None,
+    };
+    let Some(out) = project_items(source, values, item, names) else { return None; };
+    Some(Value::Sequence(out))
+}
+
+#[total]
+fn project_items(from: &Names, mut values: &[Value], to: &Schema, names: &Names) -> Option<Vec<Value>>
+    ensures { Views.map_values (λ v. Views.project from.now v to.now names.now) (specs.values values.now) ≡ elim result [ None ↦ None | Some vs ↦ Some (specs.values vs) ] }
+{
+    let mut out = Vec::new();
+    while !values.is_empty() {
+        let (value, rest) = values.split_first().unwrap();
+        let Some(v) = project(from, value, to, names) else { return None; };
+        out.push(v);
+        values = rest;
+    }
+    Some(out)
+}
+
+#[total]
+fn project_fields(
+    sources: &[(Vec<u8>, Names)],
+    values: &[Value],
+    mut fields: &[Schema],
+    mut names: &[(Vec<u8>, Names)],
+) -> Option<Vec<Value>>
+    ensures { Views.project_fields (Views.name_list (map (λ x. (x.0, x.1)) sources.now)) (specs.values values.now) (specs.members fields.now) (Views.name_list (map (λ x. (x.0, x.1)) names.now)) ≡ elim result [ None ↦ None | Some vs ↦ Some (specs.values vs) ] }
+{
+    let mut out = Vec::new();
+    loop {
+        let Some((field, more_fields)) = fields.split_first() else {
+            return if names.is_empty() { Some(out) } else { None };
+        };
+        let Some((name, more_names)) = names.split_first() else { return None; };
+        let Some(v) = project_field(sources, values, field, &name.0, &name.1) else { return None; };
+        out.push(v);
+        fields = more_fields;
+        names = more_names;
+    }
+}
+
+#[total]
+fn project_field(sources: &[(Vec<u8>, Names)], values: &[Value], field: &Schema, name: &[u8], names: &Names) -> Option<Value>
+    ensures { result ≡ elim (Views.find name.now (Views.name_list (map (λ x. (x.0, x.1)) sources.now)) (specs.values values.now)) [ None ↦ Views.fill field.now | Some p ↦ Views.project p.0 p.1 field.now names.now ] }
+{
+    match find(name, sources, values) {
+        None => fill(field),
+        Some((from, value)) => project(from, value, field, names),
+    }
+}
+
+/// Bytes of a value under one fork's schema, rewritten under another's: decoded under `from`, taken over
+/// by name, and encoded under `to`. `Error::Type` means the names' shapes did not match.
+#[total]
+pub fn reencode(from: &Schema, from_names: &Names, bytes: &[u8], to: &Schema, to_names: &Names) -> Result<Vec<u8>, Error>
+    ensures { elim result [ Ok out ↦ Views.Reencodes from.now from_names.now bytes.now to.now to_names.now out | Err e ↦ (out : List ℕ) → Views.Reencodes from.now from_names.now bytes.now to.now to_names.now out → ⊥ ] }
+{
+    let value = match from.decode(bytes) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let Some(view) = project(from_names, &value, to, to_names) else { return Err(Error::Type); };
+    to.encode(&view)
+}
+
+// ---- Strict views
+
+/// The names of the source field with this name.
+#[total]
+fn find_names<'a>(name: &[u8], mut names: &'a [(Vec<u8>, Names)]) -> Option<&'a Names>
+    ensures { Views.find_names name.now (Views.name_list (map (λ x. (x.0, x.1)) names.now)) ≡ elim result [ None ↦ None | Some n ↦ Some n.now ] }
+{
+    loop {
+        let Some((first, rest)) = names.split_first() else { return None; };
+        if same(&first.0, name) { return Some(&first.1); }
+        names = rest;
+    }
+}
+
+/// Whether every field that `to` names, at any depth, has a source field of its name in `from`.
+#[total]
+pub fn covers(from: &Names, to: &Names) -> bool
+    ensures { result ≡ Views.covers from.now to.now }
+{
+    match (from, to) {
+        (_, Names::Leaf) => true,
+        (Names::Fields(sources), Names::Fields(targets)) => covers_fields(sources, targets),
+        (Names::Items(source), Names::Items(target)) => covers(source, target),
+        _ => false,
+    }
+}
+
+#[total]
+fn covers_fields(sources: &[(Vec<u8>, Names)], targets: &[(Vec<u8>, Names)]) -> bool
+    ensures { result ≡ Views.covers_fields (Views.name_list (map (λ x. (x.0, x.1)) sources.now)) (Views.name_list (map (λ x. (x.0, x.1)) targets.now)) }
+{
+    let Some((first, rest)) = targets.split_first() else { return true; };
+    let Some(sub) = find_names(&first.0, sources) else { return false; };
+    if !covers(sub, &first.1) { return false; }
+    covers_fields(sources, rest)
+}
+
+/// `project`, but a target field that the source lacks is an error, as in dynamic-ssz: `None` unless
+/// `covers(from, names)`, and then `project`'s value.
+#[total]
+pub fn project_strict(from: &Names, value: &Value, to: &Schema, names: &Names) -> Option<Value>
+    ensures { result ≡ Views.project_strict from.now value.now to.now names.now }
+{
+    if !covers(from, names) { return None; }
+    project(from, value, to, names)
+}
+
+/// `reencode` with the strict view: `Error::Type` also when the target names a field that the source
+/// lacks.
+#[total]
+pub fn reencode_strict(from: &Schema, from_names: &Names, bytes: &[u8], to: &Schema, to_names: &Names) -> Result<Vec<u8>, Error>
+    ensures { elim result [ Ok out ↦ Views.ReencodesStrict from.now from_names.now bytes.now to.now to_names.now out | Err e ↦ (out : List ℕ) → Views.ReencodesStrict from.now from_names.now bytes.now to.now to_names.now out → ⊥ ] }
+{
+    let value = match from.decode(bytes) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let Some(view) = project_strict(from_names, &value, to, to_names) else { return Err(Error::Type); };
+    to.encode(&view)
+}

@@ -1,0 +1,101 @@
+-- SSZ views, as dynamic-ssz has them: a value read under one fork's schema, taken over to another fork's
+-- schema by field name. `Schema` is positional and carries no names, and adding them would change every
+-- contract over it, so the names live beside it, in a `Names` tree that follows the schema's shape.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, ap
+from std.Bool use Bool, true, false, cond
+from std.Option use Option, some, none
+from package.Rattle.ssz.specs use Schema, container, list_of, vector_of, field, no_fields, fixed_err
+from package.Rattle.ssz.specs use Value, sequence, values, empty_values, more_values, read_value, write_value
+from package.Rattle.ssz.specs.Defaults use default_of, cons_default, prefix
+from package.Rattle.ssz.specs.Expr use same
+
+-- `leaf` takes a part over as it is. `fields_of` names a container's fields, in order, and `items` names the
+-- parts of a list's or a vector's items.
+pub data Names : Type 0 where
+    leaf : Names
+    fields_of : Names → Names
+    items : Names → Names
+    no_names : Names
+    named : List ℕ → Names → Names → Names
+
+abbrev pub name_list : List (List ℕ × Names) → Names
+name_list [] = no_names
+name_list (x ∷ xs) = named x.0 x.1 (name_list xs)
+
+abbrev pub names_size : Names → ℕ
+names_size (fields_of ns) = suc (names_size ns)
+names_size (items ns) = suc (names_size ns)
+names_size (named _ n ns) = suc (names_size n + names_size ns)
+names_size _ = 1
+
+-- The first source field with this name: its names and its value.
+abbrev pub find : List ℕ → Names → Value → Option (Names × Value)
+find n (named m sub rest) (more_values v vs) = cond (same m n) (some (sub, v)) (find n rest vs)
+find n _ _ = none
+
+-- A target field that the source lacks, such as one a later fork added, takes its default value, when the
+-- target field is a valid schema with one.
+abbrev pub fill : Schema → Option Value
+fill d = elim (fixed_err d) [ none ↦ default_of d | some _ ↦ none ]
+
+abbrev pub map_values : (Value → Option Value) → Value → Option Value
+map_values f empty_values = some empty_values
+map_values f (more_values v vs) = cons_default (f v) (map_values f vs)
+map_values f _ = none
+
+abbrev pub wrap : Option Value → Option Value
+wrap none = none
+wrap (some vs) = some (sequence vs)
+
+-- The value `v`, named by `from`, as the target schema `t` named by `to` has it: none when the shapes the
+-- names describe do not match. A field of the target goes by name, so fields may be added, dropped and
+-- moved; a leaf is taken over as it is, so the target's encoder judges whether it fits.
+abbrev mutual
+  pub project : Names → Value → Schema → Names → Option Value
+  project from v t leaf = some v
+  project (fields_of sns) (sequence vs) (container dfs) (fields_of dns) = wrap (project_fields sns vs dfs dns)
+  project (items sn) (sequence vs) (list_of t _) (items dn) = wrap (map_values (λ v. project sn v t dn) vs)
+  project (items sn) (sequence vs) (vector_of t _) (items dn) = wrap (map_values (λ v. project sn v t dn) vs)
+  project _ _ _ _ = none
+
+  pub project_fields : Names → Value → Schema → Names → Option Value
+  project_fields sns vs no_fields no_names = some empty_values
+  project_fields sns vs (field _ d dfs) (named n dn rest) =
+      cons_default (elim (find n sns vs) [ none ↦ fill d | some p ↦ project p.0 p.1 d dn ]) (project_fields sns vs dfs rest)
+  project_fields _ _ _ _ = none
+
+-- `out` is what bytes read under s, named by n, become when written under t, named by m.
+abbrev pub Reencodes : Schema → Names → List ℕ → Schema → Names → List ℕ → Type 0
+Reencodes s n bs t m out = (read_value s bs).0 ×
+    elim (project n (read_value s bs).1 t m) [ none ↦ ⊥ | some w ↦ (write_value t w).0 × (out ≡ (write_value t w).1) ]
+
+-- ---- Strict views, as dynamic-ssz has them: a target field that the source lacks is an error.
+
+-- The names of the source field with this name.
+abbrev pub find_names : List ℕ → Names → Option Names
+find_names n (named m sub rest) = cond (same m n) (some sub) (find_names n rest)
+find_names n _ = none
+
+-- Every field that the target names, at any depth, has a source field of its name.
+abbrev mutual
+  pub covers : Names → Names → Bool
+  covers from leaf = true
+  covers (fields_of sns) (fields_of dns) = covers_fields sns dns
+  covers (items sn) (items dn) = covers sn dn
+  covers _ _ = false
+
+  pub covers_fields : Names → Names → Bool
+  covers_fields sns no_names = true
+  covers_fields sns (named n dn rest) =
+      elim (find_names n sns) [ none ↦ false | some sub ↦ cond (covers sub dn) (covers_fields sns rest) false ]
+  covers_fields _ _ = false
+
+abbrev pub project_strict : Names → Value → Schema → Names → Option Value
+project_strict from v t to = cond (covers from to) (project from v t to) none
+
+-- `Reencodes` with the strict view.
+abbrev pub ReencodesStrict : Schema → Names → List ℕ → Schema → Names → List ℕ → Type 0
+ReencodesStrict s n bs t m out = (read_value s bs).0 ×
+    elim (project_strict n (read_value s bs).1 t m) [ none ↦ ⊥ | some w ↦ (write_value t w).0 × (out ≡ (write_value t w).1) ]

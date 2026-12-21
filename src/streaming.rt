@@ -1,0 +1,991 @@
+#![dialect(Rust)]
+
+ghost { from Rattle.ssz.types use Error };
+ghost { use Rattle.ssz.specs.Streaming };
+
+use crate::{Error, Schema, Value, add, append_bytes, encode_uint32, header_size};
+use crate::expr::copy_schema;
+
+/// Streams the encoding of a borrowed value in chunks, without building it.
+/// Besides the borrows it holds two counters. Each `write` walks down to its window and back: it keeps one
+/// frame per schema level, the field widths of the sequences on that path, and at most one leaf's bytes.
+pub struct ValueEncoder<'a> {
+    schema: &'a Schema,
+    value: &'a Value,
+    pos: usize,
+    len: usize,
+    ghost valid: { (specs.write_value schema.now value.now).0 × (len ≡ length (specs.write_value schema.now value.now).1) × (pos ≤ len) },
+}
+
+impl ValueEncoder<'_> {
+    #[total]
+    pub fn remaining(&self) -> usize
+        ensures { result ≡ length (drop self.now.pos (specs.write_value self.now.schema.now self.now.value.now).1) }
+    {
+        self.len - self.pos
+    }
+
+    /// Appends the next `budget` bytes of the encoding, or what is left of it, and returns how many.
+    #[total]
+    pub fn write(&mut self, out: &mut Vec<u8>, budget: usize) -> usize
+        ensures { let b = drop self.old.pos (specs.write_value self.old.schema.now self.old.value.now).1 in (out.new ≡ out.old ++ take budget b) × (self.new.schema ≡ self.old.schema) × (self.new.value ≡ self.old.value) × (self.new.pos ≡ self.old.pos + result) × (result ≡ length (take budget b)) }
+    {
+        let left = self.len - self.pos;
+        let n = if budget < left { budget } else { left };
+        self.schema.emit(self.value, self.pos, n, out);
+        self.pos += n;
+        n
+    }
+}
+
+impl Schema {
+    /// Checks the value against the schema once, then streams its encoding.
+    #[total]
+    pub fn value_encoder<'a>(&'a self, value: &'a Value) -> Result<ValueEncoder<'a>, Error>
+        ensures { let r = specs.write_value self.now value.now in elim result [ Ok w ↦ r.0 × (w.schema.now ≡ self.now) × (w.value.now ≡ value.now) × (w.pos ≡ 0) × (w.len ≡ length r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match self.encoded_size(value) {
+            Ok(len) => Ok(ValueEncoder { schema: self, value, pos: 0, len }),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The length of `encode(value)`, without building it. Refuses exactly when `encode` refuses.
+    #[total]
+    pub fn encoded_size(&self, value: &Value) -> Result<usize, Error>
+        ensures { let r = specs.write_value self.now value.now in elim result [ Ok n ↦ r.0 × (n ≡ length r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if let Err(e) = self.fixed() { return Err(e); }
+        if let Self::Progressive(inner, _) = self { return inner.encoded_size(value); }
+        if let Value::Sequence(items) = value { return self.sequence_size(items); }
+        if let Self::Union(_) = self {
+            let Value::Selected(id, data) = value else { return Err(Error::Type); };
+            let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
+            let n = match option.encoded_size(data) { Ok(n) => n, Err(e) => return Err(e) };
+            return add(1, n);
+        }
+        if let Self::CompatibleUnion(_) = self {
+            let Value::CompatibleSelected(id, data) = value else { return Err(Error::Type); };
+            let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
+            let n = match option.encoded_size(data) { Ok(n) => n, Err(e) => return Err(e) };
+            return add(1, n);
+        }
+        self.leaf_size(value)
+    }
+
+    #[total]
+    fn leaf_size(&self, value: &Value) -> Result<usize, Error>
+        ensures { let r = specs.bounded_wire (specs.leaf_wire self.now value.now) in elim result [ Ok n ↦ r.0 × (n ≡ length r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match (self, value) {
+            (Self::ByteVector(n) | Self::ByteList(n), Value::Bytes(v)) => {
+                if v.len() > *n || (matches!(self, Self::ByteVector(_)) && v.len() != *n) {
+                    return Err(Error::Length);
+                }
+                add(0, v.len())
+            }
+            // Every other leaf encodes to at most an eighth of its value's size.
+            _ => match self.encode_leaf(value) { Ok(b) => Ok(b.len()), Err(e) => Err(e) },
+        }
+    }
+
+    #[total]
+    fn sequence_size(&self, items: &[Value]) -> Result<usize, Error>
+        ensures { let r = specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now) in elim result [ Ok n ↦ r.0 × (n ≡ length r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match self {
+            Self::Container(fields) => { if items.len() != fields.len() { return Err(Error::Type); } }
+            Self::Vector(_, n) => { if items.len() != *n { return Err(Error::Length); } }
+            Self::List(_, n) => { if items.len() > *n { return Err(Error::Length); } }
+            _ => return Err(Error::Type),
+        }
+        let widths = match self.field_widths(items.len()) { Ok(ws) => ws, Err(e) => return Err(e) };
+        let mut rest = items;
+        let mut slots = widths.as_slice();
+        let mut index = 0;
+        let mut head = 0;
+        let mut tail = 0;
+        while !rest.is_empty() {
+            let (v, more) = rest.split_first().unwrap();
+            let (slot, next) = slots.split_first().unwrap();
+            let field = match self.child(index) { Ok(s) => s, Err(_) => return Err(Error::Type) };
+            let n = match field.encoded_size(v) { Ok(n) => n, Err(e) => return Err(e) };
+            match *slot {
+                Some(w) => {
+                    if n != w { return Err(Error::Length); }
+                    head = match add(head, w) { Ok(k) => k, Err(e) => return Err(e) };
+                }
+                None => {
+                    head = match add(head, 4) { Ok(k) => k, Err(e) => return Err(e) };
+                    tail = match add(tail, n) { Ok(k) => k, Err(e) => return Err(e) };
+                }
+            }
+            index += 1;
+            rest = more;
+            slots = next;
+        }
+        add(head, tail)
+    }
+
+    /// The length of an encoding known to succeed. A list or vector of fixed-size items takes one multiplication.
+    #[total]
+    fn written_len(&self, value: &Value) -> usize
+        requires { (specs.write_value self.now value.now).0 }
+        ensures { result ≡ length (specs.write_value self.now value.now).1 }
+    {
+        if let Self::Progressive(inner, _) = self { return inner.written_len(value); }
+        match value {
+            Value::Sequence(items) => return self.sequence_len(items),
+            Value::Selected(id, data) => {
+                let Ok(o) = self.option(*id) else { return 0; };
+                return 1 + o.written_len(data);
+            }
+            Value::CompatibleSelected(id, data) => {
+                let Ok(o) = self.option(*id) else { return 0; };
+                return 1 + o.written_len(data);
+            }
+            Value::Bytes(v) => return v.len(),
+            Value::Bits(bits) => {
+                if matches!(self, Self::BitList(_)) { return bits.len() / 8 + 1; }
+                return (bits.len() + 7) / 8;
+            }
+            Value::Bool(_) => return 1,
+            Value::Uint8(_) => return 1,
+            Value::Uint16(_) => return 2,
+            Value::Uint32(_) => return 4,
+            Value::Uint64(_) => return 8,
+            Value::Uint128(_) => return 16,
+            Value::Uint256(v) => return v.len(),
+            Value::None => return 0,
+        }
+    }
+
+    #[total]
+    fn sequence_len(&self, items: &[Value]) -> usize
+        requires { (specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now)).0 }
+        ensures { result ≡ length (specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now)).1 }
+    {
+        if let Self::List(item, _) | Self::Vector(item, _) = self {
+            if let Ok(Some(w)) = item.fixed() { return items.len() * w; }
+        }
+        let widths = match self.field_widths(items.len()) { Ok(ws) => ws, Err(_) => return 0 };
+        let mut rest = items;
+        let mut slots = widths.as_slice();
+        let mut index = 0;
+        let mut total = 0;
+        while !rest.is_empty() {
+            let (v, more) = rest.split_first().unwrap();
+            let (slot, next) = slots.split_first().unwrap();
+            match *slot {
+                Some(w) => total += w,
+                None => {
+                    let Ok(field) = self.child(index) else { return 0; };
+                    total += 4 + field.written_len(v);
+                }
+            }
+            index += 1;
+            rest = more;
+            slots = next;
+        }
+        total
+    }
+
+    /// Appends `take budget (drop from encoding)` to `out` for an encoding known to succeed.
+    #[total]
+    fn emit(&self, value: &Value, from: usize, budget: usize, out: &mut Vec<u8>)
+        requires { (specs.write_value self.now value.now).0 }
+        ensures { out.new ≡ out.old ++ take budget (drop from (specs.write_value self.now value.now).1) }
+    {
+        if budget == 0 { return; }
+        if let Self::Progressive(inner, _) = self { return inner.emit(value, from, budget, out); }
+        match value {
+            Value::Sequence(items) => return self.emit_sequence(items, from, budget, out),
+            Value::Selected(id, data) => {
+                let Ok(o) = self.option(*id) else { return; };
+                if from == 0 {
+                    out.push(*id);
+                    return o.emit(data, 0, budget - 1, out);
+                }
+                return o.emit(data, from - 1, budget, out);
+            }
+            Value::CompatibleSelected(id, data) => {
+                let Ok(o) = self.option(*id) else { return; };
+                if from == 0 {
+                    out.push(*id);
+                    return o.emit(data, 0, budget - 1, out);
+                }
+                return o.emit(data, from - 1, budget, out);
+            }
+            Value::Bytes(v) => return append_window(out, v, from, budget),
+            _ => {
+                let Ok(bytes) = self.encode_leaf(value) else { return; };
+                return append_window(out, &bytes, from, budget);
+            }
+        }
+    }
+
+    #[total]
+    fn emit_sequence(&self, items: &[Value], from: usize, budget: usize, out: &mut Vec<u8>)
+        requires { (specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now)).0 }
+        ensures { out.new ≡ out.old ++ take budget (drop from (specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now)).1) }
+    {
+        if let Self::List(item, _) | Self::Vector(item, _) = self {
+            // Items of one fixed size: no header, and the window starts in item from / w.
+            if let Ok(Some(w)) = item.fixed() { return emit_items(item, w, items, from, budget, out); }
+        }
+        let Ok(widths) = self.field_widths(items.len()) else { return; };
+        let Ok(start) = header_size(&widths) else { return; };
+        let mut f = from;
+        let mut k = budget;
+        if f >= start {
+            f -= start;
+        } else {
+            // The header: each fixed part in place, and the offset of each variable part.
+            let mut rest = items;
+            let mut slots = widths.as_slice();
+            let mut index = 0;
+            let mut offset = start;
+            while !rest.is_empty() && k > 0 {
+                let (v, more) = rest.split_first().unwrap();
+                let (slot, next) = slots.split_first().unwrap();
+                let Ok(field) = self.child(index) else { return; };
+                match *slot {
+                    Some(w) => {
+                        if f < w {
+                            field.emit(v, f, k, out);
+                            k = k.saturating_sub(w - f);
+                            f = 0;
+                        } else {
+                            f -= w;
+                        }
+                    }
+                    None => {
+                        if f < 4 {
+                            append_window(out, &encode_uint32(offset as u32), f, k);
+                            k = k.saturating_sub(4 - f);
+                            f = 0;
+                        } else {
+                            f -= 4;
+                        }
+                        offset += field.written_len(v);
+                    }
+                }
+                index += 1;
+                rest = more;
+                slots = next;
+            }
+        }
+        // The variable parts, in order.
+        let mut parts = items;
+        let mut kinds = widths.as_slice();
+        let mut at = 0;
+        while !parts.is_empty() && k > 0 {
+            let (v, more) = parts.split_first().unwrap();
+            let (slot, next) = kinds.split_first().unwrap();
+            if slot.is_none() {
+                let Ok(field) = self.child(at) else { return; };
+                let n = field.written_len(v);
+                if f < n {
+                    field.emit(v, f, k, out);
+                    k = k.saturating_sub(n - f);
+                    f = 0;
+                } else {
+                    f -= n;
+                }
+            }
+            at += 1;
+            parts = more;
+            kinds = next;
+        }
+    }
+}
+
+/// Appends `take budget (drop from bytes)` of items that each encode to `w` bytes.
+#[total]
+fn emit_items(item: &Schema, w: usize, items: &[Value], from: usize, budget: usize, out: &mut Vec<u8>)
+    requires { (0 < w) × Streaming.ItemsOk item.now w items.now }
+    ensures { out.new ≡ out.old ++ take budget (drop from (Streaming.item_bytes item.now items.now)) }
+{
+    let skip = from / w;
+    if skip >= items.len() { return; }
+    let mut rest = items.split_at(skip).1;
+    let mut f = from - skip * w;
+    let mut k = budget;
+    while !rest.is_empty() && k > 0 {
+        let (v, more) = rest.split_first().unwrap();
+        item.emit(v, f, k, out);
+        k = k.saturating_sub(w - f);
+        f = 0;
+        rest = more;
+    }
+}
+
+/// Appends `take budget (drop from bytes)` to `out`.
+#[total]
+fn append_window(out: &mut Vec<u8>, bytes: &[u8], from: usize, budget: usize)
+    ensures { out.new ≡ out.old ++ take budget (drop from bytes.now) }
+{
+    if from >= bytes.len() { return; }
+    let rest = bytes.split_at(from).1;
+    let chunk = if budget < rest.len() { rest.split_at(budget).0 } else { rest };
+    append_bytes(out, chunk);
+}
+
+/// A streaming decoder for one schema. Give every call the same schema. In the contracts, `bs` is every
+/// byte fed so far and `Holds` says what the decoder holds for them (specs/Streaming.antt).
+/// What it holds:
+/// - a list or vector of fixed-size items: the values decoded so far, and less than one item's worth of what
+///   the current item's decoder holds;
+/// - a container or vector with a variable-size field: its header (fixed part and offsets), the values of the
+///   variable parts read so far, and what the current part's decoder holds;
+/// - a list of variable-size items: its bytes until the whole header (as many offsets as the first one counts)
+///   is in, then what the vector of as many items holds;
+/// - a union: its selector, a byte count, and what the selected option's decoder holds;
+/// - a progressive type: what the type it wraps holds;
+/// - a schema of fixed size, or bytes that cannot be a valid frame: its bytes.
+pub enum ValueDecoder {
+    /// Every byte so far.
+    Whole(Vec<u8>),
+    /// Items of one fixed size.
+    Items(Box<ItemsState>),
+    /// A container or vector with a variable-size field.
+    Fields(Box<FieldsState>),
+    /// A list of variable-size items whose header has arrived: read as the vector of as many items.
+    Listed(Box<ListedState>),
+    /// A progressive type: the state of the type it wraps.
+    Inside(Box<ValueDecoder>),
+    /// A union whose selector has arrived.
+    Chosen(Box<ChosenState>),
+}
+
+/// A union whose selector has arrived: the selector, how many bytes so far, and the selected option's state.
+pub struct ChosenState {
+    tag: u8,
+    len: usize,
+    inner: ValueDecoder,
+}
+
+impl core::marker::Model for ChosenState {
+    ghost Value = { Streaming.DState };
+    ghost any = { Streaming.whole [] };
+    ghost ChosenState = { λ tag len inner. Streaming.option tag len inner };
+}
+
+/// A list of variable-size items, once its first offset and the whole header are in: the vector of as many
+/// items as the first offset counts, and its state, which holds what a vector's does.
+pub struct ListedState {
+    count: usize,
+    fields: FieldsState,
+}
+
+impl core::marker::Model for ListedState {
+    ghost Value = { Streaming.DState };
+    ghost any = { Streaming.whole [] };
+    ghost ListedState = { λ count fields. Streaming.listed count fields };
+}
+
+/// Items of `w` bytes: how many are complete, their values, whether one was refused, the bytes of the current
+/// item so far, and its decoder.
+pub struct ItemsState {
+    w: usize,
+    count: usize,
+    values: Vec<Value>,
+    bad: bool,
+    filled: usize,
+    current: Box<ValueDecoder>,
+    ghost bounds: { (0 < w) × (w < 2 ^ 32) × (filled < w) × (count * w + filled < 2 ^ 32) },
+}
+
+impl Drop for ValueDecoder {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for ValueDecoder {
+    ghost Value = { Streaming.DState };
+    ghost Whole = { Streaming.whole };
+    ghost Items = { λ st. st };
+    ghost Fields = { λ st. st };
+    ghost Listed = { λ st. st };
+    ghost Inside = { Streaming.inside };
+    ghost Chosen = { λ st. st };
+}
+
+impl core::marker::Model for ItemsState {
+    ghost Value = { Streaming.DState };
+    ghost any = { Streaming.whole [] };
+    ghost ItemsState = { λ w count values bad filled current. Streaming.items w count values bad filled current };
+}
+
+/// The item schema and width of a list or vector of valid fixed-size items.
+#[total]
+fn fixed_item(schema: &Schema) -> Option<(&Schema, usize)>
+    ensures { elim result [ Some x ↦ (Streaming.item_width schema.now ≡ Some x.1) × (x.0.now ≡ Streaming.item_schema schema.now) × (0 < x.1) × (x.1 < 2 ^ 32) × specs.Valid x.0.now × (specs.schema_size x.0.now < specs.schema_size schema.now) | None ↦ (w : ℕ) → Streaming.item_width schema.now ≡ Some w → specs.Valid (Streaming.item_schema schema.now) → w < 2 ^ 32 → ⊥ ] }
+{
+    match schema {
+        Schema::List(item, _) | Schema::Vector(item, _) => match item.fixed() {
+            Ok(Some(w)) => if w <= u32::MAX as usize { Some((item, w)) } else { None },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl ValueDecoder {
+    #[total]
+    pub fn new(schema: &Schema) -> ValueDecoder
+        ensures { Streaming.Holds schema.now result [] }
+    {
+        match fixed_item(schema) {
+            Some((item, w)) => ValueDecoder::Items(Box::new(ItemsState {
+                w, count: 0, values: Vec::new(), bad: false, filled: 0, current: Box::new(ValueDecoder::new(item)),
+            })),
+            None => match schema {
+                Schema::Progressive(inner, _) => ValueDecoder::Inside(Box::new(ValueDecoder::new(inner))),
+                _ => match FieldsState::open_sequence(schema) {
+                    Some(st) => ValueDecoder::Fields(Box::new(st)),
+                    None => ValueDecoder::Whole(Vec::new()),
+                },
+            },
+        }
+    }
+
+    /// Takes `chunk`, or refuses it, unchanged, when the frame would reach 2 ^ 32 bytes.
+    #[total]
+    pub fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
+    {
+        match self {
+            ValueDecoder::Whole(bytes) => {
+                if let Err(e) = add(bytes.len(), chunk.len()) { return Err(e); }
+                append_bytes(bytes, chunk);
+            }
+            ValueDecoder::Items(st) => return st.feed(schema, chunk),
+            ValueDecoder::Fields(st) => return st.feed(schema, chunk),
+            ValueDecoder::Listed(st) => return st.feed(schema, chunk),
+            ValueDecoder::Inside(inner) => return match schema {
+                Schema::Progressive(body, _) => inner.feed(body, chunk),
+                _ => Ok(()),
+            },
+            ValueDecoder::Chosen(st) => return st.feed(schema, chunk),
+        }
+        self.promote(schema);
+        Ok(())
+    }
+
+    /// Bytes held whole move to a streaming state once they can: a list of variable-size items once its
+    /// header is in, a union once its selector is.
+    #[total]
+    fn promote(&mut self, schema: &Schema)
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → Streaming.Holds schema.now self.new bs }
+    {
+        let ValueDecoder::Whole(bytes) = self else { return; };
+        let next = match schema {
+            Schema::List(_, _) => {
+                let Some((vector, mut fields)) = ListedState::open(schema, bytes) else { return; };
+                if fields.feed(&vector, bytes).is_err() { return; }
+                let Schema::Vector(_, count) = vector else { return; };
+                ValueDecoder::Listed(Box::new(ListedState { count, fields }))
+            }
+            Schema::Union(_) | Schema::CompatibleUnion(_) => match choose(schema, bytes) {
+                Some(st) => st,
+                None => return,
+            },
+            _ => return,
+        };
+        *self = next;
+    }
+
+    #[total]
+    pub fn finish(self, schema: &Schema) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match self {
+            ValueDecoder::Whole(bytes) => schema.decode(&bytes),
+            ValueDecoder::Items(st) => st.finish(schema),
+            ValueDecoder::Fields(st) => st.finish(schema),
+            ValueDecoder::Listed(st) => st.finish(schema),
+            ValueDecoder::Inside(inner) => finish_inside(*inner, schema),
+            ValueDecoder::Chosen(st) => st.finish(schema),
+        }
+    }
+}
+
+/// A union's selector and the bytes after it, once the selector names an option.
+#[total]
+fn choose(schema: &Schema, bytes: &[u8]) -> Option<ValueDecoder>
+    ensures { elim result [ Some st ↦ Streaming.Holds schema.now st bytes.now | None ↦ ⊤ ] }
+{
+    if bytes.len() > u32::MAX as usize { return None; }
+    let Some((&tag, rest)) = bytes.split_first() else { return None; };
+    let Ok(option) = schema.option(tag) else { return None; };
+    let mut inner = ValueDecoder::new(option);
+    if inner.feed(option, rest).is_err() { return None; }
+    Some(ValueDecoder::Chosen(Box::new(ChosenState { tag, len: bytes.len(), inner })))
+}
+
+#[total]
+fn finish_inside(inner: ValueDecoder, schema: &Schema) -> Result<Value, Error>
+    ensures { (bs : List ℕ) → Streaming.Holds schema.now (Streaming.inside inner) bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    if let Err(e) = schema.fixed() { return Err(e); }
+    match schema {
+        Schema::Progressive(body, _) => inner.finish(body),
+        _ => Err(Error::Type),
+    }
+}
+
+impl ChosenState {
+    #[total]
+    fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
+    {
+        let len = match add(self.len, chunk.len()) { Ok(n) => n, Err(e) => return Err(e) };
+        let Ok(option) = schema.option(self.tag) else { return Ok(()); };
+        if let Err(e) = self.inner.feed(option, chunk) { return Err(e); }
+        self.len = len;
+        Ok(())
+    }
+
+    #[total]
+    fn finish(self, schema: &Schema) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if let Err(e) = schema.fixed() { return Err(e); }
+        let ChosenState { tag, len: _, inner } = self;
+        let Ok(option) = schema.option(tag) else { return Err(Error::Type); };
+        let v = match inner.finish(option) { Ok(v) => v, Err(e) => return Err(e) };
+        match schema {
+            Schema::Union(_) => Ok(Value::Selected(tag, Box::new(v))),
+            _ => Ok(Value::CompatibleSelected(tag, Box::new(v))),
+        }
+    }
+}
+
+impl ListedState {
+    /// For a list's bytes so far that hold its whole header: the vector of as many items as the first offset
+    /// counts, and that vector's state before any byte.
+    #[total]
+    fn open(schema: &Schema, bytes: &[u8]) -> Option<(Schema, FieldsState)>
+        ensures { elim result [ Some x ↦ Streaming.ListHead schema.now bytes.now × (x.0 ≡ specs.vector_of (Streaming.item_schema schema.now) (specs.first_start bytes.now / 4)) × Streaming.Holds x.0 x.1 [] | None ↦ ⊤ ] }
+    {
+        let Schema::List(item, max) = schema else { return None; };
+        let Ok(None) = item.fixed() else { return None; };
+        let Ok(first) = crate::offset(bytes, 0) else { return None; };
+        if first == 0 || first % 4 != 0 || first / 4 > *max || first > bytes.len() || bytes.len() > u32::MAX as usize {
+            return None;
+        }
+        let vector = Schema::Vector(Box::new(copy_schema(item)), first / 4);
+        let Some(fields) = FieldsState::open_sequence(&vector) else { return None; };
+        Some((vector, fields))
+    }
+
+    /// The vector that a list's state reads its bytes as.
+    #[total]
+    fn vector(&self, schema: &Schema) -> Option<Schema>
+        ensures { elim result [ Some v ↦ (v ≡ specs.vector_of (Streaming.item_schema schema.now) (Streaming.lcount self.now)) × (specs.schema_size v ≡ specs.schema_size schema.now) | None ↦ (bs : List ℕ) → Streaming.Holds schema.now self.now bs → ⊥ ] }
+    {
+        let count = self.count;
+        match schema {
+            Schema::List(item, _) => Some(Schema::Vector(Box::new(copy_schema(item)), count)),
+            _ => None,
+        }
+    }
+
+    #[total]
+    fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
+    {
+        let Some(vector) = self.vector(schema) else { return Ok(()); };
+        self.fields.feed(&vector, chunk)
+    }
+
+    #[total]
+    fn finish(self, schema: &Schema) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if let Err(e) = schema.fixed() { return Err(e); }
+        let Some(vector) = self.vector(schema) else { return Err(Error::Type); };
+        let ListedState { count: _, fields } = self;
+        fields.finish(&vector)
+    }
+}
+
+impl ItemsState {
+    #[total]
+    fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
+    {
+        let w = self.w;
+        let Some((item, _)) = fixed_item(schema) else { return Ok(()); };
+        if let Err(e) = add(self.count * w + self.filled, chunk.len()) { return Err(e); }
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            let room = w - self.filled;
+            let n = if rest.len() < room { rest.len() } else { room };
+            let (part, more) = rest.split_at(n);
+            if self.current.feed(item, part).is_err() { return Ok(()); }
+            if self.filled + n < w {
+                self.filled += n;
+            } else {
+                let done = core::mem::replace(&mut self.current, Box::new(ValueDecoder::new(item)));
+                match done.finish(item) {
+                    Ok(v) => self.values.push(v),
+                    Err(_) => self.bad = true,
+                }
+                self.count += 1;
+                self.filled = 0;
+            }
+            rest = more;
+        }
+        Ok(())
+    }
+
+    #[total]
+    fn finish(self, schema: &Schema) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let ItemsState { w, count, values, bad, filled, current: _ } = self;
+        if let Err(e) = schema.fixed() { return Err(e); }
+        if filled != 0 || bad { return Err(Error::Length); }
+        match schema {
+            Schema::Vector(_, n) => { if count != *n { return Err(Error::Length); } }
+            Schema::List(_, max) => { if count > *max { return Err(Error::Length); } }
+            _ => return Err(Error::Type),
+        }
+        Ok(Value::Sequence(values))
+    }
+}
+
+/// A container or vector with a variable-size field. It holds the header (the fixed-size fields and the
+/// offsets), the values of the variable parts read so far, and what the current part's decoder holds.
+pub struct FieldsState {
+    widths: Vec<Option<usize>>,
+    parts: usize,
+    hs: usize,
+    head: Vec<u8>,
+    table: Vec<usize>,
+    values: Vec<Value>,
+    bad: bool,
+    done: usize,
+    slot: usize,
+    start: usize,
+    got: usize,
+    stuck: bool,
+    current: Box<ValueDecoder>,
+    ghost bounds: { (parts ≡ specs.variable_slots (specs.widths widths)) × (0 < parts) × (hs ≡ specs.head_size (specs.widths widths)) × (hs < 2 ^ 32) × (length head ≤ hs) × ((length table ≡ 0) ⊎ (length table ≡ parts)) × (done < parts) × (start + got < 2 ^ 32) },
+}
+
+impl core::marker::Model for FieldsState {
+    ghost Value = { Streaming.DState };
+    ghost any = { Streaming.whole [] };
+    ghost FieldsState = { λ widths parts hs head table values bad done slot start got stuck current. Streaming.fields widths hs head table values bad done slot start got stuck current };
+}
+
+/// How many variable-size slots.
+#[total]
+fn pointer_count(mut widths: &[Option<usize>]) -> usize
+    ensures { result ≡ specs.variable_slots (specs.widths widths.now) }
+{
+    let mut count = 0;
+    while !widths.is_empty() {
+        let (w, rest) = widths.split_first().unwrap();
+        if w.is_none() { count += 1; }
+        widths = rest;
+    }
+    count
+}
+
+/// The field of the `j`th variable-size slot.
+#[total]
+fn var_slot(mut widths: &[Option<usize>], mut j: usize) -> Option<usize>
+    ensures { result ≡ Streaming.var_index widths.now j 0 }
+{
+    let mut i = 0;
+    while !widths.is_empty() {
+        let (w, rest) = widths.split_first().unwrap();
+        if w.is_none() {
+            if j == 0 { return Some(i); }
+            j -= 1;
+        }
+        i += 1;
+        widths = rest;
+    }
+    None
+}
+
+/// The offsets in a complete header.
+#[total]
+fn header_starts(mut widths: &[Option<usize>], mut head: &[u8]) -> Vec<usize>
+    requires { length head.now ≡ specs.head_size (specs.widths widths.now) }
+    ensures { result ≡ specs.starts (specs.widths widths.now) head.now }
+{
+    let mut out = Vec::new();
+    while !widths.is_empty() {
+        let (w, rest) = widths.split_first().unwrap();
+        match *w {
+            Some(n) => { head = head.split_at(n).1; }
+            None => {
+                match crate::offset(head, 0) { Ok(o) => out.push(o), Err(_) => return out }
+                head = head.split_at(4).1;
+            }
+        }
+        widths = rest;
+    }
+    out
+}
+
+impl FieldsState {
+    /// A container or vector with a variable-size field, before any byte.
+    #[total]
+    fn open_sequence(schema: &Schema) -> Option<FieldsState>
+        ensures { elim result [ Some st ↦ Streaming.Holds schema.now st [] | None ↦ ⊤ ] }
+    {
+        let n = match schema {
+            Schema::Container(fields) => fields.len(),
+            Schema::Vector(_, n) => *n,
+            _ => return None,
+        };
+        let Ok(widths) = schema.field_widths(n) else { return None; };
+        let Ok(hs) = header_size(&widths) else { return None; };
+        let parts = pointer_count(&widths);
+        if parts == 0 { return None; }
+        Some(FieldsState {
+            widths, parts, hs, head: Vec::new(), table: Vec::new(), values: Vec::new(), bad: false,
+            done: 0, slot: 0, start: 0, got: 0, stuck: false, current: Box::new(ValueDecoder::Whole(Vec::new())),
+        })
+    }
+
+    #[total]
+    fn taken(&self, schema: &Schema) -> usize
+        ensures { (result < 2 ^ 32) × ((length (Streaming.fhead self.now) < Streaming.fhs self.now) → result ≡ length (Streaming.fhead self.now)) × ((Streaming.fhs self.now ≤ length (Streaming.fhead self.now)) → result ≡ Streaming.fstart self.now + Streaming.fgot self.now) }
+    {
+        if self.head.len() < self.hs { self.head.len() } else { self.start + self.got }
+    }
+
+    #[total]
+    fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
+    {
+        if let Err(e) = add(self.taken(schema), chunk.len()) { return Err(e); }
+        let mut rest = chunk;
+        'run: loop {
+            if self.head.len() < self.hs {
+                if rest.is_empty() { break 'run; }
+                let room = self.hs - self.head.len();
+                let n = if rest.len() < room { rest.len() } else { room };
+                let (part, more) = rest.split_at(n);
+                self.take_header(schema, part);
+                rest = more;
+            } else if self.stuck {
+                self.got += rest.len();
+                break 'run;
+            } else if self.done + 1 < self.table.len() && self.start + self.got >= self.table[self.done + 1] {
+                self.close(schema);
+            } else {
+                if rest.is_empty() { break 'run; }
+                let room = if self.done + 1 < self.table.len() { self.table[self.done + 1] - self.start - self.got } else { rest.len() };
+                let n = if rest.len() < room { rest.len() } else { room };
+                let (part, more) = rest.split_at(n);
+                self.take_part(schema, part);
+                rest = more;
+            }
+        }
+        Ok(())
+    }
+
+    /// Header bytes; the last of them opens the first variable part.
+    #[total]
+    fn take_header(&mut self, schema: &Schema, part: &[u8])
+        requires { (length (Streaming.fhead self.old) < Streaming.fhs self.old) × (length (Streaming.fhead self.old) + length part.now ≤ (Streaming.fhs self.old)) }
+        ensures { ((bs : List ℕ) → Streaming.Holds schema.now self.old bs → Streaming.Holds schema.now self.new (bs ++ part.now)) × (Streaming.fws self.new ≡ Streaming.fws self.old) × (length (Streaming.fhead self.new) ≡ length (Streaming.fhead self.old) + length part.now) × ((Streaming.fhs self.new) ≡ (Streaming.fhs self.old)) × (Streaming.fhs self.new ≤ length (Streaming.fhead self.new) → (Streaming.fstart self.new + Streaming.fgot self.new ≡ length (Streaming.fhead self.new)) × (Streaming.fdone self.new ≡ 0)) }
+    {
+        append_bytes(&mut self.head, part);
+        if self.head.len() < self.hs { return; }
+        self.table = header_starts(&self.widths, &self.head);
+        self.done = 0;
+        self.start = self.hs;
+        self.got = 0;
+        self.stuck = self.table.len() > 1 && self.table[1] < self.hs;
+        match var_slot(&self.widths, 0) {
+            Some(k) => {
+                self.slot = k;
+                match schema.child(k) {
+                    Ok(field) => self.current = Box::new(ValueDecoder::new(field)),
+                    Err(_) => self.stuck = true,
+                }
+            }
+            None => self.stuck = true,
+        }
+    }
+
+    /// Bytes of the current variable part, no more than it has room for.
+    #[total]
+    fn take_part(&mut self, schema: &Schema, part: &[u8])
+        requires { ((Streaming.fhs self.old) ≤ length (Streaming.fhead self.old)) × ((Streaming.fstuck self.old) ≡ false) × ((Streaming.fstart self.old) + (Streaming.fgot self.old) + length part.now < 2 ^ 32) × ((Streaming.fdone self.old) + 1 < length (Streaming.ftable self.old) → (Streaming.fstart self.old) + (Streaming.fgot self.old) + length part.now ≤ specs.at (Streaming.ftable self.old) ((Streaming.fdone self.old) + 1)) }
+        ensures { ((bs : List ℕ) → Streaming.Holds schema.now self.old bs → Streaming.Holds schema.now self.new (bs ++ part.now)) × (Streaming.fws self.new ≡ Streaming.fws self.old) × ((Streaming.fhead self.new) ≡ (Streaming.fhead self.old)) × ((Streaming.fhs self.new) ≡ (Streaming.fhs self.old)) × ((Streaming.ftable self.new) ≡ (Streaming.ftable self.old)) × ((Streaming.fdone self.new) ≡ (Streaming.fdone self.old)) × ((Streaming.fstart self.new) ≡ (Streaming.fstart self.old)) × ((Streaming.fgot self.new) ≡ (Streaming.fgot self.old) + length part.now) }
+    {
+        match schema.child(self.slot) {
+            Ok(field) => {
+                if self.current.feed(field, part).is_err() { self.bad = true; }
+            }
+            Err(_) => self.bad = true,
+        }
+        self.got += part.len();
+    }
+
+    /// The current variable part is complete: read it and open the next.
+    #[total]
+    fn close(&mut self, schema: &Schema)
+        requires { ((Streaming.fhs self.old) ≤ length (Streaming.fhead self.old)) × ((Streaming.fstuck self.old) ≡ false) × ((Streaming.fdone self.old) + 1 < length (Streaming.ftable self.old)) × (specs.at (Streaming.ftable self.old) ((Streaming.fdone self.old) + 1) ≤ (Streaming.fstart self.old) + (Streaming.fgot self.old)) }
+        ensures { ((bs : List ℕ) → Streaming.Holds schema.now self.old bs → Streaming.Holds schema.now self.new bs) × (Streaming.fws self.new ≡ Streaming.fws self.old) × ((Streaming.fhead self.new) ≡ (Streaming.fhead self.old)) × ((Streaming.fhs self.new) ≡ (Streaming.fhs self.old)) × ((Streaming.ftable self.new) ≡ (Streaming.ftable self.old)) × ((Streaming.fdone self.new) ≡ (Streaming.fdone self.old) + 1) × ((Streaming.fstart self.new) + (Streaming.fgot self.new) ≤ (Streaming.fstart self.old) + (Streaming.fgot self.old)) }
+    {
+        let next = self.done + 1;
+        let finished = core::mem::replace(&mut self.current, Box::new(ValueDecoder::Whole(Vec::new())));
+        match schema.child(self.slot) {
+            Ok(field) => match finished.finish(field) {
+                Ok(v) => self.values.push(v),
+                Err(_) => self.bad = true,
+            },
+            Err(_) => self.bad = true,
+        }
+        self.done = next;
+        self.start = self.table[next];
+        self.got = 0;
+        if next + 1 < self.table.len() && self.table[next + 1] < self.start { self.stuck = true; }
+        match var_slot(&self.widths, next) {
+            Some(k) => {
+                self.slot = k;
+                match schema.child(k) {
+                    Ok(field) => self.current = Box::new(ValueDecoder::new(field)),
+                    Err(_) => self.stuck = true,
+                }
+            }
+            None => self.stuck = true,
+        }
+    }
+
+    /// Closes every complete part, so that the current part, if not the last, has bytes still to come.
+    #[total]
+    fn settle(&mut self, schema: &Schema)
+        requires { (Streaming.fhs self.old) ≤ length (Streaming.fhead self.old) }
+        ensures { ((bs : List ℕ) → Streaming.Holds schema.now self.old bs → Streaming.Holds schema.now self.new bs) × (Streaming.fhead self.new ≡ Streaming.fhead self.old) × (Streaming.fhs self.new ≡ Streaming.fhs self.old) × (Streaming.fws self.new ≡ Streaming.fws self.old) × ((Streaming.fstuck self.new ≡ true) ⊎ (length (Streaming.ftable self.new) ≤ Streaming.fdone self.new + 1) ⊎ (Streaming.fstart self.new + Streaming.fgot self.new < specs.at (Streaming.ftable self.new) (Streaming.fdone self.new + 1))) }
+    {
+        while !self.stuck && self.done + 1 < self.table.len() && self.start + self.got >= self.table[self.done + 1] {
+            self.close(schema);
+        }
+    }
+
+    #[total]
+    fn finish(mut self, schema: &Schema) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if let Err(e) = schema.fixed() { return Err(e); }
+        if self.head.len() < self.hs { return Err(Error::Length); }
+        self.settle(schema);
+        if !self.sized(schema) { return Err(Error::Length); }
+        self.conclude(schema)
+    }
+
+    /// The size check that `read_value` makes on a fixed-size schema.
+    #[total]
+    fn sized(&self, schema: &Schema) -> bool
+        requires { specs.Valid schema.now }
+        ensures { (result ≡ true) ↔ (elim (specs.fixed schema.now) [ None ↦ ⊤ | Some w ↦ Streaming.fstart self.now + Streaming.fgot self.now ≡ w ]) }
+    {
+        match schema.fixed() {
+            Ok(Some(w)) => self.start + self.got == w,
+            _ => true,
+        }
+    }
+
+    /// Reads the last part and puts the fields together.
+    #[total]
+    fn conclude(self, schema: &Schema) -> Result<Value, Error>
+        requires { specs.Valid schema.now × specs.NativeSchema schema.now × (Streaming.fhs self ≤ length (Streaming.fhead self)) × (elim (specs.fixed schema.now) [ None ↦ ⊤ | Some w ↦ Streaming.fstart self + Streaming.fgot self ≡ w ]) × ((Streaming.fstuck self ≡ true) ⊎ (length (Streaming.ftable self) ≤ Streaming.fdone self + 1) ⊎ (Streaming.fstart self + Streaming.fgot self < specs.at (Streaming.ftable self) (Streaming.fdone self + 1))) }
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let FieldsState { widths, parts: _, hs, head, table, values, bad, done, slot, start: _, got: _, stuck, current } = self;
+        if stuck { return Err(Error::Offset); }
+        if done + 1 != table.len() { return Err(Error::Offset); }
+        if table[0] != hs { return Err(Error::Offset); }
+        let Ok(field) = schema.child(slot) else { return Err(Error::Type); };
+        let last = match current.finish(field) { Ok(v) => v, Err(e) => return Err(e) };
+        if bad { return Err(Error::Offset); }
+        let mut vars = values;
+        vars.push(last);
+        if vars.len() != pointer_count(&widths) { return Err(Error::Offset); }
+        match merge(schema, &widths, &head, vars) {
+            Ok(out) => Ok(Value::Sequence(out)),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// The fields in order: an inline field read from the header, a variable field taken from `vars`.
+#[total]
+fn merge(schema: &Schema, widths: &[Option<usize>], head: &[u8], vars: Vec<Value>) -> Result<Vec<Value>, Error>
+    requires { (length head.now ≡ specs.head_size (specs.widths widths.now)) × (length vars ≡ specs.variable_slots (specs.widths widths.now)) }
+    ensures { elim result [ Ok out ↦ Streaming.InlineOk' schema.now 0 widths.now head.now × (out ≡ Streaming.field_values schema.now 0 widths.now head.now vars) | Err e ↦ (specs.Children schema.now (length widths.now) → Streaming.InlineOk' schema.now 0 widths.now head.now → ⊥) ] }
+{
+    let mut vars = vars;
+    let mut out = Vec::new();
+    let mut slots = widths;
+    let mut h = head;
+    let mut index = 0;
+    while !slots.is_empty() {
+        let (w, next) = slots.split_first().unwrap();
+        let Ok(field) = schema.child(index) else { return Err(Error::Type); };
+        match *w {
+            Some(n) => {
+                if n > h.len() { return Err(Error::Length); }
+                let (part, after) = h.split_at(n);
+                match field.decode(part) { Ok(v) => out.push(v), Err(e) => return Err(e) }
+                h = after;
+            }
+            None => {
+                if vars.is_empty() || h.len() < 4 { return Err(Error::Offset); }
+                out.push(vars.remove(0));
+                h = h.split_at(4).1;
+            }
+        }
+        index += 1;
+        slots = next;
+    }
+    Ok(out)
+}
+
+/// Decodes one SSZ frame from chunks, without an outer length. `finish` marks the end of the frame.
+/// It holds the decoded parts and what the current part needs, as `ValueDecoder` lists.
+pub struct StreamDecoder<'a> {
+    schema: &'a Schema,
+    state: ValueDecoder,
+}
+
+impl Schema {
+    #[total]
+    pub fn stream_decoder(&self) -> StreamDecoder<'_>
+        ensures { (result.schema.now ≡ self.now) × Streaming.Holds self.now result.state [] }
+    {
+        StreamDecoder { schema: self, state: ValueDecoder::new(self) }
+    }
+}
+
+impl StreamDecoder<'_> {
+    /// Takes the next chunk, or refuses it, unchanged, when the frame would reach 2 ^ 32 bytes.
+    #[total]
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<(), Error>
+        ensures { (self.new.schema ≡ self.old.schema) × ((bs : List ℕ) → Streaming.Holds self.old.schema.now self.old.state bs → elim result [ Ok _ ↦ Streaming.Holds self.old.schema.now self.new.state (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new.state ≡ self.old.state) ]) }
+    {
+        self.state.feed(self.schema, chunk)
+    }
+
+    /// The value of every byte fed, as `decode` reads it.
+    #[total]
+    pub fn finish(self) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds self.schema.now self.state bs → let r = specs.read_value self.schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let StreamDecoder { schema, state } = self;
+        state.finish(schema)
+    }
+}

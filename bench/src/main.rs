@@ -227,6 +227,12 @@ fn main() {
                 let result = measure(&operation, || schema.unpack(black_box(&input)).unwrap());
                 assert_eq!(root(&result, block), expected);
             }
+            // How a client reads many values of one schema: it prepares the schema once, outside the loop.
+            "PreparedUnmarshal" => {
+                let prepared = schema.prepare().unwrap();
+                let result = measure(&operation, || prepared.unpack(black_box(&input)).unwrap());
+                assert_eq!(root(&result, block), expected);
+            }
             "Marshal" => {
                 let result = measure(&operation, || black_box(&packed).encode());
                 assert_eq!(result, input);

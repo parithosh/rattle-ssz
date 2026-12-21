@@ -3,6 +3,13 @@ pub mod Progressive
 pub mod Defaults
 pub mod Gindex
 pub mod Stream
+pub mod Streaming
+pub mod Expr
+pub mod Views
+pub mod Ext
+pub mod Compressed
+pub mod Hashing
+pub mod Single
 pub mod Typed
 pub mod Union
 pub mod Forks
@@ -27,13 +34,18 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from native.Bits use eq_of_test_bit-eq, digit_laws
 from Prim.Native.Nat use bit_xor, bit_and
 from Prim.Native.Nat use ℕ, suc, ◌-◌, ◌+◌, ◌%◌, ◌^◌, ◌*◌, ◌≤◌
-from native.Nat use pow-le-pow_right
+from native.Nat use pow-le-pow_right, one-le-pow
 from native.Bits use lt-log2_self
 from native.List use get_elem?-eq-get_or, set, drop-replicate, take, drop, take_of_length-le, drop_of_length-le, length-eq-zero_iff
 from Rattle.ssz.specs use kids_max, kids_max_bound, kids_max_below, kids_one, every_push, window, child
 from Rattle.ssz.specs use Tree, tip, fork, padded, tree_root, zero_root, empty_tree, pair, spine, lookup_one, lookup_step
 from native.List use length, replicate, length-drop, get_or
-from std.Path use ◌∙◌
+from std.Path use ◌∙◌, subst
+from RattleGenerated.Prelude use ⊤
+from Rattle.ssz.specs use Cursor, PlanFor, NativeSchema, native_child
+from RattleGenerated.Prelude use Option
+from RattleOwnership.References use RefValue
+from RattleGenerated.Logic.Types.Values use TupleOf
 from native.Bool use eqb
 from std.Bool use cond, Bool, false
 from Prim.Native.Nat use ◌/◌
@@ -156,7 +168,7 @@ packed-hash-impl-Plan-rows-visit-deref_mut-requires known =
     let at = get_or-map_of_lt {B = ℕ × ℕ} xs v (0, 0) i (λ x. (x.0, x.1)) omega in
     let unpacked = row_unpacked a.parts.now a.width known.split_at-row.result.0.now i req.1 req.4 req.5 grind req.3 omega in
     (known.loop-i.invariant.3, grind (get_elem?-eq-get_or xs v, get_elem?-eq-get_or a.parts.now Rattle.ssz.specs.boolean),
-     grind (get_elem?-eq-get_or xs v, get_elem?-eq-get_or a.parts.now Rattle.ssz.specs.boolean))
+     grind (get_elem?-eq-get_or xs v, get_elem?-eq-get_or a.parts.now Rattle.ssz.specs.boolean), tt)
 
 pub packed-hash-impl-Plan-rows-visit-deref_mut-smaller {𝓁} : needs.packed-hash-impl-Plan-rows-visit-deref_mut-smaller-goal {𝓁}
 packed-hash-impl-Plan-rows-visit-deref_mut-smaller known = λ total.
@@ -272,21 +284,68 @@ packed-hash-row_spans-returns known = λ ok.
     let l = known.loop-parts in let prev = l.invariant ok in
     grind (length-eq-zero_iff l.parts.now, append-nil {A = ℕ × ℕ})
 
+abbrev TabOf : Type 0
+TabOf = Option (RefValue (List (TupleOf [ ℕ, ℕ, ℕ ])) × ℕ)
+
+plan_native : (o : TabOf) (c : Schema) → NativeSchema c →
+    elim o as (λ _. Type 0) [ none ↦ ⊤ | some r ↦ PlanFor (map (λ x. (x.0, x.1, x.2)) r.0.now) r.1 c ] →
+    elim o as (λ _. Type 0) [ none ↦ ⊤ | some r ↦ PlanFor (map (λ x. (x.0, x.1, x.2)) r.0.now) r.1 c × NativeSchema c ]
+plan_native none c n h = tt
+plan_native (some r) c n h = (h, n)
+
+plan_kind : (o : TabOf) (c c' : Schema) → c ≡ c' →
+    elim o as (λ _. Type 0) [ none ↦ ⊤ | some r ↦ PlanFor (map (λ x. (x.0, x.1, x.2)) r.0.now) r.1 c × NativeSchema c ] →
+    elim o as (λ _. Type 0) [ none ↦ ⊤ | some r ↦ PlanFor (map (λ x. (x.0, x.1, x.2)) r.0.now) r.1 c' × NativeSchema c' ]
+plan_kind o c c' e h = subst (λ x. elim o as (λ _. Type 0) [ none ↦ ⊤ | some r ↦ PlanFor (map (λ x. (x.0, x.1, x.2)) r.0.now) r.1 x × NativeSchema x ]) e h
+
+cursor_native : (o : TabOf) (p : Schema) (i c : ℕ) → NativeSchema p →
+    elim o as (λ _. Type 0) [ none ↦ ⊤ | some q ↦ Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 p i c ] →
+    elim o as (λ _. Type 0) [ none ↦ ⊤ | some q ↦ Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 p i c × NativeSchema p ]
+cursor_native none p i c n h = tt
+cursor_native (some q) p i c n h = (h, n)
+
+pub packed-hash-child_plan-returns {𝓁} : needs.packed-hash-child_plan-returns-goal {𝓁}
+packed-hash-child_plan-returns known = elim known.match-tab.branch [
+    inl way ↦
+      let a = known.args in let q = way.in-Some.field-0 in
+      let req : Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 a.parent.now a.index a.cursor × NativeSchema a.parent.now =
+          grind (known.requires.0, way.in-Some.is) in
+      let pc = plan_native way.plan_child.result a.child.now (native_child a.parent.now a.index a.child.now req.1 known.requires.1).1 way.plan_child.ensures.value in
+      let pn = cursor_native a.tab a.parent.now (a.index + 1) way.plan_next.result req.1 way.plan_next.ensures.value in
+      grind (pc, pn, way.value-is)
+  | inr way ↦ grind ]
+
+-- The cursor moves on to the next child; the schema stays native.
+tab_step : (o : TabOf) (p : Schema) (k k' c j c' : ℕ) → k ≡ k' →
+    elim o as (λ _. Type 0) [ none ↦ ⊤ | some q ↦ Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 p k c ] →
+    elim o as (λ _. Type 0) [ none ↦ ⊤ | some q ↦ Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 p j c' × NativeSchema p ] →
+    elim o as (λ _. Type 0) [ none ↦ ⊤ | some q ↦ Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 p k' c × NativeSchema p ]
+tab_step none p k k' c j c' e a b = tt
+tab_step (some q) p k k' c j c' e a b = (subst (λ x. Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 p x c) e a, b.1)
+
 pub packed-hash-next_field-returns {𝓁} : needs.packed-hash-next_field-returns-goal {𝓁}
 packed-hash-next_field-returns known = λ t ts walk.
     let b = known.args.bytes.now in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) known.args.fields.now in
-    elim known.after-match-unwrap.branch [
-        inl way ↦ let s = known.unwrap-child.result.now in let w = way.in-Some.field-0 in
+    let s = known.unwrap-child.result.now in
+    let fixed_w : Rattle.ssz.specs.fixed s ≡ known.match-below.width = elim known.match-below.branch [ inl m ↦ grind | inr m ↦ grind ] in
+    let hp = known.child_plan-below.ensures.value in
+    let native_s : NativeSchema s = elim known.match-below.branch [ inl m ↦ grind (hp.0, m.in-Some.is) | inr m ↦ grind ] in
+    elim known.after-match-width.branch [
+        inl way ↦ let w = way.in-Some-width.field-0 in
             let valid = byte_range b known.ranges.bytes-items in
-            let step = inline_step known.args.parent.now known.args.index s b fs w t ts grind grind grind valid walk in
-            grind (visit_inline s (take w b) w grind (bytes_cut w b valid).0 step.2 step.3, unpacked_inline s (take w b) w grind step.2)
-      | inr way ↦ grind ]
+            let step = inline_step known.args.parent.now known.args.index s b fs w t ts grind (grind (fixed_w, way.in-Some-width.is)) native_s valid walk in
+            let v = visit_inline s (take w b) w grind (bytes_cut w b valid).0 step.2 step.3 in
+            let u = unpacked_inline s (take w b) w grind step.2 in
+            (grind (step), grind (v), grind (u), grind (hp.0), grind (hp.1))
+      | inr way ↦
+            let same : s ≡ known.after-match-width.value.0.now = grind in
+            (grind, grind, grind, plan_kind known.after-match-width.value.5 s known.after-match-width.value.0.now same (grind (hp.0)), grind (hp.1)) ]
 
 pub packed-hash-impl-Plan-nodes-loop-nodes-init {𝓁} : needs.packed-hash-impl-Plan-nodes-loop-nodes-init-goal {𝓁}
 packed-hash-impl-Plan-nodes-loop-nodes-init known =
     let a = known.args in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in
     let walk = visit_sequence a.schema.now a.bytes.now fs known.requires.2 known.requires.1 in
-    (grind, (known.requires.0, (λ j h hit. hit), grind, grind, grind))
+    (grind, grind (known.first_cursor-cursor.ensures), (known.requires.0, (λ j h hit. hit), grind, grind, grind))
 
 pub packed-hash-impl-Plan-nodes-next_field-child-ends {𝓁} : needs.packed-hash-impl-Plan-nodes-next_field-child-ends-goal {𝓁}
 packed-hash-impl-Plan-nodes-next_field-child-ends known = λ total.
@@ -306,7 +365,7 @@ packed-hash-impl-Plan-nodes-visit-requires known =
     let ts = wire_children a.schema.now (packed_wire a.bytes.now (map (λ x. (x.0, x.1)) a.fields.now)) in
     let step = known.next_field-child.ensures.value (get_or ts i (padded 0)) (drop (suc i) ts) (grind (next_tree ts i omega)) in
     let ready = known.requires.1.3.1 i grind known.next_field-child.result.0.now grind in
-    (known.loop-nodes.invariant.1.0, step.1 ready, step.2 ready)
+    (known.loop-nodes.invariant.2.0, step.1 ready, step.2 ready, step.3)
 
 pub packed-hash-impl-Plan-nodes-visit-smaller {𝓁} : needs.packed-hash-impl-Plan-nodes-visit-smaller-goal {𝓁}
 packed-hash-impl-Plan-nodes-visit-smaller known = λ total.
@@ -321,12 +380,13 @@ packed-hash-impl-Plan-nodes-loop-nodes-preserved known =
     let ts = wire_children a.schema.now (packed_wire a.bytes.now (map (λ x. (x.0, x.1)) a.fields.now)) in
     let step = known.next_field-child.ensures.value (get_or ts i (padded 0)) (drop (suc i) ts) (grind (next_tree ts i omega)) in
     let next = advance_visit a.schema.now ts a.self.old l.self known.borrow-visit.new l.nodes l.bytes.now
-        (map (λ x. (x.0, x.1)) l.fields.now) r.3.now (map (λ x. (x.0, x.1)) r.4.now) known.visit.result l.invariant.1 omega grind grind in
-    (l.invariant.0, grind)
+        (map (λ x. (x.0, x.1)) l.fields.now) r.3.now (map (λ x. (x.0, x.1)) r.4.now) known.visit.result l.invariant.2 omega grind grind in
+    let e : known.len-2.result + 1 ≡ length known.borrow-push.new = grind (known.push.ensures.value, known.len-2.ensures.value, length-append l.nodes) in
+    (l.invariant.0, tab_step a.tab a.schema.now (known.len-2.result + 1) (length known.borrow-push.new) r.6 (length l.nodes) l.cursor e step.4 l.invariant.1, grind)
 
 pub packed-hash-impl-Plan-nodes-returns {𝓁} : needs.packed-hash-impl-Plan-nodes-returns-goal {𝓁}
 packed-hash-impl-Plan-nodes-returns known =
-    let a = known.args in let prev = known.loop-nodes.invariant.1 in
+    let a = known.args in let prev = known.loop-nodes.invariant.2 in
     let ts = wire_children a.schema.now (packed_wire a.bytes.now (map (λ x. (x.0, x.1)) a.fields.now)) in
     (grind (prev.0), (λ j h hit. grind (prev.1 j h hit)), grind (prev.3, take_of_length-le ts))
 
@@ -531,6 +591,54 @@ packed-hash-impl-Plan-zero_at-returns known = λ ok.
       | inr way ↦ (grind, λ i h hit. grind) ] in
     let lt : d < length q.zeros = grind in
     ((grown.0, grown.1, grind (grown.0.2 d lt, get_elem?-eq-get_or known.deref.result.now (0, 0))), lt)
+
+-- A tree one level higher over one leaf: the tree below, paired with the zero subtree beside it.
+chain_up : (d : ℕ) (t : Tree) → root (tree_root (suc d) [ t ]) ≡ pair (root (tree_root d [ t ])) (zero_root d)
+chain_up d t =
+    let one : 1 ≤ 2 ^ d = one-le-pow d 2 omega in
+    grind (root_step d [ t ], take_of_length-le [ t ], drop_of_length-le [ t ], empty_tree d)
+
+single_tree : (ts : List Tree) → length ts ≡ 1 → ts ≡ [ tree_root 0 ts ]
+unfolding tree_root
+single_tree [] bad = absurd (omega only (bad))
+single_tree (t ∷ []) one = refl
+single_tree (t ∷ u ∷ us) bad = absurd (omega only (bad))
+
+pub packed-hash-impl-Plan-chain-loop-d-init {𝓁} : needs.packed-hash-impl-Plan-chain-loop-d-init-goal {𝓁}
+unfolding tree_root
+packed-hash-impl-Plan-chain-loop-d-init known = (omega, λ t ok h. (ok, (λ i x hit. hit), grind (h)))
+
+pub packed-hash-impl-Plan-chain-join-top-allowed {𝓁} : needs.packed-hash-impl-Plan-chain-join-top-allowed-goal {𝓁}
+packed-hash-impl-Plan-chain-join-top-allowed known = λ bad t ok h.
+    let l = known.loop-d in let prev = l.invariant.1 t ok h in
+    let z = known.zero_at-zero.ensures.value prev.0 in
+    bad z.0.0 (z.0.1 l.top (root (tree_root l.d [ t ])) prev.2).0 z.0.2.0
+
+pub packed-hash-impl-Plan-chain-loop-d-preserved {𝓁} : needs.packed-hash-impl-Plan-chain-loop-d-preserved-goal {𝓁}
+packed-hash-impl-Plan-chain-loop-d-preserved known =
+    let l = known.loop-d in
+    (grind (l.invariant.0, known.loop-d-test.is, known.d.is), λ t ok h.
+        let prev = l.invariant.1 t ok h in
+        let z = known.zero_at-zero.ensures.value prev.0 in
+        let held = z.0.1 l.top (root (tree_root l.d [ t ])) prev.2 in
+        let j = known.join-top.ensures.value z.0.0 held.0 z.0.2.0 in
+        let up = chain_up l.d t in
+        (j.0, (λ i x hit. j.1 i x (z.0.1 i x (prev.1 i x hit))), grind (j.3, held.1, z.0.2.1, up, known.d.is)))
+
+pub packed-hash-impl-Plan-chain-returns {𝓁} : needs.packed-hash-impl-Plan-chain-returns-goal {𝓁}
+packed-hash-impl-Plan-chain-returns known = λ t ok h.
+    let l = known.loop-d in let prev = l.invariant.1 t ok h in
+    let same : l.d ≡ known.args.depth = omega only (l.invariant.0, known.loop-d-test) in
+    (grind (prev.0), (λ i x hit. grind (prev.1 i x hit)), grind (prev.2, same))
+
+pub packed-hash-impl-Plan-balanced-returns-then-len-eq1 {𝓁} : needs.packed-hash-impl-Plan-balanced-returns-then-len-eq1-goal {𝓁}
+packed-hash-impl-Plan-balanced-returns-then-len-eq1 known = λ ts ok forest bound.
+    let ids = known.args.nodes.now in let vs = table known.args.self.old in
+    let len = forest_length vs ids ts forest in
+    let one : length ts ≡ 1 = grind (len) in
+    let head = forest_head vs ids ts forest (omega only (len, one)) in
+    let built = known.chain.ensures.value (tree_root 0 ts) ok (grind (head, get_elem?-eq-get_or ids (0, 0))) in
+    subst (λ x. Builds known.args.self.old known.args.self.new known.chain.result (root (tree_root known.args.depth x))) (sym (single_tree ts one)) built
 
 pub packed-hash-impl-Plan-balanced-returns-then-is_empty {𝓁} : needs.packed-hash-impl-Plan-balanced-returns-then-is_empty-goal {𝓁}
 packed-hash-impl-Plan-balanced-returns-then-is_empty known = λ ts ok forest bound.
