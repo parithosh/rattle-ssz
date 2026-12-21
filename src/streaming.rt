@@ -451,6 +451,10 @@ impl ValueDecoder {
     }
 
     /// Takes `chunk`, or refuses it, unchanged, when the frame would reach 2 ^ 32 bytes.
+    ///
+    /// Every call of `feed` and `finish` must pass the schema that `new` got; the decoder does not keep it. Under
+    /// another schema this holds nothing the contract speaks of: a schema of another shape is `Error::Type` where
+    /// the decoder meets it, here or in `finish`, and after that error the decoder is not to be used.
     #[total]
     pub fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
         ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
@@ -465,7 +469,7 @@ impl ValueDecoder {
             ValueDecoder::Listed(st) => return st.feed(schema, chunk),
             ValueDecoder::Inside(inner) => return match schema {
                 Schema::Progressive(body, _) => inner.feed(body, chunk),
-                _ => Ok(()),
+                _ => Err(Error::Type),
             },
             ValueDecoder::Chosen(st) => return st.feed(schema, chunk),
         }
@@ -541,7 +545,7 @@ impl ChosenState {
         ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
     {
         let len = match add(self.len, chunk.len()) { Ok(n) => n, Err(e) => return Err(e) };
-        let Ok(option) = schema.option(self.tag) else { return Ok(()); };
+        let Ok(option) = schema.option(self.tag) else { return Err(Error::Type); };
         if let Err(e) = self.inner.feed(option, chunk) { return Err(e); }
         self.len = len;
         Ok(())
@@ -596,7 +600,7 @@ impl ListedState {
     fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
         ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
     {
-        let Some(vector) = self.vector(schema) else { return Ok(()); };
+        let Some(vector) = self.vector(schema) else { return Err(Error::Type); };
         self.fields.feed(&vector, chunk)
     }
 
@@ -617,14 +621,15 @@ impl ItemsState {
         ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
     {
         let w = self.w;
-        let Some((item, _)) = fixed_item(schema) else { return Ok(()); };
+        let Some((item, width)) = fixed_item(schema) else { return Err(Error::Type); };
+        if width != w { return Err(Error::Type); }
         if let Err(e) = add(self.count * w + self.filled, chunk.len()) { return Err(e); }
         let mut rest = chunk;
         while !rest.is_empty() {
             let room = w - self.filled;
             let n = if rest.len() < room { rest.len() } else { room };
             let (part, more) = rest.split_at(n);
-            if self.current.feed(item, part).is_err() { return Ok(()); }
+            if let Err(e) = self.current.feed(item, part) { return Err(e); }
             if self.filled + n < w {
                 self.filled += n;
             } else {

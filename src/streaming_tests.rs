@@ -261,3 +261,28 @@ fn stream_deneb_blocks_with_transactions() {
         assert_eq!(reader.finish(), schema.decode(&bytes));
     }
 }
+
+// The decoder does not keep its schema, so each call must pass the one it was made with. Another one used to lose
+// the bytes with an `Ok`.
+#[test]
+fn stream_decoder_refuses_another_schema() {
+    let uints = |s: Schema| Schema::List(Box::new(s), 8);
+    let other = Schema::Uint64;
+    let union = Schema::Union(vec![(0, Schema::Uint8), (1, Schema::Uint64)]);
+    let lists = Schema::List(Box::new(Schema::ByteList(4)), 4);
+    let progressive = Schema::Progressive(Box::new(uints(Schema::Uint64)), vec![]);
+    for (schema, first, wrong) in [
+        (uints(Schema::Uint64), vec![1u8], uints(Schema::Uint8)),
+        (uints(Schema::Uint64), vec![], Schema::Bool),
+        (union, vec![1u8, 2], Schema::Union(vec![(0, Schema::Uint8)])),
+        (lists, vec![4u8, 0, 0, 0], Schema::ByteList(4)),
+        (progressive, vec![1u8], uints(Schema::Uint64)),
+    ] {
+        let mut d = crate::ValueDecoder::new(&schema);
+        assert_eq!(d.feed(&schema, &first), Ok(()));
+        assert_eq!(d.feed(&wrong, &[7]), Err(Error::Type));
+        let mut d = crate::ValueDecoder::new(&schema);
+        assert_eq!(d.feed(&schema, &first), Ok(()));
+        assert_eq!(d.feed(&other, &[7]), Err(Error::Type));
+    }
+}
