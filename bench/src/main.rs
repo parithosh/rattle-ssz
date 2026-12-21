@@ -214,6 +214,15 @@ fn main() {
     if let Some(operation) = operation {
         match operation.as_str() {
             "StructUnmarshal" | "StructMarshal" | "StructHashTreeRoot" => {}
+            // Where a Deneb state's encode goes: its biggest lists, item by item, and one copy of the whole.
+            "StructParts" => {
+                use ssz::structs::Fixed;
+                let s = BeaconState::ssz_decode(&input, minimal).unwrap();
+                measure("Validators", || { let mut o = Vec::with_capacity(input.len()); for v in black_box(&s.validators) { v.write(&mut o); } o });
+                measure("Balances", || { let mut o = Vec::with_capacity(input.len()); for v in black_box(&s.balances) { v.write(&mut o); } o });
+                measure("Copy", || { let mut o: Vec<u8> = Vec::with_capacity(input.len()); o.extend_from_slice(black_box(&input)); o });
+                measure("Encode", || black_box(&s).ssz_encode(minimal).unwrap());
+            }
             "Unmarshal" => {
                 let result = measure(&operation, || schema.unpack(black_box(&input)).unwrap());
                 assert_eq!(root(&result, block), expected);
