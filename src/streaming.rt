@@ -329,3 +329,178 @@ fn append_window(out: &mut Vec<u8>, bytes: &[u8], from: usize, budget: usize)
     let chunk = if budget < rest.len() { rest.split_at(budget).0 } else { rest };
     append_bytes(out, chunk);
 }
+
+/// A streaming decoder for one schema. Give every call the same schema. In the contracts, `bs` is every
+/// byte fed so far and `Holds` says what the decoder holds for them (specs/Streaming.antt).
+/// A list or vector of fixed-size items holds the values decoded so far, at most one item's worth of what
+/// the current item's decoder holds, and three counters; any other schema holds its bytes.
+pub enum ValueDecoder {
+    /// Every byte so far.
+    Whole(Vec<u8>),
+    /// Items of one fixed size.
+    Items(Box<ItemsState>),
+}
+
+/// Items of `w` bytes: how many are complete, their values, whether one was refused, the bytes of the current
+/// item so far, and its decoder.
+pub struct ItemsState {
+    w: usize,
+    count: usize,
+    values: Vec<Value>,
+    bad: bool,
+    filled: usize,
+    current: Box<ValueDecoder>,
+    ghost bounds: { (0 < w) × (w < 2 ^ 32) × (filled < w) × (count * w + filled < 2 ^ 32) },
+}
+
+impl Drop for ValueDecoder {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for ValueDecoder {
+    ghost Value = { Streaming.DState };
+    ghost Whole = { Streaming.whole };
+    ghost Items = { λ st. st };
+}
+
+impl core::marker::Model for ItemsState {
+    ghost Value = { Streaming.DState };
+    ghost any = { Streaming.whole [] };
+    ghost ItemsState = { λ w count values bad filled current. Streaming.items w count values bad filled current };
+}
+
+/// The item schema and width of a list or vector of valid fixed-size items.
+#[total]
+fn fixed_item(schema: &Schema) -> Option<(&Schema, usize)>
+    ensures { elim result [ Some x ↦ (Streaming.item_width schema.now ≡ Some x.1) × (x.0.now ≡ Streaming.item_schema schema.now) × (0 < x.1) × (x.1 < 2 ^ 32) × specs.Valid x.0.now × (specs.schema_size x.0.now < specs.schema_size schema.now) | None ↦ (w : ℕ) → Streaming.item_width schema.now ≡ Some w → specs.Valid (Streaming.item_schema schema.now) → w < 2 ^ 32 → ⊥ ] }
+{
+    match schema {
+        Schema::List(item, _) | Schema::Vector(item, _) => match item.fixed() {
+            Ok(Some(w)) => if w <= u32::MAX as usize { Some((item, w)) } else { None },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl ValueDecoder {
+    #[total]
+    pub fn new(schema: &Schema) -> ValueDecoder
+        ensures { Streaming.Holds schema.now result [] }
+    {
+        match fixed_item(schema) {
+            Some((item, w)) => ValueDecoder::Items(Box::new(ItemsState {
+                w, count: 0, values: Vec::new(), bad: false, filled: 0, current: Box::new(ValueDecoder::new(item)),
+            })),
+            None => ValueDecoder::Whole(Vec::new()),
+        }
+    }
+
+    /// Takes `chunk`, or refuses it, unchanged, when the frame would reach 2 ^ 32 bytes.
+    #[total]
+    pub fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
+    {
+        match self {
+            ValueDecoder::Whole(bytes) => {
+                if let Err(e) = add(bytes.len(), chunk.len()) { return Err(e); }
+                append_bytes(bytes, chunk);
+                Ok(())
+            }
+            ValueDecoder::Items(st) => st.feed(schema, chunk),
+        }
+    }
+
+    #[total]
+    pub fn finish(self, schema: &Schema) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match self {
+            ValueDecoder::Whole(bytes) => schema.decode(&bytes),
+            ValueDecoder::Items(st) => st.finish(schema),
+        }
+    }
+}
+
+impl ItemsState {
+    #[total]
+    fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
+    {
+        let w = self.w;
+        let Some((item, _)) = fixed_item(schema) else { return Ok(()); };
+        if let Err(e) = add(self.count * w + self.filled, chunk.len()) { return Err(e); }
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            let room = w - self.filled;
+            let n = if rest.len() < room { rest.len() } else { room };
+            let (part, more) = rest.split_at(n);
+            if self.current.feed(item, part).is_err() { return Ok(()); }
+            if self.filled + n < w {
+                self.filled += n;
+            } else {
+                let done = core::mem::replace(&mut self.current, Box::new(ValueDecoder::new(item)));
+                match done.finish(item) {
+                    Ok(v) => self.values.push(v),
+                    Err(_) => self.bad = true,
+                }
+                self.count += 1;
+                self.filled = 0;
+            }
+            rest = more;
+        }
+        Ok(())
+    }
+
+    #[total]
+    fn finish(self, schema: &Schema) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let ItemsState { w, count, values, bad, filled, current: _ } = self;
+        if let Err(e) = schema.fixed() { return Err(e); }
+        if filled != 0 || bad { return Err(Error::Length); }
+        match schema {
+            Schema::Vector(_, n) => { if count != *n { return Err(Error::Length); } }
+            Schema::List(_, max) => { if count > *max { return Err(Error::Length); } }
+            _ => return Err(Error::Type),
+        }
+        Ok(Value::Sequence(values))
+    }
+}
+
+/// Decodes one SSZ frame from chunks, without an outer length. `finish` marks the end of the frame.
+/// For a list or vector of fixed-size items it holds the decoded items and less than one item's bytes,
+/// recursively; for any other schema it holds the frame's bytes (see `ValueDecoder`).
+pub struct StreamDecoder<'a> {
+    schema: &'a Schema,
+    state: ValueDecoder,
+}
+
+impl Schema {
+    #[total]
+    pub fn stream_decoder(&self) -> StreamDecoder<'_>
+        ensures { (result.schema.now ≡ self.now) × Streaming.Holds self.now result.state [] }
+    {
+        StreamDecoder { schema: self, state: ValueDecoder::new(self) }
+    }
+}
+
+impl StreamDecoder<'_> {
+    /// Takes the next chunk, or refuses it, unchanged, when the frame would reach 2 ^ 32 bytes.
+    #[total]
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<(), Error>
+        ensures { (self.new.schema ≡ self.old.schema) × ((bs : List ℕ) → Streaming.Holds self.old.schema.now self.old.state bs → elim result [ Ok _ ↦ Streaming.Holds self.old.schema.now self.new.state (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new.state ≡ self.old.state) ]) }
+    {
+        self.state.feed(self.schema, chunk)
+    }
+
+    /// The value of every byte fed, as `decode` reads it.
+    #[total]
+    pub fn finish(self) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds self.schema.now self.state bs → let r = specs.read_value self.schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let StreamDecoder { schema, state } = self;
+        state.finish(schema)
+    }
+}

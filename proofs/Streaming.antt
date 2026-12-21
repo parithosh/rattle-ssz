@@ -4,11 +4,11 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 use Rattle.ssz.crate.needs as needs
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌^◌, ◌≤◌, ◌<◌, ◌*◌, ◌/◌, ◌%◌
 from native.Nat use div-add-mod, mod-lt
-from native.List use drop-drop
+from native.List use drop-drop, take-add
 from std.Logic use ◌⊎◌, inl, inr
 from std.List use append-nil, append_assoc, [], ◌∷◌, List, ◌++◌
 from native.List use length, length-append, length-eq-zero_iff, length-drop, take, drop, length-take_of_le, take_of_length-le, take-nil, drop-nil
-from std.Path use ◌≡◌, refl, ap, ◌∙◌
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, subst, sym
 from std.Option use some, none
 from Rattle.ssz.specs use widths, serialized_size, header, payload, variables, head_size, Fits, field_count_exact, widths_count, field_widths
 from Rattle.ssz.specs use values, values_length, members_length, write_child, write_parts, smaller_writes, write_value
@@ -16,7 +16,7 @@ from Rattle.ssz.crate.proofs.Codec use valid_child, valid_option, valid_children
 from Rattle.ssz.specs use vector_wire_length, bitlist_length_inverse, encoded_length
 from Rattle.ssz.specs.Streaming use InlineOk, tail_size, tail_payload, fits_inline, inline_fits, cut_append, cut_head, cut_tail, cut_past, step_inside, step_past
 from Rattle.ssz.specs use little_endian, header_inverse, Repeats
-from Rattle.ssz.specs.Streaming use item_bytes, ItemsOk, fixed_items, items_length, items_skip
+from Rattle.ssz.specs.Streaming use item_bytes, ItemsOk, fixed_items, items_length, items_skip, items_verdict, Holds, DState, items_open, items_part, items_full
 
 -- ---- encoded_size: a union's option is a smaller schema
 
@@ -440,3 +440,87 @@ streaming-emit_items-returns known =
     elim known.not-then-not-is_empty.branch [
       inl done ↦ grind (length-eq-zero_iff known.loop-rest.rest.now, append-nil known.loop-rest.out, take-nil known.loop-rest.k, drop-nil {A = ℕ} known.loop-rest.f)
     | inr full ↦ grind (append-nil known.loop-rest.out) ]
+
+
+-- ---- ItemsState::finish: a list or vector of fixed-size items reads to the values it collected
+
+pub streaming-impl-ItemsState-finish-returns-then-bad {𝓁} : needs.streaming-impl-ItemsState-finish-returns-then-bad-goal {𝓁}
+streaming-impl-ItemsState-finish-returns-then-bad known = λ bs held.
+    let f = known.fields_of-self in let s = known.args.schema.now in
+    let held2 = subst (λ d. Holds s d bs) f.is held in
+    let verdict = items_verdict s f.w f.count f.values f.bad f.filled f.current bs held2.0 held2 in
+    elim known.after-if-filled-ne0-2.branch [
+      inl partial ↦ λ ok. absurd (grind (verdict.0.0 ok))
+    | inr broken ↦ λ ok. absurd (grind (verdict.0.0 ok)) ]
+
+pub streaming-impl-ItemsState-finish-returns-then-count-n {𝓁} : needs.streaming-impl-ItemsState-finish-returns-then-count-n-goal {𝓁}
+streaming-impl-ItemsState-finish-returns-then-count-n known = λ bs held.
+    let f = known.fields_of-self in let s = known.args.schema.now in
+    let held2 = subst (λ d. Holds s d bs) f.is held in
+    let verdict = items_verdict s f.w f.count f.values f.bad f.filled f.current bs held2.0 held2 in
+    λ ok. absurd (grind (verdict.0.0 ok))
+
+pub streaming-impl-ItemsState-finish-returns {𝓁} : needs.streaming-impl-ItemsState-finish-returns-goal {𝓁}
+streaming-impl-ItemsState-finish-returns known = λ bs held.
+    let f = known.fields_of-self in let s = known.args.schema.now in
+    let held2 = subst (λ d. Holds s d bs) f.is held in
+    let verdict = items_verdict s f.w f.count f.values f.bad f.filled f.current bs held2.0 held2 in
+    grind (verdict.0.0, verdict.0.1, verdict.1, known.invariant_of-self)
+
+-- ---- ItemsState::feed
+
+pub streaming-impl-ItemsState-feed-returns-else-fixed_item {𝓁} : needs.streaming-impl-ItemsState-feed-returns-else-fixed_item-goal {𝓁}
+streaming-impl-ItemsState-feed-returns-else-fixed_item known = λ bs held.
+    let f = known.fields_of-self in let s = known.args.schema.now in
+    let held2 = subst (λ d. Holds s d bs) f.is held in
+    absurd (grind (held2.0, held2.1.1, known.invariant_of-self))
+
+pub streaming-impl-ItemsState-feed-loop-rest-init {𝓁} : needs.streaming-impl-ItemsState-feed-loop-rest-init-goal {𝓁}
+streaming-impl-ItemsState-feed-loop-rest-init known =
+    let f = known.fields_of-self in let s = known.args.schema.now in let c = known.args.chunk.now in
+    (grind, grind, grind, grind, grind, grind, grind, grind, grind,
+     λ bs held. let eq : bs ++ take (length c - length c) c ≡ bs = grind (append-nil bs) in
+        rw (eq) (subst (λ d. Holds s d bs) f.is held))
+
+pub streaming-impl-ItemsState-feed-returns {𝓁} : needs.streaming-impl-ItemsState-feed-returns-goal {𝓁}
+streaming-impl-ItemsState-feed-returns known = λ bs held.
+    let c = known.args.chunk.now in let L = known.loop-rest in
+    let later = L.invariant.9 bs held in
+    let empty : length L.rest.now ≡ 0 = grind in
+    let all : take (length c - length L.rest.now) c ≡ c = take_of_length-le c {i = length c - length L.rest.now} (omega only empty) in
+    grind (later, all)
+
+pub streaming-impl-ItemsState-feed-loop-rest-preserved {𝓁} : needs.streaming-impl-ItemsState-feed-loop-rest-preserved-goal {𝓁}
+streaming-impl-ItemsState-feed-loop-rest-preserved known =
+    let s = known.args.schema.now in let c = known.args.chunk.now in
+    let L = known.loop-rest in let inv = L.invariant in
+    let rest = L.rest.now in let n = known.if-len-room.n in
+    let used = length c - length rest in
+    let more = known.split_at-part.result.1.now in let part = known.split_at-part.result.0.now in
+    let more_is : more ≡ drop n rest = known.split_at-part.ensures.rest in
+    let part_is : part ≡ take n rest = known.split_at-part.ensures.front in
+    let rest_is : drop used c ≡ rest = inv.8 in
+    let plen : length part ≡ n = grind (part_is, length-take_of_le n rest grind) in
+    let sum : length c - length more ≡ used + n = grind (length-drop n rest, more_is) in
+    let grow : take (length c - length more) c ≡ take used c ++ part =
+        ap (λ m. take m c) sum ∙ take-add used n c ∙ ap (λ r. take used c ++ take n r) rest_is ∙ ap (λ p. take used c ++ p) (sym part_is) in
+    let shrink : drop (length c - length more) c ≡ more =
+        ap (λ m. drop m c) sum ∙ sym (drop-drop n used c) ∙ ap (drop n) rest_is ∙ sym more_is in
+    (grind, grind, grind, grind, grind (length-drop n rest), grind, grind, grind (length-drop n rest), grind (shrink),
+     λ bs held.
+        let B = bs ++ take used c in
+        let h0 = inv.9 bs held in
+        let w = L.self-w in let k = L.self-count in
+        let body = items_open s w k L.self-values L.self-bad L.self-filled L.self-current B h0.0 h0 in
+        let moved : bs ++ take (length c - length more) c ≡ B ++ part = ap (λ x. bs ++ x) grow ∙ sym (append_assoc bs (take used c) part) in
+        let fed = known.feed.ensures.value (drop (k * w) B) (grind (body.5)) in
+        elim known.if-add-w.branch [
+          inl partial ↦ rw (moved) (grind (items_part s w k L.self-values L.self-bad L.self-filled L.self-current known.deref_mut-current.result.new B part h0.0 h0 (grind (fed)) (grind (plen, partial.if-add-w.is))))
+        | inr full ↦
+            let both = items_full s w k L.self-values L.self-bad L.self-filled L.self-current full.new.result B part h0.0 h0 (grind (plen, full.if-add-w.is)) (subst (λ t. Holds t full.new.result []) inv.5 full.new.ensures.value) in
+            let x = drop (k * w) B ++ part in
+            let read = full.finish.ensures.value x (grind (fed)) in
+            rw (moved) (elim full.match-finish.branch [
+              inl ok ↦ grind (both.0 ok.in-Ok-finish.field-0 (grind (read)) (grind (read)))
+            | inr err ↦ grind (both.1 (grind (read))) ]) ]
+    )

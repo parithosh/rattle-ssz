@@ -1,13 +1,18 @@
 -- Streaming encoder and decoder: what they emit and what they hold, stated over `write_value` and `read_value`.
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌*◌
-from native.List use length, take, drop, length-append, take-append, drop-append, length-drop, take-nil, drop-nil, drop_of_length-le, take_of_length-le
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌*◌, ◌/◌, ◌%◌
+from native.List use length, take, drop, length-append, take-append, drop-append, length-drop, take-nil, drop-nil, drop_of_length-le, take_of_length-le, take-append_of_le, drop-append_of_le, length-eq-zero_iff, take-append-drop, length-take_of_le
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, subst, sym
 from package.Rattle.ssz.specs use Slot, inline_bytes, pointer, Fits, header, payload, variables, head_size
 from package.Rattle.ssz.specs use Schema, Value, Writer, write_value, write_parts, smaller_writes, write_child, values, values_length,
     write_sequence, Repeats, repeats_child, homogeneous, fixed, fixed_slots, fixed_empty, field_widths, widths, child, schema_size,
-    list_of, vector_of, serialize_fields, more_values, repeated, value_count
-from std.Option use some, none
+    list_of, vector_of, serialize_fields, more_values, repeated, value_count, repeat_size
+from package.Rattle.ssz.specs use read_value, read_parts, smaller_reads, read_child, read_sequence, interleave, Rows, child_smaller,
+    sequence, Valid, row_sequence, Countable, list_count, parse_fields, row_fields, fields_round_trip, list_rows, vector_rows, Arity
+from native.Nat use mul-div_cancel, mul-mod_left, mul-mod_right, mul_comm, mul-add-mod_self_right, mod-eq_of_lt
+from std.Bool use Bool, true, false
+from std.Logic use ◌⊎◌, inl, inr, ◌↔◌
+from std.Option use Option, some, none
 from native.List use drop-drop
 from std.List use append-nil
 
@@ -161,3 +166,230 @@ items_skip s w (suc q) (v ∷ vs) ok =
     let sum : suc q * w ≡ w + q * w = omega in
     let split : drop (suc q * w) (x ++ rest) ≡ drop (q * w) (drop w (x ++ rest)) = ap (λ n. drop n (x ++ rest)) sum ∙ sym (drop-drop (q * w) w (x ++ rest)) in
     (split ∙ ap (drop (q * w)) past ∙ ih.0, ih.1)
+
+-- ---- the streaming decoder: what a state holds for the bytes it has taken
+
+pub data DState : Type 0 where
+    -- every byte so far
+    whole : List ℕ → DState
+    -- items of `w` bytes: how many are complete, their values or a refusal, the bytes of the current item,
+    -- and the state of the current item
+    items : ℕ → ℕ → List Value → Bool → ℕ → DState → DState
+
+-- A list or vector of items of one fixed size streams item by item.
+abbrev pub item_width : Schema → Option ℕ
+item_width (list_of t _) = fixed t
+item_width (vector_of t _) = fixed t
+item_width _ = none
+
+abbrev pub item_schema : Schema → Schema
+item_schema (list_of t _) = t
+item_schema (vector_of t _) = t
+item_schema s = s
+
+-- `b` is the items `vs`, `w` bytes each, read one by one.
+abbrev pub Read : Schema → ℕ → List Value → List ℕ → Type 0
+Read t w [] b = b ≡ []
+Read t w (v ∷ vs) b = (w ≤ length b) × (read_value t (take w b)).0 × ((read_value t (take w b)).1 ≡ v) × Read t w vs (drop w b)
+
+-- What a list or vector of items of `w` bytes holds: `k` complete items, read to `vs` unless one was refused,
+-- then `n` bytes of the current item, which its own state holds.
+abbrev pub ItemsBody : Type 0 → Schema → ℕ → ℕ → List Value → Bool → ℕ → List ℕ → Type 0
+ItemsBody inner s w k vs bad n bs =
+    let t = item_schema s in let done = take (k * w) bs in
+    (0 < w) × Valid t × (n < w) × (length bs ≡ k * w + n) ×
+    elim bad [ true ↦ (Rows t w k done → ⊥) | false ↦ (length vs ≡ k) × Read t w vs done ] × inner
+
+abbrev pub Holds : Schema → DState → List ℕ → Type 0
+Holds s (whole b) bs = b ≡ bs
+Holds s (items w k vs bad n cur) bs = (item_width s ≡ some w) × ItemsBody (Holds (item_schema s) cur (drop (k * w) bs)) s w k vs bad n bs
+
+pub items_open : (s : Schema) (w k : ℕ) (vs : List Value) (bad : Bool) (n : ℕ) (cur : DState) (bs : List ℕ) →
+    item_width s ≡ some w → Holds s (items w k vs bad n cur) bs → ItemsBody (Holds (item_schema s) cur (drop (k * w) bs)) s w k vs bad n bs
+items_open s w k vs bad n cur bs hit held = held.1
+
+pub items_close : (s : Schema) (w k : ℕ) (vs : List Value) (bad : Bool) (n : ℕ) (cur : DState) (bs : List ℕ) →
+    item_width s ≡ some w → ItemsBody (Holds (item_schema s) cur (drop (k * w) bs)) s w k vs bad n bs → Holds s (items w k vs bad n cur) bs
+items_close s w k vs bad n cur bs hit body = (hit, body)
+
+abbrev pub state_size : DState → ℕ
+state_size (whole _) = 1
+state_size (items _ _ _ _ _ cur) = suc (state_size cur)
+
+-- ---- reading items of one fixed size
+
+pub read_rows : (t : Schema) (w : ℕ) (vs : List Value) (b : List ℕ) → Read t w vs b → Rows t w (length vs) b
+read_rows t w [] b ok = ok
+read_rows t w (v ∷ vs) b ok = (omega only ok.0, ok.1, read_rows t w vs (drop w b) ok.3)
+
+pub read_length : (t : Schema) (w : ℕ) (vs : List Value) (b : List ℕ) → Read t w vs b → length b ≡ length vs * w
+read_length t w [] b ok = rw (ok) (omega)
+read_length t w (v ∷ vs) b ok = grind (length-drop w b, read_length t w vs (drop w b) ok.3)
+
+pub read_values : (p t : Schema) (i w : ℕ) (vs : List Value) (b : List ℕ) → schema_size t < schema_size p →
+    ((j : ℕ) → j < length vs → child p (i + j) ≡ some t) → Read t w vs b →
+    (read_parts (smaller_reads p) p i (interleave (fixed_slots w (length vs)) b [])).1 ≡ vs
+read_values p t i w [] b small all ok = refl
+read_values p t i w (v ∷ vs) b small all ok =
+    let hit : child p i ≡ some t = grind (all 0 omega) in
+    let same = read_child p t small in
+    let ih = read_values p t (suc i) w vs (drop w b) small (λ j lt. grind (all (suc j) omega)) ok.3 in
+    grind (hit, same, ih)
+
+-- The fields of items of one fixed size are the items' bytes.
+pub rows_parse : (p t : Schema) (w k : ℕ) (b : List ℕ) → fixed t ≡ some w →
+    ((j : ℕ) → j < k → child p j ≡ some t) → length b ≡ k * w →
+    parse_fields (widths (field_widths p k)) b ≡ interleave (fixed_slots w k) b []
+rows_parse p t w k b hit all size =
+    let ss = fixed_slots w k in let xs = interleave ss b [] in
+    let fields = row_fields p t 0 w k (head_size ss) b (λ j lt. grind (all j lt)) size in
+    let same : widths (field_widths p k) ≡ ss = homogeneous p t k all ∙ ap (λ o. repeated o k) hit in
+    let wire : serialize_fields ss xs ≡ b = rw (fields.1, fields.2) (append-nil b) in
+    rw (same) (ap (parse_fields ss) (sym wire) ∙ fields_round_trip ss xs fields.0)
+
+pub items_read : (s : Schema) (w k : ℕ) (vs : List Value) (b : List ℕ) → item_width s ≡ some w → 0 < w → Valid s →
+    Read (item_schema s) w vs b → length vs ≡ k → Arity s k → length b < 2 ^ 32 →
+    (read_value s b).0 × ((read_value s b).1 ≡ sequence (values vs))
+items_read (list_of t m) w k vs b hit pos valid ok count arity small =
+    let p = list_of t m in
+    let size : length b ≡ k * w = read_length t w vs b ok ∙ ap (λ n. n * w) count in
+    let all : (j : ℕ) → j < k → child p j ≡ some t = λ j lt. grind in
+    let quotient : length b / w ≡ k = grind (size, mul-div_cancel k {n = w} pos) in
+    let rows = row_sequence p t w k b valid hit pos all size in
+    let parsed = rows_parse p t w k b hit all size in
+    let got = read_values p t 0 w vs b grind (λ j lt. grind) ok in
+    grind (read_rows t w vs b ok, mul-mod_left k w)
+items_read (vector_of t n) w k vs b hit pos valid ok count arity small =
+    let p = vector_of t n in
+    let size : length b ≡ k * w = read_length t w vs b ok ∙ ap (λ c. c * w) count in
+    let all : (j : ℕ) → j < k → child p j ≡ some t = λ j lt. grind in
+    let rows = row_sequence p t w k b valid.1 hit pos all size in
+    let parsed = rows_parse p t w k b hit all size in
+    let got = read_values p t 0 w vs b grind (λ j lt. grind) ok in
+    grind (read_rows t w vs b ok, mul_comm k w)
+items_read _ w k vs b hit pos valid ok count arity small = absurd (grind only (hit))
+
+pub read_snoc : (t : Schema) (w : ℕ) (vs : List Value) (d x : List ℕ) (v : Value) → Read t w vs d → length x ≡ w →
+    (read_value t x).0 → (read_value t x).1 ≡ v → Read t w (vs ++ [ v ]) (d ++ x)
+read_snoc t w [] d x v ok size good same =
+    let empty : d ≡ [] = ok in
+    rw (empty) (omega only size, rw (take_of_length-le x {i = w} (omega only size)) good,
+        rw (take_of_length-le x {i = w} (omega only size)) same, drop_of_length-le x {i = w} (omega only size))
+read_snoc t w (u ∷ vs) d x v ok size good same =
+    let long = ok.0 in
+    let front : take w (d ++ x) ≡ take w d = take-append_of_le w d x long in
+    let back : drop w (d ++ x) ≡ drop w d ++ x = drop-append_of_le w d x long in
+    (omega only (long, length-append d x), rw (front) ok.1, rw (front) ok.2, rw (back) (read_snoc t w vs (drop w d) x v ok.3 size good same))
+
+pub rows_snoc : (t : Schema) (w k : ℕ) (d x : List ℕ) → length d ≡ k * w → length x ≡ w →
+    Rows t w (suc k) (d ++ x) → Rows t w k d × (read_value t x).0
+rows_snoc t w zero [] x size width ok =
+    (refl, subst (λ z. (read_value t z).0) (take_of_length-le x {i = w} (omega only width)) ok.1)
+rows_snoc t w zero (y ∷ ys) x size width ok = absurd (omega only size)
+rows_snoc t w (suc k) d x size width ok =
+    let long : w ≤ length d = omega only size in
+    let front : take w (d ++ x) ≡ take w d = take-append_of_le w d x long in
+    let back : drop w (d ++ x) ≡ drop w d ++ x = drop-append_of_le w d x long in
+    let rest = rows_snoc t w k (drop w d) x (grind (length-drop w d)) width (rw (← back) ok.2) in
+    ((omega only long, rw (← front) ok.1, rest.0), rest.1)
+
+-- What a list or vector of fixed-size items reads to, from what its streaming state holds.
+pub items_verdict : (s : Schema) (w k : ℕ) (vs : List Value) (bad : Bool) (n : ℕ) (cur : DState) (bs : List ℕ) →
+    item_width s ≡ some w → Holds s (items w k vs bad n cur) bs →
+    ((read_value s bs).0 ↔ ((n ≡ 0) × (bad ≡ false) × Valid s × Arity s k × (k * w < 2 ^ 32))) ×
+    ((read_value s bs).0 → (read_value s bs).1 ≡ sequence (values vs))
+items_verdict (list_of t m) w k vs bad n cur bs hit packed =
+    let p = list_of t m in let held = items_open p w k vs bad n cur bs hit packed in
+    let pos = held.0 in let less = held.2 in let size : length bs ≡ k * w + n = held.3 in
+    let rem : length bs % w ≡ n = rw (size) (mul-add-mod_self_right k w n ∙ mod-eq_of_lt less) in
+    let quotient : (k * w) / w ≡ k = mul-div_cancel k {n = w} pos in
+    let forward : (read_value p bs).0 → (n ≡ 0) × (bad ≡ false) × Valid p × Arity p k × (k * w < 2 ^ 32) = λ ok.
+        let none_left : n ≡ 0 = grind (rem) in
+        let whole : take (k * w) bs ≡ bs = take_of_length-le bs {i = k * w} (omega only (size, none_left)) in
+        let count : length bs / w ≡ k = grind (size, none_left, quotient) in
+        let counted : Countable (some w) m bs = subst (λ o. Countable o m bs) hit ok.3.0 in
+        let parts0 : (read_sequence (smaller_reads p) p bs (length bs / w)).0 =
+            subst (λ o. (read_sequence (smaller_reads p) p bs (list_count o bs)).0) hit ok.3.1 in
+        let rows = list_rows t m w (length bs / w) bs held.1 hit counted refl in
+        let good : bad ≡ false = elim bad as (λ b. elim b [ true ↦ (Rows t w k (take (k * w) bs) → ⊥) | false ↦ (length vs ≡ k) × Read t w vs (take (k * w) bs) ] → b ≡ false) [
+            true ↦ λ broken. absurd (broken (rw (whole, ← count) (rows.1.0 parts0)))
+          | false ↦ λ _. refl ] held.4 in
+        (none_left, good, ok.1, grind (count, counted), grind (size, none_left, ok.0)) in
+    let backward : (n ≡ 0) × (bad ≡ false) × Valid p × Arity p k × (k * w < 2 ^ 32) → (read_value p bs).0 × ((read_value p bs).1 ≡ sequence (values vs)) = λ fine.
+        let whole : take (k * w) bs ≡ bs = take_of_length-le bs {i = k * w} (omega only (size, fine.0)) in
+        let facts : (length vs ≡ k) × Read t w vs bs = rw (← whole) (subst (λ b. elim b [ true ↦ (Rows t w k (take (k * w) bs) → ⊥) | false ↦ (length vs ≡ k) × Read t w vs (take (k * w) bs) ]) fine.1 held.4) in
+        items_read p w k vs bs hit pos fine.2 facts.1 facts.0 fine.3 (omega only (size, fine.0, fine.4)) in
+    ((forward, λ fine. (backward fine).0), λ ok. (backward (forward ok)).1)
+items_verdict (vector_of t c) w k vs bad n cur bs hit packed =
+    let p = vector_of t c in let held = items_open p w k vs bad n cur bs hit packed in
+    let pos = held.0 in let less = held.2 in let size : length bs ≡ k * w + n = held.3 in
+    let rem : length bs % w ≡ n = rw (size) (mul-add-mod_self_right k w n ∙ mod-eq_of_lt less) in
+    let forward : (read_value p bs).0 → (n ≡ 0) × (bad ≡ false) × Valid p × Arity p k × (k * w < 2 ^ 32) = λ ok.
+        let sized : length bs ≡ w * c = subst (λ o. elim (repeat_size o c) [ none ↦ Unit {0} | some w'' ↦ length bs ≡ w'' ]) hit ok.2 in
+        let none_left : n ≡ 0 = grind (rem, sized, mul-mod_right w c) in
+        let same : k ≡ c = grind (size, sized, none_left, mul-div_cancel k {n = w} pos, mul-div_cancel c {n = w} pos, mul_comm w c) in
+        let whole : take (k * w) bs ≡ bs = take_of_length-le bs {i = k * w} (omega only (size, none_left)) in
+        let rows = vector_rows t w c bs held.1 hit pos sized in
+        let good : bad ≡ false = elim bad as (λ b. elim b [ true ↦ (Rows t w k (take (k * w) bs) → ⊥) | false ↦ (length vs ≡ k) × Read t w vs (take (k * w) bs) ] → b ≡ false) [
+            true ↦ λ broken. absurd (broken (rw (whole, same) (rows.1.0 ok.3)))
+          | false ↦ λ _. refl ] held.4 in
+        (none_left, good, ok.1, same, grind (size, none_left, ok.0)) in
+    let backward : (n ≡ 0) × (bad ≡ false) × Valid p × Arity p k × (k * w < 2 ^ 32) → (read_value p bs).0 × ((read_value p bs).1 ≡ sequence (values vs)) = λ fine.
+        let whole : take (k * w) bs ≡ bs = take_of_length-le bs {i = k * w} (omega only (size, fine.0)) in
+        let facts : (length vs ≡ k) × Read t w vs bs = rw (← whole) (subst (λ b. elim b [ true ↦ (Rows t w k (take (k * w) bs) → ⊥) | false ↦ (length vs ≡ k) × Read t w vs (take (k * w) bs) ]) fine.1 held.4) in
+        items_read p w k vs bs hit pos fine.2 facts.1 facts.0 fine.3 (omega only (size, fine.0, fine.4)) in
+    ((forward, λ fine. (backward fine).0), λ ok. (backward (forward ok)).1)
+items_verdict p w k vs bad n cur bs hit held = absurd (grind only (hit))
+
+
+-- ---- feeding a list or vector of fixed-size items: part of the current item, or its last bytes
+
+pub items_part : (s : Schema) (w k : ℕ) (vs : List Value) (bad : Bool) (n : ℕ) (cur cur' : DState) (bs part : List ℕ) →
+    item_width s ≡ some w → Holds s (items w k vs bad n cur) bs →
+    Holds (item_schema s) cur' (drop (k * w) bs ++ part) → n + length part < w →
+    Holds s (items w k vs bad (n + length part) cur') (bs ++ part)
+items_part s w k vs bad n cur cur' bs part hit packed inner short =
+    let held = items_open s w k vs bad n cur bs hit packed in
+    let le : k * w ≤ length bs = omega only held.3 in
+    let front : take (k * w) (bs ++ part) ≡ take (k * w) bs = take-append_of_le (k * w) bs part le in
+    let back : drop (k * w) (bs ++ part) ≡ drop (k * w) bs ++ part = drop-append_of_le (k * w) bs part le in
+    items_close s w k vs bad (n + length part) cur' (bs ++ part) hit
+        (held.0, held.1, short, grind (held.3, length-append bs part), rw (front) held.4, rw (back) inner)
+
+-- The bytes of the items so far, then the bytes of the item just completed.
+pub items_whole : (bs part : List ℕ) (m : ℕ) → m ≤ length bs →
+    bs ++ part ≡ take m bs ++ (drop m bs ++ part)
+items_whole bs part m le =
+    ap (λ b. b ++ part) (sym (take-append-drop m bs)) ∙ append_assoc (take m bs) (drop m bs) part
+
+pub items_full : (s : Schema) (w k : ℕ) (vs : List Value) (bad : Bool) (n : ℕ) (cur fresh : DState) (bs part : List ℕ) →
+    item_width s ≡ some w → Holds s (items w k vs bad n cur) bs → n + length part ≡ w →
+    Holds (item_schema s) fresh [] →
+    let x = drop (k * w) bs ++ part in let r = read_value (item_schema s) x in
+    ((v : Value) → r.0 → r.1 ≡ v → Holds s (items w (suc k) (vs ++ [ v ]) bad 0 fresh) (bs ++ part)) ×
+    ((r.0 → ⊥) → Holds s (items w (suc k) vs true 0 fresh) (bs ++ part))
+items_full s w k vs bad n cur fresh bs part hit packed full start =
+    let held = items_open s w k vs bad n cur bs hit packed in
+    let t = item_schema s in
+    let le : k * w ≤ length bs = omega only held.3 in
+    let d = take (k * w) bs in let x = drop (k * w) bs ++ part in
+    let whole : bs ++ part ≡ d ++ x = items_whole bs part (k * w) le in
+    let dsize : length d ≡ k * w = length-take_of_le (k * w) bs le in
+    let xsize : length x ≡ w = grind (length-append (drop (k * w) bs) part, length-drop (k * w) bs, held.3, full) in
+    let total : length (bs ++ part) ≡ suc k * w + 0 = grind (length-append bs part, held.3, full) in
+    let all : take (suc k * w) (bs ++ part) ≡ d ++ x = take_of_length-le (bs ++ part) {i = suc k * w} (omega only total) ∙ whole in
+    let rest : drop (suc k * w) (bs ++ part) ≡ [] = drop_of_length-le (bs ++ part) {i = suc k * w} (omega only total) in
+    let inner : Holds t fresh (drop (suc k * w) (bs ++ part)) = rw (rest) start in
+    let old_rows : (Rows t w (suc k) (d ++ x) → Rows t w k d × (read_value t x).0) = rows_snoc t w k d x dsize xsize in
+    let good : (v : Value) → (read_value t x).0 → (read_value t x).1 ≡ v → Holds s (items w (suc k) (vs ++ [ v ]) bad 0 fresh) (bs ++ part) =
+        λ v ok same. items_close s w (suc k) (vs ++ [ v ]) bad 0 fresh (bs ++ part) hit
+            (held.0, held.1, held.0, total,
+             rw (all) (elim bad as (λ b. elim b [ true ↦ (Rows t w k d → ⊥) | false ↦ (length vs ≡ k) × Read t w vs d ] →
+                    elim b [ true ↦ (Rows t w (suc k) (d ++ x) → ⊥) | false ↦ (length (vs ++ [ v ]) ≡ suc k) × Read t w (vs ++ [ v ]) (d ++ x) ]) [
+                 true ↦ λ broken rows. broken (old_rows rows).0
+               | false ↦ λ fine. (grind (length-append vs [ v ], fine.0), read_snoc t w vs d x v fine.1 xsize ok same) ] held.4),
+             inner) in
+    let refused : ((read_value t x).0 → ⊥) → Holds s (items w (suc k) vs true 0 fresh) (bs ++ part) =
+        λ no. items_close s w (suc k) vs true 0 fresh (bs ++ part) hit
+            (held.0, held.1, held.0, total, rw (all) (λ rows. no (old_rows rows).1), inner) in
+    (good, refused)

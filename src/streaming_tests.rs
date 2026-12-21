@@ -87,3 +87,46 @@ fn value_encoder_refuses_what_encode_refuses() {
     assert!(Schema::Container(vec![]).value_encoder(&Value::Sequence(vec![])).is_err());
     assert!(Schema::ByteVector(2).value_encoder(&Value::Bytes(vec![1])).is_err());
 }
+
+/// Every split of the input into two chunks, and byte by byte, decodes as `decode` does.
+fn check_decode(schema: &Schema, bytes: &[u8]) {
+    let expected = schema.decode(bytes);
+    for cut in 0..=bytes.len() {
+        let mut reader = schema.stream_decoder();
+        reader.feed(&bytes[..cut]).unwrap();
+        reader.feed(&[]).unwrap();
+        reader.feed(&bytes[cut..]).unwrap();
+        assert_eq!(reader.finish().is_ok(), expected.is_ok());
+    }
+    let mut reader = schema.stream_decoder();
+    for b in bytes {
+        reader.feed(&[*b]).unwrap();
+    }
+    let got = reader.finish();
+    assert_eq!(got.is_ok(), expected.is_ok());
+    if let Ok(v) = expected {
+        assert_eq!(got.unwrap(), v);
+    }
+}
+
+#[test]
+fn stream_decoder_items_and_frames() {
+    let pair = Schema::Container(vec![Schema::Uint16, Schema::Bool]);
+    let list = Schema::List(Box::new(pair), 4);
+    for n in 0..=5usize {
+        let value = Value::Sequence((0..n).map(|i| Value::Sequence(vec![Value::Uint16(i as u16 * 300), Value::Bool(i % 2 == 0)])).collect());
+        let bytes: Vec<u8> = (0..n).flat_map(|i| { let v = (i as u16 * 300).to_le_bytes(); [v[0], v[1], (i % 2 == 0) as u8] }).collect();
+        check_decode(&list, &bytes);
+        if n <= 4 { assert_eq!(list.decode(&bytes), Ok(value)); }
+        let mut broken = bytes.clone();
+        if n > 0 { broken[2] = 2; check_decode(&list, &broken); }
+        broken.push(1);
+        check_decode(&list, &broken);
+    }
+    let grid = Schema::Vector(Box::new(Schema::Vector(Box::new(Schema::Uint16), 3)), 2);
+    check_decode(&grid, &[1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0]);
+    check_decode(&grid, &[1, 0, 2, 0, 3, 0, 4, 0, 5, 0]);
+    check_decode(&Schema::List(Box::new(Schema::Uint64), 3), &[7; 32]);
+    check_decode(&Schema::ByteList(3), &[1, 2, 3]);
+    check_decode(&mixed(), &mixed().encode(&mixed_value(3)).unwrap());
+}
