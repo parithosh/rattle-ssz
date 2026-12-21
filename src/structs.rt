@@ -10,6 +10,7 @@ ghost { from native.List use replicate };
 ghost { from std.List use map };
 ghost { from std.Bool use cond };
 
+use crate::packed::hash::{Plan, Ref};
 use crate::{Error, Root, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding, pair};
 
 pub mod deneb;
@@ -105,6 +106,12 @@ pub trait Fixed: Sized {
         ensures { result ≡ specs.root (specs.build_tree schema (value self.now) false []) }
     ;
 
+    /// The value's node in a plan of hashes: its root, once the plan runs.
+    fn plan(&self, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree schema (value self.now) false [])) }
+    ;
+
     /// Nothing at run time: every value writes, at the width.
     fn valid(&self)
         ensures { let w = specs.write_value schema (value self.now) in w.0 × (length w.1 ≡ width) × specs.NativeValue (value self.now) }
@@ -137,6 +144,11 @@ impl Fixed for u64 {
     #[total]
     fn root(&self) -> Root {
         uint64_root(*self)
+    }
+
+    #[total]
+    fn plan(&self, plan: &mut Plan) -> Ref {
+        plan.leaf(self.root())
     }
 
     #[total]
@@ -174,6 +186,11 @@ impl Fixed for u8 {
     }
 
     #[total]
+    fn plan(&self, plan: &mut Plan) -> Ref {
+        plan.leaf(self.root())
+    }
+
+    #[total]
     fn valid(&self) {}
 }
 
@@ -203,6 +220,11 @@ impl Fixed for [u8; 32] {
     #[total]
     fn root(&self) -> Root {
         *self
+    }
+
+    #[total]
+    fn plan(&self, plan: &mut Plan) -> Ref {
+        plan.leaf(self.root())
     }
 
     #[total]
@@ -237,6 +259,11 @@ impl Fixed for bool {
         let mut out = [0u8; 32];
         out[0] = encode_bool(*self);
         out
+    }
+
+    #[total]
+    fn plan(&self, plan: &mut Plan) -> Ref {
+        plan.leaf(self.root())
     }
 
     #[total]
@@ -278,6 +305,11 @@ impl Fixed for U256 {
     #[total]
     fn root(&self) -> Root {
         self.0
+    }
+
+    #[total]
+    fn plan(&self, plan: &mut Plan) -> Ref {
+        plan.leaf(self.root())
     }
 
     #[total]
@@ -323,6 +355,11 @@ macro_rules! byte_vectors {
             #[total]
             fn root(&self) -> Root {
                 bytes_root(self)
+            }
+
+            #[total]
+            fn plan(&self, plan: &mut Plan) -> Ref {
+                plan.bytes(self, ($n + 31) / 32)
             }
 
             #[total]
@@ -413,6 +450,11 @@ impl Fixed for DepositProof {
             Ok(r) => r,
             Err(_) => [0; 32],
         }
+    }
+
+    #[total]
+    fn plan(&self, plan: &mut Plan) -> Ref {
+        plan.leaf(self.root())
     }
 
     #[total]
@@ -583,6 +625,44 @@ pub(crate) fn check_items<T: Fixed>(mut items: &[T])
         x.valid();
         items = rest;
     }
+}
+
+/// The items' nodes in a plan of hashes, one after another.
+#[total]
+pub(crate) fn plan_items<T: Fixed>(items: &[T], plan: &mut Plan) -> Vec<Ref>
+    requires { specs.Sound plan.old }
+    ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees T-Fixed.schema (map T-Fixed.value items.now)) }
+{
+    let mut refs = Vec::with_capacity(items.len());
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        let r = x.plan(plan);
+        refs.push(r);
+        rest = more;
+    }
+    refs
+}
+
+/// A list of composite items of one width, as a node in a plan of hashes.
+#[total]
+pub(crate) fn plan_list<T: Fixed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
+{
+    let refs = plan_items(items, plan);
+    let node = plan.reduce(&refs, limit);
+    plan.mix(node, items.len())
+}
+
+/// A vector of composite items of one width, as a node in a plan of hashes.
+#[total]
+pub(crate) fn plan_vector<T: Fixed>(items: &[T], count: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≡ count) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
+{
+    let refs = plan_items(items, plan);
+    plan.reduce(&refs, count)
 }
 
 /// Nothing at run time: every item reads back as itself.

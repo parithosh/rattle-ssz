@@ -337,6 +337,10 @@ def plain_type(name):
               f'    #[total]\n    fn write(&self, out: &mut Vec<u8>) {{')
     # One append of the whole wire, put together on the stack.
     rt.append(f'        self.valid();\n        let mut buf = [0u8; {total}];\n        self.put(&mut buf);\n        crate::append_bytes(out, &buf);\n    }}\n')
+    rt.append('    #[total]\n    fn plan(&self, plan: &mut Plan) -> Ref {')
+    for i, f in enumerate(names):
+        rt.append(f'        let r{i} = self.{f}.plan(plan);')
+    rt.append(f'        plan.reduce(&[{", ".join(f"r{i}" for i in range(n))}], {n})\n    }}\n')
     rt.append('    #[total]\n    fn put(&self, out: &mut [u8]) {')
     for i, f in enumerate(names[:-1]):
         src = 'out' if i == 0 else 'rest'
@@ -431,6 +435,21 @@ def plain_type(name):
               f'    let s = known.fields_of-self in\n'
               f'    let w = {F}_{name}_wire {" ".join(f"({fm(i)})" for i in range(n))} in\n'
               f'    rw (s.is) (grind only (w, {", ".join(facts)}, append_assoc))\n')
+    # plan: the fields' nodes grow the plan; their forest reduces to the container's node
+    sch = [spec(s_) for s_ in fields]
+    ts = [f'build_tree ({sch[i]}) ({fm(i)}) false []' for i in range(n)]
+    grow = ['    let s = known.fields_of-self in', '    let g0 = grown_start known.args.plan.old known.requires in']
+    bor = lambda i: 'known.args.plan.old' if i < 0 else ('known.borrow-plan.new' if i == 0 else f'known.borrow-plan-{i + 1}.new')
+    for i in range(n):
+        ids_ = ('[ ' + ', '.join(f'known.plan-r{j}.result' for j in range(i)) + ' ]') if i else '[]'
+        tss_ = ('[ ' + ', '.join(f'({ts[j]})' for j in range(i)) + ' ]') if i else '[]'
+        grow.append(f'    let g{i + 1} = grown_step known.args.plan.old {bor(i - 1)} {bor(i)} {ids_} {tss_} known.plan-r{i}.result ({ts[i]}) g{i} known.plan-r{i}.ensures.value in')
+    ss_ = '[ ' + ', '.join(sch) + ' ]'
+    vs_ = '[ ' + ', '.join(f'({fm(i)})' for i in range(n)) + ' ]'
+    pf.append(f'pub {p}-plan-reduce-allowed {{𝓁}} : needs.{p}-plan-reduce-allowed-goal {{𝓁}}\n{p}-plan-reduce-allowed known =\n'
+              + '\n'.join(grow) + f'\n    λ bad. absurd (bad (field_trees (values {vs_}) {ss_}) g{n}.0 g{n}.2)\n')
+    pf.append(f'pub {p}-plan-returns {{𝓁}} : needs.{p}-plan-returns-goal {{𝓁}}\n{p}-plan-returns known =\n'
+              + '\n'.join(grow) + f'\n    rw (s.is) (grown_struct {ss_} {vs_} known.args.plan.old {bor(n - 1)} known.args.plan.new {"[ " + ", ".join(f"known.plan-r{j}.result" for j in range(n)) + " ]"} known.reduce.result g{n} (known.reduce.ensures.value (field_trees (values {vs_}) {ss_}) g{n}.0 g{n}.2))\n')
     pf.append(f'pub {p}-valid-returns {{𝓁}} : needs.{p}-valid-returns-goal {{𝓁}}\n{p}-valid-returns known =\n'
               f'    let s = known.fields_of-self in\n'
               + ''.join(f'    let e{i} = {ns("valid", i)}.ensures.value in\n' for i in range(n)) +
@@ -1360,6 +1379,7 @@ ghost {{ from std.List use map }};
 ghost {{ from std.Bool use cond }};
 {forks_use}
 use crate::{{Error, Root, Value}};
+use crate::packed::hash::{{Plan, Ref}};
 use super::{{Fixed, Variable, Checked, Bitlist, Bitvector, Transaction, DepositProof, U256, bytes_value, merkle, pick}};
 use super::{{write_list_bytes, write_vector_bytes, write_list_u8, read_list_bytes, read_vector_bytes}};
 use super::{{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root}};
@@ -1411,7 +1431,7 @@ use Rattle.ssz.crate.needs as needs
 from Rattle.ssz.specs use read_value, write_value, number, octets, truth, unsigned, byte_vector, boolean, bits_value
 from Rattle.ssz.specs use sequence, values, little_endian, byte_list, bit_list, bit_vector, list_of, vector_of
 from Rattle.ssz.{spec_module} use {imports}
-from Rattle.ssz.specs.Structs use split_cat, split_len
+from Rattle.ssz.specs.Structs use split_cat, split_len, grown_start, grown_step, grown_struct, field_trees
 from Rattle.ssz.specs.Structs{Fork} use {lemmas}
 '''
 

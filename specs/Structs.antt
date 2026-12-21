@@ -17,6 +17,7 @@ from package.Rattle.ssz.specs use fields_round_trip, read_value, read_parts, sma
 from package.Rattle.ssz.specs use boolean, truth, wide
 from package.Rattle.ssz.specs use root, pair, zero_root, tree_root, chunks, little_endian, unsigned, number, byte_vector, octets
 from package.Rattle.ssz.specs use Tree, build_tree, tree_step, sequence_tree, child_nodes, smaller_trees, tree_child, reduce_nodes
+from package.Rattle.ssz.specs use Schedule, Table, Id, Sound, Extends, Holds, Forest, Builds, table
 from package.Rattle.ssz.specs use write_value, write_parts, smaller_writes, write_child, child, member_at, members_at, child_smaller
 
 -- What the members of a container write, field by field: each field by `write_value` of its own schema.
@@ -273,3 +274,35 @@ write_struct_parts ss vs ok =
 pub uint8_root : (x : ℕ) → x < 256 → root (build_tree (unsigned 1) (number 1 x) false []) ≡ x ∷ replicate 31 0
 unfolding tree_root chunks
 uint8_root x small = grind (mod-eq_of_lt small)
+
+-- ---- planning a value's hashes: the nodes of its fields, one after another, in a growing plan
+
+-- What a plan holds after some fields: it is sound, it keeps what `p` held, and its nodes hold the fields' trees.
+abbrev pub Grown : Schedule → Schedule → List Id → List Tree → Type 0
+Grown p q ids ts = Sound q × Extends (table p) (table q) × Forest (table q) ids ts
+
+pub grown_start : (p : Schedule) → Sound p → Grown p p [] []
+grown_start p ok = (ok, (λ i h hit. hit), refl)
+
+pub forest_keep : (vs ws : Table) (ids : List Id) (ts : List Tree) → Extends vs ws → Forest vs ids ts → Forest ws ids ts
+forest_keep vs ws [] ts ext f = f
+forest_keep vs ws (i ∷ ids) [] ext f = absurd f
+forest_keep vs ws (i ∷ ids) (t ∷ ts) ext f = (ext i (root t) f.0, forest_keep vs ws ids ts ext f.1)
+
+pub forest_snoc : (vs : Table) (ids : List Id) (ts : List Tree) (i : Id) (t : Tree) → Forest vs ids ts → Holds vs i (root t) →
+    Forest vs (ids ++ [ i ]) (ts ++ [ t ])
+forest_snoc vs [] ts i t f h = rw (f) (h, refl)
+forest_snoc vs (j ∷ ids) [] i t f h = absurd f
+forest_snoc vs (j ∷ ids) (u ∷ ts) i t f h = (f.0, forest_snoc vs ids ts i t f.1 h)
+
+pub grown_step : (p q r : Schedule) (ids : List Id) (ts : List Tree) (i : Id) (t : Tree) →
+    Grown p q ids ts → Builds q r i (root t) → Grown p r (ids ++ [ i ]) (ts ++ [ t ])
+grown_step p q r ids ts i t g b =
+    (b.0, (λ j h hit. b.1 j h (g.1 j h hit)), forest_snoc (table r) ids ts i t (forest_keep (table q) (table r) ids ts b.1 g.2) b.2)
+
+-- A container whose fields' nodes have grown in the plan, reduced to one node: the container's root.
+pub grown_struct : (ss : List Schema) (vs : List Value) (p q r : Schedule) (ids : List Id) (i : Id) →
+    Grown p q ids (field_trees (values vs) ss) → Builds q r i (root (reduce_nodes (field_trees (values vs) ss) (length vs))) →
+    Builds p r i (root (build_tree (container (members ss)) (sequence (values vs)) false []))
+grown_struct ss vs p q r ids i g b =
+    (b.0, (λ j h hit. b.1 j h (g.1 j h hit)), rw (struct_tree ss vs) b.2)

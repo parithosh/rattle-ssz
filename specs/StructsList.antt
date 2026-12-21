@@ -4,7 +4,7 @@ from std.Bool use Bool, false, true
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
 from std.Logic use ◌↔◌, ◌⊎◌, inl, inr
 from std.Option use Option, some, none
-from native.List use replicate, length, take, drop, get_elem?, length-take_of_le, length-drop, length-append, length-map
+from native.List use replicate, length, take, drop, get_elem?, length-take_of_le, length-drop, length-append, length-map, take-append-drop
 from native.Nat use mod-eq_of_lt
 from package.Rattle.ssz.specs use Bytes, number, unsigned, NativeValue
 from native.Nat use div-add-mod', mul_comm, le-mul_of_pos_right
@@ -12,9 +12,10 @@ from package.Rattle.ssz.specs use Schema, Value, sequence, values, more_values, 
 from package.Rattle.ssz.specs use write_value, write_parts, smaller_writes, write_child, child_smaller, values_length
 from package.Rattle.ssz.specs use read_value, read_parts, smaller_reads, read_child, read_step, read_body, read_sequence
 from package.Rattle.ssz.specs use chunk_at, chunks, chunk_roots, chunk_count, chunks_length, tip, byte_vector, octets
-from package.Rattle.ssz.specs use mix_node, tree_root
+from package.Rattle.ssz.specs use mix_node, tree_root, reduce_nodes
 from package.Rattle.ssz.specs use Tree, build_tree, child_nodes, smaller_trees, tree_child, root, pair, depth, basic, length_chunk, tree_step, sequence_tree
-from package.Rattle.ssz.specs.Structs use merkle_roots, tree_roots
+from package.Rattle.ssz.specs.Structs use merkle_roots, tree_roots, Grown, grown_step
+from package.Rattle.ssz.specs use Schedule, Id, Builds, Adds, Extends, Holds, table, fetch, length_chunk
 from native.Bool use ltb, eqb
 from std.Bool use cond
 from package.Rattle.ssz.specs use Slot, widths, field_widths, fixed_slots, interleave, parse_fields, serialize_fields, header, variables, head_size, Fits
@@ -630,3 +631,71 @@ wrote_rows_many s w all (v ∷ vs) rest out0 out inv ok ws =
     let step = wrote_rows_step s w all v (vs ++ rest) out0 out inv ok.0 ws.0 in
     let more = wrote_rows_many s w all vs rest out0 (out ++ (write_value s v).1) step ok.1 ws.1 in
     rw (← append_assoc out (write_value s v).1 (joined (uniform_writes s (values vs)).1)) more
+
+-- ---- lists and vectors as the nodes a plan of hashes builds
+
+pub list_node : (s : Schema) (m : ℕ) (vs : List Value) → basic s ≡ false → length vs < suc m →
+    build_tree (list_of s m) (sequence (values vs)) false [] ≡ mix_node (reduce_nodes (uniform_trees s vs) m) (length vs)
+list_node s m vs plain le =
+    let p = list_of s m in
+    let nodes = uniform_parts_tree p s 0 vs (λ j lt. grind) in
+    rw (build_tree, tree_step, sequence_tree, plain, values_length vs, nodes) refl
+
+pub vector_node : (s : Schema) (k : ℕ) (vs : List Value) → basic s ≡ false → length vs ≡ k →
+    build_tree (vector_of s k) (sequence (values vs)) false [] ≡ reduce_nodes (uniform_trees s vs) k
+vector_node s k vs plain same =
+    let p = vector_of s k in
+    let nodes = uniform_parts_tree p s 0 vs (λ j lt. grind) in
+    rw (build_tree, tree_step, sequence_tree, plain, nodes) refl
+
+pub basic_list_node : (s : Schema) (m w : ℕ) (vs : List Value) → basic s ≡ true → fixed s ≡ some w →
+    let b = (write_value (list_of s m) (sequence (values vs))).1 in
+    build_tree (list_of s m) (sequence (values vs)) false [] ≡ mix_node (reduce_nodes (chunk_roots b) ((m + (32 / w - 1)) / (32 / w))) (length vs)
+basic_list_node s m w vs plain hit =
+    rw (build_tree, tree_step, sequence_tree, plain, hit) (grind only (values_length vs))
+
+pub take_step : {A : Type 0} (u r : List A) (t : A) (k : ℕ) → drop k u ≡ t ∷ r →
+    (take (suc k) u ≡ take k u ++ [ t ]) × (drop (suc k) u ≡ r)
+take_step [] r t zero e = absurd (grind (e))
+take_step (x ∷ u) r t zero e = (grind (e), grind (e))
+take_step [] r t (suc k) e = absurd (grind (e))
+take_step (x ∷ u) r t (suc k) e = let ih = take_step u r t k e in (ap (λ l. x ∷ l) ih.0, ih.1)
+
+pub take_done : {A : Type 0} (u : List A) (k : ℕ) → drop k u ≡ [] → take k u ≡ u
+take_done u k e = sym (sym (take-append-drop k u) ∙ ap (λ r. take k u ++ r) e ∙ append-nil (take k u))
+
+-- ---- the nodes of lists' items, grown in a plan
+
+pub grown_items_step : (s : Schema) (all : List Value) (p q r : Schedule) (refs : List Id) (i : Id) (v : Value) (rest : List Value) →
+    let u = uniform_trees s all in
+    Grown p q refs (take (length refs) u) → drop (length refs) u ≡ uniform_trees s (v ∷ rest) →
+    Builds q r i (root (build_tree s v false [])) →
+    Grown p r (refs ++ [ i ]) (take (length (refs ++ [ i ])) u) × (drop (length (refs ++ [ i ])) u ≡ uniform_trees s rest)
+grown_items_step s all p q r refs i v rest g d b =
+    let u = uniform_trees s all in
+    let st = take_step u (uniform_trees s rest) (build_tree s v false []) (length refs) d in
+    let len : length (refs ++ [ i ]) ≡ suc (length refs) = grind (length-append refs [ i ]) in
+    (rw (len, st.0) (grown_step p q r refs (take (length refs) u) i (build_tree s v false []) g b), rw (len) st.1)
+
+pub grown_items_done : (s : Schema) (all : List Value) (p q : Schedule) (refs : List Id) →
+    let u = uniform_trees s all in Grown p q refs (take (length refs) u) → drop (length refs) u ≡ uniform_trees s [] → Grown p q refs u
+grown_items_done s all p q refs g d = subst (λ x. Grown p q refs x) (take_done (uniform_trees s all) (length refs) d) g
+
+pub grown_list : (s : Schema) (m : ℕ) (vs : List Value) (p q r t : Schedule) (ids : List Id) (i j : Id) →
+    basic s ≡ false → length vs < suc m → Grown p q ids (uniform_trees s vs) →
+    Builds q r i (root (reduce_nodes (uniform_trees s vs) m)) →
+    Adds r t j (pair (fetch (table r) i) (length_chunk (length vs))) →
+    Builds p t j (root (build_tree (list_of s m) (sequence (values vs)) false []))
+grown_list s m vs p q r t ids i j plain le g b a =
+    let ext : Extends (table p) (table t) = λ x h hit. a.1 x h (b.1 x h (g.1 x h hit)) in
+    let top : fetch (table r) i ≡ root (reduce_nodes (uniform_trees s vs) m) = b.2.1 in
+    let h : pair (fetch (table r) i) (length_chunk (length vs)) ≡ root (build_tree (list_of s m) (sequence (values vs)) false []) =
+        ap (λ x. pair x (length_chunk (length vs))) top ∙ sym (ap root (list_node s m vs plain le)) in
+    (a.0, ext, subst (λ x. Holds (table t) j x) h a.3)
+
+pub grown_vector : (s : Schema) (k : ℕ) (vs : List Value) (p q r : Schedule) (ids : List Id) (i : Id) →
+    basic s ≡ false → length vs ≡ k → Grown p q ids (uniform_trees s vs) →
+    Builds q r i (root (reduce_nodes (uniform_trees s vs) k)) →
+    Builds p r i (root (build_tree (vector_of s k) (sequence (values vs)) false []))
+grown_vector s k vs p q r ids i plain same g b =
+    (b.0, (λ x h hit. b.1 x h (g.1 x h hit)), rw (vector_node s k vs plain same) b.2)
