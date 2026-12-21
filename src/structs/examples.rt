@@ -321,6 +321,121 @@ impl Item {
     }
 }
 
+impl Rowed for Reading {
+    #[total]
+    fn parts() -> Vec<Schema> {
+        vec![Schema::Uint16, Schema::Uint32, Schema::Uint128, Schema::Uint8]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    pub sensor: u16,
+    pub count: u32,
+    pub total: u128,
+    pub level: u8,
+}
+
+impl core::marker::Model for Reading {
+    ghost Value = { specs.Value };
+    ghost Reading = { λ sensor count total level. specs.sequence (specs.values [ specs.number 2 sensor, specs.number 4 count, specs.number 16 total, specs.number 1 level ]) };
+}
+
+impl Fixed for Reading {
+    ghost schema = { ExamplesTypes.examples_Reading false };
+    ghost value = { λ it. it };
+    ghost width = { 23 };
+
+    #[total]
+    fn width() -> usize { 23 }
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<Reading, Error> {
+        Reading::ssz_decode(bytes)
+    }
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        self.valid();
+        let mut buf = [0u8; 23];
+        self.put(&mut buf);
+        crate::append_bytes(out, &buf);
+    }
+
+    #[total]
+    fn plan(&self, plan: &mut Plan) -> Ref {
+        let r0 = self.sensor.plan(plan);
+        let r1 = self.count.plan(plan);
+        let r2 = self.total.plan(plan);
+        let r3 = self.level.plan(plan);
+        plan.reduce(&[r0, r1, r2, r3], 4)
+    }
+
+    #[total]
+    fn put(&self, out: &mut [u8]) {
+        let (x0, rest) = out.split_at_mut(2);
+        self.sensor.put(x0);
+        let (x1, rest) = rest.split_at_mut(4);
+        self.count.put(x1);
+        let (x2, rest) = rest.split_at_mut(16);
+        self.total.put(x2);
+        self.level.put(rest);
+    }
+
+    #[total]
+    fn root(&self) -> Root {
+        merkle(&[self.sensor.root(), self.count.root(), self.total.root(), self.level.root()], 2)
+    }
+
+    #[total]
+    fn valid(&self) {
+        self.sensor.valid();
+        self.count.valid();
+        self.total.valid();
+        self.level.valid();
+    }
+}
+
+impl Reading {
+    #[total]
+    pub fn ssz_decode(bytes: &[u8]) -> Result<Reading, Error>
+        ensures { let r = specs.read_value (ExamplesTypes.examples_Reading false) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() != 23 { return Err(Error::Length); }
+        let (x0, rest) = bytes.split_at(2);
+        let (x1, rest) = rest.split_at(4);
+        let (x2, x3) = rest.split_at(16);
+        let sensor = match <u16 as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let count = match <u32 as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let total = match <u128 as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
+        let level = match <u8 as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
+        Ok(Reading { sensor, count, total, level })
+    }
+
+    #[total]
+    pub fn ssz_encode(&self) -> Vec<u8>
+        ensures { let w = specs.write_value (ExamplesTypes.examples_Reading false) self.now in w.0 × (result ≡ w.1) }
+    {
+        let mut out = Vec::with_capacity(23);
+        self.write(&mut out);
+        out
+    }
+
+    #[total]
+    pub fn hash_tree_root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (ExamplesTypes.examples_Reading false) self.now false []) }
+    {
+        self.root()
+    }
+
+    #[total]
+    pub fn to_value(&self) -> Value
+        ensures { result ≡ self.now }
+    {
+        Value::Sequence(vec![Value::Uint16(self.sensor), Value::Uint32(self.count), Value::Uint128(self.total), Value::Uint8(self.level)])
+    }
+}
+
 impl Rowed for SquareBody {
     #[total]
     fn parts() -> Vec<Schema> {
@@ -982,11 +1097,14 @@ pub struct Scene {
     pub record: Record,
     pub figures: Vec<Figure>,
     pub album: Album,
+    pub readings: Vec<Reading>,
+    pub levels: Vec<u16>,
+    pub peaks: Vec<u32>,
 }
 
 impl core::marker::Model for Scene {
     ghost Value = { specs.Value };
-    ghost Scene = { λ shape path «record» figures album. specs.sequence (specs.values [ shape, path, «record», specs.sequence (specs.values (map (λ x. x) figures)), album ]) };
+    ghost Scene = { λ shape path «record» figures album readings levels peaks. specs.sequence (specs.values [ shape, path, «record», specs.sequence (specs.values (map (λ x. x) figures)), album, specs.sequence (specs.values (map (λ x. x) readings)), specs.sequence (specs.values (map (λ x. specs.number 2 x) levels)), specs.sequence (specs.values (map (λ x. specs.number 4 x) peaks)) ]) };
 }
 
 impl Scene {
@@ -1000,11 +1118,17 @@ impl Scene {
         if n2 != 60 { return Err(Error::Length); }
         let n3 = match var_list_size(&self.figures, 8, minimal) { Ok(n) => n, Err(e) => return Err(e) };
         let n4 = match self.album.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
-        let t0 = match crate::add(76, n0) { Ok(t) => t, Err(e) => return Err(e) };
+        let n5 = match list_size(&self.readings, 16) { Ok(n) => n, Err(e) => return Err(e) };
+        let n6 = match list_size(&self.levels, 64) { Ok(n) => n, Err(e) => return Err(e) };
+        let n7 = match vector_size(&self.peaks, 3) { Ok(n) => n, Err(e) => return Err(e) };
+        if n7 != 12 { return Err(Error::Length); }
+        let t0 = match crate::add(96, n0) { Ok(t) => t, Err(e) => return Err(e) };
         let t1 = match crate::add(t0, n1) { Ok(t) => t, Err(e) => return Err(e) };
         let t2 = match crate::add(t1, n3) { Ok(t) => t, Err(e) => return Err(e) };
         let t3 = match crate::add(t2, n4) { Ok(t) => t, Err(e) => return Err(e) };
-        Ok(t3)
+        let t4 = match crate::add(t3, n5) { Ok(t) => t, Err(e) => return Err(e) };
+        let t5 = match crate::add(t4, n6) { Ok(t) => t, Err(e) => return Err(e) };
+        Ok(t5)
     }
 
     #[total]
@@ -1012,9 +1136,9 @@ impl Scene {
         requires { (specs.write_value (ExamplesTypes.examples_Scene minimal) self.now).0 }
         ensures { out.new ≡ out.old ++ (specs.write_value (ExamplesTypes.examples_Scene minimal) self.now).1 }
     {
-        crate::append_bytes(out, &crate::encode_uint32(76));
+        crate::append_bytes(out, &crate::encode_uint32(96));
         let s1 = match self.shape.size_at(minimal) { Ok(n) => n, Err(_) => 0 };
-        let o1 = match crate::add(76, s1) { Ok(t) => t, Err(_) => 0 };
+        let o1 = match crate::add(96, s1) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o1 as u32));
         self.record.write_at(minimal, out);
         let s2 = match self.path.size_at(minimal) { Ok(n) => n, Err(_) => 0 };
@@ -1023,10 +1147,19 @@ impl Scene {
         let s3 = match var_list_size(&self.figures, 8, minimal) { Ok(n) => n, Err(_) => 0 };
         let o3 = match crate::add(o2, s3) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o3 as u32));
+        let s4 = match self.album.size_at(minimal) { Ok(n) => n, Err(_) => 0 };
+        let o4 = match crate::add(o3, s4) { Ok(t) => t, Err(_) => 0 };
+        crate::append_bytes(out, &crate::encode_uint32(o4 as u32));
+        let s5 = match list_size(&self.readings, 16) { Ok(n) => n, Err(_) => 0 };
+        let o5 = match crate::add(o4, s5) { Ok(t) => t, Err(_) => 0 };
+        crate::append_bytes(out, &crate::encode_uint32(o5 as u32));
+        write_vector(&self.peaks, 3, out);
         self.shape.write_at(minimal, out);
         self.path.write_at(minimal, out);
         write_var_list(&self.figures, 8, minimal, out);
         self.album.write_at(minimal, out);
+        write_list(&self.readings, 16, out);
+        write_list(&self.levels, 64, out);
     }
 
     #[total]
@@ -1034,22 +1167,28 @@ impl Scene {
         ensures { let r = specs.read_value (ExamplesTypes.examples_Scene minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
     {
         if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
-        let widths = [None, None, Some(60), None, None];
+        let widths = [None, None, Some(60), None, None, None, None, Some(12)];
         let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
-        if parts.len() != 5 { return Err(Error::Length); }
+        if parts.len() != 8 { return Err(Error::Length); }
         let (x0, rest) = parts.split_first().unwrap();
         let (x1, rest) = rest.split_first().unwrap();
         let (x2, rest) = rest.split_first().unwrap();
         let (x3, rest) = rest.split_first().unwrap();
-        let (x4, _) = rest.split_first().unwrap();
-        prove! { (specs.read_value (ExamplesTypes.examples_Scene minimal) bytes.now).0 → (specs.read_value (ExamplesTypes.examples_Shape minimal) x0.now.now).0 × (specs.read_value (ExamplesTypes.examples_Path minimal) x1.now.now).0 × (specs.read_value (ExamplesTypes.examples_Record minimal) x2.now.now).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Figure minimal) 8) x3.now.now).0 × (specs.read_value (ExamplesTypes.examples_Album minimal) x4.now.now).0 };
+        let (x4, rest) = rest.split_first().unwrap();
+        let (x5, rest) = rest.split_first().unwrap();
+        let (x6, rest) = rest.split_first().unwrap();
+        let (x7, _) = rest.split_first().unwrap();
+        prove! { (specs.read_value (ExamplesTypes.examples_Scene minimal) bytes.now).0 → (specs.read_value (ExamplesTypes.examples_Shape minimal) x0.now.now).0 × (specs.read_value (ExamplesTypes.examples_Path minimal) x1.now.now).0 × (specs.read_value (ExamplesTypes.examples_Record minimal) x2.now.now).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Figure minimal) 8) x3.now.now).0 × (specs.read_value (ExamplesTypes.examples_Album minimal) x4.now.now).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Reading minimal) 16) x5.now.now).0 × (specs.read_value (specs.list_of (specs.unsigned 2) 64) x6.now.now).0 × (specs.read_value (specs.vector_of (specs.unsigned 4) 3) x7.now.now).0 };
         let shape = match Shape::read_at(x0, minimal) { Ok(v) => v, Err(e) => return Err(e) };
         let path = match Path::read_at(x1, minimal) { Ok(v) => v, Err(e) => return Err(e) };
         let record = match Record::read_at(x2, minimal) { Ok(v) => v, Err(e) => return Err(e) };
         let figures = match read_var_list(x3, 8, minimal) { Ok(v) => v, Err(e) => return Err(e) };
         let album = match Album::read_at(x4, minimal) { Ok(v) => v, Err(e) => return Err(e) };
-        prove! { let r = specs.read_value (ExamplesTypes.examples_Scene minimal) bytes.now in r.0 × (specs.sequence (specs.values [ shape, path, «record», specs.sequence (specs.values (map (λ x. x) figures)), album ]) ≡ r.1) };
-        Ok(Scene { shape, path, record, figures, album })
+        let readings = match read_list(x5, 16) { Ok(v) => v, Err(e) => return Err(e) };
+        let levels = match read_list(x6, 64) { Ok(v) => v, Err(e) => return Err(e) };
+        let peaks = match read_vector(x7, 3) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { let r = specs.read_value (ExamplesTypes.examples_Scene minimal) bytes.now in r.0 × (specs.sequence (specs.values [ shape, path, «record», specs.sequence (specs.values (map (λ x. x) figures)), album, specs.sequence (specs.values (map (λ x. x) readings)), specs.sequence (specs.values (map (λ x. specs.number 2 x) levels)), specs.sequence (specs.values (map (λ x. specs.number 4 x) peaks)) ]) ≡ r.1) };
+        Ok(Scene { shape, path, record, figures, album, readings, levels, peaks })
     }
 
     #[total]
@@ -1061,7 +1200,10 @@ impl Scene {
         let r2 = match self.record.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
         let r3 = match var_list_root(&self.figures, 8, minimal) { Ok(r) => r, Err(e) => return Err(e) };
         let r4 = match self.album.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[r0, r1, r2, r3, r4], 3))
+        let r5 = match list_root(&self.readings, 16) { Ok(r) => r, Err(e) => return Err(e) };
+        let r6 = match basic_list_root(&self.levels, 64) { Ok(r) => r, Err(e) => return Err(e) };
+        let r7 = match basic_vector_root(&self.peaks, 3) { Ok(r) => r, Err(e) => return Err(e) };
+        Ok(merkle(&[r0, r1, r2, r3, r4, r5, r6, r7], 3))
     }
 
     /// The value as a node in a plan of hashes, when it writes.
@@ -1075,7 +1217,10 @@ impl Scene {
         let r2 = self.record.plan_at(minimal, plan);
         let r3 = plan_var_list(&self.figures, 8, minimal, plan);
         let r4 = self.album.plan_at(minimal, plan);
-        plan.reduce(&[r0, r1, r2, r3, r4], 5)
+        let r5 = plan_rows(&self.readings, 16, plan);
+        let r6 = plan_basic_list(&self.levels, 64, plan);
+        let r7 = plan_basic_vector(&self.peaks, 3, plan);
+        plan.reduce(&[r0, r1, r2, r3, r4, r5, r6, r7], 8)
     }
 
     /// Nothing at run time: the value reads back as itself.
@@ -1088,6 +1233,9 @@ impl Scene {
         self.record.native_at();
         native_var_items(&self.figures);
         self.album.native_at();
+        native_items(&self.readings);
+        native_items(&self.levels);
+        native_items(&self.peaks);
     }
 
     /// The SSZ bytes of the value, if it has them.
@@ -1944,6 +2092,53 @@ impl Item {
     }
 }
 
+impl Reading {
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (ExamplesTypes.examples_Reading minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        self.valid();
+        Ok(23)
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (ExamplesTypes.examples_Reading minimal) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (ExamplesTypes.examples_Reading minimal) self.now).1 }
+    {
+        self.write(out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<Reading, Error>
+        ensures { let r = specs.read_value (ExamplesTypes.examples_Reading minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        Reading::ssz_decode(bytes)
+    }
+
+    #[total]
+    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (ExamplesTypes.examples_Reading minimal) self.now false []) | Err e ↦ ((specs.write_value (ExamplesTypes.examples_Reading minimal) self.now).0 → ⊥) ] }
+    {
+        Ok(self.hash_tree_root())
+    }
+
+    #[total]
+    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (ExamplesTypes.examples_Reading minimal) self.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (ExamplesTypes.examples_Reading minimal) self.now false [])) }
+    {
+        self.plan(plan)
+    }
+
+    #[total]
+    pub(crate) fn native_at(&self)
+        ensures { specs.NativeValue self.now }
+    {
+        self.valid();
+    }
+}
+
 impl SquareBody {
     #[total]
     pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
@@ -2062,6 +2257,14 @@ pub(crate) fn schema_Item(minimal: bool) -> Schema
     Schema::Container(vec![Schema::Uint64, Schema::ByteVector(20), Schema::Uint256])
 }
 
+/// The runtime schema of `Reading`.
+#[total]
+pub(crate) fn schema_Reading(minimal: bool) -> Schema
+    ensures { result ≡ ExamplesTypes.examples_Reading minimal }
+{
+    Schema::Container(vec![Schema::Uint16, Schema::Uint32, Schema::Uint128, Schema::Uint8])
+}
+
 /// The runtime schema of `Polygon`.
 #[total]
 pub(crate) fn schema_Polygon(minimal: bool) -> Schema
@@ -2155,5 +2358,5 @@ pub(crate) fn schema_Record(minimal: bool) -> Schema
 pub(crate) fn schema_Scene(minimal: bool) -> Schema
     ensures { result ≡ ExamplesTypes.examples_Scene minimal }
 {
-    Schema::Container(vec![schema_Shape(minimal), schema_Path(minimal), schema_Record(minimal), Schema::List(Box::new(schema_Figure(minimal)), 8), schema_Album(minimal)])
+    Schema::Container(vec![schema_Shape(minimal), schema_Path(minimal), schema_Record(minimal), Schema::List(Box::new(schema_Figure(minimal)), 8), schema_Album(minimal), Schema::List(Box::new(schema_Reading(minimal)), 16), Schema::List(Box::new(Schema::Uint16), 64), Schema::Vector(Box::new(Schema::Uint32), 3)])
 }

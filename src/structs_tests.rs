@@ -128,8 +128,8 @@ fn a_preset_limit_is_the_presets() {
 // ---- types from a description (tools/structs/examples.ssz): any container, union or progressive type
 
 use structs::examples::{
-    self as ex, Album, Circle, CircleBody, Figure, Item, Note, Path, Pixel, Point, Polygon, Record, Scene, Shape,
-    Square, SquareBody,
+    self as ex, Album, Circle, CircleBody, Figure, Item, Note, Path, Pixel, Point, Polygon, Reading, Record, Scene,
+    Shape, Square, SquareBody,
 };
 use structs::U256;
 
@@ -167,6 +167,11 @@ fn scene(items: usize) -> Scene {
             Figure::Circle(Circle(CircleBody { radius: 3, center: Point { x: 6, y: 7 } })),
         ],
         album: album(items),
+        readings: (0..9u16)
+            .map(|i| Reading { sensor: i, count: 7, total: u128::MAX - i as u128, level: if i < 4 { 1 } else { 2 } })
+            .collect(),
+        levels: vec![1, u16::MAX, 300],
+        peaks: vec![u32::MAX, 0, 65536],
     }
 }
 

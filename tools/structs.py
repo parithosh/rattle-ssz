@@ -260,7 +260,8 @@ def runtime_schema(s):
     """The runtime `Schema` of a leaf field, or None."""
     k = s[0]
     if k == 'uint':
-        return {1: 'Schema::Uint8', 8: 'Schema::Uint64', 32: 'Schema::Uint256'}.get(s[1])
+        return {1: 'Schema::Uint8', 2: 'Schema::Uint16', 4: 'Schema::Uint32', 8: 'Schema::Uint64', 16: 'Schema::Uint128',
+                32: 'Schema::Uint256'}.get(s[1])
     if k == 'bool':
         return 'Schema::Bool'
     if k == 'byte_vector' and s[1][0] == s[1][1]:
@@ -280,7 +281,7 @@ def rowed(s):
 def rust_type(s):
     k = s[0]
     if k == 'uint':
-        return {1: 'u8', 8: 'u64', 32: 'U256'}[s[1]]
+        return {1: 'u8', 2: 'u16', 4: 'u32', 8: 'u64', 16: 'u128', 32: 'U256'}[s[1]]
     if k == 'bool':
         return 'bool'
     if k == 'byte_vector':
@@ -293,7 +294,7 @@ def rust_type(s):
 def model(s, var):
     """What a clause sees of a field `var` of schema `s`: the value `T-Fixed.value` gives it."""
     k = s[0]
-    if k == 'uint' and s[1] in (1, 8):
+    if k == 'uint' and s[1] in (1, 2, 4, 8, 16):
         return f'specs.number {s[1]} {var}'
     if k == 'bool':
         return f'specs.truth {var}'
@@ -308,8 +309,8 @@ def model_antt(s, var):
 
 def to_value(s, expr):
     k = s[0]
-    if k == 'uint' and s[1] == 8:
-        return f'Value::Uint64({expr})'
+    if k == 'uint' and s[1] in (1, 2, 4, 8, 16):
+        return f'Value::Uint{s[1] * 8}({expr})'
     if k == 'uint' and s[1] == 32:
         return f'Value::Uint256({expr}.0)'
     if k == 'bool':
@@ -1506,7 +1507,8 @@ def rt_schema(s):
     """A schema's runtime `Schema`, in a function with `minimal` in scope."""
     k = s[0]
     if k == 'uint':
-        return {1: 'Schema::Uint8', 8: 'Schema::Uint64', 32: 'Schema::Uint256'}[s[1]]
+        return {1: 'Schema::Uint8', 2: 'Schema::Uint16', 4: 'Schema::Uint32', 8: 'Schema::Uint64', 16: 'Schema::Uint128',
+                32: 'Schema::Uint256'}[s[1]]
     if k == 'bool':
         return 'Schema::Bool'
     if k in ('byte_vector', 'byte_list', 'bit_vector', 'bit_list'):
@@ -1879,7 +1881,7 @@ def configure(fork):
 #     progressive Path: list(Point, 1024)        # a progressive list, a newtype over its items
 #     progressive Record: RecordBody [1, 0, 1]   # a progressive container: a container type and its active fields
 #
-# Types: uint8, uint64, uint256, bool, bytesN, bytelist(N), bitvector(N), bitlist(N), list(T, N), vector(T, N), or a
+# Types: uint8, uint16, uint32, uint64, uint128, uint256, bool, bytesN, bytelist(N), bitvector(N), bitlist(N), list(T, N), vector(T, N), or a
 # declared name. A number N may be `a|b`: a in the minimal preset, b in mainnet.
 
 def read_description(path):
@@ -1929,7 +1931,7 @@ def description_type(t):
             item, n = args.rsplit(',', 1)
             return (f + '_of', description_type(item), num(n.strip()))
         return ({'bytelist': 'byte_list', 'bitvector': 'bit_vector', 'bitlist': 'bit_list'}[f], num(args.strip()))
-    if t in ('uint8', 'uint64', 'uint256'):
+    if t in ('uint8', 'uint16', 'uint32', 'uint64', 'uint128', 'uint256'):
         return ('uint', int(t[4:]) // 8)
     if t == 'bool':
         return ('bool',)
