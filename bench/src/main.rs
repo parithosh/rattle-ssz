@@ -130,9 +130,17 @@ fn main() {
             (schema, block, input)
         }
         // Held-out inputs: consensus-specs' Electra mainnet ssz_static random cases, never seen while tuning.
-        c if c.starts_with("electra-block-") || c.starts_with("electra-state-") => {
+        // Fulu and Gloas: the same suite's random cases for the later forks.
+        c if ["electra-", "fulu-", "gloas-"].iter().any(|f| c.starts_with(f)) && (c.contains("-block-") || c.contains("-state-")) => {
             let input = std::fs::read(format!("{}/{}.ssz", dir, case)).unwrap();
-            let schema = if c.starts_with("electra-block-") { forks::electra_beacon_block(false) } else { forks::electra_beacon_state(false) };
+            let schema = match (c.split('-').next().unwrap(), c.contains("-block-")) {
+                ("electra", true) => forks::electra_beacon_block(false),
+                ("electra", false) => forks::electra_beacon_state(false),
+                ("fulu", true) => forks::fulu_beacon_block(false),
+                ("fulu", false) => forks::fulu_beacon_state(false),
+                ("gloas", true) => forks::gloas_beacon_block(false),
+                _ => forks::gloas_beacon_state(false),
+            };
             (schema, false, input)
         }
         // fork-<name>: the Deneb mainnet state carried into that fork. Only
@@ -156,20 +164,6 @@ fn main() {
     assert_eq!(typed_root(&schema, &value, block), expected);
     println!("{} validated {} bytes", case, input.len());
     let minimal = case.ends_with("-minimal");
-    let deneb_case = matches!(case.as_str(), "block-mainnet" | "block-minimal" | "state-mainnet" | "state-minimal");
-    if deneb_case {
-        // The native structs agree with the fixture: they read it, write it back and root it.
-        if block {
-            let b = SignedBeaconBlock::ssz_decode(&input, minimal).unwrap();
-            assert_eq!(b.ssz_encode(minimal).unwrap(), input);
-            assert_eq!(b.message.hash_tree_root(minimal).unwrap(), expected);
-        } else {
-            let s = BeaconState::ssz_decode(&input, minimal).unwrap();
-            assert_eq!(s.ssz_encode(minimal).unwrap(), input);
-            assert_eq!(s.hash_tree_root(minimal).unwrap(), expected);
-        }
-        println!("{} structs validated", case);
-    }
     // SSZ_STRUCTS=1 runs the native structs under the suite's names, so ab.py can pair them with a competitor.
     let structs = std::env::var("SSZ_STRUCTS").is_ok();
     let operation = args.next().map(|o| match (structs, o.as_str()) {
@@ -178,36 +172,48 @@ fn main() {
         (true, "HashTreeRoot") => "StructHashTreeRoot".to_string(),
         _ => o,
     });
+    // The native structs agree with the fixture: they read it, write it back and root it; then the struct operation.
+    macro_rules! structs_case {
+        ($t:ty, $root:expr) => {{
+            let root_of = $root;
+            let v = <$t>::ssz_decode(&input, minimal).unwrap();
+            assert_eq!(v.ssz_encode(minimal).unwrap(), input);
+            assert_eq!(root_of(&v), expected);
+            println!("{} structs validated", case);
+            match operation.as_deref() {
+                Some("StructUnmarshal") => {
+                    let r = measure("Unmarshal", || <$t>::ssz_decode(black_box(&input), minimal).unwrap());
+                    assert_eq!(root_of(&r), expected);
+                }
+                Some("StructMarshal") => {
+                    let r = measure("Marshal", || black_box(&v).ssz_encode(minimal).unwrap());
+                    assert_eq!(r, input);
+                }
+                Some("StructHashTreeRoot") => {
+                    let r = measure("HashTreeRoot", || root_of(black_box(&v)));
+                    assert_eq!(r, expected);
+                }
+                _ => {}
+            }
+        }};
+    }
+    use ssz::structs::{electra, fulu, gloas};
+    let fork = case.split('-').next().unwrap();
+    let kind = if case.starts_with("block-") || case.starts_with("state-") { "deneb" } else { fork };
+    match (kind, case.contains("block-")) {
+        ("deneb", true) => structs_case!(SignedBeaconBlock, |b: &SignedBeaconBlock| b.message.hash_tree_root(minimal).unwrap()),
+        ("deneb", false) => structs_case!(BeaconState, |s: &BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("electra", true) => structs_case!(electra::BeaconBlock, |b: &electra::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
+        ("electra", false) => structs_case!(electra::BeaconState, |s: &electra::BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("fulu", true) => structs_case!(fulu::BeaconBlock, |b: &fulu::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
+        ("fulu", false) => structs_case!(fulu::BeaconState, |s: &fulu::BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("gloas", true) => structs_case!(gloas::BeaconBlock, |b: &gloas::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
+        ("gloas", false) => structs_case!(gloas::BeaconState, |s: &gloas::BeaconState| s.hash_tree_root(minimal).unwrap()),
+        _ => {}
+    }
     if let Some(operation) = operation {
         match operation.as_str() {
-            "StructUnmarshal" if block => {
-                let result = measure("Unmarshal", || SignedBeaconBlock::ssz_decode(black_box(&input), minimal).unwrap());
-                assert_eq!(result.message.hash_tree_root(minimal).unwrap(), expected);
-            }
-            "StructUnmarshal" => {
-                let result = measure("Unmarshal", || BeaconState::ssz_decode(black_box(&input), minimal).unwrap());
-                assert_eq!(result.hash_tree_root(minimal).unwrap(), expected);
-            }
-            "StructMarshal" if block => {
-                let b = SignedBeaconBlock::ssz_decode(&input, minimal).unwrap();
-                let result = measure("Marshal", || black_box(&b).ssz_encode(minimal).unwrap());
-                assert_eq!(result, input);
-            }
-            "StructMarshal" => {
-                let s = BeaconState::ssz_decode(&input, minimal).unwrap();
-                let result = measure("Marshal", || black_box(&s).ssz_encode(minimal).unwrap());
-                assert_eq!(result, input);
-            }
-            "StructHashTreeRoot" if block => {
-                let b = SignedBeaconBlock::ssz_decode(&input, minimal).unwrap();
-                let result = measure("HashTreeRoot", || black_box(&b).message.hash_tree_root(minimal).unwrap());
-                assert_eq!(result, expected);
-            }
-            "StructHashTreeRoot" => {
-                let s = BeaconState::ssz_decode(&input, minimal).unwrap();
-                let result = measure("HashTreeRoot", || black_box(&s).hash_tree_root(minimal).unwrap());
-                assert_eq!(result, expected);
-            }
+            "StructUnmarshal" | "StructMarshal" | "StructHashTreeRoot" => {}
             "Unmarshal" => {
                 let result = measure(&operation, || schema.unpack(black_box(&input)).unwrap());
                 assert_eq!(root(&result, block), expected);

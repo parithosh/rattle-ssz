@@ -58,6 +58,44 @@ FIELDS = {
                     'next_withdrawal_index', 'next_withdrawal_validator_index', 'historical_summaries'],
 }
 
+
+ELECTRA_STATE = FIELDS['BeaconState'] + [
+    'deposit_requests_start_index', 'deposit_balance_to_consume', 'exit_balance_to_consume', 'earliest_exit_epoch',
+    'consolidation_balance_to_consume', 'earliest_consolidation_epoch', 'pending_deposits', 'pending_partial_withdrawals',
+    'pending_consolidations']
+ELECTRA = {
+    'Attestation': ['aggregation_bits', 'data', 'signature', 'committee_bits'],
+    'DepositRequest': ['pubkey', 'withdrawal_credentials', 'amount', 'signature', 'index'],
+    'WithdrawalRequest': ['source_address', 'validator_pubkey', 'amount'],
+    'ConsolidationRequest': ['source_address', 'source_pubkey', 'target_pubkey'],
+    'ExecutionRequests': ['deposits', 'withdrawals', 'consolidations'],
+    'BeaconBlockBody': FIELDS['BeaconBlockBody'] + ['execution_requests'],
+    'PendingDeposit': ['pubkey', 'withdrawal_credentials', 'amount', 'signature', 'slot'],
+    'PendingPartialWithdrawal': ['validator_index', 'amount', 'withdrawable_epoch'],
+    'PendingConsolidation': ['source_index', 'target_index'],
+    'BeaconState': ELECTRA_STATE,
+}
+FULU = dict(ELECTRA, BeaconState=ELECTRA_STATE + ['proposer_lookahead'])
+GLOAS_STATE = [('latest_execution_payload_bid' if f == 'latest_execution_payload_header' else f) for f in FULU['BeaconState']] + [
+    'execution_payload_availability', 'builder_pending_payments', 'builder_pending_withdrawals', 'latest_block_hash',
+    'latest_withdrawals_root']
+GLOAS = dict(FULU, **{
+    'ExecutionPayloadBid': ['parent_block_hash', 'parent_block_root', 'block_hash', 'fee_recipient', 'gas_limit',
+                            'builder_index', 'slot', 'value', 'blob_kzg_commitments_root'],
+    'SignedExecutionPayloadBid': ['message', 'signature'],
+    'PayloadAttestationData': ['beacon_block_root', 'slot', 'payload_present', 'blob_data_available'],
+    'PayloadAttestation': ['aggregation_bits', 'data', 'signature'],
+    'BuilderPendingWithdrawal': ['fee_recipient', 'amount', 'builder_index', 'withdrawable_epoch'],
+    'BuilderPendingPayment': ['weight', 'withdrawal'],
+    'BeaconBlockBody': ['randao_reveal', 'eth1_data', 'graffiti', 'proposer_slashings', 'attester_slashings', 'attestations',
+                        'deposits', 'voluntary_exits', 'sync_aggregate', 'bls_to_execution_changes',
+                        'signed_execution_payload_bid', 'payload_attestations'],
+    'BeaconState': GLOAS_STATE,
+})
+# Field names that change after Deneb, by fork.
+FORK_FIELDS = {'electra': ELECTRA, 'fulu': FULU, 'gloas': GLOAS}
+DENEB_FIELDS = dict(FIELDS)
+
 # The types this run generates, in dependency order.
 TYPES = sys.argv[1:] or ['Fork', 'Checkpoint', 'Eth1Data', 'BeaconBlockHeader', 'SignedBeaconBlockHeader',
                          'ProposerSlashing', 'AttestationData', 'DepositData', 'Deposit', 'VoluntaryExit',
@@ -68,9 +106,9 @@ TYPES = sys.argv[1:] or ['Fork', 'Checkpoint', 'Eth1Data', 'BeaconBlockHeader', 
 # ---- schemas, parsed from specs/Lib.antt
 
 def parse_schemas():
-    text = (ROOT / 'specs/Lib.antt').read_text()
+    text = (ROOT / ('specs/Lib.antt' if F == 'deneb' else 'specs/Forks.antt')).read_text()
     out = {}
-    for name, body in re.findall(r'^deneb_(\w+) minimal = (.*)$', text, re.M):
+    for name, body in re.findall(rf'^{F}_(\w+) minimal = (.*)$', text, re.M):
         out[name] = parse(body)
     return out
 
@@ -130,14 +168,15 @@ def parse(s):
         if t in ('list_of', 'vector_of'):
             item = atom()
             return (t, item, number())
-        if t.startswith('deneb_'):
+        if t.startswith(F + '_'):
             assert take() == 'minimal'
-            return ('struct', t[len('deneb_'):])
+            return ('struct', t[len(F) + 1:])
         raise ValueError(t)
 
     return expr()
 
 
+F, SM = 'deneb', 'specs.'
 SCHEMAS = parse_schemas()
 
 # A deposit's Merkle proof: 33 roots, as `DepositProof`, a type of one width whose every value writes.
@@ -161,7 +200,7 @@ def spec(s, minimal='false'):
     if k in ('list_of', 'vector_of'):
         return f'{k} ({spec(s[1], minimal)}) {num_spec(s[2])}'.replace(' minimal ', f' {minimal} ')
     if k == 'struct':
-        return f'deneb_{s[1]} {minimal}'
+        return f'{F}_{s[1]} {minimal}'
     raise ValueError(s)
 
 
@@ -282,7 +321,7 @@ def plain_type(name):
     n = len(fields)
     d = depth(n)
     rt, sp, pf = [], [], []
-    S = f'specs.deneb_{name} false'
+    S = f'{SM}{F}_{name} false'
     copy = 'Clone, Debug, PartialEq' if has_vec(('struct', name)) else 'Clone, Copy, Debug, PartialEq'
     rt.append(f'#[derive({copy})]\npub struct {name} {{')
     for f, s in zip(names, fields):
@@ -341,10 +380,10 @@ def plain_type(name):
     wires = right_concat([f'(write_value ({sch[i]}) m{i}).1' for i in range(n)])
     oks = ' '.join(f'o{i} l{i}' for i in range(n))
     sp.append(f'-- {name}\n')
-    sp.append(f'pub deneb_{name}_write : ({ms} : Value) →\n    {hyps}\n'
-              f'    let w = write_value (deneb_{name} false) (sequence (values {vs})) in\n'
+    sp.append(f'pub {F}_{name}_write : ({ms} : Value) →\n    {hyps}\n'
+              f'    let w = write_value ({F}_{name} false) (sequence (values {vs})) in\n'
               f'    w.0 × (w.1 ≡ {wires}) × (length w.1 ≡ {total})\n'
-              f'deneb_{name}_write {ms} {oks} =\n'
+              f'{F}_{name}_write {ms} {oks} =\n'
               f'    let ss = {ss} in let vs = {vs} in\n'
               f'    let wire = write_struct_wire ss vs in\n'
               f'    let ok = write_struct_ok ss vs grind refl grind {nest([f"o{i}" for i in range(n)])} {nest([f"l{i}" for i in range(n)])}\n'
@@ -354,54 +393,54 @@ def plain_type(name):
     cat = right_concat([f'x{i}' for i in range(n)])
     lens = ' '.join(f'length x{i} ≡ {widths[i]} →' for i in range(n))
     reads = ' '.join(f'(read_value ({sch[i]}) x{i}).0 → m{i} ≡ (read_value ({sch[i]}) x{i}).1 →' for i in range(n))
-    sp.append(f'pub deneb_{name}_wire : ({ms} : Value) →\n'
-              f'    (write_value (deneb_{name} false) (sequence (values {vs}))).1 ≡ {wires}\n'
-              f'deneb_{name}_wire {ms} =\n'
+    sp.append(f'pub {F}_{name}_wire : ({ms} : Value) →\n'
+              f'    (write_value ({F}_{name} false) (sequence (values {vs}))).1 ≡ {wires}\n'
+              f'{F}_{name}_wire {ms} =\n'
               f'    let ss = {ss} in let vs = {vs} in\n'
               f'    write_struct_wire ss vs ∙ grind (append-nil, append_assoc)\n')
-    sp.append(f'pub deneb_{name}_read : (b {xs} : List ℕ) ({ms} : Value) → b ≡ {cat} →\n'
+    sp.append(f'pub {F}_{name}_read : (b {xs} : List ℕ) ({ms} : Value) → b ≡ {cat} →\n'
               f'    {lens}\n    {reads}\n'
-              f'    let r = read_value (deneb_{name} false) b in r.0 × (sequence (values {vs}) ≡ r.1)\n'
-              f'deneb_{name}_read b {xs} {ms} cat {" ".join(f"l{i}" for i in range(n))} {" ".join(f"o{i} y{i}" for i in range(n))} =\n'
+              f'    let r = read_value ({F}_{name} false) b in r.0 × (sequence (values {vs}) ≡ r.1)\n'
+              f'{F}_{name}_read b {xs} {ms} cat {" ".join(f"l{i}" for i in range(n))} {" ".join(f"o{i} y{i}" for i in range(n))} =\n'
               f'    let ss = {ss} in let xs = [ {", ".join(f"x{i}" for i in range(n))} ] in\n'
               f'    let len : length b ≡ {total} = grind (cat, length-append, {", ".join(f"l{i}" for i in range(n))}) in\n'
               f'    let at = read_struct_at ss b xs (struct_parts_of ss b xs grind (grind (cat, append-nil, append_assoc))) in\n'
               f'    (at.0.1 (grind, grind, grind, (grind, grind, grind (drop_of_length-le b {{i = {total}}} omega), {nest([f"o{i}" for i in range(n)])})),\n'
               f'     sym (at.1 ∙ grind ({", ".join(f"y{i}" for i in range(n))})))\n')
-    sp.append(f'pub deneb_{name}_reject : (b {xs} : List ℕ) → b ≡ {cat} → {lens}\n'
-              f'    (read_value (deneb_{name} false) b).0 → (field_reads [ {", ".join(f"x{i}" for i in range(n))} ] {ss}).0\n'
-              f'deneb_{name}_reject b {xs} cat {" ".join(f"l{i}" for i in range(n))} ok =\n'
+    sp.append(f'pub {F}_{name}_reject : (b {xs} : List ℕ) → b ≡ {cat} → {lens}\n'
+              f'    (read_value ({F}_{name} false) b).0 → (field_reads [ {", ".join(f"x{i}" for i in range(n))} ] {ss}).0\n'
+              f'{F}_{name}_reject b {xs} cat {" ".join(f"l{i}" for i in range(n))} ok =\n'
               f'    let ss = {ss} in let xs = [ {", ".join(f"x{i}" for i in range(n))} ] in\n'
               f'    let at = read_struct_at ss b xs (struct_parts_of ss b xs grind (grind (cat, append-nil, append_assoc))) in\n'
               f'    (at.0.0 ok).3.3\n')
     rootlist = ', '.join(f'root (build_tree ({sch[i]}) m{i} false [])' for i in range(n))
-    sp.append(f'pub deneb_{name}_root : ({ms} : Value) →\n'
-              f'    root (build_tree (deneb_{name} false) (sequence (values {vs})) false []) ≡ merkle_roots {d} [ {rootlist} ]\n'
-              f'deneb_{name}_root {ms} =\n'
+    sp.append(f'pub {F}_{name}_root : ({ms} : Value) →\n'
+              f'    root (build_tree ({F}_{name} false) (sequence (values {vs})) false []) ≡ merkle_roots {d} [ {rootlist} ]\n'
+              f'{F}_{name}_root {ms} =\n'
               f'    let ss = {ss} in let vs = {vs} in\n'
               f'    ap root (struct_tree ss vs) ∙ tree_roots {d} _\n')
 
     # proofs
     ns = lambda base, i: f'known.{base}{suffix(i)}'
     fm = lambda i: model_antt(fields[i], f's.{an(names[i])}')
-    p = f'structs-deneb-impl-Fixed-for-{name}'
+    p = f'structs-{F}-impl-Fixed-for-{name}'
     facts = ['known.end-out'] + [f'known.split_at_mut-x{i}.ensures.writes_back' for i in range(n - 1)] + \
         [f'known.end-x{i}' for i in range(n - 1)] + [f'known.end-rest{suffix(i)}' for i in range(n - 1)] + \
         [f'known.put{suffix(i)}.ensures.value' for i in range(n)]
     pf.append(f'pub {p}-put-returns {{𝓁}} : needs.{p}-put-returns-goal {{𝓁}}\n{p}-put-returns known =\n'
               f'    let s = known.fields_of-self in\n'
-              f'    let w = deneb_{name}_wire {" ".join(f"({fm(i)})" for i in range(n))} in\n'
+              f'    let w = {F}_{name}_wire {" ".join(f"({fm(i)})" for i in range(n))} in\n'
               f'    rw (s.is) (grind only (w, {", ".join(facts)}, append_assoc))\n')
     pf.append(f'pub {p}-valid-returns {{𝓁}} : needs.{p}-valid-returns-goal {{𝓁}}\n{p}-valid-returns known =\n'
               f'    let s = known.fields_of-self in\n'
               + ''.join(f'    let e{i} = {ns("valid", i)}.ensures.value in\n' for i in range(n)) +
-              f'    let w = deneb_{name}_write {" ".join(f"({fm(i)})" for i in range(n))} {" ".join(f"e{i}.0 e{i}.1" for i in range(n))} in\n'
+              f'    let w = {F}_{name}_write {" ".join(f"({fm(i)})" for i in range(n))} {" ".join(f"e{i}.0 e{i}.1" for i in range(n))} in\n'
               f'    rw (s.is) (w.0, w.2, {nest([f"e{i}.2" for i in range(n)])})\n')
     pf.append(f'pub {p}-root-returns {{𝓁}} : needs.{p}-root-returns-goal {{𝓁}}\n{p}-root-returns known =\n'
               f'    let s = known.fields_of-self in\n'
-              f'    let t = deneb_{name}_root {" ".join(f"({fm(i)})" for i in range(n))} in\n'
+              f'    let t = {F}_{name}_root {" ".join(f"({fm(i)})" for i in range(n))} in\n'
               f'    rw (s.is) (grind (t, known.merkle.ensures.value, {", ".join(ns("root", i) + ".ensures.value" for i in range(n))}))\n')
-    d_ = f'structs-deneb-impl-{name}-ssz_decode'
+    d_ = f'structs-{F}-impl-{name}-ssz_decode'
     # the slices: x_i and the rests
     splits = []
     for i in range(n - 1):
@@ -423,7 +462,7 @@ def plain_type(name):
     common = (f'    let b = known.args.bytes.now in\n{xlets}{cat_lets}{len_lets}'
               f'    let cat : b ≡ {cat} = {chain} in\n')
     pf.append(f'pub {d_}-returns {{𝓁}} : needs.{d_}-returns-goal {{𝓁}}\n{d_}-returns known =\n{common}{ylets}'
-              f'    deneb_{name}_read b {xs} {" ".join("(" + model_antt(fields[i], f"known.{okname(i)}.field-0") + ")" for i in range(n))} cat {lens_k}\n'
+              f'    {F}_{name}_read b {xs} {" ".join("(" + model_antt(fields[i], f"known.{okname(i)}.field-0") + ")" for i in range(n))} cat {lens_k}\n'
               f'        {" ".join(f"y{i}.0 y{i}.1" for i in range(n))}\n')
     for i in range(n):
         if fields[i][0] in ('struct', 'bool') or fields[i] == DEPOSIT_PROOF:
@@ -432,7 +471,7 @@ def plain_type(name):
             proj = 'r' + ''.join('.1' for _ in range(i)) + '.0'
             pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n{common}'
                       f'    let bad : (read_value ({sch[i]}) x{i}).0 → ⊥ = rw known.{errname(i)}.is at {ns("read", i)}.ensures.value in\n'
-                      f'    λ ok. let r = deneb_{name}_reject b {xs} cat {lens_k} ok in bad {proj}\n')
+                      f'    λ ok. let r = {F}_{name}_reject b {xs} cat {lens_k} ok in bad {proj}\n')
     return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
 
 
@@ -498,7 +537,7 @@ def kind(s):
             return 'txs'
         if plain(s[1]):
             return 'list_basic' if basic(s[1]) else 'list_fixed'
-        return 'list_var'
+        return 'list_checked' if width(s[1]) is not None else 'list_var'
     if k == 'vector_of':
         assert plain(s[1]), s
         return 'vector_basic' if basic(s[1]) else 'vector_fixed'
@@ -531,7 +570,7 @@ def rtype(s):
         return 'Vec<Transaction>'
     if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
         return f'Vec<{rust_type(s[1])}>'
-    if k == 'list_var':
+    if k in ('list_var', 'list_checked'):
         return f'Vec<{s[1][1]}>'
     if k == 'checked':
         return s[1]
@@ -549,7 +588,7 @@ def cmodel(s, v):
         return f'specs.octets {v}'
     if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
         return f'specs.sequence (specs.values (map (λ x. {model(s[1], "x")}) {v}))'
-    if k in ('txs', 'list_var'):
+    if k in ('txs', 'list_var', 'list_checked'):
         return f'specs.sequence (specs.values (map (λ x. x) {v}))'
     return v
 
@@ -594,7 +633,9 @@ def size_call(s, f, N):
     if k in ('vector_basic', 'vector_fixed'):
         return f'vector_size(&self.{f}, {lim(s[2])})', 'vector_size', True
     if k in ('txs', 'list_var'):
-        return f'var_list_size(&self.{f}, {lim(s[2])})', 'var_list_size', True
+        return f'var_list_size(&self.{f}, {lim(s[2])}, minimal)', 'var_list_size', True
+    if k == 'list_checked':
+        return f'checked_list_size(&self.{f}, {lim(s[2])}, minimal)', 'checked_list_size', True
     return f'self.{f}.size_at(minimal)', 'size_at', False
 
 
@@ -621,7 +662,9 @@ def write_call(s, f):
             fn = 'write_list' if k.startswith('list') else 'write_vector'
         return f'{fn}(&self.{f}, {lim(s[2])}, out)', fn, True, False
     if k in ('txs', 'list_var'):
-        return f'write_var_list(&self.{f}, {lim(s[2])}, out)', 'write_var_list', True, False
+        return f'write_var_list(&self.{f}, {lim(s[2])}, minimal, out)', 'write_var_list', True, False
+    if k == 'list_checked':
+        return f'write_checked_list(&self.{f}, {lim(s[2])}, minimal, out)', 'write_checked_list', True, False
     return f'self.{f}.write_at(minimal, out)', 'write_at', False, False
 
 
@@ -641,7 +684,9 @@ def read_call(s, x):
     if k in ('vector_basic', 'vector_fixed'):
         return f'read_vector({x}, {lim(s[2])})', 'read_vector'
     if k in ('txs', 'list_var'):
-        return f'read_var_list({x}, {lim(s[2])})', 'read_var_list'
+        return f'read_var_list({x}, {lim(s[2])}, minimal)', 'read_var_list'
+    if k == 'list_checked':
+        return f'read_checked_list({x}, {lim(s[2])}, minimal)', 'read_checked_list'
     return f'{s[1]}::read_at({x}, minimal)', 'read_at'
 
 
@@ -666,7 +711,9 @@ def root_call(s, f):
     if k == 'vector_fixed':
         return f'vector_root(&self.{f}, {lim(s[2])})', 'vector_root', True, True
     if k in ('txs', 'list_var'):
-        return f'var_list_root(&self.{f}, {lim(s[2])})', 'var_list_root', True, True
+        return f'var_list_root(&self.{f}, {lim(s[2])}, minimal)', 'var_list_root', True, True
+    if k == 'list_checked':
+        return f'checked_list_root(&self.{f}, {lim(s[2])}, minimal)', 'checked_list_root', True, True
     return f'self.{f}.root_at(minimal)', 'root_at', True, False
 
 
@@ -680,14 +727,14 @@ def cons_eq(n):
 
 def rspec(t):
     """A schema's AnTT text as a Rattle contract writes it."""
-    return re.sub(r'\b(unsigned|byte_vector|byte_list|bit_vector|bit_list|boolean|list_of|vector_of|deneb_\w+)\b', r'specs.\1', t)
+    return re.sub(r'\b(unsigned|byte_vector|byte_list|bit_vector|bit_list|boolean|list_of|vector_of)\b', r'specs.\1', t).replace(F + '_', SM + F + '_')
 
 
 def plus(terms):
     return ' + '.join(terms)
 
 
-def checked_type(name, variable_item):
+def checked_type(name, variable_item, fixed_item=False):
     fields = SCHEMAS[name][1]
     names = FIELDS[name]
     assert len(fields) == len(names), name
@@ -697,7 +744,7 @@ def checked_type(name, variable_item):
     ws = [width(f) for f in fields]
     ptrs = [i for i in range(n) if ws[i] is None]
     head = (sum(4 if w is None else w[0] for w in ws), sum(4 if w is None else w[1] for w in ws))
-    S = f'specs.deneb_{name} minimal'
+    S = f'{SM}{F}_{name} minimal'
     rt, sp, pf = [], [], []
 
     # ---- the type
@@ -837,15 +884,27 @@ def checked_type(name, variable_item):
         src = 'parts' if i == 0 else 'rest'
         nxt = '_' if i == n - 1 else 'rest'
         rt.append(f'        let (x{i}, {nxt}) = {src}.split_first().unwrap();')
-    rs_ = lambda i: rspec(spec(fields[i], 'minimal'))
+    # Each field's preset number, named once, so that the claim below and the read's contract say the same.
+    lims = {}
+    for i, (f, s) in enumerate(zip(names, fields)):
+        c = read_call(s, f"x{i}")
+        m_ = re.search(r'pick\(minimal, (\d+), (\d+)\)', c[0])
+        if m_:
+            lims[i] = (m_.group(0), f'(cond minimal {m_.group(1)} {m_.group(2)})')
+            rt.append(f'        let lim{i} = {m_.group(0)};')
+    def rs_(i):
+        t = rspec(spec(fields[i], 'minimal'))
+        return t.replace(lims[i][1], f'lim{i}') if i in lims else t
     rt.append(f'        prove! {{ (specs.read_value ({S}) bytes.now).0 → {" × ".join(f"(specs.read_value ({rs_(i)}) x{i}.now.now).0" for i in range(n))} }};')
     dfacts = {}
     for i, (f, s) in enumerate(zip(names, fields)):
         c = read_call(s, f"x{i}")
-        picks = [dn.call('pick') for _ in range(c[0].count('pick('))]
+        if i in lims:
+            c = (c[0].replace(lims[i][0], f'lim{i}'),) + tuple(c[1:])
+        picks = [f'pick-lim{i}'] if i in lims else []
         cn = dn.call(c[1])
-        okn, _ = dn.ok(c[1])
-        dfacts[i] = (cn, okn, picks)
+        okn, errn = dn.ok(c[1])
+        dfacts[i] = (cn, okn, picks, errn, dn.matches)
         rt.append(f'        let {f} = match {c[0]} {{ Ok(v) => v, Err(e) => return Err(e) }};')
     vmods = ', '.join(cmodel(s, an(f)) for f, s in zip(names, fields))
     rt.append(f'        prove! {{ let r = specs.read_value ({S}) bytes.now in r.0 × (specs.sequence (specs.values [ {vmods} ]) ≡ r.1) }};')
@@ -860,13 +919,16 @@ def checked_type(name, variable_item):
     for i, (f, s) in enumerate(zip(names, fields)):
         c = root_call(s, f)
         if c[2]:
+            ex = []
             for _ in range(c[0].count('pick(')):
-                rfacts.append(('pick', rn.call('pick')))
+                ex.append(rn.call('pick'))
+                rfacts.append(('pick', ex[-1]))
             cn = rn.call(c[1])
             if c[3]:
-                rfacts.append(('deref', rn.call('deref')))
-            okn, _ = rn.ok(c[1])
-            rfacts.append(('ok', okn, cn, c[1], i))
+                ex.append(rn.call('deref'))
+                rfacts.append(('deref', ex[-1]))
+            okn, errn = rn.ok(c[1])
+            rfacts.append(('ok', okn, cn, c[1], i, errn, ex, rn.matches))
             rt.append(f'        let r{i} = match {c[0]} {{ Ok(r) => r, Err(e) => return Err(e) }};')
             leaves.append(f'r{i}')
         else:
@@ -893,6 +955,8 @@ def checked_type(name, variable_item):
             rt.append(f'        native_items(&self.{f});')
         elif k in ('list_var', 'txs'):
             rt.append(f'        native_var_items(&self.{f});')
+        elif k == 'list_checked':
+            rt.append(f'        native_checked_items(&self.{f});')
         elif k == 'bitlist':
             rt.append(f'        self.{f}.native();')
         elif k == 'checked':
@@ -902,7 +966,7 @@ def checked_type(name, variable_item):
     # the public codec
     mp = 'minimal: bool' if pre else ''
     ma = 'minimal' if pre else 'false'
-    Sp = S if pre else f'specs.deneb_{name} false'
+    Sp = S if pre else f'{SM}{F}_{name} false'
     rt.append(f'    /// The SSZ bytes of the value, if it has them.\n    #[total]\n    pub fn ssz_encode(&self{", " + mp if mp else ""}) -> Result<Vec<u8>, Error>\n'
               f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
               f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
@@ -914,7 +978,7 @@ def checked_type(name, variable_item):
         # The packed hasher batches the whole tree's hashes: write the value, then root its bytes.
         body_ = (f'        self.native_at();\n'
                  f'        let bytes = match self.ssz_encode({ma}) {{ Ok(b) => b, Err(e) => return Err(e) }};\n'
-                 f'        let schema = crate::deneb::{PACKED_ROOT[name]}({ma});\n'
+                 f'        let schema = {PACKED_ROOT[name]}({ma});\n'
                  f'        let packed = match schema.unpack(&bytes) {{ Ok(p) => p, Err(e) => return Err(e) }};\n'
                  f'        Ok(packed.hash_tree_root())\n')
     else:
@@ -923,12 +987,24 @@ def checked_type(name, variable_item):
               f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({Sp}) self.now false []) | Err e ↦ ((specs.write_value ({Sp}) self.now).0 → ⊥) ] }}\n    {{\n'
               + body_ + '    }\n}\n')
     if variable_item:
-        rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ specs.deneb_{name} false }};\n    ghost value = {{ λ it. it }};\n\n'
-                  f'    #[total]\n    fn facts() {{}}\n\n'
-                  f'    #[total]\n    fn size(&self) -> Result<usize, Error> {{\n        self.size_at(false)\n    }}\n\n'
-                  f'    #[total]\n    fn write(&self, out: &mut Vec<u8>) {{\n        self.write_at(false, out);\n    }}\n\n'
-                  f'    #[total]\n    fn read(bytes: &[u8]) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, false)\n    }}\n\n'
-                  f'    #[total]\n    fn root(&self) -> Result<Root, Error> {{\n        self.root_at(false)\n    }}\n\n'
+        rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n\n'
+                  f'    #[total]\n    fn facts(minimal: bool) {{}}\n\n'
+                  f'    #[total]\n    fn size(&self, minimal: bool) -> Result<usize, Error> {{\n        self.size_at(minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{\n        self.write_at(minimal, out);\n    }}\n\n'
+                  f'    #[total]\n    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
+
+    if fixed_item:
+        wrt = num_rt(head)
+        rt.append(f'impl Checked for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n'
+                  f'    ghost width = {{ λ m. cond m {head[0]} {head[1]} }};\n\n'
+                  f'    #[total]\n    fn width(minimal: bool) -> usize {{\n        pick(minimal, {head[0]}, {head[1]})\n    }}\n\n'
+                  f'    #[total]\n    fn size(&self, minimal: bool) -> Result<usize, Error> {{\n        let _ = &self.{names[0]};\n'
+                  f'        match self.size_at(minimal) {{\n            Ok(n) => return Ok(n),\n            Err(e) => return Err(e),\n        }}\n    }}\n\n'
+                  f'    #[total]\n    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{\n        self.write_at(minimal, out);\n    }}\n\n'
+                  f'    #[total]\n    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
                   f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
 
     # ---- specs
@@ -957,7 +1033,7 @@ def checked_type(name, variable_item):
             items.append(f'{wr(i)}.1')
     items += [f'{wr(i)}.1' for i in ptrs]
     wire = right_concat(items)
-    T = f'deneb_{name}'
+    T = f'{F}_{name}'
     clauses = ['false', 'true'] if pre else ['m']
 
     def clause(lemma, args, text):
@@ -1025,6 +1101,9 @@ def checked_type(name, variable_item):
     sp.append(f'pub {T}_count : (m : Bool) (b : List ℕ) → AcceptFields (widths {wd}) b → Bytes b → length (parse_fields (widths {wd}) b) ≡ {n}\n' +
               clause(f'{T}_count', 'b accept bytes',
                      f'    let ws = widths {wd} in grind (fits_count ws (parse_fields ws b) (head_size ws) (accepted_fields ws b bytes accept).0)') + '\n')
+    if fixed_item:
+        sp.append(f'pub {T}_fixed : (m : Bool) → (fixed ({T} m) ≡ some (cond m {head[0]} {head[1]})) × Valid ({T} m) × (basic ({T} m) ≡ false)\n' +
+                  clause(f'{T}_fixed', '', '    (grind, grind, grind)').replace(f'{T}_fixed false  =', f'{T}_fixed false =').replace(f'{T}_fixed true  =', f'{T}_fixed true =').replace(f'{T}_fixed m  =', f'{T}_fixed m =') + '\n')
     if name in PACKED_ROOT:
         sp.append(f'pub {T}_native : (m : Bool) → NativeSchema ({T} m) × Packable ({T} m)\n' +
                   clause(f'{T}_native', '', '    (grind, grind)').replace(f'{T}_native false  =', f'{T}_native false =').replace(f'{T}_native true  =', f'{T}_native true =') + '\n')
@@ -1037,7 +1116,7 @@ def checked_type(name, variable_item):
     fm = lambda i: '(' + cmodel(fields[i], f's.{an(names[i])}').replace('specs.', '') + ')'
     mv = ' '.join(fm(i) for i in range(n))
     wp = lambda i: f'(write_value ({sch[i]}) {fm(i)})'
-    p = f'structs-deneb-impl-{name}'
+    p = f'structs-{F}-impl-{name}'
     nu = len(concl)
     upos, k = {}, 0
     for i in range(n):
@@ -1190,7 +1269,7 @@ def checked_type(name, variable_item):
     rl = list(after) + [f'    let x{i} = {X[i]} in' for i in range(n)]
     rargs = []
     for i in range(n):
-        cn, okn, picks = dfacts[i]
+        cn, okn, picks = dfacts[i][:3]
         ex = ''.join(f', known.{x}.ensures.value' for x in picks)
         mvi = cmodel(fields[i], f'known.{okn}.field-0').replace('specs.', '')
         rl.append(f'    let e{i} : {rd(i)}.0 × ({mvi} ≡ {rd(i)}.1) = grind only (rw known.{okn}.is at known.{cn}.ensures.value{ex}) in')
@@ -1200,10 +1279,11 @@ def checked_type(name, variable_item):
     rl.append(f'    {T}_read m b {" ".join(X)} {vm} all accept small {" ".join(rargs)}')
     pf.append(f'pub {p}-read_at-prove-2 {{𝓁}} : needs.{p}-read_at-prove-2-goal {{𝓁}}\n{p}-read_at-prove-2 known =\n' + '\n'.join(rl) + '\n')
     pf.append(f'pub {p}-read_at-prove {{𝓁}} : needs.{p}-read_at-prove-goal {{𝓁}}\n{p}-read_at-prove known =\n' + '\n'.join(after) + '\n'
-              f'    λ ok. {T}_fields m b {" ".join(X)} all ok\n')
+              + (f'    rw ({", ".join(f"known.pick-lim{i}.ensures.value" for i in sorted(lims))}) (λ ok. {T}_fields m b {" ".join(X)} all ok)\n'
+                 if lims else f'    λ ok. {T}_fields m b {" ".join(X)} all ok\n'))
 
     if name in PACKED_ROOT:
-        sc = f'known.{PACKED_ROOT[name]}-schema.ensures.value'
+        sc = f'known.{PACKED_ROOT[name].split("::")[-1]}-schema.ensures.value'
         hl = ['    let m = known.args.minimal in let v = known.args.self.now in',
               '    let e = rw known.in-Ok.is at known.ssz_encode.ensures.value in',
               f'    let ns = {T}_native m in',
@@ -1211,7 +1291,9 @@ def checked_type(name, variable_item):
         g = f'{p}-hash_tree_root-returns-in-Err-2'
         pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n' + '\n'.join(hl) + '\n'
                   '    let bad = rw known.in-Err-unpack.is at known.unpack.ensures.value in\n'
-                  f'    λ ok. bad.0 (grind only (ns.1, {sc})) (grind only (rt.0, {sc}, known.deref.ensures.value, e.1))\n')
+                  f'    let b_eq : known.deref.result.now ≡ (write_value ({T} m) v).1 = grind only (known.deref.ensures.value, e.1) in\n'
+                  f'    let bad0 = rw ({sc}, b_eq) at bad.0 in\n'
+                  '    λ ok. bad0 ns.1 rt.0\n')
         g = f'{p}-hash_tree_root-returns'
         pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n' + '\n'.join(hl) + '\n'
                   '    let u = rw known.in-Ok-unpack.is at known.unpack.ensures.value in\n'
@@ -1220,6 +1302,37 @@ def checked_type(name, variable_item):
                   f'    let wire : known.in-Ok-unpack.field-0.wire ≡ (write_value ({T} m) v).1 = grind only (u.2, known.deref.ensures.value, e.1) in\n'
                   f'    let h2 : known.hash_tree_root.result ≡ root (build_tree ({T} m) (read_value ({T} m) (write_value ({T} m) v).1).1 false []) = rw (kind, wire) at h.3 in\n'
                   f'    h2 ∙ ap (λ x. root (build_tree ({T} m) x false [])) rt.1\n')
+
+    # read_at: a nested container that refuses its part refuses the whole; prove! states that every field reads.
+    for i in range(n):
+        cn, okn, picks, errn, k = dfacts[i]
+        if kind(fields[i]) != 'checked' or k > 9:
+            continue
+        g = f'{p}-read_at-returns-in-Err-{k}'
+        pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n'
+                  f'    let bad = rw known.{errn}.is at known.{cn}.ensures.value in λ ok. bad (known.prove ok){"" if n == 1 else "." + str(i)}\n')
+    # root_at: a field without a root does not write, so neither does the value.
+    for r in rfacts:
+        if r[0] != 'ok':
+            continue
+        _, okn, cn, callee, i, errn, ex, k = r
+        g = f'{p}-root_at-returns-in-Err' + ('' if k == 1 else f'-{k}')
+        exs = ''.join(f', known.{x}.ensures.value' for x in ex)
+        pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n'
+                  '    let s = known.fields_of-self in let m = known.args.minimal in\n'
+                  f'    rw (s.is) (λ ok. let u = {T}_unwrite m {mv} ok in (rw known.{errn}.is at known.{cn}.ensures.value) (grind (u.{upos[i]}{exs})))\n')
+
+    if fixed_item:
+        q = f'structs-{F}-impl-Checked-for-{name}'
+        pf.append(f'pub {q}-width-returns {{𝓁}} : needs.{q}-width-returns-goal {{𝓁}}\n{q}-width-returns known =\n'
+                  f'    let m = known.args.minimal in let f = {T}_fixed m in let e = known.pick.ensures.value in\n'
+                  '    (e, grind (e), grind (e), grind (f.0, e), f.1, f.2)\n')
+        wargs = ' '.join(f'u.{k}' for k in range(nu))
+        pf.append(f'pub {q}-size-returns-in-Ok {{𝓁}} : needs.{q}-size-returns-in-Ok-goal {{𝓁}}\n{q}-size-returns-in-Ok known =\n'
+                  '    let s = known.fields_of-self in let m = known.args.minimal in\n'
+                  '    let e = rw (s.is) at (rw known.in-Ok.is at known.size_at.ensures.value) in\n'
+                  f'    let u = {T}_unwrite m {mv} e.0 in let w = {T}_write m {mv} {wargs} in\n'
+                  '    rw (s.is) (e.0, e.1, e.1 ∙ w.2)\n')
 
     lines = [f'pub {p}-root_at-returns {{𝓁}} : needs.{p}-root_at-returns-goal {{𝓁}}\n{p}-root_at-returns known =',
              '    let s = known.fields_of-self in let m = known.args.minimal in',
@@ -1241,20 +1354,21 @@ def checked_type(name, variable_item):
 
 RT_HEAD = '''#![dialect(Rust)]
 
-//! Generated by tools/structs.py from the Deneb schemas of specs/Lib.antt. Do not edit.
+//! Generated by tools/structs.py from the {Fork} schemas of specs/{schema_file}. Do not edit.
 
-ghost { from std.List use map };
-ghost { from std.Bool use cond };
-
-use crate::{Error, Root, Value};
-use super::{Fixed, Variable, Bitlist, Transaction, DepositProof, U256, bytes_value, merkle, pick};
-use super::{write_list_bytes, write_vector_bytes, write_list_u8};
-use super::{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root};
-use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
-use super::{bitvector_size, write_bitvector, read_bitvector, bitvector_root, native_items, native_var_items};
+ghost {{ from std.List use map }};
+ghost {{ from std.Bool use cond }};
+{forks_use}
+use crate::{{Error, Root, Value}};
+use super::{{Fixed, Variable, Checked, Bitlist, Transaction, DepositProof, U256, bytes_value, merkle, pick}};
+use super::{{write_list_bytes, write_vector_bytes, write_list_u8}};
+use super::{{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root}};
+use super::{{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root}};
+use super::{{checked_list_size, write_checked_list, read_checked_list, checked_list_root, native_checked_items}};
+use super::{{bitvector_size, write_bitvector, read_bitvector, bitvector_root, native_items, native_var_items}};
 '''
 
-SPEC_HEAD = '''-- Generated by tools/structs.py from the Deneb schemas in Lib.antt. Do not edit.
+SPEC_HEAD = '''-- Generated by tools/structs.py from the {Fork} schemas in {schema_file}. Do not edit.
 
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌^◌
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
@@ -1267,16 +1381,16 @@ from package.Rattle.ssz.specs use unsigned, byte_vector, byte_list, bit_vector, 
 from package.Rattle.ssz.specs.Structs use write_struct_ok, write_struct_wire, read_struct_at, struct_parts_of, struct_tree, tree_roots, merkle_roots, field_reads
 from package.Rattle.ssz.specs.Structs use read_struct_ok, write_struct_parts
 from package.Rattle.ssz.specs use little_endian, encoded_length, parse_fields, widths, AcceptFields, Bytes, Fits, head_size, accepted_fields, fits_count
-from package.Rattle.ssz.specs use NativeSchema, Packable
+from package.Rattle.ssz.specs use NativeSchema, Packable, fixed, Valid, basic
 from std.Option use some, none
 from std.Path use subst, ap₂
-from package.Rattle.ssz.specs use {imports}
+from package.Rattle.ssz.{spec_module} use {imports}
 '''
 
 PROOF_HEAD = '''-- Generated by tools/structs.py. Do not edit.
 
 from RattleGenerated.Prelude use ThisTarget
-mod StructsDeneb ⦃this_target : ThisTarget⦄ where
+mod Structs{Fork} ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 from Prim.Native.Nat use ℕ
 from std.List use append_assoc, ◌++◌, [], ◌∷◌
@@ -1296,23 +1410,43 @@ from native.List use length
 use Rattle.ssz.crate.needs as needs
 from Rattle.ssz.specs use read_value, write_value, number, octets, truth, unsigned, byte_vector, boolean, bits_value
 from Rattle.ssz.specs use sequence, values, little_endian, byte_list, bit_list, bit_vector, list_of, vector_of
-from Rattle.ssz.specs use {imports}
+from Rattle.ssz.{spec_module} use {imports}
 from Rattle.ssz.specs.Structs use split_cat, split_len
-from Rattle.ssz.specs.StructsDeneb use {lemmas}
+from Rattle.ssz.specs.Structs{Fork} use {lemmas}
 '''
 
 
-# The checked containers this run generates, in dependency order, and those that are items of lists.
-CHECKED = ['IndexedAttestation', 'AttesterSlashing', 'Attestation', 'SyncAggregate', 'ExecutionPayload', 'ExecutionPayloadHeader',
-           'SyncCommittee', 'BeaconBlockBody', 'BeaconBlock', 'SignedBeaconBlock', 'BeaconState']
-ITEMS = {'Attestation', 'AttesterSlashing'}
-# The types whose hash_tree_root goes through the packed hasher, and the function of src/deneb.rt for their schema.
-PACKED_ROOT = {'SignedBeaconBlock': 'block', 'BeaconBlock': 'message', 'BeaconState': 'state'}
+def configure(fork):
+    """Point the generator at one fork's schemas."""
+    global F, SM, SCHEMAS
+    F = fork
+    SM = 'specs.' if fork == 'deneb' else 'Forks.'
+    SCHEMAS = parse_schemas()
+    FIELDS.clear()
+    FIELDS.update(DENEB_FIELDS)
+    FIELDS.update(FORK_FIELDS.get(fork, {}))
 
 
-def main():
-    plain_types = [t for t in TYPES if t in SCHEMAS and all(plain(f) for f in SCHEMAS[t][1])] if len(sys.argv) > 1 else TYPES
-    checked = [t for t in sys.argv[1:] if t not in plain_types] if len(sys.argv) > 1 else CHECKED
+def packed_root(name):
+    """The function that builds the runtime schema of a type whose root goes through the packed hasher."""
+    if F == 'deneb':
+        return {'SignedBeaconBlock': 'crate::deneb::block', 'BeaconBlock': 'crate::deneb::message', 'BeaconState': 'crate::deneb::state'}[name]
+    return f'crate::forks::{F}_' + {'SignedBeaconBlock': 'signed_beacon_block', 'BeaconBlock': 'beacon_block', 'BeaconState': 'beacon_state'}[name]
+
+
+def generate(fork):
+    configure(fork)
+    order = list(SCHEMAS)
+    plain_types = [t for t in order if all(plain(f) for f in SCHEMAS[t][1])]
+    checked = [t for t in order if t not in plain_types]
+    items = set()
+    fixed_items = set()
+    for t in order:
+        for f in SCHEMAS[t][1]:
+            if f[0] == 'list_of' and f[1][0] == 'struct' and not plain(f[1]):
+                (fixed_items if width(f[1]) is not None else items).add(f[1][1])
+    PACKED_ROOT.clear()
+    PACKED_ROOT.update({t: packed_root(t) for t in ('SignedBeaconBlock', 'BeaconBlock', 'BeaconState') if t in SCHEMAS})
     rts, sps, pfs = [], [], []
     for name in plain_types:
         r, s, p = plain_type(name)
@@ -1320,18 +1454,30 @@ def main():
         sps.append(s)
         pfs.append(p)
     for name in checked:
-        r, s, p = checked_type(name, name in ITEMS)
+        r, s, p = checked_type(name, name in items, name in fixed_items)
         rts.append(r)
         sps.append(s)
         pfs.append(p)
-    every = plain_types + checked
-    (ROOT / 'src/structs/deneb.rt').write_text(RT_HEAD + '\n' + '\n'.join(rts))
-    imports = ', '.join(f'deneb_{t}' for t in every)
-    (ROOT / 'specs/StructsDeneb.antt').write_text(SPEC_HEAD.format(imports=imports) + '\n' + '\n'.join(sps))
-    lemmas = ', '.join([f'deneb_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
-                       [f'deneb_{t}_{k}' for t in checked for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
-                       [f'deneb_{t}_native' for t in checked if t in PACKED_ROOT])
-    (ROOT / 'proofs/StructsDeneb.antt').write_text(PROOF_HEAD.format(imports=imports, lemmas=lemmas) + '\n' + '\n'.join(pfs))
+    Fork = fork.capitalize()
+    schema_file = 'Lib.antt' if fork == 'deneb' else 'Forks.antt'
+    spec_module = 'specs' if fork == 'deneb' else 'specs.Forks'
+    forks_use = '' if fork == 'deneb' else 'ghost { use Rattle.ssz.specs.Forks };\n'
+    (ROOT / f'src/structs/{fork}.rt').write_text(RT_HEAD.format(Fork=Fork, schema_file=schema_file, forks_use=forks_use) + '\n' + '\n'.join(rts))
+    imports = ', '.join(f'{F}_{t}' for t in plain_types + checked)
+    (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + '\n' + '\n'.join(sps))
+    lemmas = ', '.join([f'{F}_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
+                       [f'{F}_{t}_{k}' for t in checked for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
+                       [f'{F}_{t}_native' for t in checked if t in PACKED_ROOT] +
+                       [f'{F}_{t}_fixed' for t in checked if t in fixed_items])
+    (ROOT / f'proofs/Structs{Fork}.antt').write_text(PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas) + '\n' + '\n'.join(pfs))
+
+
+PACKED_ROOT = {}
+
+
+def main():
+    for fork in sys.argv[1:] or ['deneb', 'electra', 'fulu', 'gloas']:
+        generate(fork)
 
 
 if __name__ == '__main__':

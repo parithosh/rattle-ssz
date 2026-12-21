@@ -13,6 +13,9 @@ ghost { from std.Bool use cond };
 use crate::{Error, Root, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding, pair};
 
 pub mod deneb;
+pub mod electra;
+pub mod fulu;
+pub mod gloas;
 
 /// The root of a uint64: its bytes, in the first chunk.
 #[total]
@@ -868,29 +871,29 @@ impl Bitlist {
 
 /// An SSZ type of variable size: the items of lists of such items.
 pub trait Variable: Sized {
-    ghost schema: { specs.Schema };
+    ghost schema: { Bool → specs.Schema };
     ghost value: { Self → specs.Value };
 
     /// Nothing at run time: what the proofs of lists need of the schema.
-    fn facts()
-        ensures { (specs.fixed schema ≡ None) × specs.Valid schema × (specs.basic schema ≡ false) }
+    fn facts(minimal: bool)
+        ensures { (specs.fixed (schema minimal) ≡ None) × specs.Valid (schema minimal) × (specs.basic (schema minimal) ≡ false) }
     ;
 
-    fn size(&self) -> Result<usize, Error>
-        ensures { let w = specs.write_value schema (value self.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    fn size(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (schema minimal) (value self.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
     ;
 
-    fn write(&self, out: &mut Vec<u8>)
-        requires { (specs.write_value schema (value self.now)).0 }
-        ensures { out.new ≡ out.old ++ (specs.write_value schema (value self.now)).1 }
+    fn write(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (schema minimal) (value self.now)).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (schema minimal) (value self.now)).1 }
     ;
 
-    fn read(bytes: &[u8]) -> Result<Self, Error>
-        ensures { let r = specs.read_value schema bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    fn read(bytes: &[u8], minimal: bool) -> Result<Self, Error>
+        ensures { let r = specs.read_value (schema minimal) bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
     ;
 
-    fn root(&self) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree schema (value self.now) false []) | Err e ↦ ((specs.write_value schema (value self.now)).0 → ⊥) ] }
+    fn root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (schema minimal) (value self.now) false []) | Err e ↦ ((specs.write_value (schema minimal) (value self.now)).0 → ⊥) ] }
     ;
 
     /// Nothing at run time: the value is one that reads back as itself.
@@ -909,29 +912,29 @@ impl core::marker::Model for Transaction {
 }
 
 impl Variable for Transaction {
-    ghost schema = { specs.byte_list 1073741824 };
+    ghost schema = { λ m. specs.byte_list 1073741824 };
     ghost value = { λ it. it };
 
     #[total]
-    fn facts() {}
+    fn facts(minimal: bool) {}
 
     #[total]
-    fn size(&self) -> Result<usize, Error> {
+    fn size(&self, minimal: bool) -> Result<usize, Error> {
         bytelist_size(&self.0, 1073741824)
     }
 
     #[total]
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, minimal: bool, out: &mut Vec<u8>) {
         write_bytelist(&self.0, 1073741824, out);
     }
 
     #[total]
-    fn read(bytes: &[u8]) -> Result<Transaction, Error> {
+    fn read(bytes: &[u8], minimal: bool) -> Result<Transaction, Error> {
         match read_bytelist(bytes, 1073741824) { Ok(v) => Ok(Transaction(v)), Err(e) => Err(e) }
     }
 
     #[total]
-    fn root(&self) -> Result<Root, Error> {
+    fn root(&self, minimal: bool) -> Result<Root, Error> {
         Ok(bytelist_root(&self.0, 1073741824))
     }
 
@@ -943,15 +946,15 @@ impl Variable for Transaction {
 
 /// The size of a list of items of variable size, if it writes.
 #[total]
-pub(crate) fn var_list_size<T: Variable>(mut items: &[T], limit: usize) -> Result<usize, Error>
-    ensures { let w = specs.write_value (specs.list_of T-Variable.schema limit) (specs.sequence (specs.values (map T-Variable.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+pub(crate) fn var_list_size<T: Variable>(mut items: &[T], limit: usize, minimal: bool) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
 {
-    T::facts();
+    T::facts(minimal);
     if items.len() > limit { return Err(Error::Length); }
     let mut total = match crate::vector_size(4, items.len()) { Ok(n) => n, Err(e) => return Err(e) };
     while !items.is_empty() {
         let (x, rest) = items.split_first().unwrap();
-        let n = match x.size() { Ok(n) => n, Err(e) => return Err(e) };
+        let n = match x.size(minimal) { Ok(n) => n, Err(e) => return Err(e) };
         total = match crate::add(total, n) { Ok(t) => t, Err(e) => return Err(e) };
         items = rest;
     }
@@ -960,34 +963,34 @@ pub(crate) fn var_list_size<T: Variable>(mut items: &[T], limit: usize) -> Resul
 
 /// A list of items of variable size that writes: their offsets, then the items.
 #[total]
-pub(crate) fn write_var_list<T: Variable>(items: &[T], limit: usize, out: &mut Vec<u8>)
-    requires { (specs.write_value (specs.list_of T-Variable.schema limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 }
-    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of T-Variable.schema limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).1 }
+pub(crate) fn write_var_list<T: Variable>(items: &[T], limit: usize, minimal: bool, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).1 }
 {
-    T::facts();
+    T::facts(minimal);
     let mut offset = match crate::vector_size(4, items.len()) { Ok(n) => n, Err(_) => 0 };
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
         append_bytes(out, &crate::encode_uint32(offset as u32));
-        let n = match x.size() { Ok(n) => n, Err(_) => 0 };
+        let n = match x.size(minimal) { Ok(n) => n, Err(_) => 0 };
         offset = match crate::add(offset, n) { Ok(t) => t, Err(_) => 0 };
         rest = more;
     }
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        x.write(out);
+        x.write(minimal, out);
         rest = more;
     }
 }
 
 /// A list of items of variable size, read from its offsets and parts.
 #[total]
-pub(crate) fn read_var_list<T: Variable + Drop>(bytes: &[u8], limit: usize) -> Result<Vec<T>, Error>
-    ensures { let r = specs.read_value (specs.list_of T-Variable.schema limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Variable.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+pub(crate) fn read_var_list<T: Variable + Drop>(bytes: &[u8], limit: usize, minimal: bool) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.list_of (T-Variable.schema minimal) limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Variable.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
 {
-    T::facts();
+    T::facts(minimal);
     if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
     let count = match crate::codec::list_count(None, limit, bytes) { Ok(n) => n, Err(e) => return Err(e) };
     let mut widths = Vec::with_capacity(count);
@@ -1001,7 +1004,7 @@ pub(crate) fn read_var_list<T: Variable + Drop>(bytes: &[u8], limit: usize) -> R
     let mut rest = parts.as_slice();
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        match T::read(x) {
+        match T::read(x, minimal) {
             Ok(v) => out.push(v),
             Err(e) => return Err(e),
         }
@@ -1012,20 +1015,147 @@ pub(crate) fn read_var_list<T: Variable + Drop>(bytes: &[u8], limit: usize) -> R
 
 /// The root of a list of items of variable size.
 #[total]
-pub(crate) fn var_list_root<T: Variable>(items: &[T], limit: usize) -> Result<Root, Error>
-    ensures { let t = specs.build_tree (specs.list_of T-Variable.schema limit) (specs.sequence (specs.values (map T-Variable.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.list_of T-Variable.schema limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 → ⊥) ] }
+pub(crate) fn var_list_root<T: Variable>(items: &[T], limit: usize, minimal: bool) -> Result<Root, Error>
+    ensures { let t = specs.build_tree (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 → ⊥) ] }
 {
-    T::facts();
+    T::facts(minimal);
     if items.len() > limit { return Err(Error::Length); }
     let mut roots = Vec::with_capacity(items.len());
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        match x.root() {
+        match x.root(minimal) {
             Ok(r) => roots.push(r),
             Err(e) => return Err(e),
         }
         rest = more;
     }
     Ok(pair(merkle(&roots, fit_depth(limit, items.len())), uint64_root(items.len() as u64)))
+}
+
+/// An SSZ type of one width, given the preset, whose values may not write: items of lists such as Gloas's
+/// payload attestations, whose bits the preset counts.
+pub trait Checked: Sized {
+    ghost schema: { Bool → specs.Schema };
+    ghost value: { Self → specs.Value };
+    ghost width: { Bool → ℕ };
+
+    /// The width, and what the proofs of lists need of the schema.
+    fn width(minimal: bool) -> usize
+        ensures { (result ≡ width minimal) × (0 < result) × (result < 2 ^ 32) × (specs.fixed (schema minimal) ≡ Some result) × specs.Valid (schema minimal) × (specs.basic (schema minimal) ≡ false) }
+    ;
+
+    fn size(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (schema minimal) (value self.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) × (n ≡ width minimal) | Err e ↦ (w.0 → ⊥) ] }
+    ;
+
+    fn write(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (schema minimal) (value self.now)).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (schema minimal) (value self.now)).1 }
+    ;
+
+    fn read(bytes: &[u8], minimal: bool) -> Result<Self, Error>
+        ensures { let r = specs.read_value (schema minimal) bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ;
+
+    fn root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (schema minimal) (value self.now) false []) | Err e ↦ ((specs.write_value (schema minimal) (value self.now)).0 → ⊥) ] }
+    ;
+
+    /// Nothing at run time: the value is one that reads back as itself.
+    fn native(&self)
+        ensures { specs.NativeValue (value self.now) }
+    ;
+}
+
+/// The size of a list of checked items of one width, if it writes.
+#[total]
+pub(crate) fn checked_list_size<T: Checked>(items: &[T], limit: usize, minimal: bool) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    let w = T::width(minimal);
+    if items.len() > limit { return Err(Error::Length); }
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        match x.size(minimal) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    match crate::vector_size(w, items.len()) {
+        Ok(n) => return Ok(n),
+        Err(e) => return Err(e),
+    }
+}
+
+/// A list of checked items of one width that writes.
+#[total]
+pub(crate) fn write_checked_list<T: Checked>(items: &[T], limit: usize, minimal: bool, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now)))).1 }
+{
+    T::width(minimal);
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        x.write(minimal, out);
+        rest = more;
+    }
+}
+
+/// A list of checked items of one width, read from its bytes.
+#[total]
+pub(crate) fn read_checked_list<T: Checked + Drop>(bytes: &[u8], limit: usize, minimal: bool) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.list_of (T-Checked.schema minimal) limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Checked.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    let w = T::width(minimal);
+    if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+    if bytes.len() % w != 0 || bytes.len() / w > limit {
+        return Err(Error::Length);
+    }
+    let mut out = Vec::with_capacity(bytes.len() / w);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (item, more) = rest.split_at(w);
+        match T::read(item, minimal) {
+            Ok(v) => out.push(v),
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    Ok(out)
+}
+
+/// The root of a list of checked items of one width.
+#[total]
+pub(crate) fn checked_list_root<T: Checked>(items: &[T], limit: usize, minimal: bool) -> Result<Root, Error>
+    ensures { let t = specs.build_tree (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 → ⊥) ] }
+{
+    T::width(minimal);
+    if items.len() > limit { return Err(Error::Length); }
+    let mut roots = Vec::with_capacity(items.len());
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        match x.root(minimal) {
+            Ok(r) => roots.push(r),
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    Ok(pair(merkle(&roots, fit_depth(limit, items.len())), uint64_root(items.len() as u64)))
+}
+
+/// Nothing at run time: every checked item reads back as itself.
+#[total]
+pub(crate) fn native_checked_items<T: Checked>(mut items: &[T])
+    ensures { specs.NativeValue (specs.values (map T-Checked.value items.now)) }
+{
+    while !items.is_empty() {
+        let (x, rest) = items.split_first().unwrap();
+        x.native();
+        items = rest;
+    }
 }

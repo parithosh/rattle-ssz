@@ -6,191 +6,12 @@ ghost { from std.List use map };
 ghost { from std.Bool use cond };
 
 use crate::{Error, Root, Value};
-use super::{Fixed, Variable, Bitlist, Transaction, DepositProof, U256, bytes_value, merkle, pick};
+use super::{Fixed, Variable, Checked, Bitlist, Transaction, DepositProof, U256, bytes_value, merkle, pick};
 use super::{write_list_bytes, write_vector_bytes, write_list_u8};
 use super::{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root};
 use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
+use super::{checked_list_size, write_checked_list, read_checked_list, checked_list_root, native_checked_items};
 use super::{bitvector_size, write_bitvector, read_bitvector, bitvector_root, native_items, native_var_items};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fork {
-    pub previous_version: [u8; 4],
-    pub current_version: [u8; 4],
-    pub epoch: u64,
-}
-
-impl core::marker::Model for Fork {
-    ghost Value = { specs.Value };
-    ghost Fork = { λ previous_version current_version epoch. specs.sequence (specs.values [ specs.octets previous_version, specs.octets current_version, specs.number 8 epoch ]) };
-}
-
-impl Fixed for Fork {
-    ghost schema = { specs.deneb_Fork false };
-    ghost value = { λ it. it };
-    ghost width = { 16 };
-
-    #[total]
-    fn width() -> usize { 16 }
-
-    #[total]
-    fn read(bytes: &[u8]) -> Result<Fork, Error> {
-        Fork::ssz_decode(bytes)
-    }
-
-    #[total]
-    fn write(&self, out: &mut Vec<u8>) {
-        self.valid();
-        let mut buf = [0u8; 16];
-        self.put(&mut buf);
-        crate::append_bytes(out, &buf);
-    }
-
-    #[total]
-    fn put(&self, out: &mut [u8]) {
-        let (x0, rest) = out.split_at_mut(4);
-        self.previous_version.put(x0);
-        let (x1, rest) = rest.split_at_mut(4);
-        self.current_version.put(x1);
-        self.epoch.put(rest);
-    }
-
-    #[total]
-    fn root(&self) -> Root {
-        merkle(&[self.previous_version.root(), self.current_version.root(), self.epoch.root()], 2)
-    }
-
-    #[total]
-    fn valid(&self) {
-        self.previous_version.valid();
-        self.current_version.valid();
-        self.epoch.valid();
-    }
-}
-
-impl Fork {
-    #[total]
-    pub fn ssz_decode(bytes: &[u8]) -> Result<Fork, Error>
-        ensures { let r = specs.read_value (specs.deneb_Fork false) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
-    {
-        if bytes.len() != 16 { return Err(Error::Length); }
-        let (x0, rest) = bytes.split_at(4);
-        let (x1, x2) = rest.split_at(4);
-        let previous_version = match <[u8; 4] as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
-        let current_version = match <[u8; 4] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
-        let epoch = match <u64 as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
-        Ok(Fork { previous_version, current_version, epoch })
-    }
-
-    #[total]
-    pub fn ssz_encode(&self) -> Vec<u8>
-        ensures { let w = specs.write_value (specs.deneb_Fork false) self.now in w.0 × (result ≡ w.1) }
-    {
-        let mut out = Vec::with_capacity(16);
-        self.write(&mut out);
-        out
-    }
-
-    #[total]
-    pub fn hash_tree_root(&self) -> Root
-        ensures { result ≡ specs.root (specs.build_tree (specs.deneb_Fork false) self.now false []) }
-    {
-        self.root()
-    }
-
-    #[total]
-    pub fn to_value(&self) -> Value
-        ensures { result ≡ self.now }
-    {
-        Value::Sequence(vec![bytes_value(&self.previous_version), bytes_value(&self.current_version), Value::Uint64(self.epoch)])
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Checkpoint {
-    pub epoch: u64,
-    pub root: [u8; 32],
-}
-
-impl core::marker::Model for Checkpoint {
-    ghost Value = { specs.Value };
-    ghost Checkpoint = { λ epoch root. specs.sequence (specs.values [ specs.number 8 epoch, specs.octets root ]) };
-}
-
-impl Fixed for Checkpoint {
-    ghost schema = { specs.deneb_Checkpoint false };
-    ghost value = { λ it. it };
-    ghost width = { 40 };
-
-    #[total]
-    fn width() -> usize { 40 }
-
-    #[total]
-    fn read(bytes: &[u8]) -> Result<Checkpoint, Error> {
-        Checkpoint::ssz_decode(bytes)
-    }
-
-    #[total]
-    fn write(&self, out: &mut Vec<u8>) {
-        self.valid();
-        let mut buf = [0u8; 40];
-        self.put(&mut buf);
-        crate::append_bytes(out, &buf);
-    }
-
-    #[total]
-    fn put(&self, out: &mut [u8]) {
-        let (x0, rest) = out.split_at_mut(8);
-        self.epoch.put(x0);
-        self.root.put(rest);
-    }
-
-    #[total]
-    fn root(&self) -> Root {
-        merkle(&[self.epoch.root(), self.root.root()], 1)
-    }
-
-    #[total]
-    fn valid(&self) {
-        self.epoch.valid();
-        self.root.valid();
-    }
-}
-
-impl Checkpoint {
-    #[total]
-    pub fn ssz_decode(bytes: &[u8]) -> Result<Checkpoint, Error>
-        ensures { let r = specs.read_value (specs.deneb_Checkpoint false) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
-    {
-        if bytes.len() != 40 { return Err(Error::Length); }
-        let (x0, x1) = bytes.split_at(8);
-        let epoch = match <u64 as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
-        let root = match <[u8; 32] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
-        Ok(Checkpoint { epoch, root })
-    }
-
-    #[total]
-    pub fn ssz_encode(&self) -> Vec<u8>
-        ensures { let w = specs.write_value (specs.deneb_Checkpoint false) self.now in w.0 × (result ≡ w.1) }
-    {
-        let mut out = Vec::with_capacity(40);
-        self.write(&mut out);
-        out
-    }
-
-    #[total]
-    pub fn hash_tree_root(&self) -> Root
-        ensures { result ≡ specs.root (specs.build_tree (specs.deneb_Checkpoint false) self.now false []) }
-    {
-        self.root()
-    }
-
-    #[total]
-    pub fn to_value(&self) -> Value
-        ensures { result ≡ self.now }
-    {
-        Value::Sequence(vec![Value::Uint64(self.epoch), bytes_value(&self.root)])
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Eth1Data {
@@ -561,6 +382,93 @@ impl ProposerSlashing {
         ensures { result ≡ self.now }
     {
         Value::Sequence(vec![self.signed_header_1.to_value(), self.signed_header_2.to_value()])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Checkpoint {
+    pub epoch: u64,
+    pub root: [u8; 32],
+}
+
+impl core::marker::Model for Checkpoint {
+    ghost Value = { specs.Value };
+    ghost Checkpoint = { λ epoch root. specs.sequence (specs.values [ specs.number 8 epoch, specs.octets root ]) };
+}
+
+impl Fixed for Checkpoint {
+    ghost schema = { specs.deneb_Checkpoint false };
+    ghost value = { λ it. it };
+    ghost width = { 40 };
+
+    #[total]
+    fn width() -> usize { 40 }
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<Checkpoint, Error> {
+        Checkpoint::ssz_decode(bytes)
+    }
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        self.valid();
+        let mut buf = [0u8; 40];
+        self.put(&mut buf);
+        crate::append_bytes(out, &buf);
+    }
+
+    #[total]
+    fn put(&self, out: &mut [u8]) {
+        let (x0, rest) = out.split_at_mut(8);
+        self.epoch.put(x0);
+        self.root.put(rest);
+    }
+
+    #[total]
+    fn root(&self) -> Root {
+        merkle(&[self.epoch.root(), self.root.root()], 1)
+    }
+
+    #[total]
+    fn valid(&self) {
+        self.epoch.valid();
+        self.root.valid();
+    }
+}
+
+impl Checkpoint {
+    #[total]
+    pub fn ssz_decode(bytes: &[u8]) -> Result<Checkpoint, Error>
+        ensures { let r = specs.read_value (specs.deneb_Checkpoint false) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() != 40 { return Err(Error::Length); }
+        let (x0, x1) = bytes.split_at(8);
+        let epoch = match <u64 as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let root = match <[u8; 32] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        Ok(Checkpoint { epoch, root })
+    }
+
+    #[total]
+    pub fn ssz_encode(&self) -> Vec<u8>
+        ensures { let w = specs.write_value (specs.deneb_Checkpoint false) self.now in w.0 × (result ≡ w.1) }
+    {
+        let mut out = Vec::with_capacity(40);
+        self.write(&mut out);
+        out
+    }
+
+    #[total]
+    pub fn hash_tree_root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (specs.deneb_Checkpoint false) self.now false []) }
+    {
+        self.root()
+    }
+
+    #[total]
+    pub fn to_value(&self) -> Value
+        ensures { result ≡ self.now }
+    {
+        Value::Sequence(vec![Value::Uint64(self.epoch), bytes_value(&self.root)])
     }
 }
 
@@ -1309,6 +1217,99 @@ impl SignedBLSToExecutionChange {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fork {
+    pub previous_version: [u8; 4],
+    pub current_version: [u8; 4],
+    pub epoch: u64,
+}
+
+impl core::marker::Model for Fork {
+    ghost Value = { specs.Value };
+    ghost Fork = { λ previous_version current_version epoch. specs.sequence (specs.values [ specs.octets previous_version, specs.octets current_version, specs.number 8 epoch ]) };
+}
+
+impl Fixed for Fork {
+    ghost schema = { specs.deneb_Fork false };
+    ghost value = { λ it. it };
+    ghost width = { 16 };
+
+    #[total]
+    fn width() -> usize { 16 }
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<Fork, Error> {
+        Fork::ssz_decode(bytes)
+    }
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        self.valid();
+        let mut buf = [0u8; 16];
+        self.put(&mut buf);
+        crate::append_bytes(out, &buf);
+    }
+
+    #[total]
+    fn put(&self, out: &mut [u8]) {
+        let (x0, rest) = out.split_at_mut(4);
+        self.previous_version.put(x0);
+        let (x1, rest) = rest.split_at_mut(4);
+        self.current_version.put(x1);
+        self.epoch.put(rest);
+    }
+
+    #[total]
+    fn root(&self) -> Root {
+        merkle(&[self.previous_version.root(), self.current_version.root(), self.epoch.root()], 2)
+    }
+
+    #[total]
+    fn valid(&self) {
+        self.previous_version.valid();
+        self.current_version.valid();
+        self.epoch.valid();
+    }
+}
+
+impl Fork {
+    #[total]
+    pub fn ssz_decode(bytes: &[u8]) -> Result<Fork, Error>
+        ensures { let r = specs.read_value (specs.deneb_Fork false) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() != 16 { return Err(Error::Length); }
+        let (x0, rest) = bytes.split_at(4);
+        let (x1, x2) = rest.split_at(4);
+        let previous_version = match <[u8; 4] as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let current_version = match <[u8; 4] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let epoch = match <u64 as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
+        Ok(Fork { previous_version, current_version, epoch })
+    }
+
+    #[total]
+    pub fn ssz_encode(&self) -> Vec<u8>
+        ensures { let w = specs.write_value (specs.deneb_Fork false) self.now in w.0 × (result ≡ w.1) }
+    {
+        let mut out = Vec::with_capacity(16);
+        self.write(&mut out);
+        out
+    }
+
+    #[total]
+    pub fn hash_tree_root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (specs.deneb_Fork false) self.now false []) }
+    {
+        self.root()
+    }
+
+    #[total]
+    pub fn to_value(&self) -> Value
+        ensures { result ≡ self.now }
+    {
+        Value::Sequence(vec![bytes_value(&self.previous_version), bytes_value(&self.current_version), Value::Uint64(self.epoch)])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Validator {
     pub pubkey: [u8; 48],
     pub withdrawal_credentials: [u8; 32],
@@ -1718,30 +1719,30 @@ impl AttesterSlashing {
 }
 
 impl Variable for AttesterSlashing {
-    ghost schema = { specs.deneb_AttesterSlashing false };
+    ghost schema = { λ m. specs.deneb_AttesterSlashing m };
     ghost value = { λ it. it };
 
     #[total]
-    fn facts() {}
+    fn facts(minimal: bool) {}
 
     #[total]
-    fn size(&self) -> Result<usize, Error> {
-        self.size_at(false)
+    fn size(&self, minimal: bool) -> Result<usize, Error> {
+        self.size_at(minimal)
     }
 
     #[total]
-    fn write(&self, out: &mut Vec<u8>) {
-        self.write_at(false, out);
+    fn write(&self, minimal: bool, out: &mut Vec<u8>) {
+        self.write_at(minimal, out);
     }
 
     #[total]
-    fn read(bytes: &[u8]) -> Result<AttesterSlashing, Error> {
-        AttesterSlashing::read_at(bytes, false)
+    fn read(bytes: &[u8], minimal: bool) -> Result<AttesterSlashing, Error> {
+        AttesterSlashing::read_at(bytes, minimal)
     }
 
     #[total]
-    fn root(&self) -> Result<Root, Error> {
-        self.root_at(false)
+    fn root(&self, minimal: bool) -> Result<Root, Error> {
+        self.root_at(minimal)
     }
 
     #[total]
@@ -1851,30 +1852,30 @@ impl Attestation {
 }
 
 impl Variable for Attestation {
-    ghost schema = { specs.deneb_Attestation false };
+    ghost schema = { λ m. specs.deneb_Attestation m };
     ghost value = { λ it. it };
 
     #[total]
-    fn facts() {}
+    fn facts(minimal: bool) {}
 
     #[total]
-    fn size(&self) -> Result<usize, Error> {
-        self.size_at(false)
+    fn size(&self, minimal: bool) -> Result<usize, Error> {
+        self.size_at(minimal)
     }
 
     #[total]
-    fn write(&self, out: &mut Vec<u8>) {
-        self.write_at(false, out);
+    fn write(&self, minimal: bool, out: &mut Vec<u8>) {
+        self.write_at(minimal, out);
     }
 
     #[total]
-    fn read(bytes: &[u8]) -> Result<Attestation, Error> {
-        Attestation::read_at(bytes, false)
+    fn read(bytes: &[u8], minimal: bool) -> Result<Attestation, Error> {
+        Attestation::read_at(bytes, minimal)
     }
 
     #[total]
-    fn root(&self) -> Result<Root, Error> {
-        self.root_at(false)
+    fn root(&self, minimal: bool) -> Result<Root, Error> {
+        self.root_at(minimal)
     }
 
     #[total]
@@ -1924,8 +1925,9 @@ impl SyncAggregate {
         if parts.len() != 2 { return Err(Error::Length); }
         let (x0, rest) = parts.split_first().unwrap();
         let (x1, _) = rest.split_first().unwrap();
-        prove! { (specs.read_value (specs.deneb_SyncAggregate minimal) bytes.now).0 → (specs.read_value (specs.bit_vector (cond minimal 32 512)) x0.now.now).0 × (specs.read_value (specs.byte_vector 96) x1.now.now).0 };
-        let sync_committee_bits = match read_bitvector(x0, pick(minimal, 32, 512)) { Ok(v) => v, Err(e) => return Err(e) };
+        let lim0 = pick(minimal, 32, 512);
+        prove! { (specs.read_value (specs.deneb_SyncAggregate minimal) bytes.now).0 → (specs.read_value (specs.bit_vector lim0) x0.now.now).0 × (specs.read_value (specs.byte_vector 96) x1.now.now).0 };
+        let sync_committee_bits = match read_bitvector(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
         let sync_committee_signature = match <[u8; 96] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (specs.deneb_SyncAggregate minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.bits_value sync_committee_bits, specs.octets sync_committee_signature ]) ≡ r.1) };
         Ok(SyncAggregate { sync_committee_bits, sync_committee_signature })
@@ -2018,7 +2020,7 @@ impl ExecutionPayload {
         let n10 = match bytelist_size(&self.extra_data, 32) { Ok(n) => n, Err(e) => return Err(e) };
         self.base_fee_per_gas.valid();
         self.block_hash.valid();
-        let n13 = match var_list_size(&self.transactions, 1048576) { Ok(n) => n, Err(e) => return Err(e) };
+        let n13 = match var_list_size(&self.transactions, 1048576, minimal) { Ok(n) => n, Err(e) => return Err(e) };
         let n14 = match list_size(&self.withdrawals, pick(minimal, 4, 16)) { Ok(n) => n, Err(e) => return Err(e) };
         self.blob_gas_used.valid();
         self.excess_blob_gas.valid();
@@ -2049,13 +2051,13 @@ impl ExecutionPayload {
         let s1 = match bytelist_size(&self.extra_data, 32) { Ok(n) => n, Err(_) => 0 };
         let o1 = match crate::add(528, s1) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o1 as u32));
-        let s2 = match var_list_size(&self.transactions, 1048576) { Ok(n) => n, Err(_) => 0 };
+        let s2 = match var_list_size(&self.transactions, 1048576, minimal) { Ok(n) => n, Err(_) => 0 };
         let o2 = match crate::add(o1, s2) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o2 as u32));
         self.blob_gas_used.write(out);
         self.excess_blob_gas.write(out);
         write_bytelist(&self.extra_data, 32, out);
-        write_var_list(&self.transactions, 1048576, out);
+        write_var_list(&self.transactions, 1048576, minimal, out);
         write_list(&self.withdrawals, pick(minimal, 4, 16), out);
     }
 
@@ -2084,7 +2086,8 @@ impl ExecutionPayload {
         let (x14, rest) = rest.split_first().unwrap();
         let (x15, rest) = rest.split_first().unwrap();
         let (x16, _) = rest.split_first().unwrap();
-        prove! { (specs.read_value (specs.deneb_ExecutionPayload minimal) bytes.now).0 → (specs.read_value (specs.byte_vector 32) x0.now.now).0 × (specs.read_value (specs.byte_vector 20) x1.now.now).0 × (specs.read_value (specs.byte_vector 32) x2.now.now).0 × (specs.read_value (specs.byte_vector 32) x3.now.now).0 × (specs.read_value (specs.byte_vector 256) x4.now.now).0 × (specs.read_value (specs.byte_vector 32) x5.now.now).0 × (specs.read_value (specs.unsigned 8) x6.now.now).0 × (specs.read_value (specs.unsigned 8) x7.now.now).0 × (specs.read_value (specs.unsigned 8) x8.now.now).0 × (specs.read_value (specs.unsigned 8) x9.now.now).0 × (specs.read_value (specs.byte_list 32) x10.now.now).0 × (specs.read_value (specs.unsigned 32) x11.now.now).0 × (specs.read_value (specs.byte_vector 32) x12.now.now).0 × (specs.read_value (specs.list_of (specs.byte_list 1073741824) 1048576) x13.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_Withdrawal minimal) (cond minimal 4 16)) x14.now.now).0 × (specs.read_value (specs.unsigned 8) x15.now.now).0 × (specs.read_value (specs.unsigned 8) x16.now.now).0 };
+        let lim14 = pick(minimal, 4, 16);
+        prove! { (specs.read_value (specs.deneb_ExecutionPayload minimal) bytes.now).0 → (specs.read_value (specs.byte_vector 32) x0.now.now).0 × (specs.read_value (specs.byte_vector 20) x1.now.now).0 × (specs.read_value (specs.byte_vector 32) x2.now.now).0 × (specs.read_value (specs.byte_vector 32) x3.now.now).0 × (specs.read_value (specs.byte_vector 256) x4.now.now).0 × (specs.read_value (specs.byte_vector 32) x5.now.now).0 × (specs.read_value (specs.unsigned 8) x6.now.now).0 × (specs.read_value (specs.unsigned 8) x7.now.now).0 × (specs.read_value (specs.unsigned 8) x8.now.now).0 × (specs.read_value (specs.unsigned 8) x9.now.now).0 × (specs.read_value (specs.byte_list 32) x10.now.now).0 × (specs.read_value (specs.unsigned 32) x11.now.now).0 × (specs.read_value (specs.byte_vector 32) x12.now.now).0 × (specs.read_value (specs.list_of (specs.byte_list 1073741824) 1048576) x13.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_Withdrawal minimal) lim14) x14.now.now).0 × (specs.read_value (specs.unsigned 8) x15.now.now).0 × (specs.read_value (specs.unsigned 8) x16.now.now).0 };
         let parent_hash = match <[u8; 32] as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
         let fee_recipient = match <[u8; 20] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
         let state_root = match <[u8; 32] as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
@@ -2098,8 +2101,8 @@ impl ExecutionPayload {
         let extra_data = match read_bytelist(x10, 32) { Ok(v) => v, Err(e) => return Err(e) };
         let base_fee_per_gas = match <U256 as Fixed>::read(x11) { Ok(v) => v, Err(e) => return Err(e) };
         let block_hash = match <[u8; 32] as Fixed>::read(x12) { Ok(v) => v, Err(e) => return Err(e) };
-        let transactions = match read_var_list(x13, 1048576) { Ok(v) => v, Err(e) => return Err(e) };
-        let withdrawals = match read_list(x14, pick(minimal, 4, 16)) { Ok(v) => v, Err(e) => return Err(e) };
+        let transactions = match read_var_list(x13, 1048576, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let withdrawals = match read_list(x14, lim14) { Ok(v) => v, Err(e) => return Err(e) };
         let blob_gas_used = match <u64 as Fixed>::read(x15) { Ok(v) => v, Err(e) => return Err(e) };
         let excess_blob_gas = match <u64 as Fixed>::read(x16) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (specs.deneb_ExecutionPayload minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.octets parent_hash, specs.octets fee_recipient, specs.octets state_root, specs.octets receipts_root, specs.octets logs_bloom, specs.octets prev_randao, specs.number 8 block_number, specs.number 8 gas_limit, specs.number 8 gas_used, specs.number 8 timestamp, specs.octets extra_data, base_fee_per_gas, specs.octets block_hash, specs.sequence (specs.values (map (λ x. x) transactions)), specs.sequence (specs.values (map (λ x. x) withdrawals)), specs.number 8 blob_gas_used, specs.number 8 excess_blob_gas ]) ≡ r.1) };
@@ -2110,7 +2113,7 @@ impl ExecutionPayload {
     pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
         ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_ExecutionPayload minimal) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_ExecutionPayload minimal) self.now).0 → ⊥) ] }
     {
-        let r13 = match var_list_root(&self.transactions, 1048576) { Ok(r) => r, Err(e) => return Err(e) };
+        let r13 = match var_list_root(&self.transactions, 1048576, minimal) { Ok(r) => r, Err(e) => return Err(e) };
         let r14 = match list_root(&self.withdrawals, pick(minimal, 4, 16)) { Ok(r) => r, Err(e) => return Err(e) };
         Ok(merkle(&[self.parent_hash.root(), self.fee_recipient.root(), self.state_root.root(), self.receipts_root.root(), self.logs_bloom.root(), self.prev_randao.root(), self.block_number.root(), self.gas_limit.root(), self.gas_used.root(), self.timestamp.root(), bytelist_root(&self.extra_data, 32), self.base_fee_per_gas.root(), self.block_hash.root(), r13, r14, self.blob_gas_used.root(), self.excess_blob_gas.root()], 5))
     }
@@ -2167,281 +2170,6 @@ impl ExecutionPayload {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct ExecutionPayloadHeader {
-    pub parent_hash: [u8; 32],
-    pub fee_recipient: [u8; 20],
-    pub state_root: [u8; 32],
-    pub receipts_root: [u8; 32],
-    pub logs_bloom: [u8; 256],
-    pub prev_randao: [u8; 32],
-    pub block_number: u64,
-    pub gas_limit: u64,
-    pub gas_used: u64,
-    pub timestamp: u64,
-    pub extra_data: Vec<u8>,
-    pub base_fee_per_gas: U256,
-    pub block_hash: [u8; 32],
-    pub transactions_root: [u8; 32],
-    pub withdrawals_root: [u8; 32],
-    pub blob_gas_used: u64,
-    pub excess_blob_gas: u64,
-}
-
-impl core::marker::Model for ExecutionPayloadHeader {
-    ghost Value = { specs.Value };
-    ghost ExecutionPayloadHeader = { λ parent_hash fee_recipient state_root receipts_root logs_bloom prev_randao block_number gas_limit gas_used timestamp extra_data base_fee_per_gas block_hash transactions_root withdrawals_root blob_gas_used excess_blob_gas. specs.sequence (specs.values [ specs.octets parent_hash, specs.octets fee_recipient, specs.octets state_root, specs.octets receipts_root, specs.octets logs_bloom, specs.octets prev_randao, specs.number 8 block_number, specs.number 8 gas_limit, specs.number 8 gas_used, specs.number 8 timestamp, specs.octets extra_data, base_fee_per_gas, specs.octets block_hash, specs.octets transactions_root, specs.octets withdrawals_root, specs.number 8 blob_gas_used, specs.number 8 excess_blob_gas ]) };
-}
-
-impl ExecutionPayloadHeader {
-    #[total]
-    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
-        ensures { let w = specs.write_value (specs.deneb_ExecutionPayloadHeader minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
-    {
-        self.parent_hash.valid();
-        self.fee_recipient.valid();
-        self.state_root.valid();
-        self.receipts_root.valid();
-        self.logs_bloom.valid();
-        self.prev_randao.valid();
-        self.block_number.valid();
-        self.gas_limit.valid();
-        self.gas_used.valid();
-        self.timestamp.valid();
-        let n10 = match bytelist_size(&self.extra_data, 32) { Ok(n) => n, Err(e) => return Err(e) };
-        self.base_fee_per_gas.valid();
-        self.block_hash.valid();
-        self.transactions_root.valid();
-        self.withdrawals_root.valid();
-        self.blob_gas_used.valid();
-        self.excess_blob_gas.valid();
-        let t0 = match crate::add(584, n10) { Ok(t) => t, Err(e) => return Err(e) };
-        Ok(t0)
-    }
-
-    #[total]
-    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
-        requires { (specs.write_value (specs.deneb_ExecutionPayloadHeader minimal) self.now).0 }
-        ensures { out.new ≡ out.old ++ (specs.write_value (specs.deneb_ExecutionPayloadHeader minimal) self.now).1 }
-    {
-        self.parent_hash.write(out);
-        self.fee_recipient.write(out);
-        self.state_root.write(out);
-        self.receipts_root.write(out);
-        self.logs_bloom.write(out);
-        self.prev_randao.write(out);
-        self.block_number.write(out);
-        self.gas_limit.write(out);
-        self.gas_used.write(out);
-        self.timestamp.write(out);
-        crate::append_bytes(out, &crate::encode_uint32(584));
-        self.base_fee_per_gas.write(out);
-        self.block_hash.write(out);
-        self.transactions_root.write(out);
-        self.withdrawals_root.write(out);
-        self.blob_gas_used.write(out);
-        self.excess_blob_gas.write(out);
-        write_bytelist(&self.extra_data, 32, out);
-    }
-
-    #[total]
-    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<ExecutionPayloadHeader, Error>
-        ensures { let r = specs.read_value (specs.deneb_ExecutionPayloadHeader minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
-    {
-        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
-        let widths = [Some(32), Some(20), Some(32), Some(32), Some(256), Some(32), Some(8), Some(8), Some(8), Some(8), None, Some(32), Some(32), Some(32), Some(32), Some(8), Some(8)];
-        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
-        if parts.len() != 17 { return Err(Error::Length); }
-        let (x0, rest) = parts.split_first().unwrap();
-        let (x1, rest) = rest.split_first().unwrap();
-        let (x2, rest) = rest.split_first().unwrap();
-        let (x3, rest) = rest.split_first().unwrap();
-        let (x4, rest) = rest.split_first().unwrap();
-        let (x5, rest) = rest.split_first().unwrap();
-        let (x6, rest) = rest.split_first().unwrap();
-        let (x7, rest) = rest.split_first().unwrap();
-        let (x8, rest) = rest.split_first().unwrap();
-        let (x9, rest) = rest.split_first().unwrap();
-        let (x10, rest) = rest.split_first().unwrap();
-        let (x11, rest) = rest.split_first().unwrap();
-        let (x12, rest) = rest.split_first().unwrap();
-        let (x13, rest) = rest.split_first().unwrap();
-        let (x14, rest) = rest.split_first().unwrap();
-        let (x15, rest) = rest.split_first().unwrap();
-        let (x16, _) = rest.split_first().unwrap();
-        prove! { (specs.read_value (specs.deneb_ExecutionPayloadHeader minimal) bytes.now).0 → (specs.read_value (specs.byte_vector 32) x0.now.now).0 × (specs.read_value (specs.byte_vector 20) x1.now.now).0 × (specs.read_value (specs.byte_vector 32) x2.now.now).0 × (specs.read_value (specs.byte_vector 32) x3.now.now).0 × (specs.read_value (specs.byte_vector 256) x4.now.now).0 × (specs.read_value (specs.byte_vector 32) x5.now.now).0 × (specs.read_value (specs.unsigned 8) x6.now.now).0 × (specs.read_value (specs.unsigned 8) x7.now.now).0 × (specs.read_value (specs.unsigned 8) x8.now.now).0 × (specs.read_value (specs.unsigned 8) x9.now.now).0 × (specs.read_value (specs.byte_list 32) x10.now.now).0 × (specs.read_value (specs.unsigned 32) x11.now.now).0 × (specs.read_value (specs.byte_vector 32) x12.now.now).0 × (specs.read_value (specs.byte_vector 32) x13.now.now).0 × (specs.read_value (specs.byte_vector 32) x14.now.now).0 × (specs.read_value (specs.unsigned 8) x15.now.now).0 × (specs.read_value (specs.unsigned 8) x16.now.now).0 };
-        let parent_hash = match <[u8; 32] as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
-        let fee_recipient = match <[u8; 20] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
-        let state_root = match <[u8; 32] as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
-        let receipts_root = match <[u8; 32] as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
-        let logs_bloom = match <[u8; 256] as Fixed>::read(x4) { Ok(v) => v, Err(e) => return Err(e) };
-        let prev_randao = match <[u8; 32] as Fixed>::read(x5) { Ok(v) => v, Err(e) => return Err(e) };
-        let block_number = match <u64 as Fixed>::read(x6) { Ok(v) => v, Err(e) => return Err(e) };
-        let gas_limit = match <u64 as Fixed>::read(x7) { Ok(v) => v, Err(e) => return Err(e) };
-        let gas_used = match <u64 as Fixed>::read(x8) { Ok(v) => v, Err(e) => return Err(e) };
-        let timestamp = match <u64 as Fixed>::read(x9) { Ok(v) => v, Err(e) => return Err(e) };
-        let extra_data = match read_bytelist(x10, 32) { Ok(v) => v, Err(e) => return Err(e) };
-        let base_fee_per_gas = match <U256 as Fixed>::read(x11) { Ok(v) => v, Err(e) => return Err(e) };
-        let block_hash = match <[u8; 32] as Fixed>::read(x12) { Ok(v) => v, Err(e) => return Err(e) };
-        let transactions_root = match <[u8; 32] as Fixed>::read(x13) { Ok(v) => v, Err(e) => return Err(e) };
-        let withdrawals_root = match <[u8; 32] as Fixed>::read(x14) { Ok(v) => v, Err(e) => return Err(e) };
-        let blob_gas_used = match <u64 as Fixed>::read(x15) { Ok(v) => v, Err(e) => return Err(e) };
-        let excess_blob_gas = match <u64 as Fixed>::read(x16) { Ok(v) => v, Err(e) => return Err(e) };
-        prove! { let r = specs.read_value (specs.deneb_ExecutionPayloadHeader minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.octets parent_hash, specs.octets fee_recipient, specs.octets state_root, specs.octets receipts_root, specs.octets logs_bloom, specs.octets prev_randao, specs.number 8 block_number, specs.number 8 gas_limit, specs.number 8 gas_used, specs.number 8 timestamp, specs.octets extra_data, base_fee_per_gas, specs.octets block_hash, specs.octets transactions_root, specs.octets withdrawals_root, specs.number 8 blob_gas_used, specs.number 8 excess_blob_gas ]) ≡ r.1) };
-        Ok(ExecutionPayloadHeader { parent_hash, fee_recipient, state_root, receipts_root, logs_bloom, prev_randao, block_number, gas_limit, gas_used, timestamp, extra_data, base_fee_per_gas, block_hash, transactions_root, withdrawals_root, blob_gas_used, excess_blob_gas })
-    }
-
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_ExecutionPayloadHeader minimal) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_ExecutionPayloadHeader minimal) self.now).0 → ⊥) ] }
-    {
-        Ok(merkle(&[self.parent_hash.root(), self.fee_recipient.root(), self.state_root.root(), self.receipts_root.root(), self.logs_bloom.root(), self.prev_randao.root(), self.block_number.root(), self.gas_limit.root(), self.gas_used.root(), self.timestamp.root(), bytelist_root(&self.extra_data, 32), self.base_fee_per_gas.root(), self.block_hash.root(), self.transactions_root.root(), self.withdrawals_root.root(), self.blob_gas_used.root(), self.excess_blob_gas.root()], 5))
-    }
-
-    /// Nothing at run time: the value reads back as itself.
-    #[total]
-    pub(crate) fn native_at(&self)
-        ensures { specs.NativeValue self.now }
-    {
-        self.parent_hash.valid();
-        self.fee_recipient.valid();
-        self.state_root.valid();
-        self.receipts_root.valid();
-        self.logs_bloom.valid();
-        self.prev_randao.valid();
-        self.block_number.valid();
-        self.gas_limit.valid();
-        self.gas_used.valid();
-        self.timestamp.valid();
-        self.base_fee_per_gas.valid();
-        self.block_hash.valid();
-        self.transactions_root.valid();
-        self.withdrawals_root.valid();
-        self.blob_gas_used.valid();
-        self.excess_blob_gas.valid();
-    }
-
-    /// The SSZ bytes of the value, if it has them.
-    #[total]
-    pub fn ssz_encode(&self) -> Result<Vec<u8>, Error>
-        ensures { let w = specs.write_value (specs.deneb_ExecutionPayloadHeader false) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
-    {
-        let n = match self.size_at(false) { Ok(n) => n, Err(e) => return Err(e) };
-        let mut out = Vec::with_capacity(n);
-        self.write_at(false, &mut out);
-        Ok(out)
-    }
-
-    /// The value whose SSZ bytes these are, if they are one.
-    #[total]
-    pub fn ssz_decode(bytes: &[u8]) -> Result<ExecutionPayloadHeader, Error>
-        ensures { let r = specs.read_value (specs.deneb_ExecutionPayloadHeader false) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
-    {
-        ExecutionPayloadHeader::read_at(bytes, false)
-    }
-
-    /// The hash tree root of the value, if it has one.
-    #[total]
-    pub fn hash_tree_root(&self) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_ExecutionPayloadHeader false) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_ExecutionPayloadHeader false) self.now).0 → ⊥) ] }
-    {
-        self.root_at(false)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SyncCommittee {
-    pub pubkeys: Vec<[u8; 48]>,
-    pub aggregate_pubkey: [u8; 48],
-}
-
-impl core::marker::Model for SyncCommittee {
-    ghost Value = { specs.Value };
-    ghost SyncCommittee = { λ pubkeys aggregate_pubkey. specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. specs.octets x) pubkeys)), specs.octets aggregate_pubkey ]) };
-}
-
-impl SyncCommittee {
-    #[total]
-    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
-        ensures { let w = specs.write_value (specs.deneb_SyncCommittee minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
-    {
-        let n0 = match vector_size(&self.pubkeys, pick(minimal, 32, 512)) { Ok(n) => n, Err(e) => return Err(e) };
-        if n0 != pick(minimal, 1536, 24576) { return Err(Error::Length); }
-        self.aggregate_pubkey.valid();
-        Ok(pick(minimal, 1584, 24624))
-    }
-
-    #[total]
-    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
-        requires { (specs.write_value (specs.deneb_SyncCommittee minimal) self.now).0 }
-        ensures { out.new ≡ out.old ++ (specs.write_value (specs.deneb_SyncCommittee minimal) self.now).1 }
-    {
-        write_vector_bytes(&self.pubkeys, pick(minimal, 32, 512), out);
-        self.aggregate_pubkey.write(out);
-    }
-
-    #[total]
-    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<SyncCommittee, Error>
-        ensures { let r = specs.read_value (specs.deneb_SyncCommittee minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
-    {
-        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
-        let widths = [Some(pick(minimal, 1536, 24576)), Some(48)];
-        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
-        if parts.len() != 2 { return Err(Error::Length); }
-        let (x0, rest) = parts.split_first().unwrap();
-        let (x1, _) = rest.split_first().unwrap();
-        prove! { (specs.read_value (specs.deneb_SyncCommittee minimal) bytes.now).0 → (specs.read_value (specs.vector_of (specs.byte_vector 48) (cond minimal 32 512)) x0.now.now).0 × (specs.read_value (specs.byte_vector 48) x1.now.now).0 };
-        let pubkeys = match read_vector(x0, pick(minimal, 32, 512)) { Ok(v) => v, Err(e) => return Err(e) };
-        let aggregate_pubkey = match <[u8; 48] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
-        prove! { let r = specs.read_value (specs.deneb_SyncCommittee minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. specs.octets x) pubkeys)), specs.octets aggregate_pubkey ]) ≡ r.1) };
-        Ok(SyncCommittee { pubkeys, aggregate_pubkey })
-    }
-
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_SyncCommittee minimal) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_SyncCommittee minimal) self.now).0 → ⊥) ] }
-    {
-        let r0 = match vector_root(&self.pubkeys, pick(minimal, 32, 512)) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[r0, self.aggregate_pubkey.root()], 1))
-    }
-
-    /// Nothing at run time: the value reads back as itself.
-    #[total]
-    pub(crate) fn native_at(&self)
-        ensures { specs.NativeValue self.now }
-    {
-        native_items(&self.pubkeys);
-        self.aggregate_pubkey.valid();
-    }
-
-    /// The SSZ bytes of the value, if it has them.
-    #[total]
-    pub fn ssz_encode(&self, minimal: bool) -> Result<Vec<u8>, Error>
-        ensures { let w = specs.write_value (specs.deneb_SyncCommittee minimal) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
-    {
-        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
-        let mut out = Vec::with_capacity(n);
-        self.write_at(minimal, &mut out);
-        Ok(out)
-    }
-
-    /// The value whose SSZ bytes these are, if they are one.
-    #[total]
-    pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<SyncCommittee, Error>
-        ensures { let r = specs.read_value (specs.deneb_SyncCommittee minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
-    {
-        SyncCommittee::read_at(bytes, minimal)
-    }
-
-    /// The hash tree root of the value, if it has one.
-    #[total]
-    pub fn hash_tree_root(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_SyncCommittee minimal) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_SyncCommittee minimal) self.now).0 → ⊥) ] }
-    {
-        self.root_at(minimal)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct BeaconBlockBody {
     pub randao_reveal: [u8; 96],
     pub eth1_data: Eth1Data,
@@ -2471,8 +2199,8 @@ impl BeaconBlockBody {
         self.eth1_data.valid();
         self.graffiti.valid();
         let n3 = match list_size(&self.proposer_slashings, 16) { Ok(n) => n, Err(e) => return Err(e) };
-        let n4 = match var_list_size(&self.attester_slashings, 2) { Ok(n) => n, Err(e) => return Err(e) };
-        let n5 = match var_list_size(&self.attestations, 128) { Ok(n) => n, Err(e) => return Err(e) };
+        let n4 = match var_list_size(&self.attester_slashings, 2, minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let n5 = match var_list_size(&self.attestations, 128, minimal) { Ok(n) => n, Err(e) => return Err(e) };
         let n6 = match list_size(&self.deposits, 16) { Ok(n) => n, Err(e) => return Err(e) };
         let n7 = match list_size(&self.voluntary_exits, 16) { Ok(n) => n, Err(e) => return Err(e) };
         let n8 = match self.sync_aggregate.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
@@ -2504,10 +2232,10 @@ impl BeaconBlockBody {
         let s1 = match list_size(&self.proposer_slashings, 16) { Ok(n) => n, Err(_) => 0 };
         let o1 = match crate::add(o0, s1) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o1 as u32));
-        let s2 = match var_list_size(&self.attester_slashings, 2) { Ok(n) => n, Err(_) => 0 };
+        let s2 = match var_list_size(&self.attester_slashings, 2, minimal) { Ok(n) => n, Err(_) => 0 };
         let o2 = match crate::add(o1, s2) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o2 as u32));
-        let s3 = match var_list_size(&self.attestations, 128) { Ok(n) => n, Err(_) => 0 };
+        let s3 = match var_list_size(&self.attestations, 128, minimal) { Ok(n) => n, Err(_) => 0 };
         let o3 = match crate::add(o2, s3) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o3 as u32));
         let s4 = match list_size(&self.deposits, 16) { Ok(n) => n, Err(_) => 0 };
@@ -2524,8 +2252,8 @@ impl BeaconBlockBody {
         let o7 = match crate::add(o6, s7) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o7 as u32));
         write_list(&self.proposer_slashings, 16, out);
-        write_var_list(&self.attester_slashings, 2, out);
-        write_var_list(&self.attestations, 128, out);
+        write_var_list(&self.attester_slashings, 2, minimal, out);
+        write_var_list(&self.attestations, 128, minimal, out);
         write_list(&self.deposits, 16, out);
         write_list(&self.voluntary_exits, 16, out);
         self.execution_payload.write_at(minimal, out);
@@ -2553,19 +2281,20 @@ impl BeaconBlockBody {
         let (x9, rest) = rest.split_first().unwrap();
         let (x10, rest) = rest.split_first().unwrap();
         let (x11, _) = rest.split_first().unwrap();
-        prove! { (specs.read_value (specs.deneb_BeaconBlockBody minimal) bytes.now).0 → (specs.read_value (specs.byte_vector 96) x0.now.now).0 × (specs.read_value (specs.deneb_Eth1Data minimal) x1.now.now).0 × (specs.read_value (specs.byte_vector 32) x2.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_ProposerSlashing minimal) 16) x3.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_AttesterSlashing minimal) 2) x4.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_Attestation minimal) 128) x5.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_Deposit minimal) 16) x6.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_SignedVoluntaryExit minimal) 16) x7.now.now).0 × (specs.read_value (specs.deneb_SyncAggregate minimal) x8.now.now).0 × (specs.read_value (specs.deneb_ExecutionPayload minimal) x9.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_SignedBLSToExecutionChange minimal) 16) x10.now.now).0 × (specs.read_value (specs.list_of (specs.byte_vector 48) (cond minimal 32 4096)) x11.now.now).0 };
+        let lim11 = pick(minimal, 32, 4096);
+        prove! { (specs.read_value (specs.deneb_BeaconBlockBody minimal) bytes.now).0 → (specs.read_value (specs.byte_vector 96) x0.now.now).0 × (specs.read_value (specs.deneb_Eth1Data minimal) x1.now.now).0 × (specs.read_value (specs.byte_vector 32) x2.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_ProposerSlashing minimal) 16) x3.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_AttesterSlashing minimal) 2) x4.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_Attestation minimal) 128) x5.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_Deposit minimal) 16) x6.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_SignedVoluntaryExit minimal) 16) x7.now.now).0 × (specs.read_value (specs.deneb_SyncAggregate minimal) x8.now.now).0 × (specs.read_value (specs.deneb_ExecutionPayload minimal) x9.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_SignedBLSToExecutionChange minimal) 16) x10.now.now).0 × (specs.read_value (specs.list_of (specs.byte_vector 48) lim11) x11.now.now).0 };
         let randao_reveal = match <[u8; 96] as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
         let eth1_data = match <Eth1Data as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
         let graffiti = match <[u8; 32] as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
         let proposer_slashings = match read_list(x3, 16) { Ok(v) => v, Err(e) => return Err(e) };
-        let attester_slashings = match read_var_list(x4, 2) { Ok(v) => v, Err(e) => return Err(e) };
-        let attestations = match read_var_list(x5, 128) { Ok(v) => v, Err(e) => return Err(e) };
+        let attester_slashings = match read_var_list(x4, 2, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let attestations = match read_var_list(x5, 128, minimal) { Ok(v) => v, Err(e) => return Err(e) };
         let deposits = match read_list(x6, 16) { Ok(v) => v, Err(e) => return Err(e) };
         let voluntary_exits = match read_list(x7, 16) { Ok(v) => v, Err(e) => return Err(e) };
         let sync_aggregate = match SyncAggregate::read_at(x8, minimal) { Ok(v) => v, Err(e) => return Err(e) };
         let execution_payload = match ExecutionPayload::read_at(x9, minimal) { Ok(v) => v, Err(e) => return Err(e) };
         let bls_to_execution_changes = match read_list(x10, 16) { Ok(v) => v, Err(e) => return Err(e) };
-        let blob_kzg_commitments = match read_list(x11, pick(minimal, 32, 4096)) { Ok(v) => v, Err(e) => return Err(e) };
+        let blob_kzg_commitments = match read_list(x11, lim11) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (specs.deneb_BeaconBlockBody minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.octets randao_reveal, eth1_data, specs.octets graffiti, specs.sequence (specs.values (map (λ x. x) proposer_slashings)), specs.sequence (specs.values (map (λ x. x) attester_slashings)), specs.sequence (specs.values (map (λ x. x) attestations)), specs.sequence (specs.values (map (λ x. x) deposits)), specs.sequence (specs.values (map (λ x. x) voluntary_exits)), sync_aggregate, execution_payload, specs.sequence (specs.values (map (λ x. x) bls_to_execution_changes)), specs.sequence (specs.values (map (λ x. specs.octets x) blob_kzg_commitments)) ]) ≡ r.1) };
         Ok(BeaconBlockBody { randao_reveal, eth1_data, graffiti, proposer_slashings, attester_slashings, attestations, deposits, voluntary_exits, sync_aggregate, execution_payload, bls_to_execution_changes, blob_kzg_commitments })
     }
@@ -2575,8 +2304,8 @@ impl BeaconBlockBody {
         ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_BeaconBlockBody minimal) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_BeaconBlockBody minimal) self.now).0 → ⊥) ] }
     {
         let r3 = match list_root(&self.proposer_slashings, 16) { Ok(r) => r, Err(e) => return Err(e) };
-        let r4 = match var_list_root(&self.attester_slashings, 2) { Ok(r) => r, Err(e) => return Err(e) };
-        let r5 = match var_list_root(&self.attestations, 128) { Ok(r) => r, Err(e) => return Err(e) };
+        let r4 = match var_list_root(&self.attester_slashings, 2, minimal) { Ok(r) => r, Err(e) => return Err(e) };
+        let r5 = match var_list_root(&self.attestations, 128, minimal) { Ok(r) => r, Err(e) => return Err(e) };
         let r6 = match list_root(&self.deposits, 16) { Ok(r) => r, Err(e) => return Err(e) };
         let r7 = match list_root(&self.voluntary_exits, 16) { Ok(r) => r, Err(e) => return Err(e) };
         let r8 = match self.sync_aggregate.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
@@ -2848,6 +2577,282 @@ impl SignedBeaconBlock {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SyncCommittee {
+    pub pubkeys: Vec<[u8; 48]>,
+    pub aggregate_pubkey: [u8; 48],
+}
+
+impl core::marker::Model for SyncCommittee {
+    ghost Value = { specs.Value };
+    ghost SyncCommittee = { λ pubkeys aggregate_pubkey. specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. specs.octets x) pubkeys)), specs.octets aggregate_pubkey ]) };
+}
+
+impl SyncCommittee {
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (specs.deneb_SyncCommittee minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n0 = match vector_size(&self.pubkeys, pick(minimal, 32, 512)) { Ok(n) => n, Err(e) => return Err(e) };
+        if n0 != pick(minimal, 1536, 24576) { return Err(Error::Length); }
+        self.aggregate_pubkey.valid();
+        Ok(pick(minimal, 1584, 24624))
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (specs.deneb_SyncCommittee minimal) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (specs.deneb_SyncCommittee minimal) self.now).1 }
+    {
+        write_vector_bytes(&self.pubkeys, pick(minimal, 32, 512), out);
+        self.aggregate_pubkey.write(out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<SyncCommittee, Error>
+        ensures { let r = specs.read_value (specs.deneb_SyncCommittee minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        let widths = [Some(pick(minimal, 1536, 24576)), Some(48)];
+        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
+        if parts.len() != 2 { return Err(Error::Length); }
+        let (x0, rest) = parts.split_first().unwrap();
+        let (x1, _) = rest.split_first().unwrap();
+        let lim0 = pick(minimal, 32, 512);
+        prove! { (specs.read_value (specs.deneb_SyncCommittee minimal) bytes.now).0 → (specs.read_value (specs.vector_of (specs.byte_vector 48) lim0) x0.now.now).0 × (specs.read_value (specs.byte_vector 48) x1.now.now).0 };
+        let pubkeys = match read_vector(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
+        let aggregate_pubkey = match <[u8; 48] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { let r = specs.read_value (specs.deneb_SyncCommittee minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. specs.octets x) pubkeys)), specs.octets aggregate_pubkey ]) ≡ r.1) };
+        Ok(SyncCommittee { pubkeys, aggregate_pubkey })
+    }
+
+    #[total]
+    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_SyncCommittee minimal) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_SyncCommittee minimal) self.now).0 → ⊥) ] }
+    {
+        let r0 = match vector_root(&self.pubkeys, pick(minimal, 32, 512)) { Ok(r) => r, Err(e) => return Err(e) };
+        Ok(merkle(&[r0, self.aggregate_pubkey.root()], 1))
+    }
+
+    /// Nothing at run time: the value reads back as itself.
+    #[total]
+    pub(crate) fn native_at(&self)
+        ensures { specs.NativeValue self.now }
+    {
+        native_items(&self.pubkeys);
+        self.aggregate_pubkey.valid();
+    }
+
+    /// The SSZ bytes of the value, if it has them.
+    #[total]
+    pub fn ssz_encode(&self, minimal: bool) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (specs.deneb_SyncCommittee minimal) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(n);
+        self.write_at(minimal, &mut out);
+        Ok(out)
+    }
+
+    /// The value whose SSZ bytes these are, if they are one.
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<SyncCommittee, Error>
+        ensures { let r = specs.read_value (specs.deneb_SyncCommittee minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        SyncCommittee::read_at(bytes, minimal)
+    }
+
+    /// The hash tree root of the value, if it has one.
+    #[total]
+    pub fn hash_tree_root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_SyncCommittee minimal) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_SyncCommittee minimal) self.now).0 → ⊥) ] }
+    {
+        self.root_at(minimal)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExecutionPayloadHeader {
+    pub parent_hash: [u8; 32],
+    pub fee_recipient: [u8; 20],
+    pub state_root: [u8; 32],
+    pub receipts_root: [u8; 32],
+    pub logs_bloom: [u8; 256],
+    pub prev_randao: [u8; 32],
+    pub block_number: u64,
+    pub gas_limit: u64,
+    pub gas_used: u64,
+    pub timestamp: u64,
+    pub extra_data: Vec<u8>,
+    pub base_fee_per_gas: U256,
+    pub block_hash: [u8; 32],
+    pub transactions_root: [u8; 32],
+    pub withdrawals_root: [u8; 32],
+    pub blob_gas_used: u64,
+    pub excess_blob_gas: u64,
+}
+
+impl core::marker::Model for ExecutionPayloadHeader {
+    ghost Value = { specs.Value };
+    ghost ExecutionPayloadHeader = { λ parent_hash fee_recipient state_root receipts_root logs_bloom prev_randao block_number gas_limit gas_used timestamp extra_data base_fee_per_gas block_hash transactions_root withdrawals_root blob_gas_used excess_blob_gas. specs.sequence (specs.values [ specs.octets parent_hash, specs.octets fee_recipient, specs.octets state_root, specs.octets receipts_root, specs.octets logs_bloom, specs.octets prev_randao, specs.number 8 block_number, specs.number 8 gas_limit, specs.number 8 gas_used, specs.number 8 timestamp, specs.octets extra_data, base_fee_per_gas, specs.octets block_hash, specs.octets transactions_root, specs.octets withdrawals_root, specs.number 8 blob_gas_used, specs.number 8 excess_blob_gas ]) };
+}
+
+impl ExecutionPayloadHeader {
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (specs.deneb_ExecutionPayloadHeader minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        self.parent_hash.valid();
+        self.fee_recipient.valid();
+        self.state_root.valid();
+        self.receipts_root.valid();
+        self.logs_bloom.valid();
+        self.prev_randao.valid();
+        self.block_number.valid();
+        self.gas_limit.valid();
+        self.gas_used.valid();
+        self.timestamp.valid();
+        let n10 = match bytelist_size(&self.extra_data, 32) { Ok(n) => n, Err(e) => return Err(e) };
+        self.base_fee_per_gas.valid();
+        self.block_hash.valid();
+        self.transactions_root.valid();
+        self.withdrawals_root.valid();
+        self.blob_gas_used.valid();
+        self.excess_blob_gas.valid();
+        let t0 = match crate::add(584, n10) { Ok(t) => t, Err(e) => return Err(e) };
+        Ok(t0)
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (specs.deneb_ExecutionPayloadHeader minimal) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (specs.deneb_ExecutionPayloadHeader minimal) self.now).1 }
+    {
+        self.parent_hash.write(out);
+        self.fee_recipient.write(out);
+        self.state_root.write(out);
+        self.receipts_root.write(out);
+        self.logs_bloom.write(out);
+        self.prev_randao.write(out);
+        self.block_number.write(out);
+        self.gas_limit.write(out);
+        self.gas_used.write(out);
+        self.timestamp.write(out);
+        crate::append_bytes(out, &crate::encode_uint32(584));
+        self.base_fee_per_gas.write(out);
+        self.block_hash.write(out);
+        self.transactions_root.write(out);
+        self.withdrawals_root.write(out);
+        self.blob_gas_used.write(out);
+        self.excess_blob_gas.write(out);
+        write_bytelist(&self.extra_data, 32, out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<ExecutionPayloadHeader, Error>
+        ensures { let r = specs.read_value (specs.deneb_ExecutionPayloadHeader minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        let widths = [Some(32), Some(20), Some(32), Some(32), Some(256), Some(32), Some(8), Some(8), Some(8), Some(8), None, Some(32), Some(32), Some(32), Some(32), Some(8), Some(8)];
+        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
+        if parts.len() != 17 { return Err(Error::Length); }
+        let (x0, rest) = parts.split_first().unwrap();
+        let (x1, rest) = rest.split_first().unwrap();
+        let (x2, rest) = rest.split_first().unwrap();
+        let (x3, rest) = rest.split_first().unwrap();
+        let (x4, rest) = rest.split_first().unwrap();
+        let (x5, rest) = rest.split_first().unwrap();
+        let (x6, rest) = rest.split_first().unwrap();
+        let (x7, rest) = rest.split_first().unwrap();
+        let (x8, rest) = rest.split_first().unwrap();
+        let (x9, rest) = rest.split_first().unwrap();
+        let (x10, rest) = rest.split_first().unwrap();
+        let (x11, rest) = rest.split_first().unwrap();
+        let (x12, rest) = rest.split_first().unwrap();
+        let (x13, rest) = rest.split_first().unwrap();
+        let (x14, rest) = rest.split_first().unwrap();
+        let (x15, rest) = rest.split_first().unwrap();
+        let (x16, _) = rest.split_first().unwrap();
+        prove! { (specs.read_value (specs.deneb_ExecutionPayloadHeader minimal) bytes.now).0 → (specs.read_value (specs.byte_vector 32) x0.now.now).0 × (specs.read_value (specs.byte_vector 20) x1.now.now).0 × (specs.read_value (specs.byte_vector 32) x2.now.now).0 × (specs.read_value (specs.byte_vector 32) x3.now.now).0 × (specs.read_value (specs.byte_vector 256) x4.now.now).0 × (specs.read_value (specs.byte_vector 32) x5.now.now).0 × (specs.read_value (specs.unsigned 8) x6.now.now).0 × (specs.read_value (specs.unsigned 8) x7.now.now).0 × (specs.read_value (specs.unsigned 8) x8.now.now).0 × (specs.read_value (specs.unsigned 8) x9.now.now).0 × (specs.read_value (specs.byte_list 32) x10.now.now).0 × (specs.read_value (specs.unsigned 32) x11.now.now).0 × (specs.read_value (specs.byte_vector 32) x12.now.now).0 × (specs.read_value (specs.byte_vector 32) x13.now.now).0 × (specs.read_value (specs.byte_vector 32) x14.now.now).0 × (specs.read_value (specs.unsigned 8) x15.now.now).0 × (specs.read_value (specs.unsigned 8) x16.now.now).0 };
+        let parent_hash = match <[u8; 32] as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let fee_recipient = match <[u8; 20] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let state_root = match <[u8; 32] as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
+        let receipts_root = match <[u8; 32] as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
+        let logs_bloom = match <[u8; 256] as Fixed>::read(x4) { Ok(v) => v, Err(e) => return Err(e) };
+        let prev_randao = match <[u8; 32] as Fixed>::read(x5) { Ok(v) => v, Err(e) => return Err(e) };
+        let block_number = match <u64 as Fixed>::read(x6) { Ok(v) => v, Err(e) => return Err(e) };
+        let gas_limit = match <u64 as Fixed>::read(x7) { Ok(v) => v, Err(e) => return Err(e) };
+        let gas_used = match <u64 as Fixed>::read(x8) { Ok(v) => v, Err(e) => return Err(e) };
+        let timestamp = match <u64 as Fixed>::read(x9) { Ok(v) => v, Err(e) => return Err(e) };
+        let extra_data = match read_bytelist(x10, 32) { Ok(v) => v, Err(e) => return Err(e) };
+        let base_fee_per_gas = match <U256 as Fixed>::read(x11) { Ok(v) => v, Err(e) => return Err(e) };
+        let block_hash = match <[u8; 32] as Fixed>::read(x12) { Ok(v) => v, Err(e) => return Err(e) };
+        let transactions_root = match <[u8; 32] as Fixed>::read(x13) { Ok(v) => v, Err(e) => return Err(e) };
+        let withdrawals_root = match <[u8; 32] as Fixed>::read(x14) { Ok(v) => v, Err(e) => return Err(e) };
+        let blob_gas_used = match <u64 as Fixed>::read(x15) { Ok(v) => v, Err(e) => return Err(e) };
+        let excess_blob_gas = match <u64 as Fixed>::read(x16) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { let r = specs.read_value (specs.deneb_ExecutionPayloadHeader minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.octets parent_hash, specs.octets fee_recipient, specs.octets state_root, specs.octets receipts_root, specs.octets logs_bloom, specs.octets prev_randao, specs.number 8 block_number, specs.number 8 gas_limit, specs.number 8 gas_used, specs.number 8 timestamp, specs.octets extra_data, base_fee_per_gas, specs.octets block_hash, specs.octets transactions_root, specs.octets withdrawals_root, specs.number 8 blob_gas_used, specs.number 8 excess_blob_gas ]) ≡ r.1) };
+        Ok(ExecutionPayloadHeader { parent_hash, fee_recipient, state_root, receipts_root, logs_bloom, prev_randao, block_number, gas_limit, gas_used, timestamp, extra_data, base_fee_per_gas, block_hash, transactions_root, withdrawals_root, blob_gas_used, excess_blob_gas })
+    }
+
+    #[total]
+    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_ExecutionPayloadHeader minimal) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_ExecutionPayloadHeader minimal) self.now).0 → ⊥) ] }
+    {
+        Ok(merkle(&[self.parent_hash.root(), self.fee_recipient.root(), self.state_root.root(), self.receipts_root.root(), self.logs_bloom.root(), self.prev_randao.root(), self.block_number.root(), self.gas_limit.root(), self.gas_used.root(), self.timestamp.root(), bytelist_root(&self.extra_data, 32), self.base_fee_per_gas.root(), self.block_hash.root(), self.transactions_root.root(), self.withdrawals_root.root(), self.blob_gas_used.root(), self.excess_blob_gas.root()], 5))
+    }
+
+    /// Nothing at run time: the value reads back as itself.
+    #[total]
+    pub(crate) fn native_at(&self)
+        ensures { specs.NativeValue self.now }
+    {
+        self.parent_hash.valid();
+        self.fee_recipient.valid();
+        self.state_root.valid();
+        self.receipts_root.valid();
+        self.logs_bloom.valid();
+        self.prev_randao.valid();
+        self.block_number.valid();
+        self.gas_limit.valid();
+        self.gas_used.valid();
+        self.timestamp.valid();
+        self.base_fee_per_gas.valid();
+        self.block_hash.valid();
+        self.transactions_root.valid();
+        self.withdrawals_root.valid();
+        self.blob_gas_used.valid();
+        self.excess_blob_gas.valid();
+    }
+
+    /// The SSZ bytes of the value, if it has them.
+    #[total]
+    pub fn ssz_encode(&self) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (specs.deneb_ExecutionPayloadHeader false) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n = match self.size_at(false) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(n);
+        self.write_at(false, &mut out);
+        Ok(out)
+    }
+
+    /// The value whose SSZ bytes these are, if they are one.
+    #[total]
+    pub fn ssz_decode(bytes: &[u8]) -> Result<ExecutionPayloadHeader, Error>
+        ensures { let r = specs.read_value (specs.deneb_ExecutionPayloadHeader false) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        ExecutionPayloadHeader::read_at(bytes, false)
+    }
+
+    /// The hash tree root of the value, if it has one.
+    #[total]
+    pub fn hash_tree_root(&self) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_ExecutionPayloadHeader false) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_ExecutionPayloadHeader false) self.now).0 → ⊥) ] }
+    {
+        self.root_at(false)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct BeaconState {
     pub genesis_time: u64,
     pub genesis_validators_root: [u8; 32],
@@ -3033,22 +3038,27 @@ impl BeaconState {
         let (x25, rest) = rest.split_first().unwrap();
         let (x26, rest) = rest.split_first().unwrap();
         let (x27, _) = rest.split_first().unwrap();
-        prove! { (specs.read_value (specs.deneb_BeaconState minimal) bytes.now).0 → (specs.read_value (specs.unsigned 8) x0.now.now).0 × (specs.read_value (specs.byte_vector 32) x1.now.now).0 × (specs.read_value (specs.unsigned 8) x2.now.now).0 × (specs.read_value (specs.deneb_Fork minimal) x3.now.now).0 × (specs.read_value (specs.deneb_BeaconBlockHeader minimal) x4.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) (cond minimal 64 8192)) x5.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) (cond minimal 64 8192)) x6.now.now).0 × (specs.read_value (specs.list_of (specs.byte_vector 32) 16777216) x7.now.now).0 × (specs.read_value (specs.deneb_Eth1Data minimal) x8.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_Eth1Data minimal) (cond minimal 32 2048)) x9.now.now).0 × (specs.read_value (specs.unsigned 8) x10.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_Validator minimal) 1099511627776) x11.now.now).0 × (specs.read_value (specs.list_of (specs.unsigned 8) 1099511627776) x12.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) (cond minimal 64 65536)) x13.now.now).0 × (specs.read_value (specs.vector_of (specs.unsigned 8) (cond minimal 64 8192)) x14.now.now).0 × (specs.read_value (specs.byte_list 1099511627776) x15.now.now).0 × (specs.read_value (specs.byte_list 1099511627776) x16.now.now).0 × (specs.read_value (specs.bit_vector 4) x17.now.now).0 × (specs.read_value (specs.deneb_Checkpoint minimal) x18.now.now).0 × (specs.read_value (specs.deneb_Checkpoint minimal) x19.now.now).0 × (specs.read_value (specs.deneb_Checkpoint minimal) x20.now.now).0 × (specs.read_value (specs.list_of (specs.unsigned 8) 1099511627776) x21.now.now).0 × (specs.read_value (specs.deneb_SyncCommittee minimal) x22.now.now).0 × (specs.read_value (specs.deneb_SyncCommittee minimal) x23.now.now).0 × (specs.read_value (specs.deneb_ExecutionPayloadHeader minimal) x24.now.now).0 × (specs.read_value (specs.unsigned 8) x25.now.now).0 × (specs.read_value (specs.unsigned 8) x26.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_HistoricalSummary minimal) 16777216) x27.now.now).0 };
+        let lim5 = pick(minimal, 64, 8192);
+        let lim6 = pick(minimal, 64, 8192);
+        let lim9 = pick(minimal, 32, 2048);
+        let lim13 = pick(minimal, 64, 65536);
+        let lim14 = pick(minimal, 64, 8192);
+        prove! { (specs.read_value (specs.deneb_BeaconState minimal) bytes.now).0 → (specs.read_value (specs.unsigned 8) x0.now.now).0 × (specs.read_value (specs.byte_vector 32) x1.now.now).0 × (specs.read_value (specs.unsigned 8) x2.now.now).0 × (specs.read_value (specs.deneb_Fork minimal) x3.now.now).0 × (specs.read_value (specs.deneb_BeaconBlockHeader minimal) x4.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) lim5) x5.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) lim6) x6.now.now).0 × (specs.read_value (specs.list_of (specs.byte_vector 32) 16777216) x7.now.now).0 × (specs.read_value (specs.deneb_Eth1Data minimal) x8.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_Eth1Data minimal) lim9) x9.now.now).0 × (specs.read_value (specs.unsigned 8) x10.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_Validator minimal) 1099511627776) x11.now.now).0 × (specs.read_value (specs.list_of (specs.unsigned 8) 1099511627776) x12.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) lim13) x13.now.now).0 × (specs.read_value (specs.vector_of (specs.unsigned 8) lim14) x14.now.now).0 × (specs.read_value (specs.byte_list 1099511627776) x15.now.now).0 × (specs.read_value (specs.byte_list 1099511627776) x16.now.now).0 × (specs.read_value (specs.bit_vector 4) x17.now.now).0 × (specs.read_value (specs.deneb_Checkpoint minimal) x18.now.now).0 × (specs.read_value (specs.deneb_Checkpoint minimal) x19.now.now).0 × (specs.read_value (specs.deneb_Checkpoint minimal) x20.now.now).0 × (specs.read_value (specs.list_of (specs.unsigned 8) 1099511627776) x21.now.now).0 × (specs.read_value (specs.deneb_SyncCommittee minimal) x22.now.now).0 × (specs.read_value (specs.deneb_SyncCommittee minimal) x23.now.now).0 × (specs.read_value (specs.deneb_ExecutionPayloadHeader minimal) x24.now.now).0 × (specs.read_value (specs.unsigned 8) x25.now.now).0 × (specs.read_value (specs.unsigned 8) x26.now.now).0 × (specs.read_value (specs.list_of (specs.deneb_HistoricalSummary minimal) 16777216) x27.now.now).0 };
         let genesis_time = match <u64 as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
         let genesis_validators_root = match <[u8; 32] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
         let slot = match <u64 as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
         let fork = match <Fork as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
         let latest_block_header = match <BeaconBlockHeader as Fixed>::read(x4) { Ok(v) => v, Err(e) => return Err(e) };
-        let block_roots = match read_vector(x5, pick(minimal, 64, 8192)) { Ok(v) => v, Err(e) => return Err(e) };
-        let state_roots = match read_vector(x6, pick(minimal, 64, 8192)) { Ok(v) => v, Err(e) => return Err(e) };
+        let block_roots = match read_vector(x5, lim5) { Ok(v) => v, Err(e) => return Err(e) };
+        let state_roots = match read_vector(x6, lim6) { Ok(v) => v, Err(e) => return Err(e) };
         let historical_roots = match read_list(x7, 16777216) { Ok(v) => v, Err(e) => return Err(e) };
         let eth1_data = match <Eth1Data as Fixed>::read(x8) { Ok(v) => v, Err(e) => return Err(e) };
-        let eth1_data_votes = match read_list(x9, pick(minimal, 32, 2048)) { Ok(v) => v, Err(e) => return Err(e) };
+        let eth1_data_votes = match read_list(x9, lim9) { Ok(v) => v, Err(e) => return Err(e) };
         let eth1_deposit_index = match <u64 as Fixed>::read(x10) { Ok(v) => v, Err(e) => return Err(e) };
         let validators = match read_list(x11, 1099511627776) { Ok(v) => v, Err(e) => return Err(e) };
         let balances = match read_list(x12, 1099511627776) { Ok(v) => v, Err(e) => return Err(e) };
-        let randao_mixes = match read_vector(x13, pick(minimal, 64, 65536)) { Ok(v) => v, Err(e) => return Err(e) };
-        let slashings = match read_vector(x14, pick(minimal, 64, 8192)) { Ok(v) => v, Err(e) => return Err(e) };
+        let randao_mixes = match read_vector(x13, lim13) { Ok(v) => v, Err(e) => return Err(e) };
+        let slashings = match read_vector(x14, lim14) { Ok(v) => v, Err(e) => return Err(e) };
         let previous_epoch_participation = match read_bytelist(x15, 1099511627776) { Ok(v) => v, Err(e) => return Err(e) };
         let current_epoch_participation = match read_bytelist(x16, 1099511627776) { Ok(v) => v, Err(e) => return Err(e) };
         let justification_bits = match read_bitvector(x17, 4) { Ok(v) => v, Err(e) => return Err(e) };
