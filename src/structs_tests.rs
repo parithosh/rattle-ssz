@@ -124,3 +124,121 @@ fn a_preset_limit_is_the_presets() {
     m.message.body.execution_payload.withdrawals = b.message.body.execution_payload.withdrawals.clone();
     assert!(m.ssz_encode(false).is_ok());
 }
+
+// ---- types from a description (tools/structs/examples.ssz): any container, union or progressive type
+
+use structs::examples::{
+    self as ex, Album, Circle, CircleBody, Figure, Item, Note, Path, Pixel, Point, Polygon, Reading, Record, Scene,
+    Shape, Square, SquareBody,
+};
+use structs::U256;
+
+fn polygon() -> Polygon {
+    Polygon {
+        points: vec![Point { x: 1, y: 2 }, Point { x: 3, y: 5 }, Point { x: 8, y: 13 }],
+        closed: true,
+        corners: vec![10, 20, 30, 40],
+        mask: Bitvector::from_bytes(&[0b1010_1010, 0b0000_0101], 12).unwrap(),
+    }
+}
+
+fn album(items: usize) -> Album {
+    Album {
+        title: b"holiday".to_vec(),
+        pixels: (0..5).map(|i| Pixel { at: Point { x: i, y: 2 * i }, color: [i as u8, 1, 2], lit: i % 2 == 0 }).collect(),
+        notes: vec![
+            Note { author: Point { x: 9, y: 9 }, text: b"first".to_vec(), seen: Bitlist::from_bytes(&[0b0001_0110]).unwrap(), digest: [3; 64] },
+            Note { author: Point { x: 0, y: 1 }, text: vec![], seen: Bitlist::from_bytes(&[0xff, 0x01]).unwrap(), digest: [0; 64] },
+        ],
+        items: (0..items as u64).map(|i| Item { id: i, owner: [i as u8; 20], weight: U256([7; 32]) }).collect(),
+        scores: vec![u64::MAX, 0, 42],
+        cover: vec![Point { x: 4, y: 4 }, Point { x: 5, y: 5 }],
+        flags: Bitlist::from_bytes(&[0b1011_0000, 0b0000_0001]).unwrap(),
+    }
+}
+
+fn scene(items: usize) -> Scene {
+    Scene {
+        shape: Shape::Polygon(polygon()),
+        path: Path(vec![Point { x: 1, y: 1 }, Point { x: 2, y: 3 }, Point { x: 5, y: 8 }]),
+        record: Record(Item { id: 77, owner: [5; 20], weight: U256([1; 32]) }),
+        figures: vec![
+            Figure::Square(Square(SquareBody { side: 4, color: [9, 8, 7] })),
+            Figure::Circle(Circle(CircleBody { radius: 3, center: Point { x: 6, y: 7 } })),
+        ],
+        album: album(items),
+        readings: (0..9u16)
+            .map(|i| Reading { sensor: i, count: 7, total: u128::MAX - i as u128, level: if i < 4 { 1 } else { 2 } })
+            .collect(),
+        levels: vec![1, u16::MAX, 300],
+        peaks: vec![u32::MAX, 0, 65536],
+    }
+}
+
+#[test]
+fn described_types_match_the_generic_codec_in_both_presets() {
+    for minimal in [false, true] {
+        let s = scene(3);
+        let schema = ex::schema_Scene(minimal);
+        let bytes = s.ssz_encode(minimal).unwrap();
+        let value = schema.decode(&bytes).unwrap();
+        assert_eq!(schema.encode(&value).unwrap(), bytes);
+        assert_eq!(Scene::ssz_decode(&bytes, minimal), Ok(s.clone()));
+        assert_eq!(s.hash_tree_root(minimal).unwrap(), schema.hash_tree_root(&value).unwrap());
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(Scene::ssz_decode(&longer, minimal).is_err());
+        assert!(schema.decode(&longer).is_err());
+    }
+}
+
+#[test]
+fn a_described_preset_limit_is_the_presets() {
+    // Album's items are at most 8 in the minimal preset and 128 in mainnet.
+    let s = scene(9);
+    assert!(s.ssz_encode(true).is_err());
+    assert!(s.hash_tree_root(true).is_err());
+    let bytes = s.ssz_encode(false).unwrap();
+    assert!(Scene::ssz_decode(&bytes, true).is_err());
+    assert!(ex::schema_Scene(true).decode(&bytes).is_err());
+    assert_eq!(Scene::ssz_decode(&bytes, false), Ok(s));
+}
+
+#[test]
+fn unions_and_progressive_types_match_the_generic_codec() {
+    fn check(bytes: &[u8], root: Root, schema: Schema) {
+        let value = schema.decode(bytes).unwrap();
+        assert_eq!(schema.encode(&value).unwrap(), bytes);
+        assert_eq!(root, schema.hash_tree_root(&value).unwrap());
+    }
+    for (tag, s) in [(1, Shape::Point(Point { x: 3, y: 4 })), (2, Shape::Polygon(polygon()))] {
+        let bytes = s.ssz_encode().unwrap();
+        assert_eq!(bytes[0], tag);
+        assert_eq!(Shape::ssz_decode(&bytes), Ok(s.clone()));
+        check(&bytes, s.hash_tree_root().unwrap(), ex::schema_Shape(false));
+    }
+    for f in scene(0).figures {
+        let bytes = f.ssz_encode().unwrap();
+        assert_eq!(Figure::ssz_decode(&bytes), Ok(f.clone()));
+        check(&bytes, f.hash_tree_root().unwrap(), ex::schema_Figure(false));
+    }
+    let path = scene(0).path;
+    check(&path.ssz_encode().unwrap(), path.hash_tree_root().unwrap(), ex::schema_Path(false));
+    let empty = Path(vec![]);
+    check(&empty.ssz_encode().unwrap(), empty.hash_tree_root().unwrap(), ex::schema_Path(false));
+    let record = scene(0).record;
+    check(&record.ssz_encode().unwrap(), record.hash_tree_root().unwrap(), ex::schema_Record(false));
+    // A progressive list hashes differently from a list of the same items.
+    let plain = Schema::List(Box::new(ex::schema_Point(false)), 1024);
+    let value = plain.decode(&path.ssz_encode().unwrap()).unwrap();
+    assert_ne!(path.hash_tree_root().unwrap(), plain.hash_tree_root(&value).unwrap());
+}
+
+#[test]
+fn a_union_refuses_what_the_generic_codec_refuses() {
+    let good = Shape::Point(Point { x: 1, y: 2 }).ssz_encode().unwrap();
+    for bad in [vec![], vec![0], vec![3, 0, 0], [vec![2], good[1..].to_vec()].concat(), good[..5].to_vec()] {
+        assert!(Shape::ssz_decode(&bad).is_err(), "{bad:?}");
+        assert!(ex::schema_Shape(false).decode(&bad).is_err(), "{bad:?}");
+    }
+}

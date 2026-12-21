@@ -1,0 +1,71 @@
+-- Unions and progressive types as the generated structs see them: a union writes its selector, then its option;
+-- a progressive type writes as the type inside it. Each generated union or progressive type reduces to these.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.Option use some, none
+from native.List use length
+from package.Rattle.ssz.specs use Schema, Value, write_value, read_value, union_of, compatible_union, progressive_of,
+    selected, compat_selected, select, Valid, write_child, read_child, selected_smaller, schema_size
+
+-- ---- unions
+
+pub union_write : (ss : Schema) (tag : ℕ) (s : Schema) (v : Value) → select ss tag ≡ some s →
+    let w = write_value (union_of ss) (selected tag v) in let x = write_value s v in
+    (w.1 ≡ tag ∷ x.1) × (w.0 → x.0 × (length (tag ∷ x.1) < 2 ^ 32)) ×
+    (Valid (union_of ss) → x.0 → length (tag ∷ x.1) < 2 ^ 32 → w.0)
+union_write ss tag s v hit =
+    let p = union_of ss in
+    let wc = write_child p s (omega only (selected_smaller ss tag s hit)) in
+    rw (hit, wc) (refl, λ ok. (ok.1.0, ok.1.1), λ valid ok small. (valid, (ok, small)))
+
+pub compat_write : (ss : Schema) (tag : ℕ) (s : Schema) (v : Value) → select ss tag ≡ some s →
+    let w = write_value (compatible_union ss) (compat_selected tag v) in let x = write_value s v in
+    (w.1 ≡ tag ∷ x.1) × (w.0 → x.0 × (length (tag ∷ x.1) < 2 ^ 32)) ×
+    (Valid (compatible_union ss) → x.0 → length (tag ∷ x.1) < 2 ^ 32 → w.0)
+compat_write ss tag s v hit =
+    let p = compatible_union ss in
+    let wc = write_child p s (omega only (selected_smaller ss tag s hit)) in
+    rw (hit, wc) (refl, λ ok. (ok.1.0, ok.1.1), λ valid ok small. (valid, (ok, small)))
+
+pub union_read : (ss : Schema) (tag : ℕ) (s : Schema) (bs : List ℕ) → select ss tag ≡ some s →
+    let r = read_value (union_of ss) (tag ∷ bs) in let x = read_value s bs in
+    (r.1 ≡ selected tag x.1) × (r.0 → x.0) × (Valid (union_of ss) → length (tag ∷ bs) < 2 ^ 32 → x.0 → r.0)
+union_read ss tag s bs hit =
+    let p = union_of ss in
+    let rc = read_child p s (omega only (selected_smaller ss tag s hit)) in
+    rw (hit, rc) (refl, λ ok. ok.3, λ valid small ok. (small, valid, tt, ok))
+
+pub compat_read : (ss : Schema) (tag : ℕ) (s : Schema) (bs : List ℕ) → select ss tag ≡ some s →
+    let r = read_value (compatible_union ss) (tag ∷ bs) in let x = read_value s bs in
+    (r.1 ≡ compat_selected tag x.1) × (r.0 → x.0) × (Valid (compatible_union ss) → length (tag ∷ bs) < 2 ^ 32 → x.0 → r.0)
+compat_read ss tag s bs hit =
+    let p = compatible_union ss in
+    let rc = read_child p s (omega only (selected_smaller ss tag s hit)) in
+    rw (hit, rc) (refl, λ ok. ok.3, λ valid small ok. (small, valid, tt, ok))
+
+-- A selector no option has, or no selector, reads as nothing.
+pub union_read_none : (ss : Schema) (tag : ℕ) (bs : List ℕ) → select ss tag ≡ none →
+    ((read_value (union_of ss) (tag ∷ bs)).0 → ⊥) × ((read_value (compatible_union ss) (tag ∷ bs)).0 → ⊥)
+union_read_none ss tag bs miss = rw (miss) (λ ok. ok.3, λ ok. ok.3)
+
+pub union_read_empty : (ss : Schema) →
+    ((read_value (union_of ss) []).0 → ⊥) × ((read_value (compatible_union ss) []).0 → ⊥)
+union_read_empty ss = (λ ok. ok.3, λ ok. ok.3)
+
+-- ---- progressive types
+
+pub progressive_write : (s : Schema) (m : List Bool) (v : Value) →
+    let w = write_value (progressive_of s m) v in let x = write_value s v in
+    (w.1 ≡ x.1) × (w.0 → x.0) × (Valid (progressive_of s m) → x.0 → w.0)
+progressive_write s m v =
+    let wc = write_child (progressive_of s m) s omega in
+    rw (wc) (refl, λ ok. ok.1, λ valid ok. (valid, ok))
+
+pub progressive_read : (s : Schema) (m : List Bool) (bs : List ℕ) →
+    let r = read_value (progressive_of s m) bs in let x = read_value s bs in
+    (r.1 ≡ x.1) × (r.0 → x.0) × (Valid (progressive_of s m) → x.0 → r.0)
+progressive_read s m bs =
+    let rc = read_child (progressive_of s m) s omega in
+    rw (rc) (refl, λ ok. ok.3, λ valid ok. (ok.0, valid, ok.2, ok))
