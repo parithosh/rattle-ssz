@@ -48,6 +48,18 @@ from Rattle.ssz.specs use Schema, PathPart, field_at, element_at, list_length, a
     route_step, route, path_index, get_generalized_index, depth, depth_bound, binary_path, spine_path, basic, slot_size, fixed
 from Refine.Embed use Naming, desc, placed_names
 from Refine.WellFormed use field_name, UintWidth, NamesOk, PlacedOk, UintWidths, DistinctNames, canon, canon_distinct, widths_sound
+from ml.Init.Prelude use ByteArray
+from ml.EthLib.Serialization.Ssz.Codec.Proof use node_root
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.PathSelection use PathSelects, PathSelects-reads
+from ml.Base.Cases use path-prop
+from std.Logic use ∥∥₁_elim
+from std.HLevel use ⊥_prop
+from Rattle.ssz.specs use Value, lookup, follow, schema_lookup
+from Refine.Embed use embed
+from Refine.Merkle use tree_of, tree_node
+from Refine.Nodes use Domain, node_root_answers_iff
+from Refine.Bind use pair_is_sha
+from Refine.Decode use ok_inj, ok_ne_error
 from Refine.Domain use widths_ok, deneb_shared, deneb_widths, forks_shared, forks_widths
 from Refine.WellFormed use valid_ok, valid_sound
 from Rattle.ssz.specs use members, nested_packed_index, progressive_gap_index, deneb_BeaconBlock, deneb_SignedBeaconBlock, deneb_BeaconState
@@ -878,3 +890,34 @@ forks_paths false =
      paths_shipped (gloas_SignedBeaconBlock false) (forks_shared false).7 refl (forks_widths false).7 refl,
      paths_shipped (gloas_BeaconState false) (forks_shared false).8 refl (forks_widths false).8 refl)
 
+-- ---- path selection (Codec/PathSelection `PathSelects.reads`): what EthLib selects along our path is our tree's node
+
+-- EthLib's `PathSelects` relates a path through a value to the node the path reaches in that value: a mixing word, a
+-- packed chunk, or the root of a nested value. Along one of our paths, read by `ml_path`, the node it selects on the
+-- embedded value is the node of our `build_tree` at our generalized index, and our tree has a node there.
+pub path_selects : (ν : Naming) (s : Schema) (v : Value) (path : List PathPart) (g : ℕ) (node : ByteArray) →
+    Domain s v → Addressed ν false s → get_generalized_index s path ≡ some g →
+    PathSelects (desc ν s) (embed v) (ml_path ν s path) node →
+    (lookup (tree_of s v) g ≡ none → ⊥) × (node ≡ tree_node (tree_of s v) g)
+path_selects ν s v path g node dom addr found sel =
+    let d = desc ν s in let x = embed v in let steps = ml_path ν s path in
+    let ours = path_gindex_addressed ν s path g addr found in
+    let answers = node_root_answers_iff pair_is_sha ν s v dom g in
+    let read : ((i : ℕ) × ((eth_index d steps ≡ Except-ok-con i) × (node_root d x i ≡ Except-ok-con node))) →
+            node_root d x g ≡ Except-ok-con node =
+        λ w. subst (λ k. node_root d x k ≡ Except-ok-con node) (ok_inj (sym w.1.0 ∙ ours)) w.1.1 in
+    let live : lookup (tree_of s v) g ≡ none → ⊥ = λ gone.
+        ∥∥₁_elim (PathSelects-reads d x steps node sel) ⊥_prop
+            (λ w. let refused = answers.1 gone in ok_ne_error (sym (read w) ∙ refused.1)) in
+    (live, ∥∥₁_elim (PathSelects-reads d x steps node sel) (path-prop ByteArray P.ByteArray-coded node (tree_node (tree_of s v) g))
+        (λ w. ok_inj (sym (read w) ∙ answers.0 live)))
+
+-- The same node is the one our own walker reaches: `follow` down our turns from the root.
+pub path_selects_follow : (ν : Naming) (s : Schema) (v : Value) (path : List PathPart) (bs : List Bool) (node : ByteArray) →
+    Domain s v → Addressed ν false s → route (some s) path ≡ some bs →
+    PathSelects (desc ν s) (embed v) (ml_path ν s path) node →
+    (follow (some (tree_of s v)) bs ≡ none → ⊥) × (node ≡ tree_node (tree_of s v) (path_index 1 bs))
+path_selects_follow ν s v path bs node dom addr r sel =
+    let at = schema_lookup s v path bs r in
+    let both = path_selects ν s v path (path_index 1 bs) node dom addr at.0 sel in
+    (λ gone. both.0 (at.1 ∙ gone), both.1)
