@@ -9,7 +9,7 @@ use spec_tests::types::minimal::{
     MAX_PROPOSER_SLASHINGS, MAX_VOLUNTARY_EXITS,
 };
 use spec_tests::types::phase0::{Deposit, Eth1Data, ProposerSlashing, SignedVoluntaryExit};
-use spec_tests::types::{deneb, minimal};
+use spec_tests::types::{deneb, electra, minimal};
 
 // libssz's minimal Deneb block with the fixture's MAX_BLOB_COMMITMENTS_PER_BLOCK
 // of 32 in place of libssz's 4096; otherwise `minimal::DenebSignedBeaconBlock`
@@ -76,6 +76,12 @@ fn main() {
         }
         "state-minimal" => {
             harness::run(&args, harness::library(decode::<minimal::DenebBeaconState>, encode, root, false))
+        }
+        c if c.starts_with("electra-block-") => {
+            harness::run(&args, harness::library(decode::<electra::BeaconBlock>, encode, root, false))
+        }
+        c if c.starts_with("electra-state-") => {
+            harness::run(&args, harness::library(decode::<electra::BeaconState>, encode, root, false))
         }
         _ => panic!("unknown case"),
     }

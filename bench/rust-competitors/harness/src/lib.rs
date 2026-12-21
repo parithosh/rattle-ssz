@@ -131,6 +131,17 @@ where
                 };
                 assert_eq!(result, expected);
             }
+            // One block's life on a node: decode it, root it, write it back out, in one loop.
+            "RoundTrip" => {
+                drop(packed);
+                let result = measure(operation, || {
+                    let value = decode(black_box(&input));
+                    let r = root(&value);
+                    (r, encode(&value))
+                });
+                assert_eq!(result.0, expected);
+                assert_eq!(result.1, input);
+            }
             _ => panic!("unknown operation"),
         }
     }
