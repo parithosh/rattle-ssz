@@ -1,0 +1,69 @@
+#![dialect(Rust)]
+
+//! Native structs for SSZ containers. `tools/structs.py` writes the types in the submodules from the
+//! schemas of `specs/Lib.antt`; this module holds what they share. Each type's `Model` is its `Value`.
+
+ghost { use Rattle.ssz.specs.Structs };
+ghost { from native.List use replicate };
+
+use crate::{Root, Value, append_bytes, decode_uint64, encode_uint64, merkle::padding, pair};
+
+pub mod deneb;
+
+/// The root of a uint64: its bytes, in the first chunk.
+#[total]
+pub(crate) fn uint64_root(x: u64) -> Root
+    ensures { result ≡ specs.little_endian 8 x ++ replicate 24 0 }
+{
+    let mut out = [0u8; 32];
+    out.split_at_mut(8).0.copy_from_slice(&encode_uint64(x));
+    out
+}
+
+/// `tree_root` of the leaves whose roots are `roots`, at `depth`.
+#[total]
+pub(crate) fn merkle(roots: &[Root], depth: u32) -> Root
+    requires { depth ≤ 64 }
+    ensures { result ≡ Structs.merkle_roots depth roots.now }
+{
+    if roots.is_empty() {
+        return padding(depth);
+    }
+    if depth == 0 {
+        return roots[0];
+    }
+    let half = 1u64 << (depth - 1);
+    let cut = if roots.len() as u64 > half { half as usize } else { roots.len() };
+    let (left, right) = roots.split_at(cut);
+    pair(merkle(left, depth - 1), merkle(right, depth - 1))
+}
+
+/// A slice of known length as an array.
+#[total]
+pub(crate) fn array<const N: usize>(bytes: &[u8]) -> [u8; N]
+    requires { length bytes.now ≡ N }
+    ensures { result ≡ bytes.now }
+{
+    let mut out = [0u8; N];
+    out.copy_from_slice(bytes);
+    out
+}
+
+/// A little-endian uint64 from exactly eight bytes.
+#[total]
+pub(crate) fn read_u64(bytes: &[u8]) -> u64
+    requires { length bytes.now ≡ 8 }
+    ensures { (result ≡ specs.of_little_endian bytes.now) × (specs.little_endian 8 result ≡ bytes.now) }
+{
+    match decode_uint64(bytes) { Ok(n) => n, Err(_) => 0 }
+}
+
+/// Bytes as a `Value`.
+#[total]
+pub(crate) fn bytes_value(bytes: &[u8]) -> Value
+    ensures { result ≡ specs.octets bytes.now }
+{
+    let mut out = Vec::new();
+    append_bytes(&mut out, bytes);
+    Value::Bytes(out)
+}

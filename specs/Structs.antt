@@ -1,0 +1,198 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌^◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌
+from std.Logic use ◌⊎◌, ◌↔◌, inl, inr
+from std.Option use Option, some, none
+from native.List use take-append-drop, take-length, drop-length, drop_of_length-le, take_of_length-le, length, get_elem?, get_or, take, drop, replicate, map-take, map-drop
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use map, append-nil
+from package.Rattle.ssz.specs use chunk_roots, chunk_at, tip
+from package.Rattle.ssz.specs use Schema, Value, container, members, sequence, values, more_values, empty_values
+from package.Rattle.ssz.specs use Slot, widths, field_widths, serialize_fields, Fits, head_size, Valid, Children, values_length, members_length, write_step, write_body, write_sequence
+from package.Rattle.ssz.specs use fields_round_trip, read_value, read_parts, smaller_reads, read_child, read_step, read_body, read_sequence, parse_fields, AcceptFields, fixed
+from package.Rattle.ssz.specs use root, pair, zero_root, tree_root, chunks, little_endian, unsigned, number, byte_vector, octets
+from package.Rattle.ssz.specs use Tree, build_tree, tree_step, sequence_tree, child_nodes, smaller_trees, tree_child, reduce_nodes
+from package.Rattle.ssz.specs use write_value, write_parts, smaller_writes, write_child, child, member_at, members_at, child_smaller
+
+-- What the members of a container write, field by field: each field by `write_value` of its own schema.
+abbrev pub field_writes : Value → List Schema → Type 0 × List (List ℕ)
+field_writes empty_values _ = (Unit {0}, [])
+field_writes (more_values v vs) (s ∷ ss) = let w = write_value s v in let r = field_writes vs ss in (w.0 × r.0, w.1 ∷ r.1)
+field_writes _ _ = (⊥, [])
+
+pub parts_write : (ss : List Schema) (j : ℕ) (vs : Value) → (rest : List Schema) →
+    ((i : ℕ) → member_at (members ss) (j + i) ≡ get_elem? rest i) →
+    write_parts (smaller_writes (container (members ss))) (container (members ss)) j vs ≡ field_writes vs rest
+parts_write ss j empty_values rest at = refl
+parts_write ss j (more_values v vs) [] at =
+    let here : member_at (members ss) j ≡ none = grind (at 0) in
+    rw (write_parts, child, here) refl
+parts_write ss j (more_values v vs) (s ∷ rest) at =
+    let p = container (members ss) in
+    let here : member_at (members ss) j ≡ some s = grind (at 0) in
+    let lt = child_smaller p j s here in
+    let ih = parts_write ss (suc j) vs rest (λ i. grind (at (suc i))) in
+    rw (write_parts, child, here, write_child p s lt, ih) refl
+parts_write ss j _ rest at = refl
+
+abbrev pub struct_widths : List Schema → List Value → List Slot
+struct_widths ss vs = widths (field_widths (container (members ss)) (length vs))
+
+-- A container of the members `ss` writes the fields `vs` when the schema is valid and each field writes,
+-- and then it writes their wires in its layout.
+pub write_struct_wire : (ss : List Schema) (vs : List Value) →
+    (write_value (container (members ss)) (sequence (values vs))).1 ≡ serialize_fields (struct_widths ss vs) (field_writes (values vs) ss).1
+write_struct_wire ss vs =
+    let p = container (members ss) in
+    let parts = parts_write ss 0 (values vs) ss (λ i. grind (members_at ss i)) in
+    rw (write_value, write_step, write_body, write_sequence, values_length vs, parts) refl
+
+pub write_struct_ok : (ss : List Schema) (vs : List Value) → let p = container (members ss) in
+    let f = field_writes (values vs) ss in let ws = struct_widths ss vs in
+    Valid p → length vs ≡ length ss → Children p (length vs) → f.0 → Fits ws f.1 (head_size ws) →
+    length (serialize_fields ws f.1) < 2 ^ 32 → (write_value p (sequence (values vs))).0
+write_struct_ok ss vs valid count children each fits small =
+    let p = container (members ss) in
+    let parts = parts_write ss 0 (values vs) ss (λ i. grind (members_at ss i)) in
+    rw (write_value, write_step, write_body, write_sequence, values_length vs, parts)
+      (valid, ((count ∙ sym (members_length ss), children, each, fits), small))
+
+-- What the members of a container read from their parts, field by field.
+abbrev pub field_reads : List (List ℕ) → List Schema → Type 0 × List Value
+field_reads [] _ = (Unit {0}, [])
+field_reads (b ∷ bs) (s ∷ ss) = let r = read_value s b in let rest = field_reads bs ss in (r.0 × rest.0, r.1 ∷ rest.1)
+field_reads (_ ∷ _) [] = (⊥, [])
+
+pub parts_read : (ss : List Schema) (j : ℕ) (bs : List (List ℕ)) → (rest : List Schema) →
+    ((i : ℕ) → member_at (members ss) (j + i) ≡ get_elem? rest i) →
+    read_parts (smaller_reads (container (members ss))) (container (members ss)) j bs ≡ field_reads bs rest
+parts_read ss j [] rest at = refl
+parts_read ss j (b ∷ bs) [] at =
+    let here : member_at (members ss) j ≡ none = grind (at 0) in
+    rw (read_parts, child, here) refl
+parts_read ss j (b ∷ bs) (s ∷ rest) at =
+    let p = container (members ss) in
+    let here : member_at (members ss) j ≡ some s = grind (at 0) in
+    let lt = child_smaller p j s here in
+    let ih = parts_read ss (suc j) bs rest (λ i. grind (at (suc i))) in
+    rw (read_parts, child, here, read_child p s lt, ih) refl
+
+abbrev pub struct_slots : List Schema → List Slot
+struct_slots ss = widths (field_widths (container (members ss)) (length ss))
+
+abbrev pub struct_parts : List Schema → List ℕ → List (List ℕ)
+struct_parts ss b = parse_fields (struct_slots ss) b
+
+-- A container of the members `ss` reads the fields that its members read from the parts of its layout.
+pub read_struct_value : (ss : List Schema) (b : List ℕ) →
+    (read_value (container (members ss)) b).1 ≡ sequence (values (field_reads (struct_parts ss b) ss).1)
+read_struct_value ss b =
+    let p = container (members ss) in
+    let parts = parts_read ss 0 (struct_parts ss b) ss (λ i. grind (members_at ss i)) in
+    rw (read_value, read_step, read_body, read_sequence, members_length ss, parts) refl
+
+pub read_struct_ok : (ss : List Schema) (b : List ℕ) → let p = container (members ss) in
+    let f = field_reads (struct_parts ss b) ss in
+    (read_value p b).0 ↔ ((length b < 2 ^ 32) × Valid p × (elim (fixed p) [ none ↦ Unit {0} | some w ↦ length b ≡ w ]) ×
+        ((length ss < suc (length b)) × Children p (length ss) × AcceptFields (struct_slots ss) b × f.0))
+read_struct_ok ss b =
+    let p = container (members ss) in
+    let parts = parts_read ss 0 (struct_parts ss b) ss (λ i. grind (members_at ss i)) in
+    rw (read_value, read_step, read_body, read_sequence, members_length ss, parts) ((λ x. x), (λ x. x))
+
+-- What the members of a container hash, field by field.
+abbrev pub field_trees : Value → List Schema → List Tree
+field_trees (more_values v vs) (s ∷ ss) = build_tree s v false [] ∷ field_trees vs ss
+field_trees _ _ = []
+
+pub parts_tree : (ss : List Schema) (j : ℕ) (vs : Value) → (rest : List Schema) →
+    ((i : ℕ) → member_at (members ss) (j + i) ≡ get_elem? rest i) →
+    child_nodes (smaller_trees (container (members ss))) (container (members ss)) j vs ≡ field_trees vs rest
+parts_tree ss j (more_values v vs) [] at =
+    let here : member_at (members ss) j ≡ none = grind (at 0) in
+    rw (child_nodes, child, here) refl
+parts_tree ss j (more_values v vs) (s ∷ rest) at =
+    let p = container (members ss) in
+    let here : member_at (members ss) j ≡ some s = grind (at 0) in
+    let lt = child_smaller p j s here in
+    let ih = parts_tree ss (suc j) vs rest (λ i. grind (at (suc i))) in
+    rw (child_nodes, child, here, tree_child p s lt, ih) refl
+parts_tree ss j _ rest at = refl
+
+-- A container of the members `ss` hashes the trees of its fields, at its width.
+pub struct_tree : (ss : List Schema) (vs : List Value) →
+    build_tree (container (members ss)) (sequence (values vs)) false [] ≡ reduce_nodes (field_trees (values vs) ss) (length vs)
+struct_tree ss vs =
+    let p = container (members ss) in
+    let parts = parts_tree ss 0 (values vs) ss (λ i. grind (members_at ss i)) in
+    rw (build_tree, tree_step, sequence_tree, values_length vs, parts) refl
+
+-- The parts of a container's bytes laid out by its own writer are the parts it was written from.
+pub struct_parts_of : (ss : List Schema) (b : List ℕ) (xs : List (List ℕ)) →
+    Fits (struct_slots ss) xs (head_size (struct_slots ss)) → serialize_fields (struct_slots ss) xs ≡ b →
+    struct_parts ss b ≡ xs
+struct_parts_of ss b xs fits wire = rw (← wire) (fields_round_trip (struct_slots ss) xs fits)
+
+-- `read_struct_ok` and `read_struct_value`, at parts known by other means.
+pub read_struct_at : (ss : List Schema) (b : List ℕ) (xs : List (List ℕ)) → struct_parts ss b ≡ xs →
+    let p = container (members ss) in let f = field_reads xs ss in
+    ((read_value p b).0 ↔ ((length b < 2 ^ 32) × Valid p × (elim (fixed p) [ none ↦ Unit {0} | some w ↦ length b ≡ w ]) ×
+        ((length ss < suc (length b)) × Children p (length ss) × AcceptFields (struct_slots ss) b × f.0))) ×
+    ((read_value p b).1 ≡ sequence (values f.1))
+read_struct_at ss b xs parts = rw (← parts) (read_struct_ok ss b, read_struct_value ss b)
+
+-- `tree_root` on the roots of its leaves alone.
+unfoldable pub merkle_roots : ℕ → List (List ℕ) → List ℕ
+merkle_roots zero rs = get_or rs 0 (zero_root 0)
+merkle_roots (suc d) rs = cond (eqb (length rs) 0) (zero_root (suc d))
+    (pair (merkle_roots d (take (2 ^ d) rs)) (merkle_roots d (drop (2 ^ d) rs)))
+
+pub tree_roots : (d : ℕ) (ts : List Tree) → root (tree_root d ts) ≡ merkle_roots d (map root ts)
+unfolding merkle_roots tree_root zero_root
+tree_roots zero [] = refl
+tree_roots zero (t ∷ ts) = refl
+tree_roots (suc d) [] = refl
+tree_roots (suc d) (t ∷ ts) =
+    let l = tree_roots d (take (2 ^ d) (t ∷ ts)) in let r = tree_roots d (drop (2 ^ d) (t ∷ ts)) in
+    grind (map-take, map-drop)
+
+pub merkle_empty : (d : ℕ) → merkle_roots d [] ≡ zero_root d
+unfolding merkle_roots
+merkle_empty zero = refl
+merkle_empty (suc d) = refl
+
+pub merkle_zero : (rs : List (List ℕ)) (x : List ℕ) → get_elem? rs 0 ≡ some x → merkle_roots 0 rs ≡ x
+unfolding merkle_roots
+merkle_zero [] x bad = absurd (grind)
+merkle_zero (r ∷ rs) x hit = grind
+
+pub merkle_step : (d : ℕ) (rs : List (List ℕ)) (c : ℕ) → 0 < length rs →
+    ((c ≡ 2 ^ d) × (2 ^ d < length rs)) ⊎ ((c ≡ length rs) × (length rs ≤ 2 ^ d)) →
+    merkle_roots (suc d) rs ≡ pair (merkle_roots d (take c rs)) (merkle_roots d (drop c rs))
+unfolding merkle_roots
+merkle_step d rs c pos (inl (cut, more)) = grind
+merkle_step d rs c pos (inr (cut, less)) =
+    let l : take (2 ^ d) rs ≡ take c rs = take_of_length-le rs {i = 2 ^ d} less ∙ sym (rw (cut) (take-length rs)) in
+    let r : drop (2 ^ d) rs ≡ drop c rs = drop_of_length-le rs {i = 2 ^ d} less ∙ sym (rw (cut) (drop-length rs)) in
+    grind
+
+-- The root of a uint64: its bytes in the first chunk.
+pub uint64_root : (x : ℕ) → root (build_tree (unsigned 8) (number 8 x) false []) ≡ little_endian 8 x ++ replicate 24 0
+unfolding tree_root chunks
+uint64_root x = refl
+
+-- The root of 32 bytes: the bytes.
+pub bytes32_root : (r : List ℕ) → length r ≡ 32 → root (build_tree (byte_vector 32) (octets r) false []) ≡ r
+unfolding tree_root chunks replicate
+bytes32_root r len =
+    let whole : take 32 r ≡ r = take_of_length-le r {i = 32} omega in
+    let at : chunk_at r 0 ≡ r = rw (whole, len) (append-nil r) in
+    let one0 : chunks r 1 ≡ [ tip (chunk_at r 0) 0 ] = refl in
+    let one : chunks r 1 ≡ [ tip r 0 ] = one0 ∙ ap (λ x. [ tip x 0 ]) at in
+    grind only (one, len)
+
+-- A split of `b` at `n`.
+pub split_cat : (b x r : List ℕ) (n : ℕ) → x ≡ take n b → r ≡ drop n b → b ≡ x ++ r
+split_cat b x r n front rest = rw (front, rest) (sym (take-append-drop n b))

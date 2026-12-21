@@ -1,0 +1,105 @@
+#![dialect(Rust)]
+
+ghost { use Rattle.ssz.specs.Structs };
+
+use crate::{Error, Root, Value, append_bytes, encode_uint64};
+use super::{array, bytes_value, merkle, read_u64, uint64_root};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Checkpoint {
+    pub epoch: u64,
+    pub root: [u8; 32],
+}
+
+impl core::marker::Model for Checkpoint {
+    ghost Value = { specs.Value };
+    ghost Checkpoint = { λ epoch root. specs.sequence (specs.values [ specs.number 8 epoch, specs.octets root ]) };
+}
+
+impl Checkpoint {
+    #[total]
+    pub fn ssz_append(&self, out: &mut Vec<u8>)
+        ensures { let w = specs.write_value (specs.deneb_Checkpoint false) self.now in w.0 × (out.new ≡ out.old ++ w.1) × (length w.1 ≡ 40) }
+    {
+        append_bytes(out, &encode_uint64(self.epoch));
+        append_bytes(out, &self.root);
+    }
+
+    #[total]
+    pub fn ssz_decode(bytes: &[u8]) -> Result<Checkpoint, Error>
+        ensures { let r = specs.read_value (specs.deneb_Checkpoint false) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() != 40 { return Err(Error::Length); }
+        let (x0, x1) = bytes.split_at(8);
+        Ok(Checkpoint { epoch: read_u64(x0), root: array::<32>(x1) })
+    }
+
+    #[total]
+    pub fn to_value(&self) -> Value
+        ensures { result ≡ self.now }
+    {
+        Value::Sequence(vec![Value::Uint64(self.epoch), bytes_value(&self.root)])
+    }
+
+    #[total]
+    pub fn hash_tree_root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (specs.deneb_Checkpoint false) self.now false []) }
+    {
+        merkle(&[uint64_root(self.epoch), self.root], 1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttestationData {
+    pub slot: u64,
+    pub index: u64,
+    pub beacon_block_root: [u8; 32],
+    pub source: Checkpoint,
+    pub target: Checkpoint,
+}
+
+impl core::marker::Model for AttestationData {
+    ghost Value = { specs.Value };
+    ghost AttestationData = { λ slot index beacon_block_root source target. specs.sequence (specs.values [ specs.number 8 slot, specs.number 8 index, specs.octets beacon_block_root, source, target ]) };
+}
+
+impl AttestationData {
+    #[total]
+    pub fn ssz_append(&self, out: &mut Vec<u8>)
+        ensures { let w = specs.write_value (specs.deneb_AttestationData false) self.now in w.0 × (out.new ≡ out.old ++ w.1) × (length w.1 ≡ 128) }
+    {
+        append_bytes(out, &encode_uint64(self.slot));
+        append_bytes(out, &encode_uint64(self.index));
+        append_bytes(out, &self.beacon_block_root);
+        self.source.ssz_append(out);
+        self.target.ssz_append(out);
+    }
+
+    #[total]
+    pub fn ssz_decode(bytes: &[u8]) -> Result<AttestationData, Error>
+        ensures { let r = specs.read_value (specs.deneb_AttestationData false) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() != 128 { return Err(Error::Length); }
+        let (x0, rest) = bytes.split_at(8);
+        let (x1, rest) = rest.split_at(8);
+        let (x2, rest) = rest.split_at(32);
+        let (x3, x4) = rest.split_at(40);
+        let source = match Checkpoint::ssz_decode(x3) { Ok(v) => v, Err(e) => return Err(e) };
+        let target = match Checkpoint::ssz_decode(x4) { Ok(v) => v, Err(e) => return Err(e) };
+        Ok(AttestationData { slot: read_u64(x0), index: read_u64(x1), beacon_block_root: array::<32>(x2), source, target })
+    }
+
+    #[total]
+    pub fn to_value(&self) -> Value
+        ensures { result ≡ self.now }
+    {
+        Value::Sequence(vec![Value::Uint64(self.slot), Value::Uint64(self.index), bytes_value(&self.beacon_block_root), self.source.to_value(), self.target.to_value()])
+    }
+
+    #[total]
+    pub fn hash_tree_root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (specs.deneb_AttestationData false) self.now false []) }
+    {
+        merkle(&[uint64_root(self.slot), uint64_root(self.index), self.beacon_block_root, self.source.hash_tree_root(), self.target.hash_tree_root()], 3)
+    }
+}

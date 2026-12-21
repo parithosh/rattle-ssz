@@ -17,9 +17,11 @@ strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
 for m in gindex stream typed defaults json; do strip_contracts $m.rt > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
+strip_contracts structs/deneb.rt > "$work/structs_deneb.rs"
+strip_contracts structs.rt | sed "s@^pub mod deneb;@#[path = \"$work/structs_deneb.rs\"] pub mod deneb;@" > "$work/structs.rs"
 strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod hash;@" > "$work/packed.rs"
 {
     echo '#![feature(portable_simd)]'
-    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|stream|typed|defaults|json);@#[path = \"$work/\2.rs\"] \1mod \2;@"
+    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|stream|typed|defaults|json|structs);@#[path = \"$work/\2.rs\"] \1mod \2;@"
 } | rustc --edition 2024 --test --crate-name ssz - -o "$work/check"
 "$work/check" --quiet
