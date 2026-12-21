@@ -4,7 +4,7 @@ from std.Bool use Bool, false, true
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
 from std.Logic use ◌↔◌, ◌⊎◌, inl, inr
 from std.Option use Option, some, none
-from native.List use length, take, drop, get_elem?, length-take_of_le, length-drop, length-append
+from native.List use replicate, length, take, drop, get_elem?, length-take_of_le, length-drop, length-append
 from native.Nat use div-add-mod', mul_comm, le-mul_of_pos_right
 from package.Rattle.ssz.specs use Schema, Value, sequence, values, more_values, empty_values, list_of, vector_of, child, fixed, Valid
 from package.Rattle.ssz.specs use write_value, write_parts, smaller_writes, write_child, child_smaller, values_length
@@ -16,7 +16,7 @@ from package.Rattle.ssz.specs.Structs use merkle_roots, tree_roots
 from native.Bool use ltb, eqb
 from std.Bool use cond
 from package.Rattle.ssz.specs use Slot, widths, field_widths, fixed_slots, interleave, parse_fields, serialize_fields, header, variables, head_size, Fits
-from package.Rattle.ssz.specs use slot_size, AcceptFields, Countable, Children, homogeneous, uniform_children, row_fields, fields_round_trip, encoded_fields, fixed_width
+from package.Rattle.ssz.specs use inline_bytes, pointer, split, starts, pointers_length, count_bound, list_count, pointers, table_width, payload, little_endian, encoded_length, slot_size, AcceptFields, Countable, Children, homogeneous, uniform_children, row_fields, fields_round_trip, encoded_fields, fixed_width
 
 -- What the items of a sequence of one schema write, item by item.
 abbrev pub uniform_writes : Schema → Value → Type 0 × List (List ℕ)
@@ -353,3 +353,222 @@ ceil_div n p pos =
     elim cases [
       inl none_left ↦ grind (div-add-mod' (n + (p - 1)) p)
     | inr more ↦ grind (div-add-mod' (n + (p - 1)) p) ]
+
+-- ---- lists of items of variable size: offsets, then the items
+
+pub variables_pointers : (xs : List (List ℕ)) → variables (pointers (length xs)) xs ≡ xs
+variables_pointers [] = refl
+variables_pointers (x ∷ xs) = ap (λ r. x ∷ r) (variables_pointers xs)
+
+pub header_pointers_length : (xs : List (List ℕ)) (p : ℕ) → length (header (pointers (length xs)) xs p) ≡ 4 * length xs
+header_pointers_length [] p = refl
+header_pointers_length (x ∷ xs) p =
+    grind (length-append (little_endian 4 p) (header (pointers (length xs)) xs (p + length x)), encoded_length 4 p,
+        header_pointers_length xs (p + length x))
+
+pub pointers_fit : (xs : List (List ℕ)) (p : ℕ) → p + length (joined xs) < 2 ^ 32 → Fits (pointers (length xs)) xs p
+pointers_fit [] p small = tt
+pointers_fit (x ∷ xs) p small =
+    (grind (length-append x (joined xs)), pointers_fit xs (p + length x) (grind (length-append x (joined xs))))
+
+pub payload_joined : (xs : List (List ℕ)) → payload xs ≡ joined xs
+payload_joined [] = refl
+payload_joined (x ∷ xs) = ap (λ r. x ++ r) (payload_joined xs)
+
+-- A list of items of variable size writes their offsets, then the items.
+pub write_list_var : (s : Schema) (m : ℕ) (vs : List Value) → fixed s ≡ none →
+    let f = uniform_writes s (values vs) in let r = write_value (list_of s m) (sequence (values vs)) in let k = length vs in
+    (k < suc m → r.1 ≡ header (pointers k) f.1 (4 * k) ++ joined f.1) × (r.0 → (k < suc m) × f.0) ×
+    (k < suc m → Valid s → f.0 → 4 * k + length (joined f.1) < 2 ^ 32 → r.0)
+write_list_var s m vs hit =
+    let p = list_of s m in let f = uniform_writes s (values vs) in let k = length vs in
+    let count = uniform_count s vs in
+    let shape : k < suc m → (widths (field_widths p k) ≡ pointers k) × (write_parts (smaller_writes p) p 0 (values vs) ≡ f) =
+        λ le. let all : (j : ℕ) → j < k → child p j ≡ some s = λ j lt. grind in
+            (grind (homogeneous p s k all, hit), uniform_parts_write p s 0 vs (λ j lt. grind (all j lt))) in
+    let wire : serialize_fields (pointers k) f.1 ≡ header (pointers k) f.1 (4 * k) ++ joined f.1 =
+        rw (← count) (grind (table_width (length f.1), variables_pointers f.1, payload_joined f.1)) in
+    (λ le. let sh = shape le in rw (values_length vs, sh.0, sh.1) wire,
+     λ ok. let flat = rw (values_length vs) at ok in let le = flat.1.0.0 in (le, rw ((shape le).1) at flat.1.0.2),
+     λ le valid each small. let sh = shape le in
+        let total : length (header (pointers k) f.1 (4 * k) ++ joined f.1) ≡ 4 * k + length (joined f.1) =
+            grind (length-append (header (pointers k) f.1 (4 * k)) (joined f.1), header_pointers_length f.1 (4 * k), count) in
+        rw (values_length vs, sh.0, sh.1) (valid, ((le, uniform_children p s k valid (λ j lt. grind), each,
+            rw (← count) (grind (pointers_fit f.1 (4 * length f.1) (grind (small, count)), table_width (length f.1)))),
+            rw (wire) (grind (total, small)))))
+
+
+pub interleave_length : (ss : List Slot) (h : List ℕ) (vs : List (List ℕ)) → length (interleave ss h vs) < suc (length ss)
+interleave_length [] h vs = omega
+interleave_length (inline_bytes n ∷ ss) h vs = omega only (interleave_length ss (drop n h) vs)
+interleave_length (pointer ∷ ss) h [] = omega
+interleave_length (pointer ∷ ss) h (v ∷ vs) = omega only (interleave_length ss (drop 4 h) vs)
+
+-- A list of items of variable size reads its parts, item by item, where its count allows.
+pub list_var_shape : (s : Schema) (m : ℕ) (b : List ℕ) → Valid s → fixed s ≡ none → Countable none m b →
+    let p = list_of s m in let n = list_count none b in let ss = widths (field_widths p n) in
+    (ss ≡ pointers n) × Children p n × (n < suc (length b)) ×
+    (read_parts (smaller_reads p) p 0 (parse_fields ss b) ≡ uniform_reads s (parse_fields (pointers n) b))
+list_var_shape s m b valid hit count =
+    let p = list_of s m in let n = list_count none b in
+    let le : n < suc m = count_bound none m b count in
+    let all : (j : ℕ) → j < n → child p j ≡ some s = λ j lt. grind in
+    let same : widths (field_widths p n) ≡ pointers n = grind (homogeneous p s n all, hit) in
+    let small : n < suc (length b) =
+        elim count [ inl none_left ↦ grind | inr some_left ↦ grind ] in
+    let parts = parse_fields (pointers n) b in
+    let len : length parts < suc n = grind (interleave_length (pointers n) (take (head_size (pointers n)) b) (split (head_size (pointers n)) (drop 1 (starts (pointers n) (take (head_size (pointers n)) b) ++ [ length b ])) (drop (head_size (pointers n)) b)), pointers_length n) in
+    (same, uniform_children p s n valid all, small,
+     rw (same) (uniform_parts_read p s 0 parts (λ j lt. grind (all j (omega only (lt, len))))))
+
+pub read_list_var : (s : Schema) (m : ℕ) (b : List ℕ) → Valid s → fixed s ≡ none →
+    let n = list_count none b in let f = uniform_reads s (parse_fields (pointers n) b) in let r = read_value (list_of s m) b in
+    ((r.0 → Countable none m b × AcceptFields (pointers n) b × f.0) ×
+     (Countable none m b → AcceptFields (pointers n) b → length b < 2 ^ 32 → f.0 → r.0)) ×
+    (Countable none m b → r.1 ≡ sequence (values f.1))
+read_list_var s m b valid hit =
+    let shape = list_var_shape s m b valid hit in
+    rw (hit) ((λ ok. let sh = shape ok.3.0 in (ok.3.0, rw (sh.0) at ok.3.1.2, rw (sh.3) at ok.3.1.3),
+               λ count accept small each. let sh = shape count in
+                 (small, valid, tt, (count, (sh.2, sh.1, rw (sh.0) accept, rw (sh.3) each)))),
+              λ count. ap (λ x. sequence (values x.1)) (shape count).3)
+
+-- A list's parts read so far: `done` read from the front of `all`, and `rest` still to read.
+abbrev pub ReadParts : Schema → List (List ℕ) → List Value → List (List ℕ) → Type 0
+ReadParts s all done rest =
+    let a = uniform_reads s all in let t = uniform_reads s rest in (a.0 ↔ t.0) × (a.1 ≡ done ++ t.1)
+
+pub read_parts_start : (s : Schema) (all : List (List ℕ)) → ReadParts s all [] all
+read_parts_start s all = (((λ x. x), (λ x. x)), refl)
+
+pub read_parts_step : (s : Schema) (all : List (List ℕ)) (done : List Value) (x : List ℕ) (rest : List (List ℕ)) →
+    ReadParts s all done (x ∷ rest) → let r = read_value s x in
+    (r.0 → ReadParts s all (done ++ [ r.1 ]) rest) × ((r.0 → ⊥) → (uniform_reads s all).0 → ⊥)
+read_parts_step s all done x rest inv =
+    (λ ok. (((λ a. (inv.0.0 a).1), (λ t. inv.0.1 (ok, t))), inv.1 ∙ grind (append_assoc done [ (read_value s x).1 ])),
+     λ bad a. bad (inv.0.0 a).0)
+
+pub read_parts_done : (s : Schema) (all : List (List ℕ)) (done : List Value) → ReadParts s all done [] →
+    (uniform_reads s all).0 × ((uniform_reads s all).1 ≡ done)
+read_parts_done s all done inv = (inv.0.1 tt, inv.1 ∙ append-nil done)
+
+pub widths_none : (n : ℕ) → widths (replicate n none) ≡ pointers n
+unfolding replicate
+widths_none zero = refl
+widths_none (suc n) = ap (λ r. pointer ∷ r) (widths_none n)
+
+pub replicate_snoc : {A : Type 0} (n : ℕ) (a : A) → replicate n a ++ [ a ] ≡ replicate (suc n) a
+unfolding replicate
+replicate_snoc zero a = refl
+replicate_snoc (suc n) a = ap (λ r. a ∷ r) (replicate_snoc n a)
+
+-- ---- the loops of lists of items of variable size
+
+-- Sizing so far: the items before `rest` are counted in `total`, after the `4 * k` bytes of offsets.
+abbrev pub SizedRows : Schema → List Value → List Value → ℕ → ℕ → Type 0
+SizedRows s all rest total k =
+    let a = uniform_writes s (values all) in let r = uniform_writes s (values rest) in
+    (a.0 ↔ r.0) × (total + length (joined r.1) ≡ 4 * k + length (joined a.1)) × (total < 2 ^ 32)
+
+pub sized_start : (s : Schema) (all : List Value) (k : ℕ) → 4 * k < 2 ^ 32 → SizedRows s all all (4 * k) k
+sized_start s all k small = (((λ x. x), (λ x. x)), refl, small)
+
+pub sized_step : (s : Schema) (all : List Value) (v : Value) (rest : List Value) (total k n : ℕ) →
+    SizedRows s all (v ∷ rest) total k → (write_value s v).0 → n ≡ length (write_value s v).1 → total + n < 2 ^ 32 →
+    SizedRows s all rest (total + n) k
+sized_step s all v rest total k n inv ok size small =
+    (((λ a. (inv.0.0 a).1), (λ r. inv.0.1 (ok, r))),
+     grind (inv.1, size, length-append (write_value s v).1 (joined (uniform_writes s (values rest)).1)), small)
+
+pub sized_bad : (s : Schema) (all : List Value) (v : Value) (rest : List Value) (total k : ℕ) →
+    SizedRows s all (v ∷ rest) total k → ((write_value s v).0 → ⊥) → (uniform_writes s (values all)).0 → ⊥
+sized_bad s all v rest total k inv bad a = bad (inv.0.0 a).0
+
+pub sized_big : (s : Schema) (all : List Value) (v : Value) (rest : List Value) (total k n : ℕ) →
+    SizedRows s all (v ∷ rest) total k → n ≡ length (write_value s v).1 → 2 ^ 32 ≤ total + n →
+    2 ^ 32 ≤ 4 * k + length (joined (uniform_writes s (values all)).1)
+sized_big s all v rest total k n inv size big =
+    grind (inv.1, size, length-append (write_value s v).1 (joined (uniform_writes s (values rest)).1))
+
+pub sized_done : (s : Schema) (all : List Value) (total k : ℕ) → SizedRows s all [] total k →
+    (uniform_writes s (values all)).0 × (total ≡ 4 * k + length (joined (uniform_writes s (values all)).1))
+sized_done s all total k inv = (inv.0.1 tt, grind (inv.1))
+
+-- Offsets written so far: `out` holds `out0`, then the offsets of the items before `rest`, the next one `off`.
+abbrev pub OffsetRows : Schema → List Value → List Value → List ℕ → List ℕ → ℕ → ℕ → Type 0
+OffsetRows s all rest out0 out off k =
+    let a = uniform_writes s (values all) in let r = uniform_writes s (values rest) in
+    r.0 × (out ++ header (pointers (length rest)) r.1 off ≡ out0 ++ header (pointers k) a.1 (4 * k)) ×
+    (off + length (joined r.1) ≡ 4 * k + length (joined a.1))
+
+pub offset_start : (s : Schema) (all : List Value) (out : List ℕ) → (uniform_writes s (values all)).0 →
+    OffsetRows s all all out out (4 * length all) (length all)
+offset_start s all out ok = (ok, refl, refl)
+
+pub offset_step : (s : Schema) (all : List Value) (v : Value) (rest : List Value) (out0 out : List ℕ) (off k n : ℕ) →
+    OffsetRows s all (v ∷ rest) out0 out off k → n ≡ length (write_value s v).1 →
+    (write_value s v).0 × OffsetRows s all rest out0 (out ++ little_endian 4 off) (off + n) k
+offset_step s all v rest out0 out off k n inv size =
+    let r = uniform_writes s (values rest) in let x = (write_value s v).1 in
+    let cnt = uniform_count s rest in
+    (inv.0.0, (inv.0.1, grind (inv.1, size, cnt, append_assoc out (little_endian 4 off) (header (pointers (length rest)) r.1 (off + length x))),
+     grind (inv.2, size, length-append x (joined r.1))))
+
+pub offset_done : (s : Schema) (all : List Value) (out0 out : List ℕ) (off k : ℕ) →
+    OffsetRows s all [] out0 out off k → out ≡ out0 ++ header (pointers k) (uniform_writes s (values all)).1 (4 * k)
+offset_done s all out0 out off k inv = sym (append-nil out) ∙ inv.1
+
+-- Items written so far: `out` holds `out0`, then the wires of the items before `rest`.
+abbrev pub PayloadRows : Schema → List Value → List Value → List ℕ → List ℕ → Type 0
+PayloadRows s all rest out0 out =
+    let a = uniform_writes s (values all) in let r = uniform_writes s (values rest) in
+    r.0 × (out ++ joined r.1 ≡ out0 ++ joined a.1)
+
+pub payload_step : (s : Schema) (all : List Value) (v : Value) (rest : List Value) (out0 out : List ℕ) →
+    PayloadRows s all (v ∷ rest) out0 out → (write_value s v).0 × PayloadRows s all rest out0 (out ++ (write_value s v).1)
+payload_step s all v rest out0 out inv =
+    (inv.0.0, (inv.0.1, grind (inv.1, append_assoc out (write_value s v).1 (joined (uniform_writes s (values rest)).1))))
+
+pub payload_done : (s : Schema) (all : List Value) (out0 out : List ℕ) → PayloadRows s all [] out0 out →
+    out ≡ out0 ++ joined (uniform_writes s (values all)).1
+payload_done s all out0 out inv = sym (append-nil out) ∙ inv.1
+
+-- A list of items of variable size that writes fits its offsets and items in 2 ^ 32 bytes.
+pub write_list_var_small : (s : Schema) (m : ℕ) (vs : List Value) → fixed s ≡ none →
+    (write_value (list_of s m) (sequence (values vs))).0 →
+    4 * length vs + length (joined (uniform_writes s (values vs)).1) < 2 ^ 32
+write_list_var_small s m vs hit ok =
+    let l = write_list_var s m vs hit in let f = uniform_writes s (values vs) in let k = length vs in
+    let le = (l.1 ok).0 in
+    let total : length (header (pointers k) f.1 (4 * k) ++ joined f.1) ≡ 4 * k + length (joined f.1) =
+        grind (length-append (header (pointers k) f.1 (4 * k)) (joined f.1), header_pointers_length f.1 (4 * k), uniform_count s vs) in
+    let wire : length (write_value (list_of s m) (sequence (values vs))).1 < 2 ^ 32 = ok.1.1 in
+    grind (rw (l.0 le) at wire, total)
+
+-- Roots taken so far: `out` holds the roots of the items before `rest`, which write when all of them do.
+abbrev pub RootRows : Schema → List Value → List Value → List (List ℕ) → Type 0
+RootRows s all rest out =
+    ((uniform_writes s (values all)).0 → (uniform_writes s (values rest)).0) ×
+    (out ++ map root (uniform_trees s rest) ≡ map root (uniform_trees s all))
+
+pub root_rows_start : (s : Schema) (all : List Value) → RootRows s all all []
+root_rows_start s all = ((λ x. x), refl)
+
+pub root_rows_step : (s : Schema) (all : List Value) (v : Value) (rest : List Value) (out : List (List ℕ)) (r : List ℕ) →
+    RootRows s all (v ∷ rest) out → r ≡ root (build_tree s v false []) → RootRows s all rest (out ++ [ r ])
+root_rows_step s all v rest out r inv same =
+    ((λ a. (inv.0 a).1), grind (inv.1, same, append_assoc out [ r ] (map root (uniform_trees s rest))))
+
+pub root_rows_bad : (s : Schema) (all : List Value) (v : Value) (rest : List Value) (out : List (List ℕ)) →
+    RootRows s all (v ∷ rest) out → ((write_value s v).0 → ⊥) → (uniform_writes s (values all)).0 → ⊥
+root_rows_bad s all v rest out inv bad a = bad (inv.0 a).0
+
+pub root_rows_done : (s : Schema) (all : List Value) (out : List (List ℕ)) → RootRows s all [] out →
+    out ≡ map root (uniform_trees s all)
+root_rows_done s all out inv = sym (append-nil out) ∙ inv.1
+
+pub write_list_var_length : (s : Schema) (m : ℕ) (vs : List Value) → fixed s ≡ none → length vs < suc m →
+    length (write_value (list_of s m) (sequence (values vs))).1 ≡ 4 * length vs + length (joined (uniform_writes s (values vs)).1)
+write_list_var_length s m vs hit le =
+    let l = write_list_var s m vs hit in let f = uniform_writes s (values vs) in let k = length vs in
+    grind (l.0 le, length-append (header (pointers k) f.1 (4 * k)) (joined f.1), header_pointers_length f.1 (4 * k), uniform_count s vs)

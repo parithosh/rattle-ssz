@@ -5,6 +5,7 @@
 
 ghost { use Rattle.ssz.specs.Structs };
 ghost { use Rattle.ssz.specs.StructsList };
+ghost { use Rattle.ssz.specs.StructsBits };
 ghost { from native.List use replicate };
 ghost { from std.List use map };
 
@@ -524,4 +525,323 @@ pub(crate) fn basic_vector_root<T: Fixed>(items: &[T], count: usize) -> Result<R
     let per = 32 / T::width();
     let cap = count / per + (count % per != 0) as usize;
     Ok(merkle(&chunks, fit_depth(cap, chunks.len())))
+}
+
+/// The size of a byte list, if it fits its limit.
+#[total]
+pub(crate) fn bytelist_size(bytes: &[u8], limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.byte_list limit) (specs.octets bytes.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if bytes.len() > limit || bytes.len() > u32::MAX as usize { return Err(Error::Length); }
+    Ok(bytes.len())
+}
+
+/// A byte list that fits its limit.
+#[total]
+pub(crate) fn write_bytelist(bytes: &[u8], limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.byte_list limit) (specs.octets bytes.now)).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.byte_list limit) (specs.octets bytes.now)).1 }
+{
+    append_bytes(out, bytes);
+}
+
+/// A byte list, read from its bytes.
+#[total]
+pub(crate) fn read_bytelist(bytes: &[u8], limit: usize) -> Result<Vec<u8>, Error>
+    ensures { let r = specs.read_value (specs.byte_list limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.octets v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    if bytes.len() > limit || bytes.len() > u32::MAX as usize { return Err(Error::Length); }
+    let mut out = Vec::new();
+    append_bytes(&mut out, bytes);
+    Ok(out)
+}
+
+/// The root of a byte list: its chunks, and its length.
+#[total]
+pub(crate) fn bytelist_root(bytes: &[u8], limit: usize) -> Root
+    ensures { result ≡ specs.root (specs.build_tree (specs.byte_list limit) (specs.octets bytes.now) false []) }
+{
+    let chunks = chunk_roots(bytes);
+    let cap = limit / 32 + (limit % 32 != 0) as usize;
+    pair(merkle(&chunks, fit_depth(cap, chunks.len())), uint64_root(bytes.len() as u64))
+}
+
+/// The size of a bitvector of `n` bits, if it has them.
+#[total]
+pub(crate) fn bitvector_size(bits: &[bool], n: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.bit_vector n) (specs.bits_value bits.now) in elim result [ Ok k ↦ w.0 × (k ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    let size = n / 8 + (n % 8 != 0) as usize;
+    if n == 0 || bits.len() != n || size > u32::MAX as usize { return Err(Error::Length); }
+    Ok(size)
+}
+
+/// A bitvector that has its bits.
+#[total]
+pub(crate) fn write_bitvector(bits: &[bool], n: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.bit_vector n) (specs.bits_value bits.now)).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.bit_vector n) (specs.bits_value bits.now)).1 }
+{
+    crate::pack_bits(bits, false, out);
+}
+
+/// A bitvector of `n` bits, read from its bytes.
+#[total]
+pub(crate) fn read_bitvector(bytes: &[u8], n: usize) -> Result<Vec<bool>, Error>
+    ensures { let r = specs.read_value (specs.bit_vector n) bytes.now in elim result [ Ok v ↦ r.0 × (specs.bits_value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    let size = n / 8 + (n % 8 != 0) as usize;
+    if n == 0 || size > u32::MAX as usize || bytes.len() != size { return Err(Error::Length); }
+    let last = bytes[bytes.len() - 1];
+    if !crate::bitvector_padding(last, n) { return Err(Error::Length); }
+    match crate::unpack_bits(bytes, n) {
+        Ok(bits) => return Ok(bits),
+        Err(e) => return Err(e),
+    }
+}
+
+/// The root of a bitvector: the chunks of its bytes.
+#[total]
+pub(crate) fn bitvector_root(bits: &[bool], n: usize) -> Root
+    ensures { result ≡ specs.root (specs.build_tree (specs.bit_vector n) (specs.bits_value bits.now) false []) }
+{
+    let mut raw = Vec::new();
+    crate::pack_bits(bits, false, &mut raw);
+    let chunks = chunk_roots(&raw);
+    let cap = n / 256 + (n % 256 != 0) as usize;
+    merkle(&chunks, fit_depth(cap, chunks.len()))
+}
+
+/// A bitlist, as the bytes SSZ writes for it: the bits, low first, then a marker bit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bitlist {
+    bytes: Vec<u8>,
+    ghost valid: { StructsBits.BitlistBytes bytes },
+}
+
+impl core::marker::Model for Bitlist {
+    ghost Value = { specs.Value };
+    ghost Bitlist = { λ bytes. specs.bits_value (specs.unpack_bits bytes (specs.bit_count bytes)) };
+}
+
+impl Bitlist {
+    /// The bitlist whose bytes these are, if they are a bitlist's.
+    #[total]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Bitlist> {
+        if bytes.is_empty() || bytes.len() > u32::MAX as usize || bytes[bytes.len() - 1] == 0 { return None; }
+        let mut out = Vec::new();
+        append_bytes(&mut out, bytes);
+        Some(Bitlist { bytes: out })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The size of the bitlist, if its bits fit `limit`.
+    #[total]
+    pub(crate) fn size(&self, limit: usize) -> Result<usize, Error>
+        ensures { let w = specs.write_value (specs.bit_list limit) self.now in elim result [ Ok k ↦ w.0 × (k ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let last = self.bytes[self.bytes.len() - 1];
+        match crate::bitlist_length(self.bytes.len(), last, limit) {
+            Ok(_) => return Ok(self.bytes.len()),
+            Err(e) => return Err(e),
+        }
+    }
+
+    #[total]
+    pub(crate) fn write(&self, limit: usize, out: &mut Vec<u8>)
+        requires { (specs.write_value (specs.bit_list limit) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (specs.bit_list limit) self.now).1 }
+    {
+        append_bytes(out, &self.bytes);
+    }
+
+    /// A bitlist of at most `limit` bits, read from its bytes.
+    #[total]
+    pub(crate) fn read(bytes: &[u8], limit: usize) -> Result<Bitlist, Error>
+        ensures { let r = specs.read_value (specs.bit_list limit) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.is_empty() { return Err(Error::Length); }
+        let last = bytes[bytes.len() - 1];
+        match crate::bitlist_length(bytes.len(), last, limit) {
+            Ok(_) => {
+                let mut out = Vec::new();
+                append_bytes(&mut out, bytes);
+                return Ok(Bitlist { bytes: out });
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
+    /// The root of the bitlist: the chunks of its bits, and their count, if they fit `limit`.
+    #[total]
+    pub(crate) fn root(&self, limit: usize) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.bit_list limit) self.now false []) | Err e ↦ ((specs.write_value (specs.bit_list limit) self.now).0 → ⊥) ] }
+    {
+        let last = self.bytes[self.bytes.len() - 1];
+        let k = match crate::bitlist_length(self.bytes.len(), last, limit) { Ok(k) => k, Err(e) => return Err(e) };
+        let bits = match crate::unpack_bits(&self.bytes, k) { Ok(b) => b, Err(e) => return Err(e) };
+        let mut raw = Vec::new();
+        crate::pack_bits(&bits, false, &mut raw);
+        let chunks = chunk_roots(&raw);
+        let cap = limit / 256 + (limit % 256 != 0) as usize;
+        Ok(pair(merkle(&chunks, fit_depth(cap, chunks.len())), uint64_root(bits.len() as u64)))
+    }
+}
+
+/// An SSZ type of variable size: the items of lists of such items.
+pub trait Variable: Sized {
+    ghost schema: { specs.Schema };
+    ghost value: { Self → specs.Value };
+
+    /// Nothing at run time: what the proofs of lists need of the schema.
+    fn facts()
+        ensures { (specs.fixed schema ≡ None) × specs.Valid schema × (specs.basic schema ≡ false) }
+    ;
+
+    fn size(&self) -> Result<usize, Error>
+        ensures { let w = specs.write_value schema (value self.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    ;
+
+    fn write(&self, out: &mut Vec<u8>)
+        requires { (specs.write_value schema (value self.now)).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value schema (value self.now)).1 }
+    ;
+
+    fn read(bytes: &[u8]) -> Result<Self, Error>
+        ensures { let r = specs.read_value schema bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ;
+
+    fn root(&self) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree schema (value self.now) false []) | Err e ↦ ((specs.write_value schema (value self.now)).0 → ⊥) ] }
+    ;
+}
+
+/// A transaction: a byte list of at most 2 ^ 30 bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transaction(pub Vec<u8>);
+
+impl core::marker::Model for Transaction {
+    ghost Value = { specs.Value };
+    ghost Transaction = { λ bytes. specs.octets bytes };
+}
+
+impl Variable for Transaction {
+    ghost schema = { specs.byte_list 1073741824 };
+    ghost value = { λ it. it };
+
+    #[total]
+    fn facts() {}
+
+    #[total]
+    fn size(&self) -> Result<usize, Error> {
+        bytelist_size(&self.0, 1073741824)
+    }
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        write_bytelist(&self.0, 1073741824, out);
+    }
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<Transaction, Error> {
+        match read_bytelist(bytes, 1073741824) { Ok(v) => Ok(Transaction(v)), Err(e) => Err(e) }
+    }
+
+    #[total]
+    fn root(&self) -> Result<Root, Error> {
+        Ok(bytelist_root(&self.0, 1073741824))
+    }
+}
+
+/// The size of a list of items of variable size, if it writes.
+#[total]
+pub(crate) fn var_list_size<T: Variable>(mut items: &[T], limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.list_of T-Variable.schema limit) (specs.sequence (specs.values (map T-Variable.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    T::facts();
+    if items.len() > limit { return Err(Error::Length); }
+    let mut total = match crate::vector_size(4, items.len()) { Ok(n) => n, Err(e) => return Err(e) };
+    while !items.is_empty() {
+        let (x, rest) = items.split_first().unwrap();
+        let n = match x.size() { Ok(n) => n, Err(e) => return Err(e) };
+        total = match crate::add(total, n) { Ok(t) => t, Err(e) => return Err(e) };
+        items = rest;
+    }
+    Ok(total)
+}
+
+/// A list of items of variable size that writes: their offsets, then the items.
+#[total]
+pub(crate) fn write_var_list<T: Variable>(items: &[T], limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.list_of T-Variable.schema limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of T-Variable.schema limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).1 }
+{
+    T::facts();
+    let mut offset = match crate::vector_size(4, items.len()) { Ok(n) => n, Err(_) => 0 };
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        append_bytes(out, &crate::encode_uint32(offset as u32));
+        let n = match x.size() { Ok(n) => n, Err(_) => 0 };
+        offset = match crate::add(offset, n) { Ok(t) => t, Err(_) => 0 };
+        rest = more;
+    }
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        x.write(out);
+        rest = more;
+    }
+}
+
+/// A list of items of variable size, read from its offsets and parts.
+#[total]
+pub(crate) fn read_var_list<T: Variable + Drop>(bytes: &[u8], limit: usize) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.list_of T-Variable.schema limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Variable.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    T::facts();
+    if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+    let count = match crate::codec::list_count(None, limit, bytes) { Ok(n) => n, Err(e) => return Err(e) };
+    let mut widths = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        widths.push(None);
+        i += 1;
+    }
+    let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
+    let mut out = Vec::with_capacity(count);
+    let mut rest = parts.as_slice();
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        match T::read(x) {
+            Ok(v) => out.push(v),
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    Ok(out)
+}
+
+/// The root of a list of items of variable size.
+#[total]
+pub(crate) fn var_list_root<T: Variable>(items: &[T], limit: usize) -> Result<Root, Error>
+    ensures { let t = specs.build_tree (specs.list_of T-Variable.schema limit) (specs.sequence (specs.values (map T-Variable.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.list_of T-Variable.schema limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 → ⊥) ] }
+{
+    T::facts();
+    if items.len() > limit { return Err(Error::Length); }
+    let mut roots = Vec::with_capacity(items.len());
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        match x.root() {
+            Ok(r) => roots.push(r),
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    Ok(pair(merkle(&roots, fit_depth(limit, items.len())), uint64_root(items.len() as u64)))
 }

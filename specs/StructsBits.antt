@@ -1,0 +1,108 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, log2
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Bool use Bool, false, true, cond
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.Logic use ◌⊎◌, inl, inr
+from native.Bits use log2_self-le
+from native.Nat use pow-le-pow_right
+from std.Logic use ◌↔◌
+from std.Option use Option, some, none
+from native.List use get_elem?-eq-get_or, length, take, drop, get_elem?, take-append-drop, length-take_of_le, length-append, length-drop
+from package.Rattle.ssz.specs use BitPayload, Value, Bytes, at, bit_count, bit_list, bit_vector, byte_list, bits_value, octets, unpack_bits, pack_bits, unpack_length
+from package.Rattle.ssz.specs use write_value, read_value, build_tree, root, pair, length_chunk, chunk_count, chunk_roots, chunks_length
+from package.Rattle.ssz.specs use depth, capacity, bitlist_canonical, tree_step, tree_root, mix_node, reduce_nodes
+from package.Rattle.ssz.specs.Structs use merkle_roots, tree_roots
+from package.Rattle.ssz.specs.StructsList use fit_depth, chunk_list, chunk_roots_tree
+
+-- Bytes, from what is known of each item.
+pub bytes_of_items : (l : List ℕ) → ((i x : ℕ) → get_elem? l i ≡ some x → x < 256) → Bytes l
+bytes_of_items [] each = tt
+bytes_of_items (x ∷ rest) each = (each 0 x refl, bytes_of_items rest (λ i y hit. each (suc i) y hit))
+
+pub bytes_split : (x y : List ℕ) → Bytes (x ++ y) → Bytes x × Bytes y
+bytes_split [] y ok = (tt, ok)
+bytes_split (a ∷ x) y ok = let r = bytes_split x y ok.1 in ((ok.0, r.0), r.1)
+
+-- A bitlist's bytes: at least one, the last not zero.
+abbrev pub BitlistBytes : List ℕ → Type 0
+BitlistBytes b = (0 < length b) × (0 < at b (length b - 1)) × Bytes b × (length b < 2 ^ 32)
+
+pub last_split : (b : List ℕ) → 0 < length b → b ≡ take (length b - 1) b ++ [ at b (length b - 1) ]
+last_split [] pos = absurd (grind)
+last_split (x ∷ []) pos = refl
+last_split (x ∷ y ∷ rest) pos =
+    let ih = last_split (y ∷ rest) (grind) in
+    let k : length (x ∷ y ∷ rest) - 1 ≡ suc (length (y ∷ rest) - 1) = grind in
+    rw (k) (ap (λ l. x ∷ l) ih)
+
+-- A bitlist writes its own bytes, when its count fits the limit.
+pub bitlist_write : (b : List ℕ) (n : ℕ) → BitlistBytes b →
+    let w = write_value (bit_list n) (bits_value (unpack_bits b (bit_count b))) in
+    (w.1 ≡ b) × ((w.0 → bit_count b < suc n) × (bit_count b < suc n → w.0))
+bitlist_write b n ok =
+    let k = bit_count b in let x = at b (length b - 1) in let prefix = take (length b - 1) b in
+    let split = last_split b ok.0 in
+    let lp : length prefix ≡ length b - 1 = length-take_of_le (length b - 1) b omega in
+    let pre : Bytes prefix × Bytes [ x ] = bytes_split prefix [ x ] (rw (← split) ok.2) in
+    let canon = bitlist_canonical prefix x pre.0 ok.1 pre.1.0 in
+    let back : pack_bits (unpack_bits b k) true ≡ b = grind (canon, split, lp) in
+    let count = unpack_length b k in
+    (back, ((λ w. grind (w.1.0, count)), (λ le. (tt, (grind (count, le), grind (back, ok.3))))))
+
+-- A byte list writes its bytes, when they fit the limit.
+pub bytelist_write : (x : List ℕ) (n : ℕ) →
+    let w = write_value (byte_list n) (octets x) in (w.1 ≡ x) × (w.0 ↔ ((length x < suc n) × (length x < 2 ^ 32)))
+bytelist_write x n = ((refl, ((λ ok. ok.1), (λ ok. (tt, ok)))))
+
+-- A byte list hashes its chunks, and mixes in its length.
+pub bytelist_tree : (x : List ℕ) (n : ℕ) →
+    root (build_tree (byte_list n) (octets x) false []) ≡
+        pair (merkle_roots (fit_depth (chunk_count n) (chunk_count (length x))) (chunk_list x (chunk_count (length x)))) (length_chunk (length x))
+bytelist_tree x n =
+    let c = chunk_count (length x) in
+    let len = chunks_length x c in
+    let d : depth (capacity (chunk_count n) (chunk_roots x)) ≡ fit_depth (chunk_count n) c = grind (len) in
+    let e : root (tree_root (depth (capacity (chunk_count n) (chunk_roots x))) (chunk_roots x)) ≡ merkle_roots (fit_depth (chunk_count n) c) (chunk_list x c) =
+        rw (d) (chunk_roots_tree (fit_depth (chunk_count n) c) x) in
+    ap (λ r. pair r (length_chunk (length x))) e
+
+-- A bitlist hashes the chunks of its bits without the marker, and mixes in its count.
+pub bitlist_tree : (bs : List Bool) (n : ℕ) →
+    let raw = pack_bits bs false in
+    root (build_tree (bit_list n) (bits_value bs) false []) ≡
+        pair (merkle_roots (fit_depth ((n + 255) / 256) (chunk_count (length raw))) (chunk_list raw (chunk_count (length raw)))) (length_chunk (length bs))
+bitlist_tree bs n =
+    let raw = pack_bits bs false in let c = chunk_count (length raw) in
+    let len = chunks_length raw c in
+    let d : depth (capacity ((n + 255) / 256) (chunk_roots raw)) ≡ fit_depth ((n + 255) / 256) c = grind (len) in
+    let e : root (tree_root (depth (capacity ((n + 255) / 256) (chunk_roots raw))) (chunk_roots raw)) ≡ merkle_roots (fit_depth ((n + 255) / 256) c) (chunk_list raw c) =
+        rw (d) (chunk_roots_tree (fit_depth ((n + 255) / 256) c) raw) in
+    ap (λ r. pair r (length_chunk (length bs))) e
+
+-- A bitvector hashes the chunks of its bytes.
+pub bitvector_tree : (bs : List Bool) (n : ℕ) →
+    let raw = pack_bits bs false in
+    root (build_tree (bit_vector n) (bits_value bs) false []) ≡
+        merkle_roots (fit_depth ((n + 255) / 256) (chunk_count (length raw))) (chunk_list raw (chunk_count (length raw)))
+bitvector_tree bs n =
+    let raw = pack_bits bs false in let c = chunk_count (length raw) in
+    let len = chunks_length raw c in
+    let d : depth (capacity ((n + 255) / 256) (chunk_roots raw)) ≡ fit_depth ((n + 255) / 256) c = grind (len) in
+    rw (d) (chunk_roots_tree (fit_depth ((n + 255) / 256) c) raw)
+
+pub bitlist_last : (b : List ℕ) (i x : ℕ) → i ≡ length b - 1 → i < length b → get_elem? b i ≡ some x → at b (length b - 1) ≡ x
+bitlist_last b i x same lt hit = grind (get_elem?-eq-get_or b 0 {n = i} lt)
+
+pub bitlist_count_bound : (b : List ℕ) → 0 < length b → 0 < at b (length b - 1) → at b (length b - 1) < 256 →
+    bit_count b < 8 * length b
+bitlist_count_bound b pos nonzero byte =
+    let x = at b (length b - 1) in
+    let low = log2_self-le x nonzero in
+    let small : log2 x < 8 =
+        let cases : (log2 x < 8) ⊎ (7 < log2 x) = omega in
+        elim cases [ inl h ↦ h | inr h ↦ absurd (omega only (low, byte, pow-le-pow_right {n = 2} omega {i = 8} {j = log2 x} omega)) ] in
+    omega
+
+pub bitlist_payload : (b : List ℕ) (n : ℕ) → BitlistBytes b → at b (length b - 1) < 256 → bit_count b < suc n →
+    BitPayload true n b
+bitlist_payload b n ok byte fits = (ok.0, ok.3, ok.1, fits, omega only (bitlist_count_bound b ok.0 ok.1 byte))
