@@ -5,13 +5,14 @@ use std::lang::rust::native::BTreeMap;
 
 ghost { from std.List use map };
 ghost { use Rattle.ssz.specs.MerkleNodes as MN };
+ghost { use Rattle.ssz.specs.Hashing };
 
 pub type Root = [u8; 32];
 
 pub struct Node {
     pub(crate) root: Root,
     pub(crate) children: Option<Box<(Node, Node)>>,
-    padding_depth: u32,
+    pub(crate) padding_depth: u32,
     ghost consistent: { specs.Consistent root children padding_depth },
     ghost well: { specs.WellTree (specs.node root children padding_depth) },
 }
@@ -131,6 +132,17 @@ impl MultiProof {
 }
 
 impl Node {
+    /// The root under another hash: `specs/Hashing.antt`'s `root_with` of its pair function.
+    #[total]
+    pub fn root_with<H: crate::hashing::PairHash>(&self, hasher: &H) -> Root
+        ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) self.now) × specs.WellTree self.now }
+    {
+        match &self.children {
+            Some(kids) => hasher.pair(kids.0.root_with(hasher), kids.1.root_with(hasher)),
+            None => if self.padding_depth == 0 { self.root } else { crate::hashing::zero_with(hasher, self.padding_depth) },
+        }
+    }
+
     #[total]
     pub fn root(&self) -> Root
         ensures { (result ≡ specs.root self.now) × specs.WellTree self.now }
@@ -180,6 +192,19 @@ impl Node {
             };
             let parent = if index % 2 == 0 { pair(hash, sibling) } else { pair(sibling, hash) };
             if !put(&mut pending, index / 2, parent) { return None; }
+        }
+    }
+
+    /// The root of the node at generalized index `index`, as dynamic-ssz's `Node.Get(index).Hash()`; `None`
+    /// for index 0 and for indices below a leaf or a padding.
+    #[total]
+    pub fn get(&self, index: u64) -> Option<Root>
+        ensures { elim result [ Some r ↦ specs.HasRoot (specs.lookup self.now index) r | None ↦ (index ≡ 0) ⊎ specs.Absent self.now index ] }
+    {
+        if index == 1 { return Some(self.root()); }
+        match self.prove(index) {
+            Some(p) => Some(p.leaf),
+            None => None,
         }
     }
 
@@ -335,7 +360,7 @@ pub(crate) const ZERO_ROOTS: [Root; 65] = [
 ];
 
 #[total]
-fn padding(depth: u32) -> Root
+pub(crate) fn padding(depth: u32) -> Root
     ensures { result ≡ specs.zero_root depth }
 {
     if depth < 65 { return ZERO_ROOTS[depth as usize]; }
@@ -443,6 +468,15 @@ impl Schema {
         ensures { let ok = (specs.write_value self.now value.now).0 in elim result [ Ok r ↦ ok × (r ≡ specs.root (specs.build_tree self.now value.now false [])) | Err e ↦ (ok → ⊥) ] }
     {
         match self.tree(value) { Ok(t) => Ok(t.root()), Err(e) => Err(e) }
+    }
+
+    /// The hash tree root with another hash, chosen per call: the same tree as `hash_tree_root`'s, with
+    /// `hasher` merging its nodes and padding. With `Sha256` it is `hash_tree_root`.
+    #[total]
+    pub fn hash_tree_root_with<H: crate::hashing::PairHash>(&self, value: &Value, hasher: &H) -> Result<Root, Error>
+        ensures { let ok = (specs.write_value self.now value.now).0 in let t = specs.build_tree self.now value.now false [] in elim result [ Ok r ↦ ok × (r ≡ Hashing.root_with (H-PairHash.digest hasher.now) t) × specs.WellTree t | Err e ↦ (ok → ⊥) ] }
+    {
+        match self.tree(value) { Ok(t) => Ok(t.root_with(hasher)), Err(e) => Err(e) }
     }
 
     #[total]

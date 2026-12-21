@@ -1,0 +1,289 @@
+-- Spec expressions, as dynamic-ssz writes sizes such as `(EPOCHS_PER_HISTORICAL_VECTOR*SLOTS_PER_EPOCH)/8`:
+-- decimal numbers, named constants, + - * / with the usual precedence, left to right, and parentheses.
+-- Values are unsigned 64-bit integers, and an operation that leaves that range, or divides by 0, fails.
+-- The text is ASCII bytes; spaces, tabs and carriage returns may stand between tokens.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use ltb, leb, eqb
+from native.List use length, take, drop
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc
+from std.Path use ◌≡◌, refl, ap, sym
+from std.Bool use Bool, true, false, ◌&&◌, ◌||◌, cond
+from std.Option use Option, some, none
+from package.Rattle.ssz.specs use Schema, list_of, vector_of, byte_list, byte_vector, bit_list, bit_vector, container, no_fields, field, members
+
+-- Named constants. A later entry hides an earlier one with the same name.
+abbrev pub Env : Type 0
+Env = List (List ℕ × ℕ)
+
+-- What a reader in the code gives for model result m on text t: the same value and count, within t.
+abbrev pub Gives : Option (ℕ × ℕ) → List ℕ → Option (ℕ × ℕ) → Type 0
+Gives m t r = elim r [ none ↦ m ≡ none | some p ↦ (m ≡ some p) × (p.1 ≤ length t) ]
+
+abbrev pub is_space : ℕ → Bool
+is_space c = eqb c 32 || (eqb c 9 || eqb c 13)
+
+abbrev pub is_digit : ℕ → Bool
+is_digit c = leb 48 c && ltb c 58
+
+-- A name starts with a letter or `_`, and goes on with letters, digits and `_`.
+abbrev pub is_letter : ℕ → Bool
+is_letter c = (leb 65 c && leb c 90) || ((leb 97 c && leb c 122) || eqb c 95)
+
+abbrev pub is_word : ℕ → Bool
+is_word c = is_letter c || is_digit c
+
+-- How many spaces lead the text.
+abbrev pub spaces : List ℕ → ℕ
+spaces [] = 0
+spaces (c ∷ cs) = cond (is_space c) (suc (spaces cs)) 0
+
+-- How many name characters lead the text.
+abbrev pub word_len : List ℕ → ℕ
+word_len [] = 0
+word_len (c ∷ cs) = cond (is_word c) (suc (word_len cs)) 0
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same (x ∷ xs) (y ∷ ys) = eqb x y && same xs ys
+same _ _ = false
+
+abbrev pub lookup : List ℕ → Env → Option ℕ
+lookup n [] = none
+lookup n (e ∷ es) = elim (lookup n es) [ some v ↦ some v | none ↦ cond (same e.0 n) (some e.1) none ]
+
+-- The digits that lead the text, read onto n: the number and how many digits it took. A number from
+-- 2 ^ 64 up fails.
+abbrev pub digits : ℕ → List ℕ → Option (ℕ × ℕ)
+digits n [] = some (n, 0)
+digits n (c ∷ cs) = cond (is_digit c)
+    (cond (ltb (10 * n + (c - 48)) (2 ^ 64))
+        (elim (digits (10 * n + (c - 48)) cs) [ none ↦ none | some q ↦ some (q.0, suc q.1) ])
+        none)
+    (some (n, 0))
+
+abbrev pub bounded : ℕ → Option ℕ
+bounded n = cond (ltb n (2 ^ 64)) (some n) none
+
+-- The operator with this character on two values.
+abbrev pub apply : ℕ → ℕ → ℕ → Option ℕ
+apply op a b = cond (eqb op 43) (bounded (a + b))
+    (cond (eqb op 45) (cond (leb b a) (some (a - b)) none)
+    (cond (eqb op 42) (bounded (a * b))
+    (cond (eqb b 0) none (some (a / b)))))
+
+abbrev pub is_sum_op : ℕ → Bool
+is_sum_op c = eqb c 43 || eqb c 45
+
+abbrev pub is_product_op : ℕ → Bool
+is_product_op c = eqb c 42 || eqb c 47
+
+-- After k characters, spaces and then `)`.
+abbrev pub close : ℕ → ℕ → List ℕ → Option (ℕ × ℕ)
+close v k cs = elim (drop (k + spaces (drop k cs)) cs) [
+  | [] ↦ none
+  | c ∷ rest ↦ cond (eqb c 41) (some (v, k + spaces (drop k cs) + 1)) none ]
+
+-- The parsers read from the front of cs and give the value and how many characters they took. Each
+-- call spends one unit of fuel, and `eval` gives enough for any text below 4 GiB.
+--   sum     = product (("+" | "-") product)*
+--   product = atom (("*" | "/") atom)*
+--   atom    = number | name | "(" sum ")"
+-- `sums f env acc k cs` goes on after k characters of cs, with acc the value so far; so does `products`.
+abbrev mutual
+  pub sum : ℕ → Env → List ℕ → Option (ℕ × ℕ)
+  sum zero env cs = none
+  sum (suc f) env cs = elim (product f env cs) [ none ↦ none | some p ↦ sums f env p.0 p.1 cs ]
+
+  pub sums : ℕ → Env → ℕ → ℕ → List ℕ → Option (ℕ × ℕ)
+  sums zero env acc k cs = none
+  sums (suc f) env acc k cs = elim (drop (k + spaces (drop k cs)) cs) [
+    | [] ↦ some (acc, k)
+    | c ∷ rest ↦ cond (is_sum_op c)
+        (elim (product f env rest) [
+          | none ↦ none
+          | some q ↦ elim (apply c acc q.0) [
+              | none ↦ none
+              | some v ↦ sums f env v (k + spaces (drop k cs) + 1 + q.1) cs ] ])
+        (some (acc, k)) ]
+
+  pub product : ℕ → Env → List ℕ → Option (ℕ × ℕ)
+  product zero env cs = none
+  product (suc f) env cs = elim (atom f env cs) [ none ↦ none | some p ↦ products f env p.0 p.1 cs ]
+
+  pub products : ℕ → Env → ℕ → ℕ → List ℕ → Option (ℕ × ℕ)
+  products zero env acc k cs = none
+  products (suc f) env acc k cs = elim (drop (k + spaces (drop k cs)) cs) [
+    | [] ↦ some (acc, k)
+    | c ∷ rest ↦ cond (is_product_op c)
+        (elim (atom f env rest) [
+          | none ↦ none
+          | some q ↦ elim (apply c acc q.0) [
+              | none ↦ none
+              | some v ↦ products f env v (k + spaces (drop k cs) + 1 + q.1) cs ] ])
+        (some (acc, k)) ]
+
+  pub atom : ℕ → Env → List ℕ → Option (ℕ × ℕ)
+  atom zero env cs = none
+  atom (suc f) env cs = elim (drop (spaces cs) cs) [
+    | [] ↦ none
+    | c ∷ rest ↦ cond (eqb c 40)
+        (elim (sum f env rest) [ none ↦ none | some q ↦ close q.0 (spaces cs + 1 + q.1) cs ])
+        (cond (is_digit c)
+            (elim (digits 0 (c ∷ rest)) [ none ↦ none | some q ↦ some (q.0, spaces cs + q.1) ])
+            (cond (is_letter c)
+                (elim (lookup (take (word_len (c ∷ rest)) (c ∷ rest)) env) [
+                  | none ↦ none
+                  | some v ↦ some (v, spaces cs + word_len (c ∷ rest)) ])
+                none)) ]
+
+abbrev pub fuel : List ℕ → ℕ
+fuel cs = cond (ltb (length cs) (2 ^ 32)) (4 * length cs + 4) 0
+
+-- The value of the whole text, which may end in spaces.
+abbrev pub eval : Env → List ℕ → Option ℕ
+eval env cs = elim (sum (fuel cs) env cs) [
+  | none ↦ none
+  | some p ↦ cond (eqb (p.1 + spaces (drop p.1 cs)) (length cs)) (some p.0) none ]
+
+-- ---- Shapes: schemas whose sizes are expressions, resolved against a table of constants.
+
+pub data Shape : Type 0 where
+    exact : Schema → Shape
+    sized_list : Shape → List ℕ → Shape
+    sized_vector : Shape → List ℕ → Shape
+    sized_byte_list : List ℕ → Shape
+    sized_byte_vector : List ℕ → Shape
+    sized_bit_list : List ℕ → Shape
+    sized_bit_vector : List ℕ → Shape
+    record_of : Shape → Shape
+    no_shapes : Shape
+    shape_field : Shape → Shape → Shape
+
+abbrev pub shapes : List Shape → Shape
+shapes [] = no_shapes
+shapes (s ∷ ss) = shape_field s (shapes ss)
+
+abbrev pub shape_size : Shape → ℕ
+shape_size (sized_list s _) = suc (shape_size s)
+shape_size (sized_vector s _) = suc (shape_size s)
+shape_size (record_of s) = suc (shape_size s)
+shape_size (shape_field s ss) = suc (shape_size s + shape_size ss)
+shape_size _ = 1
+
+-- A size: the value of e, when it fits a `usize` of this many bits.
+abbrev pub size : ℕ → Env → List ℕ → Option ℕ
+size bits env e = elim (eval env e) [ none ↦ none | some n ↦ cond (ltb n (2 ^ bits)) (some n) none ]
+
+abbrev pub sized : (ℕ → Schema) → ℕ → Env → List ℕ → Option Schema
+sized make bits env e = elim (size bits env e) [ none ↦ none | some n ↦ some (make n) ]
+
+-- The schema with every size read, or none when a size does not evaluate or fit a `usize` of `bits` bits. A container's fields resolve
+-- to the `members` form, so `record_of (shapes ts)` resolves to `container (members ss)`.
+abbrev pub resolve : ℕ → Env → Shape → Option Schema
+resolve bits env (exact s) = some s
+resolve bits env (sized_list t e) = elim (resolve bits env t) [ none ↦ none | some s ↦ sized (list_of s) bits env e ]
+resolve bits env (sized_vector t e) = elim (resolve bits env t) [ none ↦ none | some s ↦ sized (vector_of s) bits env e ]
+resolve bits env (sized_byte_list e) = sized byte_list bits env e
+resolve bits env (sized_byte_vector e) = sized byte_vector bits env e
+resolve bits env (sized_bit_list e) = sized bit_list bits env e
+resolve bits env (sized_bit_vector e) = sized bit_vector bits env e
+resolve bits env (record_of ts) = elim (resolve bits env ts) [ none ↦ none | some ss ↦ some (container ss) ]
+resolve bits env no_shapes = some no_fields
+resolve bits env (shape_field t ts) = elim (resolve bits env t) [
+  | none ↦ none
+  | some s ↦ elim (resolve bits env ts) [ none ↦ none | some ss ↦ some (field 0 s ss) ] ]
+
+-- Fields already resolved, in front of the `members` form of the rest.
+abbrev pub join : List Schema → Schema → Schema
+join [] rest = rest
+join (s ∷ ss) rest = field 0 s (join ss rest)
+
+pub join_snoc : (xs : List Schema) (s r : Schema) → join (xs ++ [ s ]) r ≡ join xs (field 0 s r)
+join_snoc [] s r = refl
+join_snoc (x ∷ xs) s r = ap (field 0 x) (join_snoc xs s r)
+
+pub join_members : (xs : List Schema) → join xs no_fields ≡ members xs
+join_members [] = refl
+join_members (x ∷ xs) = ap (field 0 x) (join_members xs)
+
+abbrev pub joined : List Schema → Option Schema → Option Schema
+joined out o = elim o [ none ↦ none | some rest ↦ some (join out rest) ]
+
+abbrev pub then_field : Schema → Option Schema → Option Schema
+then_field s o = elim o [ none ↦ none | some ss ↦ some (field 0 s ss) ]
+
+-- One more field resolved, as the loop of `resolve_fields` takes it.
+pub join_step : (o : Option Schema) (out : List Schema) (s : Schema) → joined out (then_field s o) ≡ joined (out ++ [ s ]) o
+join_step none out s = refl
+join_step (some r) out s = ap some (sym (join_snoc out s r))
+
+-- ---- Presets: consensus-specs preset YAML, one `NAME: value` a line.
+
+-- Where the first `byte` is, or the length when there is none.
+abbrev pub until : ℕ → List ℕ → ℕ
+until b [] = 0
+until b (c ∷ cs) = cond (eqb c b) 0 (suc (until b cs))
+
+pub data Line : Type 0 where
+    blank : Line
+    entry : List ℕ → ℕ → Line
+    bad : Line
+
+-- After the name: spaces, `:`, and an expression over the constants so far.
+abbrev pub entry_value : Env → List ℕ → List ℕ → Line
+entry_value env name after = elim (drop (spaces after) after) [
+  | [] ↦ bad
+  | d ∷ value ↦ cond (eqb d 58) (elim (eval env value) [ none ↦ bad | some v ↦ entry name v ]) bad ]
+
+-- A line without its `#` comment is blank, or a name and a value, or else bad. A value may name the
+-- constants above it, so a devnet preset can write `SLOTS_PER_HISTORICAL_ROOT: 64*SLOTS_PER_EPOCH`.
+abbrev pub read_line : Env → List ℕ → Line
+read_line env l = elim (drop (spaces (take (until 35 l) l)) (take (until 35 l) l)) [
+  | [] ↦ blank
+  | c ∷ rest ↦ cond (is_letter c)
+      (entry_value env (take (word_len (c ∷ rest)) (c ∷ rest)) (drop (word_len (c ∷ rest)) (c ∷ rest)))
+      bad ]
+
+-- The constants with one more line read, and how many lines were bad.
+abbrev pub add_line : Env × ℕ → List ℕ → Env × ℕ
+add_line st l = elim (read_line st.0 l) [
+  | blank ↦ st
+  | entry n v ↦ (st.0 ++ [ (n, v) ], st.1)
+  | bad ↦ (st.0, suc st.1) ]
+
+-- Reading a preset, a character at a time, with the line so far.
+abbrev pub load : Env × ℕ → List ℕ → List ℕ → Env × ℕ
+load st l [] = add_line st l
+load st l (c ∷ cs) = cond (eqb c 10) (load (add_line st l) [] cs) (load st (l ++ [ c ]) cs)
+
+-- The same, a line at a time.
+pub load_line : (st : Env × ℕ) (l cs : List ℕ) →
+    load st l cs ≡ cond (ltb (until 10 cs) (length cs))
+        (load (add_line st (l ++ take (until 10 cs) cs)) [] (drop (suc (until 10 cs)) cs))
+        (add_line st (l ++ cs))
+load_line st l [] = grind (append-nil l)
+load_line st l (c ∷ cs) = elim (eqb c 10) as (λ b. eqb c 10 ≡ b → load st l (c ∷ cs) ≡ cond (ltb (until 10 (c ∷ cs)) (length (c ∷ cs)))
+        (load (add_line st (l ++ take (until 10 (c ∷ cs)) (c ∷ cs))) [] (drop (suc (until 10 (c ∷ cs))) (c ∷ cs)))
+        (add_line st (l ++ (c ∷ cs)))) [
+  | true ↦ λ e. grind (append-nil l)
+  | false ↦ λ e. grind (load_line st (l ++ [ c ]) cs, append_assoc l [ c ] cs, append_assoc l [ c ] (take (until 10 cs) cs))
+  ] refl
+
+-- ---- Multi-dimensional arrays: one size expression a dimension, outermost first, as dynamic-ssz's
+-- `ssz-size:"?,32" dynssz-max:"MAX_A,?"` tags give them.
+
+pub data Dim : Type 0 where
+    list_dim : List ℕ → Dim
+    vector_dim : List ℕ → Dim
+
+abbrev pub dim_shape : Dim → Shape → Shape
+dim_shape (list_dim e) t = sized_list t e
+dim_shape (vector_dim e) t = sized_vector t e
+
+abbrev pub array : Shape → List Dim → Shape
+array t [] = t
+array t (d ∷ ds) = dim_shape d (array t ds)
+
+pub array_snoc : (t : Shape) (ds : List Dim) (d : Dim) → array t (ds ++ [ d ]) ≡ array (dim_shape d t) ds
+array_snoc t [] d = refl
+array_snoc t (x ∷ xs) d = ap (dim_shape x) (array_snoc t xs d)

@@ -1,0 +1,65 @@
+#![dialect(Rust)]
+
+//! Merkleization with a caller's hash, as dynamic-ssz's `WithHashAlgorithm` has it. `Schema::hash_tree_root_with`
+//! equals `specs/Hashing.antt`'s `root_with` of the hash's pair function, and `Sha256` is the instance
+//! whose roots are `hash_tree_root`'s.
+
+ghost { use Rattle.ssz.specs.Hashing };
+use crate::Root;
+
+/// A hash of two 32-byte nodes into their parent, such as SHA-256 of their concatenation.
+pub trait PairHash {
+    ghost digest: { Self → List ℕ → List ℕ → List ℕ };
+
+    fn pair(&self, left: Root, right: Root) -> Root
+        ensures { result ≡ digest self.now left right };
+}
+
+/// SHA-256, the hash of the SSZ specification.
+pub struct Sha256;
+
+impl PairHash for Sha256 {
+    ghost digest = { λ _ l r. specs.pair l r };
+
+    #[total]
+    fn pair(&self, left: Root, right: Root) -> Root {
+        crate::pair(left, right)
+    }
+}
+
+/// The root of an all-zero subtree of this depth under the hash.
+#[total]
+pub(crate) fn zero_with<H: PairHash>(hasher: &H, depth: u32) -> Root
+    ensures { result ≡ Hashing.zero_with (H-PairHash.digest hasher.now) depth }
+{
+    let mut root = [0; 32];
+    let mut i = 0;
+    while i < depth {
+        root = hasher.pair(root, root);
+        i += 1;
+    }
+    root
+}
+
+/// Whether `proof` shows its leaf at generalized index `index` under the root `expected`, with the tree
+/// hashed by `hasher`: `Proof::verify` under another hash.
+#[total]
+pub fn verify_proof_with<H: PairHash>(proof: &crate::Proof, index: u64, expected: Root, hasher: &H) -> bool
+    ensures { (result ≡ true) ↔ ((1 < index) × Hashing.Branch_with (H-PairHash.digest hasher.now) index proof.now.leaf proof.now.siblings expected) }
+{
+    index >= 2 && branch_with(index, proof.leaf, &proof.siblings, expected, hasher)
+}
+
+#[total]
+fn branch_with<H: PairHash>(index: u64, hash: Root, siblings: &[Root], expected: Root, hasher: &H) -> bool
+    ensures { (result ≡ true) ↔ Hashing.Branch_with (H-PairHash.digest hasher.now) index hash siblings.now expected }
+{
+    match siblings.split_first() {
+        None => return index == 1 && crate::equal_root(&hash, &expected),
+        Some((sibling, rest)) => {
+            if index < 2 { return false; }
+            let parent = if index % 2 == 0 { hasher.pair(hash, *sibling) } else { hasher.pair(*sibling, hash) };
+            branch_with(index / 2, parent, rest, expected, hasher)
+        }
+    }
+}
