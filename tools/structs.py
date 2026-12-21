@@ -1934,8 +1934,7 @@ def description_type(t):
     if t == 'bool':
         return ('bool',)
     if re.fullmatch(r'bytes\d+', t):
-        # A byte array field needs a `Fixed` impl: src/structs.rt has them for these widths (byte_vectors!).
-        assert int(t[5:]) in (4, 20, 32, 48, 96, 256), f'{t}: add its width to byte_vectors! in src/structs.rt'
+        assert 0 < int(t[5:]) < 2 ** 32, t
         return ('byte_vector', num(t[5:]))
     return ('struct', t)
 
@@ -2033,7 +2032,28 @@ def generate(fork):
 PACKED_ROOT = {}
 
 
+def byte_widths():
+    """Give every byte array width the consensus types or a description use a `Fixed` impl: the arguments of
+    byte_vectors! in src/structs.rt. [u8; 32] has its own impl."""
+    widths = {4, 20, 48, 96, 256}
+    for f in (ROOT / 'tools/structs').glob('*.ssz'):
+        schemas, _ = read_description(f)
+        todo = [x for t in schemas.values() for x in (t[1] if t[0] == 'container' else
+                                                     [o[2] for o in t[1]] if t[0] == 'union' else [t[1]])]
+        while todo:
+            x = todo.pop()
+            if x[0] == 'byte_vector' and x[1][0] == x[1][1]:
+                widths.add(x[1][0])
+            elif x[0] in ('list_of', 'vector_of'):
+                todo.append(x[1])
+    widths.discard(32)
+    path = ROOT / 'src/structs.rt'
+    text = path.read_text()
+    path.write_text(re.sub(r'^byte_vectors!\([0-9 ]*\);$', f'byte_vectors!({" ".join(map(str, sorted(widths)))});', text, flags=re.M))
+
+
 def main():
+    byte_widths()
     described = sorted(f.stem for f in (ROOT / 'tools/structs').glob('*.ssz'))
     for fork in sys.argv[1:] or ['deneb', 'electra', 'fulu', 'gloas'] + described:
         generate(fork)

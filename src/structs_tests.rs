@@ -145,10 +145,10 @@ fn polygon() -> Polygon {
 fn album(items: usize) -> Album {
     Album {
         title: b"holiday".to_vec(),
-        pixels: (0..5).map(|i| Pixel { at: Point { x: i, y: 2 * i }, color: [i as u8, 1, 2, 3], lit: i % 2 == 0 }).collect(),
+        pixels: (0..5).map(|i| Pixel { at: Point { x: i, y: 2 * i }, color: [i as u8, 1, 2], lit: i % 2 == 0 }).collect(),
         notes: vec![
-            Note { author: Point { x: 9, y: 9 }, text: b"first".to_vec(), seen: Bitlist::from_bytes(&[0b0001_0110]).unwrap() },
-            Note { author: Point { x: 0, y: 1 }, text: vec![], seen: Bitlist::from_bytes(&[0xff, 0x01]).unwrap() },
+            Note { author: Point { x: 9, y: 9 }, text: b"first".to_vec(), seen: Bitlist::from_bytes(&[0b0001_0110]).unwrap(), digest: [3; 64] },
+            Note { author: Point { x: 0, y: 1 }, text: vec![], seen: Bitlist::from_bytes(&[0xff, 0x01]).unwrap(), digest: [0; 64] },
         ],
         items: (0..items as u64).map(|i| Item { id: i, owner: [i as u8; 20], weight: U256([7; 32]) }).collect(),
         scores: vec![u64::MAX, 0, 42],
@@ -163,7 +163,7 @@ fn scene(items: usize) -> Scene {
         path: Path(vec![Point { x: 1, y: 1 }, Point { x: 2, y: 3 }, Point { x: 5, y: 8 }]),
         record: Record(Item { id: 77, owner: [5; 20], weight: U256([1; 32]) }),
         figures: vec![
-            Figure::Square(Square(SquareBody { side: 4, color: [9, 8, 7, 6] })),
+            Figure::Square(Square(SquareBody { side: 4, color: [9, 8, 7] })),
             Figure::Circle(Circle(CircleBody { radius: 3, center: Point { x: 6, y: 7 } })),
         ],
         album: album(items),
