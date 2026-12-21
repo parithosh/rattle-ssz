@@ -143,6 +143,44 @@ impl Drop for Packed<'_> {
     fn drop(&mut self);
 }
 
+/// A schema checked once, with the plan of what `unpack` reads: a client that unpacks many values of one schema
+/// prepares it once, and each `unpack` then neither checks nor walks the schema again.
+pub struct Prepared<'a> {
+    schema: &'a Schema,
+    plan: Vec<(usize, usize, usize)>,
+    planned: bool,
+    width: Option<usize>,
+    ghost ready: { specs.Valid schema.now × specs.NativeSchema schema.now × specs.Positive (specs.fixed schema.now) × (specs.fixed_err schema.now ≡ None) × (width ≡ specs.fixed schema.now) × ((planned ≡ true) → specs.PlanFor (map (λ x. (x.0, x.1, x.2)) plan) 0 schema.now) },
+}
+
+impl<'a> core::marker::Model for Prepared<'a> {
+    ghost Value = { specs.Schema };
+    ghost Prepared = { λ schema plan planned width. schema.now };
+    ghost any = { specs.boolean };
+}
+
+impl Drop for Prepared<'_> {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl<'a> Prepared<'a> {
+    /// `Schema::unpack` of the schema that this was prepared from.
+    #[total]
+    pub fn unpack(&self, bytes: &[u8]) -> Result<Packed<'a>, Error>
+        ensures { let ok = (specs.read_value self.now bytes.now).0 in let refusal = specs.pack_kind self.now bytes.now in let total = Refusal.pack_refusal self.now bytes.now in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) × (refusal ≡ None) × (total ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.Valid self.now → specs.Packable self.now → specs.decode_kind self.now bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (specs.Valid self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (total ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
+    {
+        if let Err(e) = crate::add(0, bytes.len()) { return Err(e); }
+        let schema: &'a Schema = self.schema;
+        let plan = if self.planned { Some((self.plan.as_slice(), 0)) } else { None };
+        if bytes.len() > SHARED_LIMIT { return schema.unpack_valid(bytes, None, 0, None, Some(self.width), plan); }
+        let mut copy = Vec::with_capacity(bytes.len());
+        crate::append_bytes(&mut copy, bytes);
+        let wire = Rc::new(copy);
+        schema.unpack_valid(bytes, Some(&wire), 0, None, Some(self.width), plan)
+    }
+}
+
 impl Schema {
     #[total]
     pub fn unpack(&self, bytes: &[u8]) -> Result<Packed<'_>, Error>
@@ -163,6 +201,21 @@ impl Schema {
         crate::append_bytes(&mut copy, bytes);
         let wire = Rc::new(copy);
         self.unpack_valid(bytes, Some(&wire), 0, None, Some(width), plan)
+    }
+
+    /// Check this schema once and plan what `unpack` reads, for `Prepared::unpack`.
+    #[total]
+    pub fn prepare(&self) -> Result<Prepared<'_>, Error>
+        ensures { elim result [ Ok p ↦ (p ≡ self.now) × specs.Valid self.now × specs.NativeSchema self.now × (specs.fixed_err self.now ≡ None) | Err e ↦ (specs.Valid self.now → ⊥) × (specs.fixed_err self.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
+    {
+        let mut t = Vec::with_capacity(256);
+        if let Some((w, _)) = self.plan(&mut t) {
+            return Ok(Prepared { schema: self, plan: t, planned: true, width: if w == 0 { None } else { Some(w) } });
+        }
+        match self.fixed() {
+            Ok(w) => Ok(Prepared { schema: self, plan: Vec::new(), planned: false, width: w }),
+            Err(e) => Err(e),
+        }
     }
 
     /// `unpack` for a schema that `fixed` has checked: a child of a checked schema needs no check of its own.
@@ -334,6 +387,29 @@ impl Schema {
         Ok(widths)
     }
 
+    /// The hint of a container that a list's items share, read from the container's plan at `p`.
+    #[total]
+    fn plan_hint(&self, t: &[(usize, usize, usize)], p: usize, count: usize) -> Option<(Vec<Option<usize>>, Vec<Option<usize>>)>
+        requires { specs.Valid self.now × specs.NativeSchema self.now × specs.PlanFor (map (λ x. (x.0, x.1, x.2)) t.now) p self.now × (count ≡ specs.field_count (specs.fields_of self.now)) }
+        ensures { elim result [ None ↦ ⊤ | Some h ↦ specs.HintFor self.now h.0 h.1 ] }
+    {
+        if !matches!(self, Self::Container(_)) { return None; }
+        let mut widths = Vec::with_capacity(count);
+        let mut frees = Vec::with_capacity(count);
+        let mut cursor = p + 1;
+        let mut i = 0;
+        while i < count {
+            let field = match self.child(i) { Ok(s) => s, Err(_) => return None };
+            let Some((t2, c)) = self.plan_child(Some((t, p)), cursor, i, field) else { return None; };
+            let (w, f, _) = planned(t2, c, field);
+            widths.push(w);
+            frees.push(f);
+            cursor = self.plan_next(Some((t, p)), cursor, i, field);
+            i += 1;
+        }
+        Some((widths, frees))
+    }
+
     /// `field_widths` for a schema already checked: its children need no check of their own.
     #[total]
     fn valid_widths(&self, count: usize, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<Vec<Option<usize>>, Error>
@@ -483,7 +559,7 @@ impl Schema {
             }
         };
         let parts = match &small { Some(ps) => ps.as_slice(), None => parsed.as_slice() };
-        let items = items_hint(self);
+        let items = items_hint(self, plan);
         let item_hint = match &items { Some((a, b)) => Some((a.as_slice(), b.as_slice())), None => None };
         let mut rest = parts;
         let mut slots = widths;
@@ -584,7 +660,7 @@ impl Schema {
             prev = next;
             k += 1;
         }
-        let items = items_hint(self);
+        let items = items_hint(self, plan);
         let item_hint = match &items { Some((a, b)) => Some((a.as_slice(), b.as_slice())), None => None };
         // Items with an offset and two fields in place, such as attestations, share one vector of their
         // variable children: it is read first, and each item takes its child from it.
@@ -775,12 +851,17 @@ fn accepts(field: &Schema, part: &[u8], free: Option<usize>) -> bool
 /// What a list of containers of a variable size reads once for all its items: their field widths, and the
 /// widths of the fields that accept any bytes.
 #[total]
-fn items_hint(p: &Schema) -> Option<(Vec<Option<usize>>, Vec<Option<usize>>)>
-    requires { specs.Valid p.now × specs.NativeSchema p.now }
+fn items_hint(p: &Schema, plan: Option<(&[(usize, usize, usize)], usize)>) -> Option<(Vec<Option<usize>>, Vec<Option<usize>>)>
+    requires { specs.Valid p.now × specs.NativeSchema p.now × elim plan [ None ↦ ⊤ | Some q ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 p.now ] }
     ensures { elim result [ None ↦ ⊤ | Some h ↦ (i : ℕ) (s : specs.Schema) → specs.child p.now i ≡ Some s → specs.HintFor s h.0 h.1 ] }
 {
     let (Schema::List(item, _) | Schema::Vector(item, _)) = p else { return None; };
     let Schema::Container(fields) = item.as_ref() else { return None; };
+    // The plan has the item's field widths and free widths.
+    if let Some((t, q)) = plan {
+        if planned(t, q + 1, item).0.is_some() { return None; }
+        return item.plan_hint(t, q + 1, fields.len());
+    }
     if item.width_of().is_some() { return None; }
     let widths = match item.valid_widths(fields.len(), None) { Ok(ws) => ws, Err(_) => return None };
     Some((widths, free_list(fields)))
