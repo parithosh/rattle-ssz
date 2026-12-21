@@ -14,6 +14,7 @@ src/structs.rt, its two spec modules in specs/Lib.antt and its proof module in p
 """
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -2146,11 +2147,13 @@ def generate(fork):
         head = head.replace(f'the {Fork} schemas of specs/{schema_file}', f'tools/structs/{fork}.ssz') + 'use crate::sha256::pair;\nuse super::{uint64_root, NoneValue};\nuse super::{checked_vector_size, write_checked_vector, read_checked_vector, checked_vector_root, plan_checked_vector};\nuse super::{opt_size, opt_write, opt_read, opt_root, opt_plan, opt_native};\n'
     (ROOT / f'src/structs/{fork}.rt').write_text(head + '\n' + '\n'.join(rts))
     imports = ', '.join(f'{F}_{t}' for t in plain_types + checked + exotic)
-    (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + '\n' + '\n'.join(sps))
-    lemmas = ', '.join([f'{F}_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
+    sps = needed('\n'.join(sps), '\n'.join(rts + pfs))
+    (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + '\n' + sps)
+    proofs = set(re.findall(r'[\w-]+', '\n'.join(pfs)))
+    lemmas = ', '.join(l for l in [f'{F}_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
                        [f'{F}_{t}_{k}' for t in checked for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
                        [f'{F}_{t}_native' for t in checked if t in PACKED_ROOT] +
-                       [f'{F}_{t}_fixed' for t in checked if t in fixed_items])
+                       [f'{F}_{t}_fixed' for t in checked if t in fixed_items] if l in proofs)
     proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas)
     if exotic:
         proof_head += (f'from Rattle.ssz.specs.Structs{Fork} use ' + ', '.join(f'{F}_{t}_valid' for t in exotic) +
@@ -2159,6 +2162,19 @@ def generate(fork):
                        'from Rattle.ssz.specs.StructsExotic use union_write, compat_write, union_read, compat_read, union_read_none, progressive_write\n'
                        'from Rattle.ssz.specs use choices, none_option\nfrom std.Bool use true\n')
     (ROOT / f'proofs/Structs{Fork}.antt').write_text(proof_head + '\n' + '\n'.join(pfs))
+
+
+def needed(lemmas, users):
+    """The lemmas, one to a paragraph, without those that neither `users` nor another lemma names."""
+    paragraphs = lemmas.split('\n\n')
+    while True:
+        words = [set(re.findall(r'[\w-]+', p)) for p in paragraphs]
+        count = Counter(w for ws in words for w in ws)
+        count.update(set(re.findall(r'[\w-]+', users)))
+        kept = [p for p in paragraphs if not (m := re.search(rf'^(?:abbrev )?(?:pub )?({F}_\w+) :', p, re.M)) or count[m[1]] > 1]
+        if len(kept) == len(paragraphs):
+            return lemmas
+        paragraphs, lemmas = kept, '\n\n'.join(kept)
 
 
 PACKED_ROOT = {}
