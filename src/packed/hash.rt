@@ -32,16 +32,15 @@ fn ceil(n: usize, k: usize) -> usize
     n / k + (n % k != 0) as usize
 }
 
-// A row of a plan: its place, and how many jobs in a row lead up to it, which helps to order them.
+// A row of a plan.
 #[derive(Clone, Copy)]
 pub(crate) struct Ref {
-    level: usize,
     index: usize,
 }
 
 impl core::marker::Model for Ref {
     ghost Value = { specs.Id };
-    ghost Ref = { λ level index. (level, index) };
+    ghost Ref = { λ index. index };
 }
 
 // A pair of rows to hash, and the row that takes the hash.
@@ -50,12 +49,11 @@ struct Job {
     left: usize,
     right: usize,
     out: usize,
-    level: usize,
 }
 
 impl core::marker::Model for Job {
     ghost Value = { specs.Job };
-    ghost Job = { λ left right out level. (left, right, out, level) };
+    ghost Job = { λ left right out. (left, right, out) };
 }
 
 // The nodes of a tree to hash, in one list of rows: a known node's row holds it, and a job's row waits for its
@@ -196,7 +194,7 @@ impl Plan {
         }
         let index = self.rows.len();
         self.rows.push(data);
-        Ref { level: 0, index }
+        Ref { index }
     }
 
     // The cached zero one level above `node`, when `node` is a cached zero below the deepest one.
@@ -222,11 +220,10 @@ impl Plan {
             // A pair of one cached zero is the cached zero above it: nothing to hash.
             if let Some(next) = self.above(a) { return next; }
         }
-        let level = a.level.max(b.level);
         let index = self.rows.len();
         self.rows.push([0; 32]);
-        self.jobs.push(Job { left: a.index, right: b.index, out: index, level });
-        Ref { level: level.wrapping_add(1), index }
+        self.jobs.push(Job { left: a.index, right: b.index, out: index });
+        Ref { index }
     }
 
     pub(crate) fn mix(&mut self, node: Ref, n: usize) -> Ref
@@ -611,9 +608,10 @@ fn poke(v: &mut [u32], i: usize, x: usize) {
 }
 
 // The jobs by the length of the chain of jobs that waits for each: for each length, its first job, and for each job
-// the next of its length, both one past their place, and zero for none. Then the longest length.
+// the next of its length, both one past their place, and zero for none. Then the longest length. The first of the
+// `n` rows that the jobs write is `base`.
 #[total]
-fn waiting(jobs: &[Job], n: usize) -> (Vec<u32>, Vec<u32>, usize) {
+fn waiting(jobs: &[Job], base: usize, n: usize) -> (Vec<u32>, Vec<u32>, usize) {
     let mut length = vec![0; n];
     let mut first = vec![0; jobs.len()];
     let mut next = vec![0; jobs.len()];
@@ -622,14 +620,16 @@ fn waiting(jobs: &[Job], n: usize) -> (Vec<u32>, Vec<u32>, usize) {
     // The jobs that wait for a job come after it, so going backwards its length is known.
     while k > 0 {
         let q = jobs[k - 1];
-        let own = peek(&length, q.out);
+        let own = peek(&length, q.out.wrapping_sub(base));
         if own > top { top = own; }
         let past = peek(&first, own);
         poke(&mut next, k - 1, past);
         poke(&mut first, own, k);
         let above = own.wrapping_add(1);
-        if peek(&length, q.left) < above { poke(&mut length, q.left, above); }
-        if peek(&length, q.right) < above { poke(&mut length, q.right, above); }
+        let left = q.left.wrapping_sub(base);
+        let right = q.right.wrapping_sub(base);
+        if peek(&length, left) < above { poke(&mut length, left, above); }
+        if peek(&length, right) < above { poke(&mut length, right, above); }
         k -= 1;
     }
     (first, next, top)
@@ -648,19 +648,27 @@ fn room(taken: &[u32], skip: &mut [u32], from: usize, width: usize) -> usize {
     t
 }
 
-// Past this many jobs, each level alone fills the lanes.
-const MANY: usize = 4096;
-
 // The deepest level that `by_level` keeps apart. Deeper jobs run last, in the plan's order.
 const DEEPEST: usize = 255;
 
-// Batches of each level's jobs in turn, for a large plan.
+// Batches of each level's jobs in turn, where a job's level is the length of the chain of these jobs that leads to it.
+// It is quicker to find than the chain that waits for it, and as good where every level is wide.
 #[total]
-fn by_level(jobs: &[Job], width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
+fn by_level(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
+    if jobs.is_empty() { return (Vec::new(), Vec::new()); }
+    let base = jobs[0].out;
+    let n = jobs[jobs.len() - 1].out.saturating_sub(base).saturating_add(1);
+    // Each row's level, past its own job.
+    let mut level = vec![0; n];
+    let mut levels = Vec::with_capacity(jobs.len());
     let mut next = [0usize; DEEPEST + 1];
     let mut k = 0;
     while k < jobs.len() {
-        let l = if jobs[k].level < DEEPEST { jobs[k].level } else { DEEPEST };
+        let q = jobs[k];
+        let l = peek(&level, q.left.wrapping_sub(base)).max(peek(&level, q.right.wrapping_sub(base)));
+        let l = if l < DEEPEST { l } else { DEEPEST };
+        poke(&mut level, q.out.wrapping_sub(base), l + 1);
+        levels.push(short(l));
         next[l] = next[l].wrapping_add(1);
         k += 1;
     }
@@ -679,21 +687,24 @@ fn by_level(jobs: &[Job], width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
     let mut slots = vec![[0; 16]; taken.len()];
     k = 0;
     while k < jobs.len() {
-        let l = if jobs[k].level < DEEPEST { jobs[k].level } else { DEEPEST };
+        let l = peek(&levels, k);
+        let l = if l < DEEPEST { l } else { DEEPEST };
         let at = next[l];
-        if at / 16 < slots.len() { slots[at / 16][at % 16] = short(k); }
+        if at / 16 < slots.len() { slots[at / 16][at % 16] = short(from.wrapping_add(k)); }
         next[l] = if at % 16 + 1 < width { at.wrapping_add(1) } else { (at / 16 * 16).wrapping_add(16) };
         k += 1;
     }
     (slots, taken)
 }
 
-// Batches of up to `width` jobs, and how many each has. Each job in turn joins the first batch with room past the
+// Batches of up to `width` jobs, by their places in a plan where the first is at `from`, and how many each has. Each job in turn joins the first batch with room past the
 // batches of its children.
 #[total]
-fn batches(jobs: &[Job], n: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
-    if jobs.len() > MANY { return by_level(jobs, width); }
-    let (first, next, top) = waiting(jobs, n);
+fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
+    if jobs.is_empty() { return (Vec::new(), Vec::new()); }
+    let base = jobs[0].out;
+    let n = jobs[jobs.len() - 1].out.saturating_sub(base).saturating_add(1);
+    let (first, next, top) = waiting(jobs, base, n);
     let mut after = vec![0; n];
     let mut slots = Vec::with_capacity(jobs.len() / 8);
     let mut taken = Vec::with_capacity(jobs.len() / 8);
@@ -710,7 +721,7 @@ fn batches(jobs: &[Job], n: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
         }
         if k == 0 || k > jobs.len() { return (slots, taken); }
         let q = jobs[k - 1];
-        let ready = peek(&after, q.left).max(peek(&after, q.right)).max(low);
+        let ready = peek(&after, q.left.wrapping_sub(base)).max(peek(&after, q.right.wrapping_sub(base))).max(low);
         let mut t = room(&taken, &mut skip, ready, width);
         if t >= taken.len() {
             t = taken.len();
@@ -719,9 +730,9 @@ fn batches(jobs: &[Job], n: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
             skip.push(0);
         }
         let have = peek(&taken, t);
-        if t < slots.len() && have < 16 { slots[t][have] = short(k - 1); }
+        if t < slots.len() && have < 16 { slots[t][have] = short(from.wrapping_add(k - 1)); }
         poke(&mut taken, t, have.wrapping_add(1));
-        poke(&mut after, q.out, t.wrapping_add(1));
+        poke(&mut after, q.out.wrapping_sub(base), t.wrapping_add(1));
         if t == low { low = room(&taken, &mut skip, low, width); }
         k = peek(&next, k - 1);
         left -= 1;
@@ -730,6 +741,9 @@ fn batches(jobs: &[Job], n: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
 }
 
 // ---- Hashing them.
+
+// How many jobs to order at a time: enough to fill the lanes, and few enough for their rows to stay in the cache.
+const WINDOW: usize = 4096;
 
 // Which rows are final before any job runs: all but the jobs' own.
 #[total]
@@ -866,7 +880,7 @@ pub(crate) fn start(size: usize) -> Plan
     let mut rows = Vec::with_capacity(3 * chunks + 256);
     rows.push([0; 32]);
     let mut zeros = Vec::with_capacity(64);
-    zeros.push(Ref { level: 0, index: 0 });
+    zeros.push(Ref { index: 0 });
     Plan { rows, jobs: Vec::with_capacity(2 * chunks + 192), zeros }
 }
 
@@ -878,7 +892,6 @@ pub(crate) fn finish(plan: Plan, answer: Ref, wide: bool) -> Root
     let mut rows = plan.rows;
     let jobs = plan.jobs;
     let mut ready = known(&jobs, rows.len());
-    let (slots, taken) = batches(&jobs, rows.len(), if wide { 16 } else { 8 });
     let lanes = sha256::padding();
     let start = sha256::start16();
     let pad = sha256::padding16();
@@ -886,18 +899,28 @@ pub(crate) fn finish(plan: Plan, answer: Ref, wide: bool) -> Root
     let mut messages = [0; 1024];
     let mut sched = [0; 1024];
     let mut digests = [0; 512];
-    let mut t = 0;
-    while t < taken.len() && t < slots.len() {
-        let n = if taken[t] < 16 { taken[t] as usize } else { 16 };
-        let batch = slots[t].split_at(n).0;
-        if n == 1 {
-            hash_one(&mut rows, &mut ready, &jobs, batch[0] as usize);
-        } else if n <= 8 {
-            hash_lanes(&mut rows, &mut ready, &jobs, batch, &lanes);
-        } else {
-            hash_wide(&mut rows, &mut ready, &jobs, batch, &start, &pad, &tail, &mut messages, &mut sched, &mut digests);
+    // A window of the jobs at a time, so that their rows stay in the cache.
+    let width = if wide { 16 } else { 8 };
+    let mut from = 0;
+    while from < jobs.len() {
+        let rest = jobs.as_slice().split_at(from).1;
+        let size = if rest.len() < WINDOW { rest.len() } else { WINDOW };
+        let window = rest.split_at(size).0;
+        let (slots, taken) = if jobs.len() > WINDOW { by_level(window, from, width) } else { batches(window, from, width) };
+        let mut t = 0;
+        while t < taken.len() && t < slots.len() {
+            let n = if taken[t] < 16 { taken[t] as usize } else { 16 };
+            let batch = slots[t].split_at(n).0;
+            if n == 1 {
+                hash_one(&mut rows, &mut ready, &jobs, batch[0] as usize);
+            } else if n <= 8 {
+                hash_lanes(&mut rows, &mut ready, &jobs, batch, &lanes);
+            } else {
+                hash_wide(&mut rows, &mut ready, &jobs, batch, &start, &pad, &tail, &mut messages, &mut sched, &mut digests);
+            }
+            t += 1;
         }
-        t += 1;
+        from += size;
     }
     if answer.index < ready.len() && ready[answer.index] {
         return rows[answer.index];
