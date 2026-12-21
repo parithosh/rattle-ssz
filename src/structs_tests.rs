@@ -177,6 +177,8 @@ fn scene(items: usize) -> Scene {
         lone: Lone::Circle(Circle(CircleBody { radius: 9, center: Point { x: 1, y: 0 } })),
         records: (0..10u64).map(|i| Record(Item { id: i, owner: [3; 20], weight: U256([i as u8; 32]) })).collect(),
         tagged: vec![],
+        corners: (0..4u64).map(|i| Record(Item { id: 100 + i, owner: [i as u8; 20], weight: U256([0; 32]) })).collect(),
+        flags: tagged(false)[..2].to_vec(),
     }
 }
 
@@ -195,6 +197,7 @@ fn described_types_match_the_generic_codec_in_both_presets() {
     for minimal in [false, true] {
         let mut s = scene(3);
         s.tagged = tagged(minimal);
+        s.flags = tagged(minimal)[..2].to_vec();
         let schema = ex::schema_Scene(minimal);
         let bytes = s.ssz_encode(minimal).unwrap();
         let value = schema.decode(&bytes).unwrap();
@@ -294,7 +297,7 @@ fn one_option_and_optional_unions_match_the_generic_codec() {
 }
 
 #[test]
-fn lists_of_progressive_items_match_the_generic_codec() {
+fn lists_and_vectors_of_progressive_items_match_the_generic_codec() {
     for minimal in [false, true] {
         let items = tagged(minimal);
         let list = Schema::List(Box::new(ex::schema_Tagged(minimal)), 8);
@@ -305,6 +308,7 @@ fn lists_of_progressive_items_match_the_generic_codec() {
         let value = list.decode(&bytes).unwrap();
         let mut s = scene(0);
         s.tagged = items.clone();
+        s.flags = items[..2].to_vec();
         let whole = s.ssz_encode(minimal).unwrap();
         assert_eq!(Scene::ssz_decode(&whole, minimal).unwrap().tagged, items);
         // The list's root, from the scene's own fields, is the generic codec's.
@@ -315,5 +319,17 @@ fn lists_of_progressive_items_match_the_generic_codec() {
         let mut wrong = scene(0);
         wrong.tagged = tagged(!minimal);
         assert!(wrong.ssz_encode(minimal).is_err());
+        // A vector of the wrong length does not write either.
+        let mut short = s.clone();
+        short.corners.pop();
+        assert!(short.ssz_encode(minimal).is_err());
+        assert!(short.hash_tree_root(minimal).is_err());
+        let vector = Schema::Vector(Box::new(ex::schema_Tagged(minimal)), 2);
+        let mut two = Vec::new();
+        for t in &items[..2] {
+            two.extend(t.ssz_encode(minimal).unwrap());
+        }
+        let value = vector.decode(&two).unwrap();
+        assert_eq!(vector.encode(&value).unwrap(), two);
     }
 }

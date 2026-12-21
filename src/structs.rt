@@ -1622,6 +1622,98 @@ pub(crate) fn checked_list_root<T: Checked>(items: &[T], limit: usize, minimal: 
     Ok(pair(merkle(&roots, fit_depth(limit, items.len())), uint64_root(items.len() as u64)))
 }
 
+/// The size of a vector of checked items of one width, if it writes.
+#[total]
+pub(crate) fn checked_vector_size<T: Checked>(items: &[T], count: usize, minimal: bool) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    let w = T::width(minimal);
+    if items.len() != count || count == 0 { return Err(Error::Length); }
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        match x.size(minimal) {
+            Ok(_) => {}
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    match crate::vector_size(w, items.len()) {
+        Ok(n) => return Ok(n),
+        Err(e) => return Err(e),
+    }
+}
+
+/// A vector of checked items of one width that writes.
+#[total]
+pub(crate) fn write_checked_vector<T: Checked>(items: &[T], count: usize, minimal: bool, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now)))).1 }
+{
+    T::width(minimal);
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        x.write(minimal, out);
+        rest = more;
+    }
+}
+
+/// A vector of checked items of one width, read from its bytes.
+#[total]
+pub(crate) fn read_checked_vector<T: Checked + Drop>(bytes: &[u8], count: usize, minimal: bool) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.vector_of (T-Checked.schema minimal) count) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Checked.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    let w = T::width(minimal);
+    if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+    if count == 0 { return Err(Error::Schema); }
+    if bytes.len() % w != 0 || bytes.len() / w != count {
+        return Err(Error::Length);
+    }
+    let mut out = Vec::with_capacity(count);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (item, more) = rest.split_at(w);
+        match T::read(item, minimal) {
+            Ok(v) => out.push(v),
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    Ok(out)
+}
+
+/// The root of a vector of checked items of one width.
+#[total]
+pub(crate) fn checked_vector_root<T: Checked>(items: &[T], count: usize, minimal: bool) -> Result<Root, Error>
+    ensures { let t = specs.build_tree (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 → ⊥) ] }
+{
+    T::width(minimal);
+    if items.len() != count { return Err(Error::Length); }
+    let mut roots = Vec::with_capacity(items.len());
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        match x.root(minimal) {
+            Ok(r) => roots.push(r),
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    Ok(merkle(&roots, fit_depth(count, items.len())))
+}
+
+/// A vector of checked items that writes, as a node in a plan of hashes.
+#[total]
+pub(crate) fn plan_checked_vector<T: Checked>(items: &[T], count: usize, minimal: bool, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.write_value (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now))) false [])) }
+{
+    T::width(minimal);
+    let refs = plan_checked_items(items, minimal, plan);
+    plan.reduce(&refs, count)
+}
+
 /// Nothing at run time: every checked item reads back as itself.
 #[total]
 pub(crate) fn native_checked_items<T: Checked>(mut items: &[T])

@@ -606,7 +606,9 @@ def kind(s):
             return 'list_basic' if basic(s[1]) else 'list_fixed'
         return 'list_checked' if width(s[1]) is not None else 'list_var'
     if k == 'vector_of':
-        assert plain(s[1]), s
+        if not plain(s[1]):
+            assert width(s[1]) is not None, f'{s}: vector items must have one width'
+            return 'vector_checked'
         return 'vector_basic' if basic(s[1]) else 'vector_fixed'
     if k == 'struct':
         return 'checked'
@@ -637,7 +639,7 @@ def rtype(s):
         return 'Vec<Transaction>'
     if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
         return f'Vec<{rust_type(s[1])}>'
-    if k in ('list_var', 'list_checked'):
+    if k in ('list_var', 'list_checked', 'vector_checked'):
         return f'Vec<{s[1][1]}>'
     if k == 'checked':
         return s[1]
@@ -655,7 +657,7 @@ def cmodel(s, v):
         return f'specs.octets {v}'
     if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
         return f'specs.sequence (specs.values (map (λ x. {model(s[1], "x")}) {v}))'
-    if k in ('txs', 'list_var', 'list_checked'):
+    if k in ('txs', 'list_var', 'list_checked', 'vector_checked'):
         return f'specs.sequence (specs.values (map (λ x. x) {v}))'
     return v
 
@@ -703,6 +705,8 @@ def size_call(s, f, N):
         return f'var_list_size(&self.{f}, {lim(s[2])}, minimal)', 'var_list_size', True
     if k == 'list_checked':
         return f'checked_list_size(&self.{f}, {lim(s[2])}, minimal)', 'checked_list_size', True
+    if k == 'vector_checked':
+        return f'checked_vector_size(&self.{f}, {lim(s[2])}, minimal)', 'checked_vector_size', True
     return f'self.{f}.size_at(minimal)', 'size_at', False
 
 
@@ -732,6 +736,8 @@ def write_call(s, f):
         return f'write_var_list(&self.{f}, {lim(s[2])}, minimal, out)', 'write_var_list', True, False
     if k == 'list_checked':
         return f'write_checked_list(&self.{f}, {lim(s[2])}, minimal, out)', 'write_checked_list', True, False
+    if k == 'vector_checked':
+        return f'write_checked_vector(&self.{f}, {lim(s[2])}, minimal, out)', 'write_checked_vector', True, False
     return f'self.{f}.write_at(minimal, out)', 'write_at', False, False
 
 
@@ -754,6 +760,8 @@ def read_call(s, x):
         return f'read_var_list({x}, {lim(s[2])}, minimal)', 'read_var_list'
     if k == 'list_checked':
         return f'read_checked_list({x}, {lim(s[2])}, minimal)', 'read_checked_list'
+    if k == 'vector_checked':
+        return f'read_checked_vector({x}, {lim(s[2])}, minimal)', 'read_checked_vector'
     return f'{s[1]}::read_at({x}, minimal)', 'read_at'
 
 
@@ -781,6 +789,8 @@ def root_call(s, f):
         return f'var_list_root(&self.{f}, {lim(s[2])}, minimal)', 'var_list_root', True, True
     if k == 'list_checked':
         return f'checked_list_root(&self.{f}, {lim(s[2])}, minimal)', 'checked_list_root', True, True
+    if k == 'vector_checked':
+        return f'checked_vector_root(&self.{f}, {lim(s[2])}, minimal)', 'checked_vector_root', True, True
     return f'self.{f}.root_at(minimal)', 'root_at', True, False
 
 
@@ -824,6 +834,8 @@ def plan_call(s, f):
         return f'plan_var_list(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_var_list'
     if k == 'list_checked':
         return f'plan_checked_list(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_checked_list'
+    if k == 'vector_checked':
+        return f'plan_checked_vector(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_checked_vector'
     return f'self.{f}.plan_at(minimal, plan)', 'plan_at'
 
 def plus(terms):
@@ -1067,7 +1079,7 @@ def checked_type(name, variable_item, fixed_item=False):
             rt.append(f'        native_items(&self.{f});')
         elif k in ('list_var', 'txs'):
             rt.append(f'        native_var_items(&self.{f});')
-        elif k == 'list_checked':
+        elif k in ('list_checked', 'vector_checked'):
             rt.append(f'        native_checked_items(&self.{f});')
         elif k in ('bitlist', 'bitvector'):
             rt.append(f'        self.{f}.native();')
@@ -2051,7 +2063,7 @@ def generate(fork):
     fixed_items = set()
     for t in order:
         for f in parts(t):
-            if f[0] == 'list_of' and f[1][0] == 'struct' and not plain(f[1]):
+            if f[0] in ('list_of', 'vector_of') and f[1][0] == 'struct' and not plain(f[1]):
                 (fixed_items if width(f[1]) is not None else items).add(f[1][1])
     for t in list(fixed_items):
         if SCHEMAS[t][0] == 'progressive':
@@ -2094,7 +2106,7 @@ def generate(fork):
             f'\nabbrev pub {F}_{t} : Bool → Schema\n{F}_{t} minimal = {schema_text(t)}\n' for t in SCHEMAS))
     head = RT_HEAD.format(Fork=Fork, schema_file=schema_file, forks_use=forks_use)
     if SM not in ('specs.', 'Forks.'):
-        head = head.replace(f'the {Fork} schemas of specs/{schema_file}', f'tools/structs/{fork}.ssz') + 'use crate::sha256::pair;\nuse super::{uint64_root, NoneValue};\n'
+        head = head.replace(f'the {Fork} schemas of specs/{schema_file}', f'tools/structs/{fork}.ssz') + 'use crate::sha256::pair;\nuse super::{uint64_root, NoneValue};\nuse super::{checked_vector_size, write_checked_vector, read_checked_vector, checked_vector_root, plan_checked_vector};\n'
     (ROOT / f'src/structs/{fork}.rt').write_text(head + '\n' + '\n'.join(rts))
     imports = ', '.join(f'{F}_{t}' for t in plain_types + checked + exotic)
     (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + '\n' + '\n'.join(sps))
