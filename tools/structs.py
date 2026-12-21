@@ -1585,7 +1585,7 @@ def variant(name):
     return ''.join(w.capitalize() for w in name.split('_'))
 
 
-def exotic_type(name, variable_item):
+def exotic_type(name, variable_item, fixed_item=False):
     """A union, as an enum of its options, or a progressive type, as a newtype over the type inside it: the methods
     of a checked container, so that a container holding one treats it as any other."""
     t = SCHEMAS[name]
@@ -1780,7 +1780,7 @@ def exotic_type(name, variable_item):
                 f'    let b_eq : known.deref.result.now ≡ (write_value ({T} m) v).1 =\n'
                 '        grind (known.deref.ensures.value, known.write_at.ensures.value, known.with_capacity-bytes.ensures.value) in\n'
                 f'    let sc = known.schema_{name}-schema.ensures.value in\n')
-        if width(('struct', name)) is None:
+        if width(('struct', name)) is None or not plain(t[1]):
             goal('root_at-returns-in-Err-2', head +
                  '    let bad = rw known.in-Err-unpack.is at known.unpack.ensures.value in\n'
                  '    let bad0 = rw (sc, b_eq) at bad.0 in\n    λ ok. bad0 ns.1 rt.0')
@@ -1794,6 +1794,45 @@ def exotic_type(name, variable_item):
     if variable_item:
         q = f'structs-{F}-impl-Variable-for-{name}-facts-returns'
         pf.append(f'pub {q} {{𝓁}} : needs.{q}-goal {{𝓁}}\n{q} known =\n    (grind, {T}_valid known.args.minimal, grind)\n')
+    if fixed_item:
+        # A progressive container of one width, as an item of lists and vectors: its width and size are its container's.
+        inner = t[1]
+        wd = width(('struct', name))
+        mask = '[ ' + ', '.join('true' if b else 'false' for b in t[2]) + ' ]' if t[2] else '[]'
+        if plain(inner):
+            size_body = f'        let _ = &self.0;\n        self.0.valid();\n        Ok({wd[1]})'
+        else:
+            size_body = '        let _ = &self.0;\n        match self.0.size(minimal) {\n            Ok(n) => Ok(n),\n            Err(e) => Err(e),\n        }'
+        rt.append(f'impl Checked for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n'
+                  f'    ghost width = {{ λ m. cond m {wd[0]} {wd[1]} }};\n\n'
+                  f'    #[total]\n    fn width(minimal: bool) -> usize {{\n        pick(minimal, {wd[0]}, {wd[1]})\n    }}\n\n'
+                  f'    #[total]\n    fn size(&self, minimal: bool) -> Result<usize, Error> {{\n{size_body}\n    }}\n\n'
+                  f'    #[total]\n    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{\n        self.write_at(minimal, out);\n    }}\n\n'
+                  f'    #[total]\n    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {{\n        self.plan_at(minimal, plan)\n    }}\n\n'
+                  f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
+        sp += (f'\npub {T}_fixed : (m : Bool) → (fixed ({T} m) ≡ some (cond m {wd[0]} {wd[1]})) × Valid ({T} m) × (basic ({T} m) ≡ false)\n'
+               f'{T}_fixed false = (grind, {T}_valid false, grind)\n{T}_fixed true = (grind, {T}_valid true, grind)\n')
+        q = f'structs-{F}-impl-Checked-for-{name}'
+        pf.append(f'pub {q}-width-returns {{𝓁}} : needs.{q}-width-returns-goal {{𝓁}}\n{q}-width-returns known =\n'
+                  f'    let m = known.args.minimal in let f = {T}_fixed m in let e = known.pick.ensures.value in\n'
+                  '    (e, grind (e), grind (e), grind (f.0, e), f.1, f.2)\n')
+        cs = spec(inner, 'm')
+        pw = f'progressive_write ({cs}) {mask} x'
+        if plain(inner):
+            pf.append(f'pub {q}-size-returns {{𝓁}} : needs.{q}-size-returns-goal {{𝓁}}\n{q}-size-returns known =\n'
+                      '    let m = known.args.minimal in let s = known.fields_of-self in let x = s.field-0 in\n'
+                      f'    let v = known.valid.ensures.value in let pw = {pw} in\n'
+                      f'    rw (s.is) (pw.2 ({T}_valid m) v.0, grind (pw.0, v.1), grind)\n')
+        else:
+            pf.append(f'pub {q}-size-returns {{𝓁}} : needs.{q}-size-returns-goal {{𝓁}}\n{q}-size-returns known =\n'
+                      '    let m = known.args.minimal in let s = known.fields_of-self in let x = s.field-0 in let pw = ' + pw + ' in\n'
+                      '    elim known.match-size.branch [\n'
+                      '      inl way ↦ let e = rw way.in-Ok.is at known.size.ensures.value in\n'
+                      f'        rw (s.is, way.value-is) (pw.2 ({T}_valid m) e.0, grind (pw.0, e.1), e.2)\n'
+                      '    | inr way ↦ let bad = rw way.in-Err.is at known.size.ensures.value in\n'
+                      '        rw (s.is, way.value-is) (λ ok. bad (pw.1 ok)) ]\n')
     return '\n'.join(rt), sp, '\n'.join(pf)
 
 
@@ -2014,6 +2053,13 @@ def generate(fork):
         for f in parts(t):
             if f[0] == 'list_of' and f[1][0] == 'struct' and not plain(f[1]):
                 (fixed_items if width(f[1]) is not None else items).add(f[1][1])
+    for t in list(fixed_items):
+        if SCHEMAS[t][0] == 'progressive':
+            inner = SCHEMAS[t][1]
+            assert inner[0] == 'struct' and SCHEMAS[inner[1]][0] == 'container', \
+                f'{t}: a list item of fixed width must be a progressive container'
+            if not plain(inner):
+                fixed_items.add(inner[1])
     PACKED_ROOT.clear()
     PACKED_ROOT.update({t: packed_root(t) for t in ('SignedBeaconBlock', 'BeaconBlock', 'BeaconState') if t in SCHEMAS})
     rts, sps, pfs = [], [], []
@@ -2029,8 +2075,7 @@ def generate(fork):
         pfs.append(p)
     exotic = [t for t in order if SCHEMAS[t][0] != 'container']
     for name in exotic:
-        assert name not in fixed_items, f'{name}: a list of a fixed-width progressive type is not supported'
-        r, s, p = exotic_type(name, name in items)
+        r, s, p = exotic_type(name, name in items, name in fixed_items)
         rts.append(r)
         sps.insert(len(plain_types), s)
         pfs.append(p)
@@ -2060,9 +2105,10 @@ def generate(fork):
     proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas)
     if exotic:
         proof_head += (f'from Rattle.ssz.specs.Structs{Fork} use ' + ', '.join(f'{F}_{t}_valid' for t in exotic) +
+                       ''.join(f', {F}_{t}_fixed' for t in exotic if t in fixed_items) +
                        ''.join(f', {F}_{t}_native' for t in exotic if SCHEMAS[t][0] == 'progressive') + '\n'
-                       'from Rattle.ssz.specs.StructsExotic use union_write, compat_write, union_read, compat_read, union_read_none\n'
-                       'from Rattle.ssz.specs use choices, none_option\n')
+                       'from Rattle.ssz.specs.StructsExotic use union_write, compat_write, union_read, compat_read, union_read_none, progressive_write\n'
+                       'from Rattle.ssz.specs use choices, none_option\nfrom std.Bool use true\n')
     (ROOT / f'proofs/Structs{Fork}.antt').write_text(proof_head + '\n' + '\n'.join(pfs))
 
 

@@ -128,8 +128,8 @@ fn a_preset_limit_is_the_presets() {
 // ---- types from a description (tools/structs/examples.ssz): any container, union or progressive type
 
 use structs::examples::{
-    self as ex, Album, Circle, CircleBody, Figure, Item, Note, Path, Lone, Maybe, Only, Pixel, Point, Polygon, Reading,
-    Record, Scene, Shape, Square, SquareBody,
+    self as ex, Album, Circle, CircleBody, Figure, Item, Note, Path, Flagged, Lone, Maybe, Only, Pixel, Point, Polygon,
+    Reading, Record, Scene, Shape, Square, SquareBody, Tagged,
 };
 use structs::{NoneValue, U256};
 
@@ -175,7 +175,15 @@ fn scene(items: usize) -> Scene {
         only: Only::Point(Point { x: 21, y: 34 }),
         maybes: vec![Maybe::Empty(NoneValue::new()), Maybe::Note(note()), Maybe::Empty(NoneValue::new())],
         lone: Lone::Circle(Circle(CircleBody { radius: 9, center: Point { x: 1, y: 0 } })),
+        records: (0..10u64).map(|i| Record(Item { id: i, owner: [3; 20], weight: U256([i as u8; 32]) })).collect(),
+        tagged: vec![],
     }
+}
+
+/// Progressive items whose bitvector has the preset's length.
+fn tagged(minimal: bool) -> Vec<Tagged> {
+    let bits = if minimal { 4 } else { 16 };
+    (0..3u32).map(|i| Tagged(Flagged { id: i, flags: Bitvector::from_bytes(&[0b1001, 0b11][..bits / 8 + (bits < 8) as usize], bits).unwrap() })).collect()
 }
 
 fn note() -> Note {
@@ -185,7 +193,8 @@ fn note() -> Note {
 #[test]
 fn described_types_match_the_generic_codec_in_both_presets() {
     for minimal in [false, true] {
-        let s = scene(3);
+        let mut s = scene(3);
+        s.tagged = tagged(minimal);
         let schema = ex::schema_Scene(minimal);
         let bytes = s.ssz_encode(minimal).unwrap();
         let value = schema.decode(&bytes).unwrap();
@@ -281,5 +290,30 @@ fn one_option_and_optional_unions_match_the_generic_codec() {
     ] {
         assert!(ours, "{bad:?}");
         assert!(schema.decode(&bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn lists_of_progressive_items_match_the_generic_codec() {
+    for minimal in [false, true] {
+        let items = tagged(minimal);
+        let list = Schema::List(Box::new(ex::schema_Tagged(minimal)), 8);
+        let mut bytes = Vec::new();
+        for t in &items {
+            bytes.extend(t.ssz_encode(minimal).unwrap());
+        }
+        let value = list.decode(&bytes).unwrap();
+        let mut s = scene(0);
+        s.tagged = items.clone();
+        let whole = s.ssz_encode(minimal).unwrap();
+        assert_eq!(Scene::ssz_decode(&whole, minimal).unwrap().tagged, items);
+        // The list's root, from the scene's own fields, is the generic codec's.
+        let scene_value = ex::schema_Scene(minimal).decode(&whole).unwrap();
+        assert_eq!(s.hash_tree_root(minimal).unwrap(), ex::schema_Scene(minimal).hash_tree_root(&scene_value).unwrap());
+        assert_eq!(list.encode(&value).unwrap(), bytes);
+        // A wrong bit count in the other preset does not write.
+        let mut wrong = scene(0);
+        wrong.tagged = tagged(!minimal);
+        assert!(wrong.ssz_encode(minimal).is_err());
     }
 }
