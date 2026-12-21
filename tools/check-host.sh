@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Behavior only: rustc cannot check Rattle contracts.
+#   tools/check-host.sh FIXTURES [aarch64|riscv64]
+# With an architecture, the same tests run there under qemu-user (needs its cross gcc and `rustup target add`).
 set -euo pipefail
 fixtures=$(realpath "${1:?pass the extracted fixtures/ssz directory}")
 cd "$(dirname "$0")/../src"
@@ -23,5 +25,12 @@ strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod ha
 {
     echo '#![feature(portable_simd)]'
     strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|stream|typed|defaults|json|streaming|expr|views|hashing|hashing_toy|compressed|ext|structs);@#[path = \"$work/\2.rs\"] \1mod \2;@"
-} | rustc --edition 2024 --test --crate-name ssz - -o "$work/check"
-"$work/check" --quiet
+} > "$work/lib.rs"
+case "${2:-}" in
+    "") flags=() run=() ;;
+    aarch64) flags=(--target aarch64-unknown-linux-gnu -C linker=aarch64-linux-gnu-gcc) run=(qemu-aarch64 -L /usr/aarch64-linux-gnu) ;;
+    riscv64) flags=(--target riscv64gc-unknown-linux-gnu -C linker=riscv64-linux-gnu-gcc) run=(qemu-riscv64 -L /usr/riscv64-linux-gnu) ;;
+    *) echo "unknown architecture $2" >&2; exit 2 ;;
+esac
+rustc --edition 2024 --test --crate-name ssz "${flags[@]}" - -o "$work/check" < "$work/lib.rs"
+"${run[@]}" "$work/check" --quiet
