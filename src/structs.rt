@@ -4,9 +4,11 @@
 //! schemas of `specs/Lib.antt`; this module holds what they share. Each type's `Model` is its `Value`.
 
 ghost { use Rattle.ssz.specs.Structs };
+ghost { use Rattle.ssz.specs.StructsList };
 ghost { from native.List use replicate };
+ghost { from std.List use map };
 
-use crate::{Root, Value, append_bytes, decode_uint64, encode_uint64, merkle::padding, pair};
+use crate::{Error, Root, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding, pair};
 
 pub mod deneb;
 
@@ -66,4 +68,460 @@ pub(crate) fn bytes_value(bytes: &[u8]) -> Value
     let mut out = Vec::new();
     append_bytes(&mut out, bytes);
     Value::Bytes(out)
+}
+
+/// An SSZ type of one width whose every value writes: list and vector items.
+pub trait Fixed: Sized {
+    ghost schema: { specs.Schema };
+    ghost value: { Self → specs.Value };
+    ghost width: { ℕ };
+
+    /// The width, and what the proofs of lists need of the schema.
+    fn width() -> usize
+        ensures { (result ≡ width) × (0 < width) × (width < 2 ^ 32) × (specs.fixed schema ≡ Some width) × specs.Valid schema }
+    ;
+
+    fn read(bytes: &[u8]) -> Result<Self, Error>
+        requires { length bytes.now ≡ width }
+        ensures { let r = specs.read_value schema bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ;
+
+    fn write(&self, out: &mut Vec<u8>)
+        ensures { let w = specs.write_value schema (value self.now) in w.0 × (out.new ≡ out.old ++ w.1) × (length w.1 ≡ width) }
+    ;
+
+    fn root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree schema (value self.now) false []) }
+    ;
+
+    /// Nothing at run time: every value writes, at the width.
+    fn valid(&self)
+        ensures { let w = specs.write_value schema (value self.now) in w.0 × (length w.1 ≡ width) }
+    ;
+}
+
+impl Fixed for u64 {
+    ghost schema = { specs.unsigned 8 };
+    ghost value = { λ x. specs.number 8 x };
+    ghost width = { 8 };
+
+    #[total]
+
+    #[total]
+    fn width() -> usize { 8 }
+
+    #[total]
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<u64, Error> {
+        Ok(read_u64(bytes))
+    }
+
+    #[total]
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        append_bytes(out, &encode_uint64(*self));
+    }
+
+    #[total]
+
+    #[total]
+    fn root(&self) -> Root {
+        uint64_root(*self)
+    }
+
+    #[total]
+
+    #[total]
+    fn valid(&self) {}
+}
+
+impl Fixed for [u8; 32] {
+    ghost schema = { specs.byte_vector 32 };
+    ghost value = { λ x. specs.octets x };
+    ghost width = { 32 };
+
+    #[total]
+
+    #[total]
+    fn width() -> usize { 32 }
+
+    #[total]
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<[u8; 32], Error> {
+        Ok(array::<32>(bytes))
+    }
+
+    #[total]
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        append_bytes(out, self);
+    }
+
+    #[total]
+
+    #[total]
+    fn root(&self) -> Root {
+        *self
+    }
+
+    #[total]
+
+    #[total]
+    fn valid(&self) {}
+}
+
+impl Fixed for bool {
+    ghost schema = { specs.boolean };
+    ghost value = { λ x. specs.truth x };
+    ghost width = { 1 };
+
+    #[total]
+
+    #[total]
+    fn width() -> usize { 1 }
+
+    #[total]
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<bool, Error> {
+        decode_bool(bytes)
+    }
+
+    #[total]
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        append_bytes(out, &[encode_bool(*self)]);
+    }
+
+    #[total]
+
+    #[total]
+    fn root(&self) -> Root {
+        let mut out = [0u8; 32];
+        out[0] = encode_bool(*self);
+        out
+    }
+
+    #[total]
+
+    #[total]
+    fn valid(&self) {}
+}
+
+/// A uint256, as its 32 little-endian bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct U256(pub [u8; 32]);
+
+impl core::marker::Model for U256 {
+    ghost Value = { specs.Value };
+    ghost U256 = { λ bytes. specs.wide bytes };
+}
+
+impl Fixed for U256 {
+    ghost schema = { specs.unsigned 32 };
+    ghost value = { λ it. it };
+    ghost width = { 32 };
+
+    #[total]
+
+    #[total]
+    fn width() -> usize { 32 }
+
+    #[total]
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<U256, Error> {
+        match decode_fixed::<32>(bytes) { Ok(b) => Ok(U256(b)), Err(e) => Err(e) }
+    }
+
+    #[total]
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        append_bytes(out, &self.0);
+    }
+
+    #[total]
+
+    #[total]
+    fn root(&self) -> Root {
+        self.0
+    }
+
+    #[total]
+
+    #[total]
+    fn valid(&self) {
+        let _bytes = self.0;
+    }
+}
+
+/// The root of a byte vector: its chunks, merkleized.
+#[total]
+pub(crate) fn bytes_root(bytes: &[u8]) -> Root
+    ensures { result ≡ specs.root (specs.build_tree (specs.byte_vector (length bytes.now)) (specs.octets bytes.now) false []) }
+{
+    let chunks = chunk_roots(bytes);
+    merkle(&chunks, fit_depth(chunks.len(), chunks.len()))
+}
+
+macro_rules! byte_vectors {
+    ($($n:literal)*) => {$(
+        impl Fixed for [u8; $n] {
+            ghost schema = { specs.byte_vector $n };
+            ghost value = { λ x. specs.octets x };
+            ghost width = { $n };
+
+            #[total]
+
+            #[total]
+            fn width() -> usize { $n }
+
+            #[total]
+
+            #[total]
+            fn read(bytes: &[u8]) -> Result<[u8; $n], Error> {
+                Ok(array::<$n>(bytes))
+            }
+
+            #[total]
+
+            #[total]
+            fn write(&self, out: &mut Vec<u8>) {
+                append_bytes(out, self);
+            }
+
+            #[total]
+
+            #[total]
+            fn root(&self) -> Root {
+                bytes_root(self)
+            }
+
+            #[total]
+
+            #[total]
+            fn valid(&self) {}
+        }
+    )*};
+}
+
+byte_vectors!(4 20 48 96 256);
+
+/// A list of items of one width, read from its bytes.
+#[total]
+pub(crate) fn read_list<T: Fixed + Drop>(bytes: &[u8], limit: usize) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.list_of T-Fixed.schema limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Fixed.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    let w = T::width();
+    if w == 0 { return Err(Error::Schema); }
+    if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+    if bytes.len() % w != 0 || bytes.len() / w > limit {
+        return Err(Error::Length);
+    }
+    let mut out = Vec::with_capacity(bytes.len() / w);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (item, more) = rest.split_at(w);
+        match T::read(item) {
+            Ok(v) => out.push(v),
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    Ok(out)
+}
+
+/// A vector of `count` items of one width, read from its bytes.
+#[total]
+pub(crate) fn read_vector<T: Fixed + Drop>(bytes: &[u8], count: usize) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.vector_of T-Fixed.schema count) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Fixed.value v)) ≡ r.1) × (length v ≡ count) | Err e ↦ (r.0 → ⊥) ] }
+{
+    let w = T::width();
+    if w == 0 { return Err(Error::Schema); }
+    if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+    if count == 0 { return Err(Error::Schema); }
+    if bytes.len() % w != 0 || bytes.len() / w != count {
+        return Err(Error::Length);
+    }
+    let mut out = Vec::with_capacity(count);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (item, more) = rest.split_at(w);
+        match T::read(item) {
+            Ok(v) => out.push(v),
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    Ok(out)
+}
+
+/// The items' wires, one after another.
+#[total]
+pub(crate) fn write_items<T: Fixed>(mut items: &[T], out: &mut Vec<u8>)
+    ensures { let a = StructsList.uniform_writes T-Fixed.schema (specs.values (map T-Fixed.value items.now)) in a.0 × StructsList.Widths T-Fixed.width a.1 × (out.new ≡ out.old ++ StructsList.joined a.1) }
+{
+    while !items.is_empty() {
+        let (x, rest) = items.split_first().unwrap();
+        x.write(out);
+        items = rest;
+    }
+}
+
+/// The roots of the items.
+#[total]
+pub(crate) fn item_roots<T: Fixed>(mut items: &[T]) -> Vec<Root>
+    ensures { result ≡ map specs.root (StructsList.uniform_trees T-Fixed.schema (map T-Fixed.value items.now)) }
+{
+    let mut out = Vec::with_capacity(items.len());
+    while !items.is_empty() {
+        let (x, rest) = items.split_first().unwrap();
+        out.push(x.root());
+        items = rest;
+    }
+    out
+}
+
+/// The depth of a tree of `n` leaves under `limit`.
+#[total]
+pub(crate) fn fit_depth(limit: usize, n: usize) -> u32
+    ensures { (result ≡ StructsList.fit_depth limit n) × (result ≤ 64) }
+{
+    let limit = if n > limit { n } else { limit };
+    if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() }
+}
+
+/// The 32-byte chunks of some bytes, the last padded with zeros.
+#[total]
+pub(crate) fn chunk_roots(bytes: &[u8]) -> Vec<Root>
+    ensures { result ≡ StructsList.chunk_list bytes.now (specs.chunk_count (length bytes.now)) }
+{
+    let count = (bytes.len() + 31) / 32;
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        let tail = bytes.split_at(32 * i).1;
+        let data = if tail.len() > 32 { tail.split_at(32).0 } else { tail };
+        let mut chunk = [0; 32];
+        chunk.split_at_mut(data.len()).0.copy_from_slice(data);
+        out.push(chunk);
+        i += 1;
+    }
+    out
+}
+
+/// Nothing at run time: every item writes, at the width.
+#[total]
+pub(crate) fn check_items<T: Fixed>(mut items: &[T])
+    ensures { let a = StructsList.uniform_writes T-Fixed.schema (specs.values (map T-Fixed.value items.now)) in a.0 × StructsList.Widths T-Fixed.width a.1 }
+{
+    while !items.is_empty() {
+        let (x, rest) = items.split_first().unwrap();
+        x.valid();
+        items = rest;
+    }
+}
+
+/// The size of a list of items of one width, if it writes.
+#[total]
+pub(crate) fn list_size<T: Fixed>(items: &[T], limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if items.len() > limit { return Err(Error::Length); }
+    check_items(items);
+    match crate::vector_size(T::width(), items.len()) {
+        Ok(n) => return Ok(n),
+        Err(e) => return Err(e),
+    }
+}
+
+/// A list of items of one width that writes.
+#[total]
+pub(crate) fn write_list<T: Fixed>(items: &[T], limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now)))).1 }
+{
+    T::width();
+    write_items(items, out);
+}
+
+/// The size of a vector of `count` items of one width, if it writes.
+#[total]
+pub(crate) fn vector_size<T: Fixed>(items: &[T], count: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if items.len() != count || count == 0 { return Err(Error::Length); }
+    check_items(items);
+    match crate::vector_size(T::width(), items.len()) {
+        Ok(n) => return Ok(n),
+        Err(e) => return Err(e),
+    }
+}
+
+/// A vector of items of one width that writes.
+#[total]
+pub(crate) fn write_vector<T: Fixed>(items: &[T], count: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now)))).1 }
+{
+    T::width();
+    write_items(items, out);
+}
+
+/// The root of a list of composite items of one width.
+#[total]
+pub(crate) fn list_root<T: Fixed>(items: &[T], limit: usize) -> Result<Root, Error>
+    requires { specs.basic T-Fixed.schema ≡ false }
+    ensures { let t = specs.build_tree (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 → ⊥) ] }
+{
+    if items.len() > limit { return Err(Error::Length); }
+    let roots = item_roots(items);
+    Ok(pair(merkle(&roots, fit_depth(limit, items.len())), uint64_root(items.len() as u64)))
+}
+
+/// The root of a vector of composite items of one width.
+#[total]
+pub(crate) fn vector_root<T: Fixed>(items: &[T], count: usize) -> Result<Root, Error>
+    requires { specs.basic T-Fixed.schema ≡ false }
+    ensures { let t = specs.build_tree (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 → ⊥) ] }
+{
+    if items.len() != count { return Err(Error::Length); }
+    let roots = item_roots(items);
+    Ok(merkle(&roots, fit_depth(count, items.len())))
+}
+
+/// The root of a list of basic items: the chunks of its bytes, and its count.
+#[total]
+pub(crate) fn basic_list_root<T: Fixed>(items: &[T], limit: usize) -> Result<Root, Error>
+    requires { (specs.basic T-Fixed.schema ≡ true) × (T-Fixed.width ≤ 32) }
+    ensures { let t = specs.build_tree (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 → ⊥) ] }
+{
+    if items.len() > limit { return Err(Error::Length); }
+    let mut bytes = Vec::new();
+    write_items(items, &mut bytes);
+    let chunks = chunk_roots(&bytes);
+    let per = 32 / T::width();
+    let cap = limit / per + (limit % per != 0) as usize;
+    Ok(pair(merkle(&chunks, fit_depth(cap, chunks.len())), uint64_root(items.len() as u64)))
+}
+
+/// The root of a vector of basic items: the chunks of its bytes.
+#[total]
+pub(crate) fn basic_vector_root<T: Fixed>(items: &[T], count: usize) -> Result<Root, Error>
+    requires { (specs.basic T-Fixed.schema ≡ true) × (T-Fixed.width ≤ 32) }
+    ensures { let t = specs.build_tree (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 → ⊥) ] }
+{
+    if items.len() != count { return Err(Error::Length); }
+    let mut bytes = Vec::new();
+    write_items(items, &mut bytes);
+    let chunks = chunk_roots(&bytes);
+    let per = 32 / T::width();
+    let cap = count / per + (count % per != 0) as usize;
+    Ok(merkle(&chunks, fit_depth(cap, chunks.len())))
 }

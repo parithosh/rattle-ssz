@@ -9,8 +9,7 @@ fn checkpoint_schema() -> Schema {
 fn checkpoint_matches_the_generic_codec() {
     let c = Checkpoint { epoch: 0x0102030405060708, root: [7; 32] };
     let schema = checkpoint_schema();
-    let mut bytes = Vec::new();
-    c.ssz_append(&mut bytes);
+    let bytes = c.ssz_encode();
     assert_eq!(bytes, schema.encode(&c.to_value()).unwrap());
     assert_eq!(Checkpoint::ssz_decode(&bytes), Ok(c));
     assert_eq!(c.hash_tree_root(), schema.hash_tree_root(&c.to_value()).unwrap());
@@ -29,8 +28,7 @@ fn attestation_data_matches_the_generic_codec() {
     let schema = Schema::Container(vec![
         Schema::Uint64, Schema::Uint64, Schema::ByteVector(32), checkpoint_schema(), checkpoint_schema(),
     ]);
-    let mut bytes = Vec::new();
-    a.ssz_append(&mut bytes);
+    let bytes = a.ssz_encode();
     assert_eq!(bytes, schema.encode(&a.to_value()).unwrap());
     assert_eq!(AttestationData::ssz_decode(&bytes), Ok(a));
     assert_eq!(a.hash_tree_root(), schema.hash_tree_root(&a.to_value()).unwrap());

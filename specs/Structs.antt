@@ -4,14 +4,16 @@ from std.Bool use Bool, false, true
 from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌
 from std.Logic use ◌⊎◌, ◌↔◌, inl, inr
 from std.Option use Option, some, none
-from native.List use take-append-drop, take-length, drop-length, drop_of_length-le, take_of_length-le, length, get_elem?, get_or, take, drop, replicate, map-take, map-drop
+from native.List use length-take_of_le, length-drop, set, take-take, drop-take, drop-drop, take-append-drop, take-length, drop-length, drop_of_length-le, take_of_length-le, length, get_elem?, get_or, take, drop, replicate, map-take, map-drop
 from native.Bool use eqb
 from std.Bool use cond
 from std.List use map, append-nil
 from package.Rattle.ssz.specs use chunk_roots, chunk_at, tip
 from package.Rattle.ssz.specs use Schema, Value, container, members, sequence, values, more_values, empty_values
+from package.Rattle.ssz.specs use inline_bytes, pointer, interleave, split, starts, Framed, variable_slots, table_ready
 from package.Rattle.ssz.specs use Slot, widths, field_widths, serialize_fields, Fits, head_size, Valid, Children, values_length, members_length, write_step, write_body, write_sequence
 from package.Rattle.ssz.specs use fields_round_trip, read_value, read_parts, smaller_reads, read_child, read_step, read_body, read_sequence, parse_fields, AcceptFields, fixed
+from package.Rattle.ssz.specs use boolean, truth, wide
 from package.Rattle.ssz.specs use root, pair, zero_root, tree_root, chunks, little_endian, unsigned, number, byte_vector, octets
 from package.Rattle.ssz.specs use Tree, build_tree, tree_step, sequence_tree, child_nodes, smaller_trees, tree_child, reduce_nodes
 from package.Rattle.ssz.specs use write_value, write_parts, smaller_writes, write_child, child, member_at, members_at, child_smaller
@@ -196,3 +198,63 @@ bytes32_root r len =
 -- A split of `b` at `n`.
 pub split_cat : (b x r : List ℕ) (n : ℕ) → x ≡ take n b → r ≡ drop n b → b ≡ x ++ r
 split_cat b x r n front rest = rw (front, rest) (sym (take-append-drop n b))
+
+-- The parts of a container's bytes, at absolute places: a part in place at `h`, a part at an offset from its
+-- start `o` to the next start in `os`.
+abbrev pub abs_parts : List Slot → List ℕ → ℕ → List ℕ → List (List ℕ)
+abs_parts [] b h os = []
+abs_parts (inline_bytes n ∷ ss) b h os = take n (drop h b) ∷ abs_parts ss b (h + n) os
+abs_parts (pointer ∷ ss) b h [] = []
+abs_parts (pointer ∷ ss) b h (o ∷ os) = take (get_or os 0 0 - o) (drop o b) ∷ abs_parts ss b (h + 4) os
+
+pub abs_walk : (ss : List Slot) (b : List ℕ) (h t : ℕ) (qs : List ℕ) → length qs ≡ variable_slots ss → Framed t qs (drop t b) →
+    interleave ss (take (head_size ss) (drop h b)) (split t qs (drop t b)) ≡ abs_parts ss b h (t ∷ qs)
+abs_walk [] b h t qs count framed = refl
+abs_walk (inline_bytes n ∷ ss) b h t qs count framed =
+    let hs = head_size ss in
+    let first : take n (take (n + hs) (drop h b)) ≡ take n (drop h b) = grind (take-take n (n + hs) (drop h b)) in
+    let rest : drop n (take (n + hs) (drop h b)) ≡ take hs (drop (h + n) b) =
+        grind (drop-take n (n + hs) (drop h b), drop-drop n h b) in
+    let ih = abs_walk ss b (h + n) t qs count framed in
+    grind (first, rest, ih)
+abs_walk (pointer ∷ ss) b h t [] count framed = absurd (grind (count))
+abs_walk (pointer ∷ ss) b h t (q ∷ qs) count (lo, hi, framed) =
+    let hs = head_size ss in
+    let tail : drop (q - t) (drop t b) ≡ drop q b = grind (drop-drop (q - t) t b) in
+    let rest : drop 4 (take (4 + hs) (drop h b)) ≡ take hs (drop (h + 4) b) =
+        grind (drop-take 4 (4 + hs) (drop h b), drop-drop 4 h b) in
+    let ih = abs_walk ss b (h + 4) q qs (grind (count)) (rw (tail) at framed) in
+    grind (tail, rest, ih)
+
+-- Accepted bytes split into parts at absolute places: in place, and between consecutive offsets.
+pub parse_abs : (ss : List Slot) (b : List ℕ) → AcceptFields ss b →
+    parse_fields ss b ≡ abs_parts ss b 0 (starts ss b ++ [ length b ])
+parse_abs ss b accept =
+    let ready = table_ready ss b (starts ss b ++ [ length b ]) accept refl in
+    let p = head_size ss in let qs = drop 1 (starts ss b ++ [ length b ]) in
+    let walk = abs_walk ss b 0 p qs ready.1.1 ready.1.2 in
+    ready.2 ∙ grind (walk) ∙ ap (abs_parts ss b 0) (sym ready.0)
+
+pub bool_root : (b : Bool) → root (build_tree boolean (truth b) false []) ≡ cond b 1 0 ∷ replicate 31 0
+unfolding tree_root chunks replicate
+bool_root false = refl
+bool_root true = refl
+
+pub wide_root : (r : List ℕ) → length r ≡ 32 → root (build_tree (unsigned 32) (wide r) false []) ≡ r
+unfolding tree_root chunks replicate
+wide_root r len =
+    let whole : take 32 r ≡ r = take_of_length-le r {i = 32} omega in
+    let at : chunk_at r 0 ≡ r = rw (whole, len) (append-nil r) in
+    let one0 : chunks r 1 ≡ [ tip (chunk_at r 0) 0 ] = refl in
+    let one : chunks r 1 ≡ [ tip r 0 ] = one0 ∙ ap (λ x. [ tip x 0 ]) at in
+    grind only (one, len)
+
+pub bool_chunk : (b : Bool) (e : ℕ) → e ≡ elim b [ false ↦ 0 | true ↦ 1 ] →
+    set (replicate 32 0) 0 e ≡ root (build_tree boolean (truth b) false [])
+unfolding replicate
+bool_chunk false e same = rw (same) (sym (bool_root false))
+bool_chunk true e same = rw (same) (sym (bool_root true))
+
+pub split_len : (b x r : List ℕ) (n : ℕ) → x ≡ take n b → r ≡ drop n b → n ≤ length b →
+    (length x ≡ n) × (length r ≡ length b - n)
+split_len b x r n front rest fits = (grind (front, length-take_of_le n b fits), grind (rest, length-drop n b))

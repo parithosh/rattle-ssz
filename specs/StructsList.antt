@@ -1,0 +1,355 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from std.List use List, [], ◌∷◌, ◌++◌, map, append-nil, append_assoc, map-append
+from std.Bool use Bool, false, true
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.Logic use ◌↔◌, ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from native.List use length, take, drop, get_elem?, length-take_of_le, length-drop, length-append
+from native.Nat use div-add-mod', mul_comm, le-mul_of_pos_right
+from package.Rattle.ssz.specs use Schema, Value, sequence, values, more_values, empty_values, list_of, vector_of, child, fixed, Valid
+from package.Rattle.ssz.specs use write_value, write_parts, smaller_writes, write_child, child_smaller, values_length
+from package.Rattle.ssz.specs use read_value, read_parts, smaller_reads, read_child, read_step, read_body, read_sequence
+from package.Rattle.ssz.specs use chunk_at, chunks, chunk_roots, chunk_count, chunks_length, tip, byte_vector, octets
+from package.Rattle.ssz.specs use mix_node, tree_root
+from package.Rattle.ssz.specs use Tree, build_tree, child_nodes, smaller_trees, tree_child, root, pair, depth, basic, length_chunk, tree_step, sequence_tree
+from package.Rattle.ssz.specs.Structs use merkle_roots, tree_roots
+from native.Bool use ltb, eqb
+from std.Bool use cond
+from package.Rattle.ssz.specs use Slot, widths, field_widths, fixed_slots, interleave, parse_fields, serialize_fields, header, variables, head_size, Fits
+from package.Rattle.ssz.specs use slot_size, AcceptFields, Countable, Children, homogeneous, uniform_children, row_fields, fields_round_trip, encoded_fields, fixed_width
+
+-- What the items of a sequence of one schema write, item by item.
+abbrev pub uniform_writes : Schema → Value → Type 0 × List (List ℕ)
+uniform_writes s empty_values = (Unit {0}, [])
+uniform_writes s (more_values v vs) = let w = write_value s v in let r = uniform_writes s vs in (w.0 × r.0, w.1 ∷ r.1)
+uniform_writes _ _ = (⊥, [])
+
+pub uniform_parts_write : (p s : Schema) (i : ℕ) (vs : List Value) → ((j : ℕ) → j < length vs → child p (i + j) ≡ some s) →
+    write_parts (smaller_writes p) p i (values vs) ≡ uniform_writes s (values vs)
+uniform_parts_write p s i [] all = refl
+uniform_parts_write p s i (v ∷ vs) all =
+    let here : child p i ≡ some s = grind (all 0 omega) in
+    let lt = child_smaller p i s here in
+    let ih = uniform_parts_write p s (suc i) vs (λ j less. grind (all (suc j) omega)) in
+    rw (write_parts, here, write_child p s lt, ih) refl
+
+-- What the items of a sequence of one schema read from their parts.
+abbrev pub uniform_reads : Schema → List (List ℕ) → Type 0 × List Value
+uniform_reads s [] = (Unit {0}, [])
+uniform_reads s (b ∷ bs) = let r = read_value s b in let rest = uniform_reads s bs in (r.0 × rest.0, r.1 ∷ rest.1)
+
+pub uniform_parts_read : (p s : Schema) (i : ℕ) (xs : List (List ℕ)) → ((j : ℕ) → j < length xs → child p (i + j) ≡ some s) →
+    read_parts (smaller_reads p) p i xs ≡ uniform_reads s xs
+uniform_parts_read p s i [] all = refl
+uniform_parts_read p s i (x ∷ xs) all =
+    let here : child p i ≡ some s = grind (all 0 omega) in
+    let lt = child_smaller p i s here in
+    let ih = uniform_parts_read p s (suc i) xs (λ j less. grind (all (suc j) omega)) in
+    rw (read_parts, here, read_child p s lt, ih) refl
+
+-- What the items of a sequence of one schema hash.
+abbrev pub uniform_trees : Schema → List Value → List Tree
+uniform_trees s [] = []
+uniform_trees s (v ∷ vs) = build_tree s v false [] ∷ uniform_trees s vs
+
+pub uniform_parts_tree : (p s : Schema) (i : ℕ) (vs : List Value) → ((j : ℕ) → j < length vs → child p (i + j) ≡ some s) →
+    child_nodes (smaller_trees p) p i (values vs) ≡ uniform_trees s vs
+uniform_parts_tree p s i [] all = refl
+uniform_parts_tree p s i (v ∷ vs) all =
+    let here : child p i ≡ some s = grind (all 0 omega) in
+    let lt = child_smaller p i s here in
+    let ih = uniform_parts_tree p s (suc i) vs (λ j less. grind (all (suc j) omega)) in
+    rw (child_nodes, here, tree_child p s lt, ih) refl
+
+-- The rows of `n` items of width `w`.
+abbrev pub rows : ℕ → ℕ → List ℕ → List (List ℕ)
+rows w n b = interleave (fixed_slots w n) b []
+
+pub rows_length : (w n : ℕ) (b : List ℕ) → length (rows w n b) ≡ n
+rows_length w zero b = refl
+rows_length w (suc n) b = ap suc (rows_length w n (drop w b))
+
+-- The layout of a list of `n` items of width `w` that its count allows.
+pub list_fixed_shape : (s : Schema) (m w : ℕ) (b : List ℕ) → Valid s → fixed s ≡ some w → Countable (some w) m b →
+    let p = list_of s m in let n = length b / w in let ss = widths (field_widths p n) in
+    (parse_fields ss b ≡ rows w n b) × AcceptFields ss b × Children p n ×
+    (read_parts (smaller_reads p) p 0 (parse_fields ss b) ≡ uniform_reads s (rows w n b)) × (n < suc (length b))
+list_fixed_shape s m w b valid hit count =
+    let p = list_of s m in let n = length b / w in
+    let all : (j : ℕ) → j < n → child p j ≡ some s = λ j lt. grind in
+    let size : length b ≡ n * w = grind (div-add-mod' (length b) w) in
+    let same : widths (field_widths p n) ≡ fixed_slots w n = grind (homogeneous p s n all) in
+    let ss = fixed_slots w n in let xs = rows w n b in
+    let fields = row_fields p s 0 w n (head_size ss) b (λ j lt. grind (all j lt)) size in
+    let wire : serialize_fields ss xs ≡ b = grind (append-nil b) in
+    let parse : parse_fields ss b ≡ xs = subst (λ v. parse_fields ss v ≡ xs) wire (fields_round_trip ss xs fields.0) in
+    let accept : AcceptFields ss b = subst (λ v. AcceptFields ss v) wire (encoded_fields ss xs fields.0) in
+    let reads = uniform_parts_read p s 0 xs (λ j lt. grind (all j (rw (rows_length w n b) at lt))) in
+    rw (same) (parse, accept, uniform_children p s n valid all, rw (parse) reads, grind (le-mul_of_pos_right n count.0))
+
+-- A list of items of width `w` reads its rows, item by item.
+-- A list of items of width `w` reads its rows, item by item.
+pub read_list_fixed : (s : Schema) (m w : ℕ) (b : List ℕ) → Valid s → fixed s ≡ some w → 0 < w →
+    let n = length b / w in let f = uniform_reads s (rows w n b) in let r = read_value (list_of s m) b in
+    ((r.0 → Countable (some w) m b × f.0) × (Countable (some w) m b → length b < 2 ^ 32 → f.0 → r.0)) ×
+    (Countable (some w) m b → r.1 ≡ sequence (values f.1))
+read_list_fixed s m w b valid hit pos =
+    let shape = list_fixed_shape s m w b valid hit in
+    rw (hit) ((λ ok. (ok.3.0, rw ((shape ok.3.0).3) at ok.3.1.3), λ count small each. let sh = shape count in
+        (small, valid, tt, (count, (sh.4, sh.2, sh.1, rw (sh.3) each)))), λ count. ap (λ x. sequence (values x.1)) (shape count).3)
+
+pub vector_fixed_shape : (s : Schema) (k w : ℕ) (b : List ℕ) → fixed s ≡ some w → length b ≡ w * k →
+    let p = vector_of s k in let ss = widths (field_widths p k) in
+    (parse_fields ss b ≡ rows w k b) × AcceptFields ss b ×
+    (read_parts (smaller_reads p) p 0 (parse_fields ss b) ≡ uniform_reads s (rows w k b))
+vector_fixed_shape s k w b hit size =
+    let p = vector_of s k in
+    let all : (j : ℕ) → j < k → child p j ≡ some s = λ j lt. grind in
+    let same : widths (field_widths p k) ≡ fixed_slots w k = grind (homogeneous p s k all) in
+    let ss = fixed_slots w k in let xs = rows w k b in
+    let fields = row_fields p s 0 w k (head_size ss) b (λ j lt. grind (all j lt)) (size ∙ mul_comm w k) in
+    let wire : serialize_fields ss xs ≡ b = grind (append-nil b) in
+    let parse : parse_fields ss b ≡ xs = subst (λ v. parse_fields ss v ≡ xs) wire (fields_round_trip ss xs fields.0) in
+    let accept : AcceptFields ss b = subst (λ v. AcceptFields ss v) wire (encoded_fields ss xs fields.0) in
+    let reads = uniform_parts_read p s 0 xs (λ j lt. grind (all j (rw (rows_length w k b) at lt))) in
+    rw (same) (parse, accept, rw (parse) reads)
+
+-- A vector of items of width `w` reads its rows, item by item.
+pub read_vector_fixed : (s : Schema) (k w : ℕ) (b : List ℕ) → Valid (vector_of s k) → fixed s ≡ some w → 0 < w →
+    let f = uniform_reads s (rows w k b) in let r = read_value (vector_of s k) b in
+    ((r.0 → (length b ≡ w * k) × f.0) × (length b ≡ w * k → length b < 2 ^ 32 → f.0 → r.0)) ×
+    (length b ≡ w * k → r.1 ≡ sequence (values f.1))
+read_vector_fixed s k w b valid hit pos =
+    let p = vector_of s k in
+    let all : (j : ℕ) → j < k → child p j ≡ some s = λ j lt. grind in
+    rw (hit) ((λ ok. (ok.2, rw ((vector_fixed_shape s k w b hit ok.2).2) at ok.3.3),
+        λ size small each. let sh = vector_fixed_shape s k w b hit size in
+          (small, subst (λ x. (0 < k) × Valid s × (slot_size x * k < 2 ^ 32)) hit valid, size, (grind (le-mul_of_pos_right k pos, mul_comm w k), uniform_children p s k valid.1 all, sh.1, rw (sh.2) each))),
+      λ size. ap (λ x. sequence (values x.1)) (vector_fixed_shape s k w b hit size).2)
+
+-- The wires of some items, one after another.
+abbrev pub joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (x ∷ xs) = x ++ joined xs
+
+abbrev pub Widths : ℕ → List (List ℕ) → Type 0
+Widths w [] = Unit {0}
+Widths w (x ∷ xs) = (length x ≡ w) × Widths w xs
+
+pub fixed_fits : (w : ℕ) (xs : List (List ℕ)) (off : ℕ) → Widths w xs → Fits (fixed_slots w (length xs)) xs off
+fixed_fits w [] off ok = tt
+fixed_fits w (x ∷ xs) off ok = (ok.0, fixed_fits w xs off ok.1)
+
+pub fixed_header : (w : ℕ) (xs : List (List ℕ)) (off : ℕ) →
+    (header (fixed_slots w (length xs)) xs off ≡ joined xs) × (variables (fixed_slots w (length xs)) xs ≡ [])
+fixed_header w [] off = (refl, refl)
+fixed_header w (x ∷ xs) off = let ih = fixed_header w xs off in (ap (λ t. x ++ t) ih.0, ih.1)
+
+pub uniform_count : (s : Schema) (vs : List Value) → length (uniform_writes s (values vs)).1 ≡ length vs
+uniform_count s [] = refl
+uniform_count s (v ∷ vs) = ap suc (uniform_count s vs)
+
+-- What a sequence of items of width `w` writes, once its schema lays out every item in place.
+pub write_rows : (p s : Schema) (w : ℕ) (vs : List Value) → fixed s ≡ some w →
+    ((j : ℕ) → j < length vs → child p j ≡ some s) →
+    let f = uniform_writes s (values vs) in let ss = widths (field_widths p (length vs)) in
+    (ss ≡ fixed_slots w (length vs)) × (write_parts (smaller_writes p) p 0 (values vs) ≡ f) ×
+    (serialize_fields ss f.1 ≡ joined f.1) × (Widths w f.1 → Fits ss f.1 (head_size ss))
+write_rows p s w vs hit all =
+    let f = uniform_writes s (values vs) in
+    let same : widths (field_widths p (length vs)) ≡ fixed_slots w (length vs) = grind (homogeneous p s (length vs) all) in
+    let count = uniform_count s vs in
+    let h = fixed_header w f.1 (head_size (fixed_slots w (length f.1))) in
+    rw (same) (refl, uniform_parts_write p s 0 vs (λ j lt. grind (all j lt)),
+        rw (← count) (grind (h.0, h.1, append-nil)), λ ok. rw (← count) (fixed_fits w f.1 _ ok))
+
+-- A list of items of width `w` writes their wires one after another.
+pub write_list_fixed : (s : Schema) (m w : ℕ) (vs : List Value) → fixed s ≡ some w →
+    let f = uniform_writes s (values vs) in let r = write_value (list_of s m) (sequence (values vs)) in
+    (length vs < suc m → r.1 ≡ joined f.1) × (r.0 → (length vs < suc m) × f.0) ×
+    (length vs < suc m → Valid s → f.0 → Widths w f.1 → length (joined f.1) < 2 ^ 32 → r.0)
+write_list_fixed s m w vs hit =
+    let p = list_of s m in
+    let shape : length vs < suc m → _ = λ le. write_rows p s w vs hit (λ j lt. grind) in
+    (λ le. let sh = shape le in rw (values_length vs, sh.1) (sh.2),
+     λ ok. let flat = rw (values_length vs) at ok in let le = flat.1.0.0 in (le, rw ((shape le).1) at flat.1.0.2),
+     λ le valid each wide small. let sh = shape le in
+        rw (values_length vs, sh.1) (valid, ((le, uniform_children p s (length vs) valid (λ j lt. grind), each, sh.3 wide), rw (sh.2) small)))
+
+-- A vector of items of width `w` writes their wires one after another.
+pub write_vector_fixed : (s : Schema) (k w : ℕ) (vs : List Value) → fixed s ≡ some w →
+    let f = uniform_writes s (values vs) in let r = write_value (vector_of s k) (sequence (values vs)) in
+    (length vs ≡ k → r.1 ≡ joined f.1) × (r.0 → (length vs ≡ k) × f.0) ×
+    (length vs ≡ k → Valid (vector_of s k) → f.0 → Widths w f.1 → length (joined f.1) < 2 ^ 32 → r.0)
+write_vector_fixed s k w vs hit =
+    let p = vector_of s k in
+    let shape : length vs ≡ k → _ = λ same. write_rows p s w vs hit (λ j lt. grind) in
+    (λ same. let sh = shape same in rw (values_length vs, sh.1) (sh.2),
+     λ ok. let flat = rw (values_length vs) at ok in let same = flat.1.0.0 in (same, rw ((shape same).1) at flat.1.0.2),
+     λ same valid each wide small. let sh = shape same in
+        rw (values_length vs, sh.1) (valid, ((same, uniform_children p s (length vs) valid.1 (λ j lt. grind), each, sh.3 wide), rw (sh.2) small)))
+
+pub uniform_trees_length : (s : Schema) (vs : List Value) → length (uniform_trees s vs) ≡ length vs
+uniform_trees_length s [] = refl
+uniform_trees_length s (v ∷ vs) = ap suc (uniform_trees_length s vs)
+
+-- The depth of a tree of `n` leaves whose limit is `limit`.
+abbrev pub fit_depth : ℕ → ℕ → ℕ
+fit_depth limit n = depth (cond (ltb limit n) n limit)
+
+-- A list of composite items hashes the roots of its items, and mixes in their count.
+pub list_tree : (s : Schema) (m : ℕ) (vs : List Value) → basic s ≡ false → length vs < suc m →
+    root (build_tree (list_of s m) (sequence (values vs)) false []) ≡
+        pair (merkle_roots (fit_depth m (length vs)) (map root (uniform_trees s vs))) (length_chunk (length vs))
+list_tree s m vs plain le =
+    let p = list_of s m in
+    let nodes = uniform_parts_tree p s 0 vs (λ j lt. grind) in
+    rw (build_tree, tree_step, sequence_tree, plain, values_length vs, nodes)
+      (grind (tree_roots (fit_depth m (length vs)) (uniform_trees s vs), uniform_trees_length s vs))
+
+-- A vector of composite items hashes the roots of its items.
+pub vector_tree : (s : Schema) (k : ℕ) (vs : List Value) → basic s ≡ false → length vs ≡ k →
+    root (build_tree (vector_of s k) (sequence (values vs)) false []) ≡ merkle_roots (fit_depth k (length vs)) (map root (uniform_trees s vs))
+vector_tree s k vs plain same =
+    let p = vector_of s k in
+    let nodes = uniform_parts_tree p s 0 vs (λ j lt. grind) in
+    rw (build_tree, tree_step, sequence_tree, plain, nodes)
+      (grind (tree_roots (fit_depth k (length vs)) (uniform_trees s vs), uniform_trees_length s vs))
+
+-- The chunks of some bytes, as roots.
+unfoldable pub chunk_list : List ℕ → ℕ → List (List ℕ)
+chunk_list b zero = []
+chunk_list b (suc i) = chunk_list b i ++ [ chunk_at b i ]
+
+pub chunk_list_next : (b : List ℕ) (i : ℕ) → chunk_list b (suc i) ≡ chunk_list b i ++ [ chunk_at b i ]
+unfolding chunk_list
+chunk_list_next b i = refl
+
+pub chunk_list_zero : (b : List ℕ) → chunk_list b 0 ≡ []
+unfolding chunk_list
+chunk_list_zero b = refl
+
+pub chunk_list_roots : (b : List ℕ) (n : ℕ) → map root (chunks b n) ≡ chunk_list b n
+unfolding chunks chunk_list
+chunk_list_roots b zero = refl
+chunk_list_roots b (suc n) = grind (map-append root (chunks b n) [ tip (chunk_at b n) 0 ], chunk_list_roots b n)
+
+pub chunk_list_length : (b : List ℕ) (n : ℕ) → length (chunk_list b n) ≡ n
+unfolding chunk_list
+chunk_list_length b zero = refl
+chunk_list_length b (suc n) = grind (length-append (chunk_list b n) [ chunk_at b n ], chunk_list_length b n)
+
+pub chunk_roots_tree : (d : ℕ) (b : List ℕ) →
+    root (tree_root d (chunk_roots b)) ≡ merkle_roots d (chunk_list b (chunk_count (length b)))
+chunk_roots_tree d b = tree_roots d (chunk_roots b) ∙ ap (merkle_roots d) (chunk_list_roots b (chunk_count (length b)))
+
+-- A list of basic items hashes the chunks of its bytes, and mixes in its count.
+pub basic_list_tree : (s : Schema) (m w : ℕ) (vs : List Value) → basic s ≡ true → fixed s ≡ some w →
+    let b = (write_value (list_of s m) (sequence (values vs))).1 in let c = chunk_count (length b) in
+    root (build_tree (list_of s m) (sequence (values vs)) false []) ≡
+        pair (merkle_roots (fit_depth ((m + (32 / w - 1)) / (32 / w)) c) (chunk_list b c)) (length_chunk (length vs))
+basic_list_tree s m w vs plain hit =
+    let b = (write_value (list_of s m) (sequence (values vs))).1 in let c = chunk_count (length b) in
+    let d = fit_depth ((m + (32 / w - 1)) / (32 / w)) c in
+    let e : build_tree (list_of s m) (sequence (values vs)) false [] ≡ mix_node (tree_root d (chunk_roots b)) (length vs) =
+        rw (build_tree, tree_step, sequence_tree, plain, hit) (grind only (chunks_length b c, values_length vs)) in
+    ap root e ∙ ap (λ x. pair x (length_chunk (length vs))) (chunk_roots_tree d b)
+
+-- A vector of basic items hashes the chunks of its bytes.
+pub basic_vector_tree : (s : Schema) (k w : ℕ) (vs : List Value) → basic s ≡ true → fixed s ≡ some w →
+    let b = (write_value (vector_of s k) (sequence (values vs))).1 in let c = chunk_count (length b) in
+    root (build_tree (vector_of s k) (sequence (values vs)) false []) ≡
+        merkle_roots (fit_depth ((k + (32 / w - 1)) / (32 / w)) c) (chunk_list b c)
+basic_vector_tree s k w vs plain hit =
+    let b = (write_value (vector_of s k) (sequence (values vs))).1 in let c = chunk_count (length b) in
+    let d = fit_depth ((k + (32 / w - 1)) / (32 / w)) c in
+    let e : build_tree (vector_of s k) (sequence (values vs)) false [] ≡ tree_root d (chunk_roots b) =
+        rw (build_tree, tree_step, sequence_tree, plain, hit) (grind only (chunks_length b c)) in
+    ap root e ∙ chunk_roots_tree d b
+
+-- A byte vector hashes its chunks.
+pub bytes_tree : (n : ℕ) (x : List ℕ) → length x ≡ n →
+    root (build_tree (byte_vector n) (octets x) false []) ≡ merkle_roots (fit_depth (chunk_count n) (chunk_count n)) (chunk_list x (chunk_count n))
+bytes_tree n x len =
+    let d = fit_depth (chunk_count n) (chunk_count n) in
+    let e : build_tree (byte_vector n) (octets x) false [] ≡ tree_root d (chunk_roots x) =
+        grind only (chunks_length x (chunk_count n), len) in
+    let r : root (tree_root d (chunk_roots x)) ≡ merkle_roots d (chunk_list x (chunk_count n)) = subst (λ v. root (tree_root d (chunk_roots x)) ≡ merkle_roots d (chunk_list x (chunk_count v))) len (chunk_roots_tree d x) in
+    ap root e ∙ r
+
+-- A list's rows read so far: `done` read from the front of `b`, and `rest` still to read.
+abbrev pub ReadRows : Schema → ℕ → List ℕ → List Value → List ℕ → Type 0
+ReadRows s w b done rest =
+    let all = uniform_reads s (rows w (length b / w) b) in let tail = uniform_reads s (rows w (length rest / w) rest) in
+    (length rest % w ≡ 0) × (all.0 ↔ tail.0) × (all.1 ≡ done ++ tail.1)
+
+pub rows_step : (w : ℕ) (r : List ℕ) → 0 < w → length r % w ≡ 0 → 0 < length r →
+    (rows w (length r / w) r ≡ take w r ∷ rows w (length (drop w r) / w) (drop w r)) × (length (drop w r) % w ≡ 0) × (w < suc (length r))
+rows_step w r pos rem nonempty =
+    let k = length r / w in
+    let size : length r ≡ k * w = grind (div-add-mod' (length r) w) in
+    let some_row : 0 < k = grind in
+    let rest : length (drop w r) ≡ (k - 1) * w = grind (length-drop w r) in
+    let next : length (drop w r) / w ≡ k - 1 = grind in
+    let same : k ≡ suc (k - 1) = omega in
+    (rw (next) (ap (λ n. rows w n r) same), grind, grind)
+
+pub read_rows_start : (s : Schema) (w : ℕ) (b : List ℕ) → length b % w ≡ 0 → ReadRows s w b [] b
+read_rows_start s w b rem = (rem, ((λ x. x), (λ x. x)), refl)
+
+pub read_rows_step : (s : Schema) (w : ℕ) (b : List ℕ) (done : List Value) (rest : List ℕ) → 0 < w → 0 < length rest →
+    ReadRows s w b done rest → let x = read_value s (take w rest) in
+    (x.0 → ReadRows s w b (done ++ [ x.1 ]) (drop w rest)) × ((x.0 → ⊥) → (uniform_reads s (rows w (length b / w) b)).0 → ⊥)
+read_rows_step s w b done rest pos nonempty inv =
+    let st = rows_step w rest pos inv.0 nonempty in
+    let e = st.0 in
+    (λ ok. (st.1, ((λ all. (rw (e) at (inv.1.0 all)).1), (λ tail. inv.1.1 (rw (e) (ok, tail)))),
+        inv.2 ∙ rw (e) (grind (append_assoc done [ (read_value s (take w rest)).1 ]))),
+     λ bad all. bad (rw (e) at (inv.1.0 all)).0)
+
+pub read_rows_done : (s : Schema) (w : ℕ) (b : List ℕ) (done : List Value) (rest : List ℕ) → 0 < w →
+    ReadRows s w b done rest → length rest ≡ 0 →
+    (uniform_reads s (rows w (length b / w) b)).0 × ((uniform_reads s (rows w (length b / w) b)).1 ≡ done)
+read_rows_done s w b done rest pos inv empty =
+    let none : rows w (length rest / w) rest ≡ [] = grind in
+    (inv.1.1 (rw (none) tt), inv.2 ∙ rw (none) (append-nil done))
+
+-- A list's items written so far: `rest` still to write, `out` holds `out0` and the wires of the rest of `all`.
+abbrev pub WroteRows : Schema → ℕ → List Value → List Value → List ℕ → List ℕ → Type 0
+WroteRows s w all rest out0 out =
+    let a = uniform_writes s (values all) in let r = uniform_writes s (values rest) in
+    (r.0 → a.0) × (Widths w r.1 → Widths w a.1) × (out ++ joined r.1 ≡ out0 ++ joined a.1)
+
+pub wrote_rows_start : (s : Schema) (w : ℕ) (all : List Value) (out : List ℕ) → WroteRows s w all all out out
+wrote_rows_start s w all out = ((λ x. x), (λ x. x), refl)
+
+pub wrote_rows_step : (s : Schema) (w : ℕ) (all : List Value) (v : Value) (rest : List Value) (out0 out : List ℕ) →
+    WroteRows s w all (v ∷ rest) out0 out → (write_value s v).0 → length (write_value s v).1 ≡ w →
+    WroteRows s w all rest out0 (out ++ (write_value s v).1)
+wrote_rows_step s w all v rest out0 out inv ok len =
+    (λ r. inv.0 (ok, r), λ r. inv.1 (len, r), grind (inv.2, append_assoc out (write_value s v).1 (joined (uniform_writes s (values rest)).1)))
+
+pub wrote_rows_done : (s : Schema) (w : ℕ) (all : List Value) (out0 out : List ℕ) → WroteRows s w all [] out0 out →
+    (uniform_writes s (values all)).0 × Widths w (uniform_writes s (values all)).1 × (out ≡ out0 ++ joined (uniform_writes s (values all)).1)
+wrote_rows_done s w all out0 out inv = (inv.0 tt, inv.1 tt, sym (append-nil out) ∙ inv.2)
+
+pub joined_length : (w : ℕ) (xs : List (List ℕ)) → Widths w xs → length (joined xs) ≡ length xs * w
+joined_length w [] ok = omega
+joined_length w (x ∷ xs) ok = grind (length-append x (joined xs), joined_length w xs ok.1)
+
+pub write_list_count : (s : Schema) (m : ℕ) (vs : List Value) → (write_value (list_of s m) (sequence (values vs))).0 → length vs < suc m
+write_list_count s m vs ok = let flat = rw (values_length vs) at ok in flat.1.0.0
+
+pub write_vector_count : (s : Schema) (k : ℕ) (vs : List Value) → (write_value (vector_of s k) (sequence (values vs))).0 → (length vs ≡ k) × (0 < k)
+write_vector_count s k vs ok = let flat = rw (values_length vs) at ok in (flat.1.0.0, flat.0.0)
+
+-- `n / p` rounded up, as the code computes it.
+pub ceil_div : (n p : ℕ) → 0 < p → n / p + cond (eqb (n % p) 0) 0 1 ≡ (n + (p - 1)) / p
+ceil_div n p pos =
+    let q = n / p in let r = n % p in
+    let split : n ≡ q * p + r = grind (div-add-mod' n p) in
+    let small : r < p = grind in
+    let cases : (r ≡ 0) ⊎ (0 < r) = omega in
+    elim cases [
+      inl none_left ↦ grind (div-add-mod' (n + (p - 1)) p)
+    | inr more ↦ grind (div-add-mod' (n + (p - 1)) p) ]
