@@ -128,7 +128,7 @@ fn a_preset_limit_is_the_presets() {
 // ---- types from a description (tools/structs/examples.ssz): any container, union or progressive type
 
 use structs::examples::{
-    self as ex, Album, Circle, CircleBody, Figure, Item, Note, Path, Flagged, Lone, Maybe, Only, Pixel, Point, Polygon,
+    self as ex, Album, Circle, CircleBody, Figure, Item, Note, Path, First, Flagged, Lone, Maybe, Mixed, Number, Only, Pixel, Point, Polygon,
     Reading, Record, Scene, Shape, Square, SquareBody, Tagged,
 };
 use structs::{NoneValue, U256};
@@ -179,6 +179,9 @@ fn scene(items: usize) -> Scene {
         tagged: vec![],
         corners: (0..4u64).map(|i| Record(Item { id: 100 + i, owner: [i as u8; 20], weight: U256([0; 32]) })).collect(),
         flags: tagged(false)[..2].to_vec(),
+        first: First::Point(Point { x: 1, y: 2 }),
+        numbers: vec![Number::Big(9), Number::Small(7), Number::Big(u64::MAX)],
+        mixed: Mixed::Key([4; 48]),
     }
 }
 
@@ -331,5 +334,41 @@ fn lists_and_vectors_of_progressive_items_match_the_generic_codec() {
         }
         let value = vector.decode(&two).unwrap();
         assert_eq!(vector.encode(&value).unwrap(), two);
+    }
+}
+
+#[test]
+fn unions_with_data_at_selector_zero_match_the_generic_codec() {
+    fn check(bytes: &[u8], root: Root, schema: Schema) {
+        let value = schema.decode(bytes).unwrap();
+        assert_eq!(schema.encode(&value).unwrap(), bytes);
+        assert_eq!(root, schema.hash_tree_root(&value).unwrap());
+    }
+    // Union[Point]: selector 0.
+    let f = First::Point(Point { x: 3, y: 4 });
+    let bytes = f.ssz_encode().unwrap();
+    assert_eq!(bytes[0], 0);
+    assert_eq!(First::ssz_decode(&bytes), Ok(f.clone()));
+    check(&bytes, f.hash_tree_root().unwrap(), ex::schema_First(false));
+    // Union[uint64, uint32].
+    for (n, wire) in [(Number::Big(9), vec![0, 9, 0, 0, 0, 0, 0, 0, 0]), (Number::Small(7), vec![1, 7, 0, 0, 0])] {
+        assert_eq!(n.ssz_encode().unwrap(), wire);
+        assert_eq!(Number::ssz_decode(&wire), Ok(n.clone()));
+        check(&wire, n.hash_tree_root().unwrap(), ex::schema_Number(false));
+    }
+    // A basic, a declared and a byte-array option.
+    for m in [Mixed::Flag(true), Mixed::Note(note()), Mixed::Key([7; 48])] {
+        let bytes = m.ssz_encode().unwrap();
+        assert_eq!(Mixed::ssz_decode(&bytes), Ok(m.clone()));
+        check(&bytes, m.hash_tree_root().unwrap(), ex::schema_Mixed(false));
+    }
+    // Refused as the generic codec refuses: a selector the union lacks, a short option, a bad bool.
+    for (bad, ours, schema) in [
+        (vec![1, 0, 0, 0, 0], First::ssz_decode(&[1, 0, 0, 0, 0]).is_err(), ex::schema_First(false)),
+        (vec![0, 9, 0], Number::ssz_decode(&[0, 9, 0]).is_err(), ex::schema_Number(false)),
+        (vec![0, 2], Mixed::ssz_decode(&[0, 2]).is_err(), ex::schema_Mixed(false)),
+    ] {
+        assert!(ours, "{bad:?}");
+        assert!(schema.decode(&bad).is_err(), "{bad:?}");
     }
 }

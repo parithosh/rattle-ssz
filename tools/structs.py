@@ -1593,6 +1593,25 @@ def plain_at(name):
             f'    {{\n        self.valid();\n    }}\n}}\n')
 
 
+def opt_plain(ty):
+    """A union option of a basic type or a byte array: its codec goes through the opt_* adapters of `Fixed`."""
+    return ty[0] != 'struct' and ty != ('none',)
+
+
+def opt_model(ty, x):
+    """An option's model, as a `Value`."""
+    return model(ty, x) if opt_plain(ty) else x
+
+
+def opt_call(ty, op):
+    """The call that does `op` for a union option `x` of type `ty` (`rest` for a read)."""
+    if opt_plain(ty):
+        return {'size': 'opt_size(x)', 'write': 'opt_write(x, out)', 'read': f'opt_read::<{rust_type(ty)}>(rest)',
+                'root': 'opt_root(x)', 'plan': 'opt_plan(x, plan)', 'native': 'opt_native(x)'}[op]
+    return {'size': 'x.size_at(minimal)', 'write': 'x.write_at(minimal, out)', 'read': f'{rust_type(ty)}::read_at(rest, minimal)',
+            'root': 'x.root_at(minimal)', 'plan': 'x.plan_at(minimal, plan)', 'native': 'x.native_at()'}[op]
+
+
 def variant(name):
     return ''.join(w.capitalize() for w in name.split('_'))
 
@@ -1612,7 +1631,7 @@ def exotic_type(name, variable_item, fixed_item=False):
         for tag, o, ty in t[1]:
             rt.append(f'    {variant(o)}({rust_type(ty)}),')
         rt.append('}\n')
-        ghosts = ''.join(f'    ghost {variant(o)} = {{ λ x. {sel} {tag} x }};\n' for tag, o, ty in t[1])
+        ghosts = ''.join(f'    ghost {variant(o)} = {{ λ x. {sel} {tag} {f"({opt_model(ty, 'x')})" if opt_plain(ty) else "x"} }};\n' for tag, o, ty in t[1])
         rt.append(f'impl core::marker::Model for {name} {{\n    ghost Value = {{ specs.Value }};\n{ghosts}}}\n')
     else:
         rt.append(f'#[derive(Clone, Debug, PartialEq)]\npub struct {name}(pub {rtype(t[1])});\n')
@@ -1625,7 +1644,7 @@ def exotic_type(name, variable_item, fixed_item=False):
     if t[0] == 'union':
         rt.append('        let n = match self {')
         for tag, o, ty in t[1]:
-            rt.append(f'            {name}::{variant(o)}(x) => match x.size_at(minimal) {{ Ok(n) => n, Err(e) => return Err(e) }},')
+            rt.append(f'            {name}::{variant(o)}(x) => match {opt_call(ty, "size")} {{ Ok(n) => n, Err(e) => return Err(e) }},')
         rt.append('        };\n        if n >= 4294967295 {\n            return Err(Error::Length);\n        }\n        Ok(n + 1)\n    }\n')
     else:
         c = ('self.0.size_at(minimal)',) if t[1][0] == 'struct' else size_call(t[1], '0', None)
@@ -1636,7 +1655,7 @@ def exotic_type(name, variable_item, fixed_item=False):
     if t[0] == 'union':
         rt.append('        match self {')
         for tag, o, ty in t[1]:
-            call = 'x.write_at(minimal, out)'
+            call = opt_call(ty, 'write')
             rt.append(f'            {name}::{variant(o)}(x) => {{\n                crate::append_bytes(out, &[{tag}]);\n                {call};\n            }}')
         rt.append('        }\n    }\n')
     else:
@@ -1650,7 +1669,7 @@ def exotic_type(name, variable_item, fixed_item=False):
         rt.append('        let (tag, rest) = match bytes.split_first() { Some(p) => p, None => return Err(Error::Type) };')
         rt.append('        match *tag {')
         for tag, o, ty in t[1]:
-            rt.append(f'            {tag} => match {rust_type(ty)}::read_at(rest, minimal) {{ Ok(v) => Ok({name}::{variant(o)}(v)), Err(e) => Err(e) }},')
+            rt.append(f'            {tag} => match {opt_call(ty, "read")} {{ Ok(v) => Ok({name}::{variant(o)}(v)), Err(e) => Err(e) }},')
         rt.append('            _ => Err(Error::Type),\n        }\n    }\n')
     else:
         if t[1][0] == 'struct':
@@ -1663,7 +1682,7 @@ def exotic_type(name, variable_item, fixed_item=False):
     if t[0] == 'union':
         rt.append('        match self {')
         for tag, o, ty in t[1]:
-            call = 'x.root_at(minimal)'
+            call = opt_call(ty, 'root')
             rt.append(f'            {name}::{variant(o)}(x) => match {call} {{ Ok(r) => Ok(pair(r, uint64_root({tag}))), Err(e) => Err(e) }},')
         rt.append('        }\n    }\n')
     else:
@@ -1680,7 +1699,7 @@ def exotic_type(name, variable_item, fixed_item=False):
     if t[0] == 'union':
         rt.append('        match self {')
         for tag, o, ty in t[1]:
-            call = 'x.plan_at(minimal, plan)'
+            call = opt_call(ty, 'plan')
             rt.append(f'            {name}::{variant(o)}(x) => {{\n                let r = {call};\n                plan.mix(r, {tag})\n            }}')
         rt.append('        }\n    }\n')
     else:
@@ -1691,7 +1710,7 @@ def exotic_type(name, variable_item, fixed_item=False):
     if t[0] == 'union':
         rt.append('        match self {')
         for tag, o, ty in t[1]:
-            rt.append(f'            {name}::{variant(o)}(x) => x.native_at(),')
+            rt.append(f'            {name}::{variant(o)}(x) => {opt_call(ty, "native")},')
         rt.append('        }\n    }\n')
     else:
         k = 'checked' if t[1][0] == 'struct' else kind(t[1])
@@ -1743,33 +1762,46 @@ def exotic_type(name, variable_item, fixed_item=False):
             arms = [f'      {arm(j, k)} ↦\n' + body(j, tag, o, ty, f'in-{variant(o)}', 'way.n-is') for j, (tag, o, ty) in enumerate(opts)]
             return '    let m = known.args.minimal in\n    elim known.match-self.branch [\n' + '\n    |'.join(arms).replace('      ', '    ', 1) + ' ]'
 
+        # The names Rattle gives each arm's calls: a callee's first call is bare, later ones take the arm's pattern; the
+        # function's first `Ok` is bare, later ones name their callee.
+        def arm_names(base, pattern):
+            seen, oks, out = set(), Names(), []
+            for j, (tag, o, ty) in enumerate(opts):
+                b = base(ty)
+                call = b if b not in seen else f'{b}-{pattern(tag, o)}'
+                seen.add(b)
+                out.append((call, b) + oks.ok(b))
+            return out
+        xm = lambda ty, f: f'({model_antt(ty, f)})' if opt_plain(ty) else f
+        sizes = arm_names(lambda ty: 'opt_size' if opt_plain(ty) else 'size_at', lambda tag, o: f'in-{variant(o)}')
+
         def size_body(j, tag, o, ty, fn, nis):
-            V, os_ = variant(o), spec(ty, 'm')
-            call = 'size_at' if j == 0 else f'size_at-in-{V}'
-            okn = 'in-Ok' if j == 0 else nth('in-Ok-size_at', j)
-            n = 'known.match-self.n' if nis else 'known.in-Ok.field-0'
-            return (f'        let x = way.{fn}.field-0 in let u = {wl} ({ss}) {tag} ({os_}) x (grind) in\n'
+            os_ = spec(ty, 'm')
+            call, _, okn, _ = sizes[j]
+            n = 'known.match-self.n' if nis else f'known.{okn}.field-0'
+            return (f'        let x = {xm(ty, f"way.{fn}.field-0")} in let u = {wl} ({ss}) {tag} ({os_}) x (grind) in\n'
                     f'        let e = rw way.{okn}.is at way.{call}.ensures.value in\n'
                     f'        let len : {n} ≡ length (write_value ({os_}) x).1 = grind ({nis + ", " if nis else ""}e.1) in\n'
                     f'        rw (way.{fn}.is) (u.2 ({T}_valid m) e.0 (grind (len, known.if-n-ge4294967295.is)), grind (u.0, len))')
         goal('size_at-returns', by_option(size_body))
 
         # write_at: the selector, then the option
+        writes = arm_names(lambda ty: 'opt_write' if opt_plain(ty) else 'write_at', lambda tag, o: f'in-{variant(o)}')
+
         def write_body(j, tag, o, ty, fn, nis):
             V, os_ = variant(o), spec(ty, 'm')
             app = 'append_bytes' if j == 0 else f'append_bytes-in-{V}'
-            wr = 'write_at' if j == 0 else f'write_at-in-{V}'
-            return (f'        let x = way.{fn}.field-0 in let u = {wl} ({ss}) {tag} ({os_}) x (grind) in\n'
+            wr = writes[j][0]
+            return (f'        let x = {xm(ty, f"way.{fn}.field-0")} in let u = {wl} ({ss}) {tag} ({os_}) x (grind) in\n'
                     f'        rw (way.{fn}.is, u.0) (way.{wr}.ensures.value ∙ ap (λ b. b ++ (write_value ({os_}) x).1) way.{app}.ensures.value ∙\n'
                     f'            append_assoc known.args.out.old [ {tag} ] (write_value ({os_}) x).1)')
         goal('write_at-returns', by_option(write_body))
         # read_at: the selector picks the option that reads the rest
+        reads = arm_names(lambda ty: 'opt_read' if opt_plain(ty) else 'read_at', lambda tag, o: f'in_{tag}')
         arms = []
         for j, (tag, o, ty) in enumerate(opts):
-            V, os_ = variant(o), spec(ty, 'm')
-            call = 'read_at' if j == 0 else f'read_at-in_{tag}'
-            okn = 'in-Ok' if j == 0 else nth('in-Ok-read_at', j)
-            errn = 'in-Err' if j == 0 else nth('in-Err-read_at', j)
+            os_ = spec(ty, 'm')
+            call, _, okn, errn = reads[j]
             arms.append(f'      {arm(j, k + 1)} ↦\n'
                         f'        let u = {rl} ({ss}) tag ({os_}) rest (grind (way.in_{tag}.is)) in\n'
                         f'        rw (way.value-is) (elim way.match-{call}.branch [\n'
@@ -1999,9 +2031,14 @@ def check_union(name, options, compatible, schemas):
             assert tag == 0 and i == 0, f'{name}: None must be the first option, at selector 0'
             assert len(options) > 1, f'{name}: a union of only None is not valid SSZ'
         else:
-            assert 0 < tag < 128, (f'{name}: option {o} has selector {tag}; the model takes 1..127 for an option with '
-                                   'data, and keeps 0 for None' + (' (EthLib too)' if compatible else ''))
-            assert ty[0] == 'struct' and ty[1] in schemas, f'{name}: option {o} must be a declared type or none'
+            if compatible:
+                assert 0 < tag < 128, f'{name}: option {o} has selector {tag}; a compatible union takes 1..127 (EIP-7495, EthLib)'
+            else:
+                assert tag < 128, f'{name}: option {o} has selector {tag}; selectors go up to 127'
+                assert tag != 0 or i == 0, f'{name}: selector 0 is the first option\'s (the selector is the option\'s index)'
+            assert ty[0] != 'struct' or ty[1] in schemas, f'{name}: option {o} is not a declared type'
+            assert ty[0] in ('struct', 'uint', 'bool') or (ty[0] == 'byte_vector' and ty[1][0] == ty[1][1]), \
+                f'{name}: option {o} must be a declared type, a basic type, a byte array or none'
 
 
 def description_type(t):
@@ -2106,7 +2143,7 @@ def generate(fork):
             f'\nabbrev pub {F}_{t} : Bool → Schema\n{F}_{t} minimal = {schema_text(t)}\n' for t in SCHEMAS))
     head = RT_HEAD.format(Fork=Fork, schema_file=schema_file, forks_use=forks_use)
     if SM not in ('specs.', 'Forks.'):
-        head = head.replace(f'the {Fork} schemas of specs/{schema_file}', f'tools/structs/{fork}.ssz') + 'use crate::sha256::pair;\nuse super::{uint64_root, NoneValue};\nuse super::{checked_vector_size, write_checked_vector, read_checked_vector, checked_vector_root, plan_checked_vector};\n'
+        head = head.replace(f'the {Fork} schemas of specs/{schema_file}', f'tools/structs/{fork}.ssz') + 'use crate::sha256::pair;\nuse super::{uint64_root, NoneValue};\nuse super::{checked_vector_size, write_checked_vector, read_checked_vector, checked_vector_root, plan_checked_vector};\nuse super::{opt_size, opt_write, opt_read, opt_root, opt_plan, opt_native};\n'
     (ROOT / f'src/structs/{fork}.rt').write_text(head + '\n' + '\n'.join(rts))
     imports = ', '.join(f'{F}_{t}' for t in plain_types + checked + exotic)
     (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + '\n' + '\n'.join(sps))
