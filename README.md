@@ -28,7 +28,8 @@ returns an owned `Packed` record. It validates offsets, sizes, booleans and bit
 padding, stores fixed fields contiguously, and splits out variable children.
 `record.encode()` rebuilds the offsets in a fresh buffer. `record.expand()`
 materializes the editable `Value`. `record.hash_tree_root()` batches independent
-pairs across subtrees in eight SIMD lanes without retaining a tree between calls.
+pairs across subtrees in eight SIMD lanes, or sixteen with AVX-512, without
+retaining a tree between calls.
 
 ## What Rattle proves
 
@@ -456,6 +457,31 @@ tools/gen-ethlib.sh "$HOME/rattle" /tmp/ethlib   # about 10 minutes; needs elan
 tools/check-spec.sh "$HOME/rattle/rattle" /tmp/ethlib/tree
 bazel test --override_module=rattle="$HOME/rattle/rattle" //:ssz_test //bench:deneb
 ```
+
+## Platforms
+
+A proved binary runs on x86-64 Linux only, which is Rattle's one target. The
+default build needs x86-64-v3 (Haswell or Zen and later). Add
+`--define=processor=avx512` for the 16-lane SHA-256 kernel, on a processor with
+AVX-512 VBMI2, VNNI and VPOPCNTDQ.
+
+The source isn't tied to x86. Each machine-code kernel has a body in plain
+Rattle, proved against the same contract, and the contracts hold for 32-bit and
+64-bit `usize`. With its annotations stripped, the crate builds with `rustc`
+elsewhere, and passes the same tests on ARM64 and RISC-V 64 under qemu:
+
+```sh
+tools/check-host.sh /path/to/fixtures/ssz aarch64   # or riscv64
+```
+
+There, `rustc` and LLVM are trusted in place of Rattle's verified compiler.
+
+## What a change may not touch
+
+`tools/theorems.py BASE CANDIDATE` compares two trees' public contracts, models,
+`refine/` theorems and every definition that those rest on, word for word. The
+proof checkers show that a tree proves what it states. This shows that it still
+states the same.
 
 ## Compare the four Deneb fixtures
 

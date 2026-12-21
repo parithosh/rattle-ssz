@@ -19,7 +19,7 @@ from ml.Base.Cases use path-prop
 from ml.Base.Codes use ℕ_coded
 from ml.Base.Explicit use ⊤ᵖ_intro, ⊥ᵖ_elim, Trueᵖ, Falseᵖ
 from ml.Init.Data.Nat.Log2 use Nat-log2
-from ml.Init.Data.List.Basic use List-Mem-unfold, List-inst_membership
+from ml.Init.Data.List.Basic use List-Mem-unfold, List-inst_membership, List-range
 from ml.Init.Data.List.Lemmas use List-mem-cons
 from ml.Init.Data.UInt.Lemmas use UInt8-to_nat-of_nat
 from ml.EthLib.Serialization.Proofs.Ssz.Merkle.ClaimChecks use log2_small, log2_half
@@ -37,6 +37,8 @@ from ml.Base.NatLaws use Nat-mul_native
 from ml.EthLib.Serialization.Ssz.Merkle.Gindex use gindex_sibling, get_branch_indices
 from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Gindex use gindex_sibling_even, gindex_sibling_odd, gindex_length_of_two
 from ml.EthLib.Serialization.Proofs.Ssz.Merkle.ClaimChecks use path_of, path_of-cons, path_of_small
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.Verify use get_branch_indices-eq
+from ml.Init.Data.List.Lemmas use List-map-map
 from Rattle.ssz.specs use Tree, root, lookup, lookup_one, Present, HasRoot, WellTree, Root32Tree, root32_walk, root_byte_root
 from Rattle.ssz.specs use Collision, split_pair, branch_same_length, at_root, sibling_index, live_parent
 from Rattle.ssz.specs.MerkleNodes use Beside
@@ -482,6 +484,18 @@ pub prove_agrees : (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List
     chunks siblings ≡ branch_nodes t i
 prove_agrees t i leaf siblings (gt, found, accepted, beside) = beside_nodes t i siblings beside
 
+-- The same, for whatever list EthLib's `getBranchIndices` answers: `buildProof` reads the nodes at that list.
+pub prove_agrees_at : (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) (gs : P.List {0} ℕ) →
+    (1 < i) × HasRoot (lookup t i) leaf × Branch i leaf siblings (root t) × Beside t i siblings →
+    get_branch_indices i ≡ P.Except-ok-con gs →
+    chunks siblings ≡ P.List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (tree_node t) gs
+prove_agrees_at t i leaf siblings gs contract built =
+    let spelled = (get_branch_indices-eq i gs built).0 in
+    let joined = List-map-map ℕ ℕ_coded ℕ ℕ_coded ℕ gindex_sibling (Nat-shift_right i) (List-range (Nat-log2 i)) in
+    let same : gs ≡ P.List-map {0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄ gindex_sibling (path_of i) = spelled ∙ sym joined in
+    prove_agrees t i leaf siblings contract
+    ∙ ap (P.List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = P.ByteArray-coded⦄ (tree_node t)) (sym same)
+
 -- Without the positions: any branch a verifier accepts for a reachable node carries the tree's nodes,
 -- or it and the tree's own branch exhibit a SHA-256 collision.
 pub accepted_branch_nodes : (t : Tree) (i : ℕ) (leaf : List ℕ) (siblings : List (List ℕ)) →
@@ -882,6 +896,13 @@ pub prove_many_agrees : (t : Tree) (is : List ℕ) (ls hs : List (List ℕ)) →
 prove_many_agrees t is ls hs (feasible, witness, placed) =
     let ok = (MN.multiproof_rebuilds is ls hs (root t) (gindex_height (pack is)) (claims_deep is)).0 witness.1 in
     (helpers_in is ok.0, located_nodes t (wanted is) hs placed, located_nodes t is ls witness.0)
+
+-- The same, for whatever list EthLib's `getHelperIndices` answers: `buildMultiproof` reads the nodes at that list.
+pub prove_many_agrees_at : (t : Tree) (is : List ℕ) (ls hs : List (List ℕ)) (gs : P.List {0} ℕ) →
+    Feasible t [] is × Witness t [] is ls hs × Located t (wanted is) hs →
+    get_helper_indices (pack is) ≡ P.Except-ok-con gs → chunks hs ≡ nodes_at t gs
+prove_many_agrees_at t is ls hs gs contract built =
+    (prove_many_agrees t is ls hs contract).1 ∙ ap (nodes_at t) (sym (helpers_out is gs built).1)
 
 -- And EthLib's verifier accepts what Node::prove_many returns, against the root of the tree.
 pub prove_many_verifies : PairIsSha → (t : Tree) (is : List ℕ) (ls hs : List (List ℕ)) →

@@ -2,7 +2,7 @@
 
 **Please approve these statement changes.** Each one follows from an audit finding on branch `statement-fixes` (base ba3ebed). Four of them change what the library accepts or returns. The rest only make contracts say more.
 
-`tools/climb/guard.py` flags these changes, and it should: the audit asked for them. All audit findings held up against consensus-specs v1.6.1, `ssz/simple-serialize.md`. In refine/, no theorem's statement changed.
+`tools/theorems.py` flags these changes, and it should: the audit asked for them. All audit findings held up against consensus-specs v1.6.1, `ssz/simple-serialize.md`. In refine/, no theorem's statement changed.
 
 ## Four definitions now follow the specification
 
