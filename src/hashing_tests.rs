@@ -47,3 +47,22 @@ fn hash_with_another_hash() {
     assert_ne!(root, schema.hash_tree_root(&value).unwrap());
     assert_eq!(schema.hash_tree_root_with(&Value::Uint8(1), &Swapped), Err(Error::Type));
 }
+
+#[test]
+fn verify_proofs_with_a_hash() {
+    use crate::hashing::verify_proof_with;
+    let schema = crate::deneb::block(true);
+    let value = schema.default_value().unwrap();
+    let tree = schema.tree(&value).unwrap();
+    for index in [2u64, 3, 6, 13, 9, 20] {
+        let proof = tree.prove(index).unwrap();
+        assert!(verify_proof_with(&proof, index, tree.root(), &Sha256));
+        assert_eq!(verify_proof_with(&proof, index ^ 1, tree.root(), &Sha256), proof.verify(index ^ 1, tree.root()));
+    }
+    // Two leaves under the toy hash: the parent of a and b is SHA-256 of b then a.
+    let (a, b) = ([1u8; 32], [2u8; 32]);
+    let proof = Proof { leaf: a, siblings: vec![b] };
+    assert!(verify_proof_with(&proof, 2, crate::pair(b, a), &Swapped));
+    assert!(!verify_proof_with(&proof, 2, crate::pair(a, b), &Swapped));
+    assert!(!verify_proof_with(&proof, 3, crate::pair(b, a), &Swapped));
+}
