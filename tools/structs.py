@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Generate native SSZ structs, their spec lemmas and their proofs from the Deneb schemas of specs/Lib.antt.
+"""Generate native SSZ structs, their spec lemmas and their proofs: for the consensus forks from the schemas of
+specs/Lib.antt and specs/Forks.antt, and for any other types from a description in tools/structs/.
 
-    python3 tools/structs.py            # rewrites the three files below
+    python3 tools/structs.py              # every fork and every description
+    python3 tools/structs.py examples     # one of them
 
-Writes src/structs/deneb.rt (the types and their codecs), specs/StructsDeneb.antt (one write, read, reject and
-root lemma per type, each an instance of the generic lemmas of specs/Structs.antt and specs/StructsList.antt) and
-proofs/StructsDeneb.antt (the answers to the goals Rattle leaves). A new type costs no hand proof.
+For a fork or a description NAME, writes src/structs/NAME.rt (the types and their codecs), specs/StructsNAME.antt
+(one write, read, reject and root lemma per type, each an instance of the generic lemmas of specs/Structs.antt,
+specs/StructsList.antt and specs/StructsExotic.antt) and proofs/StructsNAME.antt (the answers to the goals Rattle
+leaves); a description also gets specs/NAMETypes.antt, its schemas. A new type costs no hand proof. A description
+(see read_description) lists containers, unions and progressive types; a new one needs `pub mod NAME;` in
+src/structs.rt, its two spec modules in specs/Lib.antt and its proof module in proofs/Lib.antt.
 """
 import re
 import sys
@@ -204,11 +209,21 @@ def spec(s, minimal='false'):
     raise ValueError(s)
 
 
+def parts(name):
+    """The schemas inside a named type: a container's fields, a union's options, a progressive type's inner one."""
+    t = SCHEMAS[name]
+    if t[0] == 'union':
+        return [o[2] for o in t[1]]
+    if t[0] == 'progressive':
+        return [t[1]]
+    return t[1]
+
+
 def has_vec(s):
     """Whether a plain schema holds a `DepositProof`, which is not `Copy`."""
     if s == DEPOSIT_PROOF:
         return True
-    return s[0] == 'struct' and any(has_vec(f) for f in SCHEMAS[s[1]][1])
+    return s[0] == 'struct' and (SCHEMAS[s[1]][0] != 'container' or any(has_vec(f) for f in SCHEMAS[s[1]][1]))
 
 
 def fixed_size(s):
@@ -222,7 +237,7 @@ def fixed_size(s):
         return s[1][0]
     if s == DEPOSIT_PROOF:
         return 1056
-    if k == 'struct':
+    if k == 'struct' and SCHEMAS[s[1]][0] == 'container':
         sub = SCHEMAS[s[1]]
         sizes = [fixed_size(f) for f in sub[1]]
         return None if None in sizes else sum(sizes)
@@ -237,7 +252,7 @@ def plain(s):
     if k == 'byte_vector':
         return s[1][0] == s[1][1]
     if k == 'struct':
-        return all(plain(f) for f in SCHEMAS[s[1]][1])
+        return SCHEMAS[s[1]][0] == 'container' and all(plain(f) for f in SCHEMAS[s[1]][1])
     return s == DEPOSIT_PROOF
 
 
@@ -537,7 +552,7 @@ def preset(s):
     if k in ('list_of', 'vector_of'):
         return preset(s[1]) or s[2][0] != s[2][1]
     if k == 'struct':
-        return any(preset(f) for f in SCHEMAS[s[1]][1])
+        return any(preset(f) for f in parts(s[1]))
     return False
 
 
@@ -555,6 +570,10 @@ def width(s):
     if k == 'vector_of':
         w = width(s[1])
         return None if w is None else (w[0] * s[2][0], w[1] * s[2][1])
+    if k == 'struct' and SCHEMAS[s[1]][0] == 'union':
+        return None
+    if k == 'struct' and SCHEMAS[s[1]][0] == 'progressive':
+        return width(SCHEMAS[s[1]][1])
     if k == 'struct':
         ws = [width(f) for f in SCHEMAS[s[1]][1]]
         return None if None in ws else (sum(w[0] for w in ws), sum(w[1] for w in ws))
@@ -1130,6 +1149,8 @@ def checked_type(name, variable_item, fixed_item=False):
         return '\n'.join(out)
 
     ss_txt = '[ ' + ', '.join(sch) + ' ]'
+    # The validity of a union or a progressive type is no computation for `grind only`: its lemma says it.
+    vtt = ', '.join(['tt'] + [f'{F}_{e}_valid m' for e in reachable_exotic(fields)])
     oks = [f'o{i}' for i in range(n)]
     fits = [f'grind (small)' if W[i] is None else f'l{i}' for i in range(n)]
     lens = [f'l{i}' for i in range(n) if W[i] is not None]
@@ -1169,7 +1190,7 @@ def checked_type(name, variable_item, fixed_item=False):
               clause(f'{T}_read', f'b {xs} {vars_} parts accept small {" ".join(f"o{i} y{i}" for i in range(n))}',
                      f'    let ss = {ss_txt} in\n    let at = read_struct_at ss b {xl} (grind only (parts)) in\n'
                      f'    let eq : {vs} ≡ [ {", ".join(f"{rd(i)}.1" for i in range(n))} ] = {cons_eq(n)} in\n'
-                     f'    (at.0.1 (small, grind only (tt), grind only (accept), (grind only (accept), grind only (tt), grind only (accept), {nest(oks)})),\n'
+                     f'    (at.0.1 (small, grind only ({vtt}), grind only (accept), (grind only (accept), grind only ({vtt}), grind only (accept), {nest(oks)})),\n'
                      f'     sym (at.1 ∙ sym (ap (λ l. sequence (values l)) eq)))') + '\n')
     sp.append(f'pub {T}_reject : (m : Bool) (b : List ℕ) → (read_value ({T} m) b).0 → AcceptFields (widths {wd}) b\n' +
               clause(f'{T}_reject', 'b ok', f'    let ss = {ss_txt} in grind ((read_struct_ok ss b).0 ok)') + '\n')
@@ -1478,6 +1499,292 @@ def checked_type(name, variable_item, fixed_item=False):
     return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
 
 
+
+# ---- unions and progressive types, from a description
+
+def rt_schema(s):
+    """A schema's runtime `Schema`, in a function with `minimal` in scope."""
+    k = s[0]
+    if k == 'uint':
+        return {1: 'Schema::Uint8', 8: 'Schema::Uint64', 32: 'Schema::Uint256'}[s[1]]
+    if k == 'bool':
+        return 'Schema::Bool'
+    if k in ('byte_vector', 'byte_list', 'bit_vector', 'bit_list'):
+        c = {'byte_vector': 'ByteVector', 'byte_list': 'ByteList', 'bit_vector': 'BitVector', 'bit_list': 'BitList'}[k]
+        return f'Schema::{c}({num_rt(s[1])})'
+    if k in ('list_of', 'vector_of'):
+        c = 'List' if k == 'list_of' else 'Vector'
+        return f'Schema::{c}(Box::new({rt_schema(s[1])}), {num_rt(s[2])})'
+    return f'schema_{s[1]}(minimal)'
+
+
+def schema_fn(name):
+    """The runtime schema of a described type, with its model as the contract."""
+    t = SCHEMAS[name]
+    if t[0] == 'container':
+        body = f'Schema::Container(vec![{", ".join(rt_schema(f) for f in t[1])}])'
+    elif t[0] == 'union':
+        c = 'CompatibleUnion' if t[2] else 'Union'
+        body = f'Schema::{c}(vec![{", ".join(f"({o[0]}, {rt_schema(o[2])})" for o in t[1])}])'
+    else:
+        body = f'Schema::Progressive(Box::new({rt_schema(t[1])}), vec![{", ".join("true" if b else "false" for b in t[2])}])'
+    return (f'/// The runtime schema of `{name}`.\n#[total]\npub(crate) fn schema_{name}(minimal: bool) -> Schema\n'
+            f'    ensures {{ result ≡ {SM}{F}_{name} minimal }}\n{{\n    {body}\n}}\n')
+
+
+def reachable_exotic(fields):
+    """The unions and progressive types inside these fields, at any depth."""
+    out, todo = [], list(fields)
+    while todo:
+        f = todo.pop()
+        if f[0] in ('list_of', 'vector_of'):
+            todo.append(f[1])
+        elif f[0] == 'struct':
+            if SCHEMAS[f[1]][0] != 'container' and f[1] not in out:
+                out.append(f[1])
+            todo.extend(parts(f[1]))
+    return sorted(out)
+
+
+def plain_at(name):
+    """For a described family, a plain type's codec with the checked containers' contracts, so that a union or a
+    progressive type calls every type it holds the same way."""
+    S = f'{SM}{F}_{name} minimal'
+    W = f'specs.write_value ({S}) self.now'
+    w = fixed_size(('struct', name))
+    return (f'impl {name} {{\n'
+            f'    #[total]\n    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>\n'
+            f'        ensures {{ let w = {W} in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }}\n'
+            f'    {{\n        self.valid();\n        Ok({w})\n    }}\n\n'
+            f'    #[total]\n    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)\n'
+            f'        requires {{ ({W}).0 }}\n        ensures {{ out.new ≡ out.old ++ ({W}).1 }}\n'
+            f'    {{\n        self.write(out);\n    }}\n\n'
+            f'    #[total]\n    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<{name}, Error>\n'
+            f'        ensures {{ let r = specs.read_value ({S}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n'
+            f'    {{\n        {name}::ssz_decode(bytes)\n    }}\n\n'
+            f'    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
+            f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ (({W}).0 → ⊥) ] }}\n'
+            f'    {{\n        Ok(self.hash_tree_root())\n    }}\n\n'
+            f'    #[total]\n    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref\n'
+            f'        requires {{ specs.Sound plan.old × ({W}).0 }}\n'
+            f'        ensures {{ specs.Builds plan.old plan.new result (specs.root (specs.build_tree ({S}) self.now false [])) }}\n'
+            f'    {{\n        self.plan(plan)\n    }}\n\n'
+            f'    #[total]\n    pub(crate) fn native_at(&self)\n        ensures {{ specs.NativeValue self.now }}\n'
+            f'    {{\n        self.valid();\n    }}\n}}\n')
+
+
+def variant(name):
+    return ''.join(w.capitalize() for w in name.split('_'))
+
+
+def exotic_type(name, variable_item):
+    """A union, as an enum of its options, or a progressive type, as a newtype over the type inside it: the methods
+    of a checked container, so that a container holding one treats it as any other."""
+    t = SCHEMAS[name]
+    S = f'{SM}{F}_{name} minimal'
+    pre = preset(('struct', name))
+    rt = []
+    W = lambda sch: f'specs.write_value ({sch}) self.now'
+    if t[0] == 'union':
+        sel = 'specs.compat_selected' if t[2] else 'specs.selected'
+        vsel = 'CompatibleSelected' if t[2] else 'Selected'
+        rt.append(f'#[derive(Clone, Debug, PartialEq)]\npub enum {name} {{')
+        for tag, o, ty in t[1]:
+            rt.append(f'    {variant(o)}({rust_type(ty)}),')
+        rt.append('}\n')
+        ghosts = ''.join(f'    ghost {variant(o)} = {{ λ x. {sel} {tag} x }};\n' for tag, o, ty in t[1])
+        rt.append(f'impl core::marker::Model for {name} {{\n    ghost Value = {{ specs.Value }};\n{ghosts}}}\n')
+    else:
+        rt.append(f'#[derive(Clone, Debug, PartialEq)]\npub struct {name}(pub {rtype(t[1])});\n')
+        rt.append(f'impl core::marker::Model for {name} {{\n    ghost Value = {{ specs.Value }};\n'
+                  f'    ghost {name} = {{ λ x. {cmodel(t[1], "x")} }};\n}}\n')
+    rt.append(f'impl {name} {{')
+    # size_at
+    rt.append(f'    /// The size of the value\'s SSZ bytes, if it writes.\n    #[total]\n    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>\n'
+              f'        ensures {{ let w = {W(S)} in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{')
+    if t[0] == 'union':
+        rt.append('        let n = match self {')
+        for tag, o, ty in t[1]:
+            rt.append(f'            {name}::{variant(o)}(x) => match x.size_at(minimal) {{ Ok(n) => n, Err(e) => return Err(e) }},')
+        rt.append('        };\n        if n >= 4294967295 {\n            return Err(Error::Length);\n        }\n        Ok(n + 1)\n    }\n')
+    else:
+        c = ('self.0.size_at(minimal)',) if t[1][0] == 'struct' else size_call(t[1], '0', None)
+        rt.append(f'        {c[0]}\n    }}\n')
+    # write_at
+    rt.append(f'    /// Appends the value\'s SSZ bytes.\n    #[total]\n    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)\n'
+              f'        requires {{ ({W(S)}).0 }}\n        ensures {{ out.new ≡ out.old ++ ({W(S)}).1 }}\n    {{')
+    if t[0] == 'union':
+        rt.append('        match self {')
+        for tag, o, ty in t[1]:
+            call = 'x.write_at(minimal, out)'
+            rt.append(f'            {name}::{variant(o)}(x) => {{\n                crate::append_bytes(out, &[{tag}]);\n                {call};\n            }}')
+        rt.append('        }\n    }\n')
+    else:
+        c = 'self.0.write_at(minimal, out)' if t[1][0] == 'struct' else write_call(t[1], '0')[0]
+        rt.append(f'        {c};\n    }}\n')
+    # read_at
+    rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<{name}, Error>\n'
+              f'        ensures {{ let r = specs.read_value ({S}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{')
+    if t[0] == 'union':
+        rt.append('        if bytes.len() > 4294967295 {\n            return Err(Error::Length);\n        }')
+        rt.append('        let (tag, rest) = match bytes.split_first() { Some(p) => p, None => return Err(Error::Type) };')
+        rt.append('        match *tag {')
+        for tag, o, ty in t[1]:
+            rt.append(f'            {tag} => match {ty[1]}::read_at(rest, minimal) {{ Ok(v) => Ok({name}::{variant(o)}(v)), Err(e) => Err(e) }},')
+        rt.append('            _ => Err(Error::Type),\n        }\n    }\n')
+    else:
+        if t[1][0] == 'struct':
+            rt.append(f'        match {t[1][1]}::read_at(bytes, minimal) {{ Ok(v) => Ok({name}(v)), Err(e) => Err(e) }}\n    }}\n')
+        else:
+            rt.append(f'        match {read_call(t[1], "bytes")[0]} {{ Ok(v) => Ok({name}(v)), Err(e) => Err(e) }}\n    }}\n')
+    # root_at and plan_at
+    rt.append(f'    /// The hash tree root of the value, if it writes.\n    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
+              f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ (({W(S)}).0 → ⊥) ] }}\n    {{')
+    if t[0] == 'union':
+        rt.append('        match self {')
+        for tag, o, ty in t[1]:
+            call = 'x.root_at(minimal)'
+            rt.append(f'            {name}::{variant(o)}(x) => match {call} {{ Ok(r) => Ok(pair(r, uint64_root({tag}))), Err(e) => Err(e) }},')
+        rt.append('        }\n    }\n')
+    else:
+        # The progressive tree, from the value's bytes: the packed hasher has it.
+        rt.append(f'        self.native_at();\n'
+                  f'        let n = match self.size_at(minimal) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
+                  f'        let mut bytes = Vec::with_capacity(n);\n        self.write_at(minimal, &mut bytes);\n'
+                  f'        let schema = schema_{name}(minimal);\n'
+                  f'        let packed = match schema.unpack(&bytes) {{ Ok(p) => p, Err(e) => return Err(e) }};\n'
+                  f'        Ok(packed.hash_tree_root())\n    }}\n')
+    rt.append(f'    /// The value as a node in a plan of hashes, when it writes.\n    #[total]\n    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref\n'
+              f'        requires {{ specs.Sound plan.old × ({W(S)}).0 }}\n'
+              f'        ensures {{ specs.Builds plan.old plan.new result (specs.root (specs.build_tree ({S}) self.now false [])) }}\n    {{')
+    if t[0] == 'union':
+        rt.append('        match self {')
+        for tag, o, ty in t[1]:
+            call = 'x.plan_at(minimal, plan)'
+            rt.append(f'            {name}::{variant(o)}(x) => {{\n                let r = {call};\n                plan.mix(r, {tag})\n            }}')
+        rt.append('        }\n    }\n')
+    else:
+        rt.append('        match self.root_at(minimal) {\n            Ok(r) => plan.leaf(r),\n            Err(_) => plan.leaf([0; 32]),\n        }\n    }\n')
+    # native_at
+    rt.append('    /// Nothing at run time: the value reads back as itself.\n    #[total]\n    pub(crate) fn native_at(&self)\n'
+              '        ensures { specs.NativeValue self.now }\n    {')
+    if t[0] == 'union':
+        rt.append('        match self {')
+        for tag, o, ty in t[1]:
+            rt.append(f'            {name}::{variant(o)}(x) => x.native_at(),')
+        rt.append('        }\n    }\n')
+    else:
+        k = 'checked' if t[1][0] == 'struct' else kind(t[1])
+        rt.append('        ' + {'fixed': 'self.0.valid();', 'list_basic': 'native_items(&self.0);', 'list_fixed': 'native_items(&self.0);',
+                                'vector_basic': 'native_items(&self.0);', 'vector_fixed': 'native_items(&self.0);',
+                                'list_var': 'native_var_items(&self.0);', 'txs': 'native_var_items(&self.0);',
+                                'list_checked': 'native_checked_items(&self.0);', 'bitlist': 'self.0.native();',
+                                'bitvector': 'self.0.native();', 'checked': 'self.0.native_at();', 'bytes': 'let _ = &self.0;'}[k] + '\n    }\n')
+    # the public codec
+    mp = 'minimal: bool' if pre else ''
+    ma = 'minimal' if pre else 'false'
+    Sp = S if pre else f'{SM}{F}_{name} false'
+    rt.append(f'    /// The SSZ bytes of the value, if it has them.\n    #[total]\n    pub fn ssz_encode(&self{", " + mp if mp else ""}) -> Result<Vec<u8>, Error>\n'
+              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
+              f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
+              f'        let mut out = Vec::with_capacity(n);\n        self.write_at({ma}, &mut out);\n        Ok(out)\n    }}\n')
+    rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
+              f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
+              f'        {name}::read_at(bytes, {ma})\n    }}\n')
+    rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
+              f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({Sp}) self.now false []) | Err e ↦ ((specs.write_value ({Sp}) self.now).0 → ⊥) ] }}\n    {{\n'
+              f'        self.root_at({ma})\n    }}\n}}\n')
+    if variable_item:
+        rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n\n'
+                  f'    #[total]\n    fn facts(minimal: bool) {{}}\n\n'
+                  f'    #[total]\n    fn size(&self, minimal: bool) -> Result<usize, Error> {{\n        self.size_at(minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{\n        self.write_at(minimal, out);\n    }}\n\n'
+                  f'    #[total]\n    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
+                  f'    #[total]\n    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {{\n        self.plan_at(minimal, plan)\n    }}\n\n'
+                  f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
+    T = f'{F}_{name}'
+    sp = f'-- {name}\n\npub {T}_valid : (m : Bool) → Valid ({T} m)\nunfolding replicate\n{T}_valid false = grind\n{T}_valid true = grind\n'
+    p = f'structs-{F}-impl-{name}'
+    pf = []
+    goal = lambda g, body: pf.append(f'pub {p}-{g} {{𝓁}} : needs.{p}-{g}-goal {{𝓁}}\n{p}-{g} known =\n{body}\n')
+    if t[0] == 'union':
+        opts = t[1]
+        k = len(opts)
+        assert k >= 2, f'{name}: a union needs two options'
+        arm = lambda j, n: 'inr (' * j + ('inl way' if j < n - 1 else 'way') + ')' * j
+        nth = lambda base, j: base if j <= 1 else f'{base}-{j}'
+        ss = 'choices [ ' + ', '.join(f'({tag}, {spec(ty, "m")})' for tag, o, ty in opts) + ' ]'
+        wl, rl = ('compat_write', 'compat_read') if t[2] else ('union_write', 'union_read')
+        # size_at: the option's size and the selector
+        arms = []
+        for j, (tag, o, ty) in enumerate(opts):
+            V, os_ = variant(o), spec(ty, 'm')
+            call = 'size_at' if j == 0 else f'size_at-in-{V}'
+            okn = 'in-Ok' if j == 0 else nth('in-Ok-size_at', j)
+            arms.append(f'      {arm(j, k)} ↦\n'
+                        f'        let x = way.in-{V}.field-0 in let u = {wl} ({ss}) {tag} ({os_}) x (grind) in\n'
+                        f'        let e = rw way.{okn}.is at way.{call}.ensures.value in\n'
+                        f'        let len : known.match-self.n ≡ length (write_value ({os_}) x).1 = grind (way.n-is, e.1) in\n'
+                        f'        rw (way.in-{V}.is) (u.2 ({T}_valid m) e.0 (grind (len, known.if-n-ge4294967295.is)), grind (u.0, len))')
+        goal('size_at-returns', '    let m = known.args.minimal in\n    elim known.match-self.branch [\n' + '\n    |'.join(arms).replace('      ', '    ', 1) + ' ]')
+        # write_at: the selector, then the option
+        arms = []
+        for j, (tag, o, ty) in enumerate(opts):
+            V, os_ = variant(o), spec(ty, 'm')
+            app = 'append_bytes' if j == 0 else f'append_bytes-in-{V}'
+            wr = 'write_at' if j == 0 else f'write_at-in-{V}'
+            arms.append(f'      {arm(j, k)} ↦\n'
+                        f'        let x = way.in-{V}.field-0 in let u = {wl} ({ss}) {tag} ({os_}) x (grind) in\n'
+                        f'        rw (way.in-{V}.is, u.0) (way.{wr}.ensures.value ∙ ap (λ b. b ++ (write_value ({os_}) x).1) way.{app}.ensures.value ∙\n'
+                        f'            append_assoc known.args.out.old [ {tag} ] (write_value ({os_}) x).1)')
+        goal('write_at-returns', '    let m = known.args.minimal in\n    elim known.match-self.branch [\n' + '\n    |'.join(arms).replace('      ', '    ', 1) + ' ]')
+        # read_at: the selector picks the option that reads the rest
+        arms = []
+        for j, (tag, o, ty) in enumerate(opts):
+            V, os_ = variant(o), spec(ty, 'm')
+            call = 'read_at' if j == 0 else f'read_at-in_{tag}'
+            okn = 'in-Ok' if j == 0 else nth('in-Ok-read_at', j)
+            errn = 'in-Err' if j == 0 else nth('in-Err-read_at', j)
+            arms.append(f'      {arm(j, k + 1)} ↦\n'
+                        f'        let u = {rl} ({ss}) tag ({os_}) rest (grind (way.in_{tag}.is)) in\n'
+                        f'        rw (way.value-is) (elim way.match-{call}.branch [\n'
+                        f'          inl w2 ↦ let e = rw w2.{okn}.is at way.{call}.ensures.value in\n'
+                        f'            rw (w2.value-is) (u.2 ({T}_valid m) small e.0, grind (u.0, e.1, way.in_{tag}.is))\n'
+                        f'        | inr w2 ↦ let bad = rw w2.{errn}.is at way.{call}.ensures.value in rw (w2.value-is) (λ ok. bad (u.1 ok)) ])')
+        arms.append(f'      {arm(k, k + 1)} ↦\n'
+                    f'        rw (way.value-is) (union_read_none ({ss}) tag rest (grind (way.in_default.is))).{1 if t[2] else 0}')
+        goal('read_at-returns', '    let m = known.args.minimal in\n'
+             '    let tag = known.in-Some.field-0.0.now in let rest = known.in-Some.field-0.1.now in\n'
+             '    let cons : known.args.bytes.now ≡ tag ∷ rest = grind (known.split_first.ensures.value, known.in-Some.is) in\n'
+             '    let small : length (tag ∷ rest) < 2 ^ 32 = grind (cons, known.len.ensures.value, known.if-len-gt4294967295.is) in\n'
+             '    rw (cons) (elim known.match-tag.branch [\n' + '\n    |'.join(arms).replace('      ', '    ', 1) + ' ])')
+    else:
+        sp += (f'\npub {T}_native : (m : Bool) → NativeSchema ({T} m) × Packable ({T} m)\n'
+               f'{T}_native false = (grind, grind)\n{T}_native true = (grind, grind)\n')
+        head = ('    let m = known.args.minimal in let v = known.args.self.now in let ns = ' + f'{T}_native m in\n'
+                '    let e = rw known.in-Ok.is at known.size_at.ensures.value in\n'
+                f'    let rt = typed_round_trip ({T} m) ns.0 v known.native_at.ensures.value e.0 in\n'
+                f'    let b_eq : known.deref.result.now ≡ (write_value ({T} m) v).1 =\n'
+                '        grind (known.deref.ensures.value, known.write_at.ensures.value, known.with_capacity-bytes.ensures.value) in\n'
+                f'    let sc = known.schema_{name}-schema.ensures.value in\n')
+        if width(('struct', name)) is None:
+            goal('root_at-returns-in-Err-2', head +
+                 '    let bad = rw known.in-Err-unpack.is at known.unpack.ensures.value in\n'
+                 '    let bad0 = rw (sc, b_eq) at bad.0 in\n    λ ok. bad0 ns.1 rt.0')
+        goal('root_at-returns', head +
+             '    let u = rw known.in-Ok-unpack.is at known.unpack.ensures.value in\n'
+             '    let h = known.hash_tree_root.ensures.value in\n'
+             f'    let kind : known.in-Ok-unpack.field-0.kind ≡ {T} m = grind (u.1, sc) in\n'
+             f'    let wire : known.in-Ok-unpack.field-0.wire ≡ (write_value ({T} m) v).1 = grind (u.2, b_eq) in\n'
+             f'    let h2 : known.hash_tree_root.result ≡ root (build_tree ({T} m) (read_value ({T} m) (write_value ({T} m) v).1).1 false []) = rw (kind, wire) at h.3 in\n'
+             f'    h2 ∙ ap (λ x. root (build_tree ({T} m) x false [])) rt.1')
+    if variable_item:
+        q = f'structs-{F}-impl-Variable-for-{name}-facts-returns'
+        pf.append(f'pub {q} {{𝓁}} : needs.{q}-goal {{𝓁}}\n{q} known =\n    (grind, {T}_valid known.args.minimal, grind)\n')
+    return '\n'.join(rt), sp, '\n'.join(pf)
+
+
 RT_HEAD = '''#![dialect(Rust)]
 
 //! Generated by tools/structs.py from the {Fork} schemas of specs/{schema_file}. Do not edit.
@@ -1546,14 +1853,111 @@ from Rattle.ssz.specs.Structs{Fork} use {lemmas}
 
 
 def configure(fork):
-    """Point the generator at one fork's schemas."""
+    """Point the generator at one fork's schemas, or at the types of a description in tools/structs/."""
     global F, SM, SCHEMAS
     F = fork
+    FIELDS.clear()
+    if (ROOT / f'tools/structs/{fork}.ssz').exists():
+        SM = f'{fork.capitalize()}Types.'
+        SCHEMAS, names = read_description(ROOT / f'tools/structs/{fork}.ssz')
+        FIELDS.update(names)
+        return
     SM = 'specs.' if fork == 'deneb' else 'Forks.'
     SCHEMAS = parse_schemas()
-    FIELDS.clear()
     FIELDS.update(DENEB_FIELDS)
     FIELDS.update(FORK_FIELDS.get(fork, {}))
+
+
+# ---- descriptions: any containers, unions and progressive types
+#
+# A description lists named types, each a header line and then one indented line per field or option:
+#
+#     container Point                 # a container: `name: type` per field
+#         x: uint64
+#     union Shape                     # a union (`compatible_union` for EIP-7495's): `tag name: Type` per option
+#         1 point: Point
+#     progressive Path: list(Point, 1024)        # a progressive list, a newtype over its items
+#     progressive Record: RecordBody [1, 0, 1]   # a progressive container: a container type and its active fields
+#
+# Types: uint8, uint64, uint256, bool, bytesN, bytelist(N), bitvector(N), bitlist(N), list(T, N), vector(T, N), or a
+# declared name. A number N may be `a|b`: a in the minimal preset, b in mainnet.
+
+def read_description(path):
+    schemas, names, current = {}, {}, None
+    for raw in path.read_text().splitlines():
+        line = raw.split('#')[0].rstrip()
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            word, rest = line.split(None, 1)
+            if word == 'progressive':
+                name, inner = [x.strip() for x in rest.split(':', 1)]
+                mask = re.search(r'\[([^\]]*)\]\s*$', inner)
+                if mask:
+                    inner = inner[:mask.start()].strip()
+                    bits = [b.strip() == '1' for b in mask.group(1).split(',')]
+                else:
+                    bits = []
+                schemas[name] = ('progressive', description_type(inner), bits)
+                current = None
+                continue
+            assert word in ('container', 'union', 'compatible_union'), line
+            current = rest.strip()
+            schemas[current] = ('container', []) if word == 'container' else ('union', [], word == 'compatible_union')
+            names[current] = []
+            continue
+        kind_, fields = schemas[current][0], schemas[current][1]
+        if kind_ == 'container':
+            name, t = [x.strip() for x in line.split(':', 1)]
+            fields.append(description_type(t))
+            names[current].append(name)
+        else:
+            head, t = [x.strip() for x in line.split(':', 1)]
+            tag, name = head.split()
+            fields.append((int(tag), name, description_type(t)))
+            names[current].append(name)
+    return schemas, names
+
+
+def description_type(t):
+    t = t.strip()
+    num = lambda x: tuple(int(v) for v in x.split('|')) if '|' in x else (int(x), int(x))
+    m = re.fullmatch(r'(\w+)\((.*)\)', t)
+    if m:
+        f, args = m.group(1), m.group(2)
+        if f in ('list', 'vector'):
+            item, n = args.rsplit(',', 1)
+            return (f + '_of', description_type(item), num(n.strip()))
+        return ({'bytelist': 'byte_list', 'bitvector': 'bit_vector', 'bitlist': 'bit_list'}[f], num(args.strip()))
+    if t in ('uint8', 'uint64', 'uint256'):
+        return ('uint', int(t[4:]) // 8)
+    if t == 'bool':
+        return ('bool',)
+    if re.fullmatch(r'bytes\d+', t):
+        # A byte array field needs a `Fixed` impl: src/structs.rt has them for these widths (byte_vectors!).
+        assert int(t[5:]) in (4, 20, 32, 48, 96, 256), f'{t}: add its width to byte_vectors! in src/structs.rt'
+        return ('byte_vector', num(t[5:]))
+    return ('struct', t)
+
+
+def schema_text(name):
+    """A described type's schema, as AnTT."""
+    t = SCHEMAS[name]
+    if t[0] == 'container':
+        return f'container (members [ {", ".join(spec(f, "minimal") for f in t[1])} ])'
+    if t[0] == 'union':
+        options = ', '.join(f'({o[0]}, {spec(o[2], "minimal")})' for o in t[1])
+        return f'{"compatible_union" if t[2] else "union_of"} (choices [ {options} ])'
+    mask = '[ ' + ', '.join('true' if b else 'false' for b in t[2]) + ' ]' if t[2] else '[]'
+    return f'progressive_of ({spec(t[1], "minimal")}) {mask}'
+
+
+TYPES_HEAD = '''-- Generated by tools/structs.py from tools/structs/{family}.ssz. Do not edit.
+from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list,
+    bit_vector, bit_list, vector_of, list_of, container, members, union_of, compatible_union, choices, progressive_of
+from std.Bool use Bool, cond, true, false
+from std.List use [], ◌∷◌
+'''
 
 
 def packed_root(name):
@@ -1566,12 +1970,12 @@ def packed_root(name):
 def generate(fork):
     configure(fork)
     order = list(SCHEMAS)
-    plain_types = [t for t in order if all(plain(f) for f in SCHEMAS[t][1])]
-    checked = [t for t in order if t not in plain_types]
+    plain_types = [t for t in order if plain(('struct', t))]
+    checked = [t for t in order if t not in plain_types and SCHEMAS[t][0] == 'container']
     items = set()
     fixed_items = set()
     for t in order:
-        for f in SCHEMAS[t][1]:
+        for f in parts(t):
             if f[0] == 'list_of' and f[1][0] == 'struct' and not plain(f[1]):
                 (fixed_items if width(f[1]) is not None else items).add(f[1][1])
     PACKED_ROOT.clear()
@@ -1587,25 +1991,51 @@ def generate(fork):
         rts.append(r)
         sps.append(s)
         pfs.append(p)
+    exotic = [t for t in order if SCHEMAS[t][0] != 'container']
+    for name in exotic:
+        assert name not in fixed_items, f'{name}: a list of a fixed-width progressive type is not supported'
+        r, s, p = exotic_type(name, name in items)
+        rts.append(r)
+        sps.insert(len(plain_types), s)
+        pfs.append(p)
+    if SM not in ('specs.', 'Forks.'):
+        rts.extend(plain_at(t) for t in plain_types)
+        rts.extend(schema_fn(t) for t in order)
     Fork = fork.capitalize()
     schema_file = 'Lib.antt' if fork == 'deneb' else 'Forks.antt'
     spec_module = 'specs' if fork == 'deneb' else 'specs.Forks'
     forks_use = '' if fork == 'deneb' else 'ghost { use Rattle.ssz.specs.Forks };\n'
-    (ROOT / f'src/structs/{fork}.rt').write_text(RT_HEAD.format(Fork=Fork, schema_file=schema_file, forks_use=forks_use) + '\n' + '\n'.join(rts))
-    imports = ', '.join(f'{F}_{t}' for t in plain_types + checked)
+    if SM != 'specs.' and SM != 'Forks.':
+        schema_file = f'{Fork}Types.antt'
+        spec_module = f'specs.{Fork}Types'
+        forks_use = f'ghost {{ use Rattle.ssz.specs.{Fork}Types }};\n'
+        (ROOT / f'specs/{schema_file}').write_text(TYPES_HEAD.format(family=fork) + ''.join(
+            f'\nabbrev pub {F}_{t} : Bool → Schema\n{F}_{t} minimal = {schema_text(t)}\n' for t in SCHEMAS))
+    head = RT_HEAD.format(Fork=Fork, schema_file=schema_file, forks_use=forks_use)
+    if SM not in ('specs.', 'Forks.'):
+        head = head.replace(f'the {Fork} schemas of specs/{schema_file}', f'tools/structs/{fork}.ssz') + 'use crate::sha256::pair;\nuse super::uint64_root;\n'
+    (ROOT / f'src/structs/{fork}.rt').write_text(head + '\n' + '\n'.join(rts))
+    imports = ', '.join(f'{F}_{t}' for t in plain_types + checked + exotic)
     (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + '\n' + '\n'.join(sps))
     lemmas = ', '.join([f'{F}_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
                        [f'{F}_{t}_{k}' for t in checked for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
                        [f'{F}_{t}_native' for t in checked if t in PACKED_ROOT] +
                        [f'{F}_{t}_fixed' for t in checked if t in fixed_items])
-    (ROOT / f'proofs/Structs{Fork}.antt').write_text(PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas) + '\n' + '\n'.join(pfs))
+    proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas)
+    if exotic:
+        proof_head += (f'from Rattle.ssz.specs.Structs{Fork} use ' + ', '.join(f'{F}_{t}_valid' for t in exotic) +
+                       ''.join(f', {F}_{t}_native' for t in exotic if SCHEMAS[t][0] == 'progressive') + '\n'
+                       'from Rattle.ssz.specs.StructsExotic use union_write, compat_write, union_read, compat_read, union_read_none\n'
+                       'from Rattle.ssz.specs use choices\n')
+    (ROOT / f'proofs/Structs{Fork}.antt').write_text(proof_head + '\n' + '\n'.join(pfs))
 
 
 PACKED_ROOT = {}
 
 
 def main():
-    for fork in sys.argv[1:] or ['deneb', 'electra', 'fulu', 'gloas']:
+    described = sorted(f.stem for f in (ROOT / 'tools/structs').glob('*.ssz'))
+    for fork in sys.argv[1:] or ['deneb', 'electra', 'fulu', 'gloas'] + described:
         generate(fork)
 
 
