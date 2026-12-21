@@ -32,8 +32,7 @@ fn ceil(n: usize, k: usize) -> usize
     n / k + (n % k != 0) as usize
 }
 
-// Store independent pairs together by dependency level. This also batches
-// unrelated subtrees, such as the short, uneven tails of transactions.
+// A row of a plan: its place, and how many jobs in a row lead up to it, which helps to order them.
 #[derive(Clone, Copy)]
 pub(crate) struct Ref {
     level: usize,
@@ -45,15 +44,31 @@ impl core::marker::Model for Ref {
     ghost Ref = { λ level index. (level, index) };
 }
 
+// A pair of rows to hash, and the row that takes the hash.
+#[derive(Clone, Copy)]
+struct Job {
+    left: usize,
+    right: usize,
+    out: usize,
+    level: usize,
+}
+
+impl core::marker::Model for Job {
+    ghost Value = { specs.Job };
+    ghost Job = { λ left right out level. (left, right, out, level) };
+}
+
+// The nodes of a tree to hash, in one list of rows: a known node's row holds it, and a job's row waits for its
+// hash. A job's row lies past its children's, so any order that hashes children first will do.
 pub(crate) struct Plan {
-    leaves: Vec<Root>,
-    levels: Vec<Vec<(Ref, Ref)>>,
+    rows: Vec<Root>,
+    jobs: Vec<Job>,
     zeros: Vec<Ref>,
 }
 
 impl core::marker::Model for Plan {
     ghost Value = { specs.Schedule };
-    ghost Plan = { λ leaves levels zeros. specs.schedule leaves (map (λ js. map (λ x. (x.0, x.1)) js) levels) zeros };
+    ghost Plan = { λ rows jobs zeros. specs.schedule rows jobs zeros };
 }
 
 // The plan of a schema that `unpack` reads, at a position: each node's fixed width, from `Schema::plan`.
@@ -179,8 +194,8 @@ impl Plan {
         if crate::equal_root(&data, &[0; 32]) {
             return self.zeros[0];
         }
-        let index = self.leaves.len();
-        self.leaves.push(data);
+        let index = self.rows.len();
+        self.rows.push(data);
         Ref { level: 0, index }
     }
 
@@ -192,7 +207,7 @@ impl Plan {
         let mut depth = 1;
         while depth < self.zeros.len() {
             let below = self.zeros[depth - 1];
-            if below.level == node.level && below.index == node.index { return Some(self.zeros[depth]); }
+            if below.index == node.index { return Some(self.zeros[depth]); }
             depth += 1;
         }
         None
@@ -203,21 +218,15 @@ impl Plan {
         panics_only_if { let vs = specs.table self.old in specs.Sound self.old → specs.Ready vs a → specs.Ready vs b → ⊥ }
         ensures { let vs = specs.table self.old in specs.Sound self.old → specs.Ready vs a → specs.Ready vs b → specs.Adds self.old self.new result (specs.pair (specs.fetch vs a) (specs.fetch vs b)) }
     {
-        if a.level == b.level && a.index == b.index {
+        if a.index == b.index {
             // A pair of one cached zero is the cached zero above it: nothing to hash.
             if let Some(next) = self.above(a) { return next; }
         }
         let level = a.level.max(b.level);
-        if level == self.levels.len() {
-            self.levels.push(Vec::new());
-        }
-        let work = &mut self.levels[level];
-        let index = work.len();
-        work.push((a, b));
-        Ref {
-            level: level + 1,
-            index,
-        }
+        let index = self.rows.len();
+        self.rows.push([0; 32]);
+        self.jobs.push(Job { left: a.index, right: b.index, out: index, level });
+        Ref { level: level.wrapping_add(1), index }
     }
 
     pub(crate) fn mix(&mut self, node: Ref, n: usize) -> Ref
@@ -576,198 +585,261 @@ impl Plan {
     }
 }
 
-#[total]
-fn fetch(values: &[Vec<Root>], id: Ref) -> Root
-    requires { specs.Ready values.now id }
-    ensures { result ≡ specs.fetch values.now id }
-{
-    values[id.level][id.index]
-}
+// ---- Ordering the jobs. Nothing here has to be right: `finish` checks each job's children before it hashes it.
 
+#[inline(always)]
 #[total]
-fn gather(values: &[Vec<Root>], group: &[(Ref, Ref)], right: bool) -> [Root; 8]
-    requires { (0 < length group.now) × (length group.now ≤ 8) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) }
-    ensures { (j : ℕ) → j < length group.now → let ab = specs.job (map (λ x. (x.0, x.1)) group.now) j in specs.row result j ≡ specs.fetch values.now (cond right ab.1 ab.0) }
-{
-    let mut rows = [[0; 32]; 8];
-    let mut i = 0;
-    while i < 8 {
-        // Lanes past a short group repeat its first job; their digests are dropped.
-        let k = if i < group.len() { i } else { 0 };
-        let id = if right { group[k].1 } else { group[k].0 };
-        rows[i] = fetch(values, id);
-        i += 1;
-    }
-    rows
+fn peek(v: &[usize], i: usize) -> usize {
+    if i < v.len() { v[i] } else { 0 }
 }
 
 #[inline(always)]
 #[total]
-fn batch(values: &[Vec<Root>], group: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], out: &mut Vec<Root>)
-    requires { (0 < length group.now) × (length group.now ≤ 8) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) }
-    ensures { out.new ≡ out.old ++ specs.results values.now (map (λ x. (x.0, x.1)) group.now) }
-{
-    let hashes = sha256::pairs(&gather(values, group, false), &gather(values, group, true), pad);
-    let roots = sha256::extract_all(&hashes);
-    let mut j = 0;
-    while j < group.len() {
-        out.push(roots[j]);
-        j += 1;
-    }
+fn poke(v: &mut [usize], i: usize, x: usize) {
+    if i < v.len() { v[i] = x; }
 }
 
-// The messages of a group of up to sixteen pairs: a pair's two nodes, one after the other. Messages past a short
-// group keep what they held; their digests are dropped.
+// Past this many jobs, the rows leave the nearest cache, and each level alone fills the lanes.
+const MANY: usize = 8192;
+
+// Each job's rank, smallest first. A small plan's jobs go by the length of the chain of jobs that waits for each,
+// longest first, so that the other jobs fill the lanes beside the longest chain. A large plan's go by level.
 #[total]
-fn fill(values: &[Vec<Root>], group: &[(Ref, Ref)], rows: &mut [u8; 1024])
-    requires { (length group.now ≤ 16) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) }
-    ensures { (j : ℕ) → j < length group.now → let ab = specs.job (map (λ x. (x.0, x.1)) group.now) j in (i : ℕ) → i < 16 → specs.at (Wide.placed rows.new) (16 * i + j) ≡ specs.at (specs.message (specs.fetch values.now ab.0) (specs.fetch values.now ab.1) 8) i }
-{
-    let mut j = 0;
-    while j < group.len() {
-        let (a, b) = group[j];
-        sha256::put_root(rows, 64 * j, &fetch(values, a));
-        sha256::put_root(rows, 64 * j + 32, &fetch(values, b));
-        j += 1;
+fn ranks(jobs: &[Job], n: usize) -> Vec<usize> {
+    let mut rank = vec![0; n];
+    let mut k = 0;
+    if jobs.len() > MANY {
+        while k < jobs.len() {
+            poke(&mut rank, jobs[k].out, jobs[k].level);
+            k += 1;
+        }
+        return rank;
     }
+    let mut top = 0;
+    k = jobs.len();
+    while k > 0 {
+        k -= 1;
+        let q = jobs[k];
+        let above = peek(&rank, q.out).wrapping_add(1);
+        if above > top { top = above; }
+        if peek(&rank, q.left) < above { poke(&mut rank, q.left, above); }
+        if peek(&rank, q.right) < above { poke(&mut rank, q.right, above); }
+    }
+    while k < jobs.len() {
+        let out = jobs[k].out;
+        let above = peek(&rank, out);
+        poke(&mut rank, out, top.wrapping_sub(above));
+        k += 1;
+    }
+    rank
 }
 
-// Sixteen pairs at once, through the wide kernel: the schedule, the pair's block, the padding block and the digests.
+// The jobs' places in the plan, by rank.
 #[total]
-fn wide(values: &[Vec<Root>], group: &[(Ref, Ref)], start: &[u32; 128], pad: &[u32; 1024], tail: &[u32; 144], rows: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512], out: &mut Vec<Root>)
-    requires { (length group.now ≤ 16) × specs.Runnable values.now (map (λ x. (x.0, x.1)) group.now) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane pad.now j 64 ≡ specs.expand specs.pad_block 48) × Wide.Tail specs.constants pad.now tail.now }
-    ensures { out.new ≡ out.old ++ specs.results values.now (map (λ x. (x.0, x.1)) group.now) }
-{
-    fill(values, group, rows);
-    sha256::digests16(rows, sched, start, pad, tail, digests);
-    let mut j = 0;
-    while j < group.len() {
-        out.push(sha256::slot_root(digests, j));
-        j += 1;
+fn sorted(jobs: &[Job], rank: &[usize]) -> Vec<usize> {
+    let mut starts = vec![0; jobs.len()];
+    let mut top = 0;
+    let mut k = 0;
+    while k < jobs.len() {
+        let r = peek(rank, jobs[k].out);
+        if r > top { top = r; }
+        let count = peek(&starts, r);
+        poke(&mut starts, r, count.wrapping_add(1));
+        k += 1;
     }
+    let mut sum = 0usize;
+    let mut r = 0;
+    while r < starts.len() && r <= top {
+        let count = starts[r];
+        starts[r] = sum;
+        sum = sum.wrapping_add(count);
+        r += 1;
+    }
+    let mut order = vec![0; jobs.len()];
+    k = 0;
+    while k < jobs.len() {
+        let r = peek(rank, jobs[k].out);
+        let at = peek(&starts, r);
+        poke(&mut order, at, k);
+        poke(&mut starts, r, at.wrapping_add(1));
+        k += 1;
+    }
+    order
 }
 
+// The first batch from `t` on with room for a job.
+#[inline(always)]
 #[total]
-fn evaluate(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], scalar: &[u32; 64]) -> Vec<Root>
-    requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) × (scalar.now ≡ specs.expand specs.pad_block 48) }
-    ensures { result ≡ specs.results values.now (map (λ x. (x.0, x.1)) jobs.now) }
+fn room(taken: &[usize], mut t: usize, width: usize) -> usize {
+    while t < taken.len() && taken[t] >= width {
+        t += 1;
+    }
+    t
+}
+
+// Batches of up to `width` jobs, and how many each has. Each job in turn joins the first batch with room past the
+// batches of its children.
+#[total]
+fn batches(jobs: &[Job], n: usize, width: usize) -> (Vec<[usize; 16]>, Vec<usize>) {
+    let order = sorted(jobs, &ranks(jobs, n));
+    let mut after = vec![0; n];
+    let mut slots = Vec::with_capacity(jobs.len() / 8);
+    let mut taken = Vec::with_capacity(jobs.len() / 8);
+    let mut low = 0;
+    let mut i = 0;
+    while i < order.len() {
+        let k = order[i];
+        if k < jobs.len() {
+            let q = jobs[k];
+            let ready = peek(&after, q.left).max(peek(&after, q.right)).max(low);
+            let mut t = room(&taken, ready, width);
+            if t >= taken.len() {
+                t = taken.len();
+                slots.push([0; 16]);
+                taken.push(0);
+            }
+            let have = peek(&taken, t);
+            if t < slots.len() && have < 16 { slots[t][have] = k; }
+            poke(&mut taken, t, have.wrapping_add(1));
+            poke(&mut after, q.out, t.wrapping_add(1));
+            low = room(&taken, low, width);
+        }
+        i += 1;
+    }
+    (slots, taken)
+}
+
+// ---- Hashing them.
+
+// Which rows are final before any job runs: all but the jobs' own.
+#[total]
+fn known(jobs: &[Job], n: usize) -> Vec<bool>
+    ensures { (length result ≡ n) × ((i : ℕ) → i < n → specs.marked result i → specs.Unwritten jobs.now i) }
 {
-    let mut out = Vec::with_capacity(jobs.len());
-    while !jobs.is_empty() {
-        if jobs.len() >= 2 {
-            // Even a short group is cheaper in the lanes than its pairs one at a time.
-            let n = if jobs.len() >= 8 { 8 } else { jobs.len() };
-            let (group, more) = jobs.split_at(n);
-            batch(values, group, pad, &mut out);
-            jobs = more;
-        } else {
-            let (&(a, b), more) = jobs.split_first().unwrap();
-            out.push(crate::sha256::pair(fetch(values, a), fetch(values, b)));
-            jobs = more;
+    let mut ready = vec![true; n];
+    let mut k = 0;
+    while k < jobs.len() {
+        let out = jobs[k].out;
+        if out < ready.len() { ready[out] = false; }
+        k += 1;
+    }
+    ready
+}
+
+// Job `k`'s children, if both are final.
+#[inline(always)]
+#[total]
+fn children_of(rows: &[Root], ready: &[bool], jobs: &[Job], k: usize) -> Option<(Root, Root)>
+    ensures { elim result [ None ↦ ⊤ | Some x ↦ let j = specs.job jobs.now k in specs.Loaded rows.now ready.now jobs.now k × (j.0 < length rows.now) × (j.1 < length rows.now) × (x.0 ≡ specs.row rows.now j.0) × (x.1 ≡ specs.row rows.now j.1) ] }
+{
+    if k >= jobs.len() { return None; }
+    let q = jobs[k];
+    if q.left >= ready.len() || q.right >= ready.len() || q.left >= rows.len() || q.right >= rows.len() { return None; }
+    if !ready[q.left] || !ready[q.right] { return None; }
+    Some((rows[q.left], rows[q.right]))
+}
+
+// Writes job `k`'s hash.
+#[inline(always)]
+#[total]
+fn settle(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], k: usize, root: Root)
+    ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → k < length jobs.now → (root ≡ specs.hashed (specs.runs vs jobs.now) (specs.job jobs.now k)) → specs.Partial vs jobs.now rows.new ready.new }
+{
+    if k < jobs.len() {
+        let out = jobs[k].out;
+        if out < rows.len() && out < ready.len() {
+            rows[out] = root;
+            ready[out] = true;
         }
     }
-    out
 }
 
 #[total]
-fn evaluate_wide(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)], pad: &[core::simd::u32x8; 64], scalar: &[u32; 64], start: &[u32; 128], wide_pad: &[u32; 1024], tail: &[u32; 144], rows: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512]) -> Vec<Root>
-    requires { specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane wide_pad.now j 64 ≡ specs.expand specs.pad_block 48) × Wide.Tail specs.constants wide_pad.now tail.now × (scalar.now ≡ specs.expand specs.pad_block 48) }
-    ensures { result ≡ specs.results values.now (map (λ x. (x.0, x.1)) jobs.now) }
+fn hash_one(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], k: usize)
+    ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
-    let mut out = Vec::with_capacity(jobs.len());
-    while !jobs.is_empty() {
-        if jobs.len() > 8 {
-            // Nine or more pairs fill the wide kernels better than two groups of eight lanes.
-            let n = if jobs.len() >= 16 { 16 } else { jobs.len() };
-            let (group, more) = jobs.split_at(n);
-            wide(values, group, start, wide_pad, tail, rows, sched, digests, &mut out);
-            jobs = more;
-        } else if jobs.len() >= 2 {
-            // Even a short group is cheaper in the lanes than its pairs one at a time.
-            let (group, more) = jobs.split_at(jobs.len());
-            batch(values, group, pad, &mut out);
-            jobs = more;
-        } else {
-            let (&(a, b), more) = jobs.split_first().unwrap();
-            out.push(crate::sha256::pair(fetch(values, a), fetch(values, b)));
-            jobs = more;
-        }
+    if let Some((left, right)) = children_of(rows, ready, jobs, k) {
+        settle(rows, ready, jobs, k, sha256::pair(left, right));
     }
-    out
 }
 
+// Up to eight jobs, in the lanes. Lanes past a short batch hash zeros; their digests are dropped.
 #[total]
-fn ready(values: &[Vec<Root>], id: Ref) -> bool
-    ensures { (result ≡ true) ↔ specs.Ready values.now id }
+fn hash_lanes(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[usize], pad: &[core::simd::u32x8; 64])
+    requires { (length batch.now ≤ 8) × ((j : ℕ) → j < 8 → specs.column pad.now j ≡ specs.expand specs.pad_block 48) }
+    ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
-    id.level < values.len() && id.index < values[id.level].len()
+    let mut left = [[0; 32]; 8];
+    let mut right = [[0; 32]; 8];
+    let mut j = 0;
+    while j < batch.len() {
+        match children_of(rows, ready, jobs, batch[j]) {
+            Some((a, b)) => {
+                left[j] = a;
+                right[j] = b;
+            }
+            None => return,
+        }
+        j += 1;
+    }
+    let roots = sha256::extract_all(&sha256::pairs(&left, &right, pad));
+    j = 0;
+    while j < batch.len() {
+        settle(rows, ready, jobs, batch[j], roots[j]);
+        j += 1;
+    }
 }
 
+// The messages of a batch of up to sixteen jobs: each job's children, one after the other. Messages past a short
+// batch keep what they held; their digests are dropped. False if some child isn't final.
+#[inline(always)]
 #[total]
-fn runnable(values: &[Vec<Root>], mut jobs: &[(Ref, Ref)]) -> bool
-    ensures { (result ≡ true) ↔ specs.Runnable values.now (map (λ x. (x.0, x.1)) jobs.now) }
+fn fill(rows: &[Root], ready: &[bool], jobs: &[Job], batch: &[usize], messages: &mut [u8; 1024]) -> bool
+    requires { length batch.now ≤ 16 }
+    ensures { (result ≡ true) → (j : ℕ) → j < length batch.now → specs.Loaded rows.now ready.now jobs.now (specs.at batch.now j) × let q = specs.job jobs.now (specs.at batch.now j) in (i : ℕ) → i < 16 → specs.at (Wide.placed messages.new) (16 * i + j) ≡ specs.at (specs.message (specs.row rows.now q.0) (specs.row rows.now q.1) 8) i }
 {
-    while !jobs.is_empty() {
-        let (&(a, b), more) = jobs.split_first().unwrap();
-        if !ready(values, a) || !ready(values, b) { return false; }
-        jobs = more;
+    let mut j = 0;
+    while j < batch.len() {
+        match children_of(rows, ready, jobs, batch[j]) {
+            Some((left, right)) => {
+                sha256::put_root(messages, 64 * j, &left);
+                sha256::put_root(messages, 64 * j + 32, &right);
+            }
+            None => return false,
+        }
+        j += 1;
     }
     true
 }
 
+// Up to sixteen jobs, through the wide kernel.
 #[total]
-fn execute(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) -> Option<Root>
-    ensures { let r = specs.execute (leaves ∷ []) (map (λ js. map (λ x. (x.0, x.1)) js) levels.now) answer in elim result [ Some h ↦ r.0 × (h ≡ r.1) | None ↦ (r.0 → ⊥) ] }
+fn hash_wide(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[usize], start: &[u32; 128], pad: &[u32; 1024], tail: &[u32; 144], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512])
+    requires { (length batch.now ≤ 16) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane pad.now j 64 ≡ specs.expand specs.pad_block 48) × Wide.Tail specs.constants pad.now tail.now }
+    ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
-    let pad = sha256::padding();
-    let scalar = crate::pad_schedule();
-    let mut values = Vec::new();
-    values.push(leaves);
-    while !levels.is_empty() {
-        let (level, more) = levels.split_first().unwrap();
-        if !runnable(&values, level) { return None; }
-        let out = evaluate(&values, level, &pad, &scalar);
-        values.push(out);
-        levels = more;
+    if !fill(rows, ready, jobs, batch, messages) { return; }
+    sha256::digests16(messages, sched, start, pad, tail, digests);
+    let mut j = 0;
+    while j < batch.len() {
+        settle(rows, ready, jobs, batch[j], sha256::slot_root(digests, j));
+        j += 1;
     }
-    if !ready(&values, answer) { return None; }
-    Some(fetch(&values, answer))
 }
 
-#[total]
-fn execute_wide(leaves: Vec<Root>, mut levels: &[Vec<(Ref, Ref)>], answer: Ref) -> Option<Root>
-    ensures { let r = specs.execute (leaves ∷ []) (map (λ js. map (λ x. (x.0, x.1)) js) levels.now) answer in elim result [ Some h ↦ r.0 × (h ≡ r.1) | None ↦ (r.0 → ⊥) ] }
+// The jobs in the plan's own order, one at a time.
+fn replay(mut rows: Vec<Root>, jobs: &[Job]) -> Vec<Root>
+    total_if { ⊤ }
+    panics_only_if { specs.InOrder 0 (length rows) jobs.now → ⊥ }
+    ensures { specs.InOrder 0 (length rows) jobs.now → result ≡ specs.runs rows jobs.now }
 {
-    let pad = sha256::padding();
-    let scalar = crate::pad_schedule();
-    let start = sha256::start16();
-    let wide_pad = sha256::padding16();
-    let tail = sha256::tail16(&wide_pad);
-    let mut rows = [0; 1024];
-    let mut sched = [0; 1024];
-    let mut digests = [0; 512];
-    let mut values = Vec::new();
-    values.push(leaves);
-    while !levels.is_empty() {
-        let (level, more) = levels.split_first().unwrap();
-        if !runnable(&values, level) { return None; }
-        let out = evaluate_wide(&values, level, &pad, &scalar, &start, &wide_pad, &tail, &mut rows, &mut sched, &mut digests);
-        values.push(out);
-        levels = more;
+    let mut k = 0;
+    while k < jobs.len() {
+        let q = jobs[k];
+        rows[q.out] = sha256::pair(rows[q.left], rows[q.right]);
+        k += 1;
     }
-    if !ready(&values, answer) { return None; }
-    Some(fetch(&values, answer))
-}
-
-// Whether some level has more pairs than the eight lanes take at once. Then the wide kernels pay for their tables.
-#[total]
-fn crowded(mut levels: &[Vec<(Ref, Ref)>]) -> bool {
-    while !levels.is_empty() {
-        let (level, more) = levels.split_first().unwrap();
-        if level.len() > 8 { return true; }
-        levels = more;
-    }
-    false
+    rows
 }
 
 #[total]
@@ -775,21 +847,11 @@ pub(crate) fn start(size: usize) -> Plan
     ensures { specs.Sound result }
 {
     let chunks = size / 32;
-    let mut leaves = Vec::with_capacity(chunks + 1);
-    leaves.push([0; 32]);
-    let mut zeros = Vec::new();
+    let mut rows = Vec::with_capacity(chunks);
+    rows.push([0; 32]);
+    let mut zeros = Vec::with_capacity(64);
     zeros.push(Ref { level: 0, index: 0 });
-    let mut plan = Plan {
-        leaves,
-        levels: Vec::new(),
-        zeros,
-    };
-    let mut level = 0usize;
-    while level < 5 {
-        plan.levels.push(Vec::with_capacity(chunks >> (level + 1)));
-        level += 1;
-    }
-    plan
+    Plan { rows, jobs: Vec::with_capacity(chunks), zeros }
 }
 
 pub(crate) fn finish(plan: Plan, answer: Ref, wide: bool) -> Root
@@ -797,12 +859,35 @@ pub(crate) fn finish(plan: Plan, answer: Ref, wide: bool) -> Root
     panics_only_if { specs.Sound plan → specs.Ready (specs.table plan) answer → ⊥ }
     ensures { specs.Sound plan → specs.Ready (specs.table plan) answer → result ≡ specs.fetch (specs.table plan) answer }
 {
-    let root = if wide && crowded(&plan.levels) {
-        execute_wide(plan.leaves, &plan.levels, answer)
-    } else {
-        execute(plan.leaves, &plan.levels, answer)
-    };
-    root.unwrap()
+    let mut rows = plan.rows;
+    let jobs = plan.jobs;
+    let mut ready = known(&jobs, rows.len());
+    let (slots, taken) = batches(&jobs, rows.len(), if wide { 16 } else { 8 });
+    let lanes = sha256::padding();
+    let start = sha256::start16();
+    let pad = sha256::padding16();
+    let tail = sha256::tail16(&pad);
+    let mut messages = [0; 1024];
+    let mut sched = [0; 1024];
+    let mut digests = [0; 512];
+    let mut t = 0;
+    while t < taken.len() && t < slots.len() {
+        let n = if taken[t] < 16 { taken[t] } else { 16 };
+        let batch = slots[t].split_at(n).0;
+        if n == 1 {
+            hash_one(&mut rows, &mut ready, &jobs, batch[0]);
+        } else if n <= 8 {
+            hash_lanes(&mut rows, &mut ready, &jobs, batch, &lanes);
+        } else {
+            hash_wide(&mut rows, &mut ready, &jobs, batch, &start, &pad, &tail, &mut messages, &mut sched, &mut digests);
+        }
+        t += 1;
+    }
+    if answer.index < ready.len() && ready[answer.index] {
+        return rows[answer.index];
+    }
+    // Some job came before its children, so its row is still missing: hash them all in the plan's order.
+    replay(rows, &jobs)[answer.index]
 }
 
 impl Packed<'_> {

@@ -104,14 +104,15 @@ from native.Bits use log2_self-le
 from Prim.Native.Nat use log2
 from std.Logic use ◌⊎◌, inl, inr
 from Rattle.ssz.specs use head_size, parse_fields, repeated_rows, free_rows, flat_layout
-from Rattle.ssz.specs use Id, Jobs, job_ready, job_next, job_cut, job
+from Rattle.ssz.specs use Id, Jobs, Job, job, InOrder, Partial, Loaded, Unwritten, hashed, runs
 from native.List use get_or-set_same, get_or-set-ne, map-take, map-drop
 from native.List use get_or-map, map-set, get_or
-from Rattle.ssz.specs use add_leaf, cached_leaf, stages_length, schedule_join, add_padding, table, fetch, schedule
+from Rattle.ssz.specs use add_leaf, cached_leaf, runs_length, runs_job, schedule_join, add_padding, table, fetch, schedule, initial_plan
+from Rattle.ssz.specs use partial_start, partial_step, partial_done, loaded_hash
 from Rattle.ssz.specs use forest_length, forest_head, forest_cut, forest_keep, finish_pair, root_step, Sound, Extends
 from Rattle.ssz.specs use repeated_full, repeated_left, repeated_right, repeated_one, run_root, short_root, double_root
 from Rattle.ssz.specs use chunks_length, chunk_roots, uniform_chunks, forest_push
-from Rattle.ssz.specs use initial_plan, reserve_level, finish_plan, inline_step, fixed_packable
+from Rattle.ssz.specs use inline_step, fixed_packable
 from Rattle.ssz.specs use Dirty, reuse_pair, sweep_step, Builds, refreshed_root
 from Rattle.ssz.specs use next_tree, advance_visit, visit_sequence, visit_inline, wire_children, packed_wire, bytes_cut
 from Rattle.ssz.specs use fixed_wire_count, variable_wire_count, byte32_wire_root, visit_rows, full_depth
@@ -494,28 +495,18 @@ packed-hash-impl-Plan-visit-returns known =
     let built = known.bytes.ensures.value known.requires.0 in
     (built.0, built.1, grind (visit_direct a.schema.now b grind v.0 v.1))
 
-pub packed-hash-start-loop-level-init {𝓁} : needs.packed-hash-start-loop-level-init-goal {𝓁}
+-- ---- The planner: a flat list of rows and jobs.
+pub packed-hash-start-returns {𝓁} : needs.packed-hash-start-returns-goal {𝓁}
 unfolding zero_root replicate
-packed-hash-start-loop-level-init known = grind (initial_plan)
-
-pub packed-hash-start-loop-level-preserved {𝓁} : needs.packed-hash-start-loop-level-preserved-goal {𝓁}
-packed-hash-start-loop-level-preserved known =
-    let l = known.loop-level in let f : Jobs → Jobs = λ xs. map (λ x. (x.0, x.1)) xs in
-    let p = schedule known.fields_of-plan.leaves (map f l.plan-levels) known.fields_of-plan.zeros in
-    grind (reserve_level p l.invariant, map-append f l.plan-levels)
-
-pub packed-hash-finish-unwrap-allowed {𝓁} : needs.packed-hash-finish-unwrap-allowed-goal {𝓁}
-packed-hash-finish-unwrap-allowed known = λ bad ok ready. grind (finish_plan known.args.plan known.args.answer ok ready)
-
-pub packed-hash-finish-returns {𝓁} : needs.packed-hash-finish-returns-goal {𝓁}
-packed-hash-finish-returns known = λ ok ready. grind (finish_plan known.args.plan known.args.answer ok ready)
+packed-hash-start-returns known = grind (initial_plan)
 
 pub packed-hash-impl-Plan-leaf-returns-then-equal_root {𝓁} : needs.packed-hash-impl-Plan-leaf-returns-then-equal_root-goal {𝓁}
 unfolding zero_root replicate
-packed-hash-impl-Plan-leaf-returns-then-equal_root known = λ ok. grind (zero-leaf, cached_leaf known.args.self.old ok, get_elem?-eq-get_or known.deref.result.now (0, 0))
+packed-hash-impl-Plan-leaf-returns-then-equal_root known = λ ok.
+    grind (zero-leaf, cached_leaf known.args.self.old ok, get_elem?-eq-get_or known.deref.result.now (0, 0))
 
 pub packed-hash-impl-Plan-leaf-returns {𝓁} : needs.packed-hash-impl-Plan-leaf-returns-goal {𝓁}
-packed-hash-impl-Plan-leaf-returns known = λ ok. grind (add_leaf known.args.self.old known.args.«data» ok)
+packed-hash-impl-Plan-leaf-returns known = λ ok. grind (add_leaf known.args.self.old known.args.«data» 0 ok)
 
 zero-step : (d : ℕ) → zero_root (suc d) ≡ pair (zero_root d) (zero_root d)
 unfolding zero_root
@@ -529,24 +520,167 @@ packed-hash-impl-Plan-above-returns-then-index-index known = λ ok.
     let high = get_elem?-eq-get_or known.deref-then-index-index.result.now (0, 0) {n = d} grind in
     grind (ok.2 k grind, ok.2 d grind, step, low, high)
 
-pub packed-hash-impl-Plan-join-check_bound-allowed {𝓁} : needs.packed-hash-impl-Plan-join-check_bound-allowed-goal {𝓁}
-packed-hash-impl-Plan-join-check_bound-allowed known =
-    let p = known.args.self.old in
-    grind (stages_length [ p.leaves ] p.levels, length-append {A = Jobs}, length-map {B = Jobs} known.fields_of-self.levels (λ js. map (λ x. (x.0, x.1)) js))
-
 pub packed-hash-impl-Plan-join-returns {𝓁} : needs.packed-hash-impl-Plan-join-returns-goal {𝓁}
 packed-hash-impl-Plan-join-returns known = λ ok left right.
-    let p = known.args.self.old in let ls = known.deref_mut.result.old in let k = known.max-level.result in
-    let js = known.element-value.value in let f : Jobs → Jobs = λ xs. map (λ x. (x.0, x.1)) xs in
-    let step = schedule_join p (map f ls) k known.args.a known.args.b ok left right grind grind
-        (grind (length-map ls f)) (grind (map-append f known.fields_of-self.levels)) in
-    let m = get_or (map f ls) k [] in
-    let same : m ≡ f js = grind (get_or-map ls [] k f, get_elem?-eq-get_or ls []) in
-    let len : known.len-index.result ≡ length m = grind (length-map {B = Id × Id} js (λ x. (x.0, x.1))) in
-    let end : known.args.self.new ≡ schedule p.leaves (set (map f ls) k (m ++ [ (known.args.a, known.args.b) ])) p.zeros =
-        grind (map-set f ls k known.borrow-work.new, map-append {B = Id × Id} (λ x. (x.0, x.1)) js) in
-    let level : k + 1 ≡ suc k = omega in
-    rw (end, len, level) step
+    let p = known.args.self.old in
+    grind (schedule_join p known.args.a known.args.b (replicate 32 0) known.wrapping_add.result known.max-level.result ok left right)
+
+job_is : (js : Jobs) (k : ℕ) (j : Job) → get_elem? js k ≡ some j → (k < length js) × (job js k ≡ j)
+job_is [] k j hit = grind
+job_is (i ∷ js) zero j hit = grind
+job_is (i ∷ js) (suc k) j hit = grind (job_is js k j hit)
+
+job_split : (js : Jobs) (k : ℕ) → k < length js → drop k js ≡ job js k ∷ drop (suc k) js
+job_split [] k lt = absurd omega
+job_split (j ∷ js) zero lt = refl
+job_split (j ∷ js) (suc k) lt = job_split js k omega
+
+pub packed-hash-known-loop-k-preserved {𝓁} : needs.packed-hash-known-loop-k-preserved-goal {𝓁}
+packed-hash-known-loop-k-preserved known =
+    let l = known.loop-k in let js = known.args.jobs.now in
+    let found = job_is js l.k known.element-jobs.value known.element-jobs.is in
+    let o = known.fields_of-jobs.out in
+    grind (found, l.invariant, length-set l.ready o false, get_or-set-ne l.ready o, get_or-set_same l.ready o)
+
+pub packed-hash-children_of-returns {𝓁} : needs.packed-hash-children_of-returns-goal {𝓁}
+packed-hash-children_of-returns known =
+    let found = job_is known.args.jobs.now known.args.k known.element-jobs.value known.element-jobs.is in
+    grind (found, get_elem?-eq-get_or known.args.rows.now [], get_elem?-eq-get_or known.args.ready.now false)
+
+pub packed-hash-settle-returns {𝓁} : needs.packed-hash-settle-returns-goal {𝓁}
+packed-hash-settle-returns known = λ vs ok p lt eq.
+    let a = known.args in let js = a.jobs.now in
+    let fact = runs_job vs js 0 a.k ok lt in
+    let step = partial_step vs js a.rows.old a.ready.old a.k a.root ok p lt eq in
+    elim known.if-k-len.branch [
+      inl way ↦ let found = job_is js a.k way.element-jobs.value way.element-jobs.is in
+        elim way.after-if-out-len.branch [
+          inl w ↦ grind (step, found)
+        | inr w ↦ absurd (grind (found, fact.2, p.0, p.1)) ]
+    | inr way ↦ absurd grind ]
+
+pub packed-hash-hash_lanes-loop-j-preserved {𝓁} : needs.packed-hash-hash_lanes-loop-j-preserved-goal {𝓁}
+packed-hash-hash_lanes-loop-j-preserved known =
+    let l = known.loop-j in let j = l.j in
+    let found = get_elem?-eq-get_or known.args.batch.now 0 {n = j} grind in
+    (grind, λ q lt.
+      let split : (q < j) ⊎ (q ≡ j) = grind in
+      elim split [
+        inl before ↦ grind (l.invariant.1 q before, get_or-set-ne l.left j q known.in-Some.field-0.0 [] omega,
+          get_or-set-ne l.right j q known.in-Some.field-0.1 [] omega)
+      | inr here ↦ grind (found, known.children_of.ensures.value, get_or-set_same l.left j known.in-Some.field-0.0 [] grind,
+          get_or-set_same l.right j known.in-Some.field-0.1 [] grind) ])
+
+pub packed-hash-hash_lanes-loop-j-2-preserved {𝓁} : needs.packed-hash-hash_lanes-loop-j-2-preserved-goal {𝓁}
+packed-hash-hash_lanes-loop-j-2-preserved known = λ vs ok p.
+    let l = known.loop-j in let m = known.loop-j-2 in let j = m.j in let js = known.args.jobs.now in
+    let found = get_elem?-eq-get_or known.args.batch.now 0 {n = j} grind in
+    let k = known.element-batch.value in
+    let held = l.invariant.1 j grind in
+    let same : at known.args.batch.now j ≡ k = grind (found) in
+    let hit : Loaded known.args.rows.old known.args.ready.old js k = rw (← same) held.0 in
+    let root : known.element-roots.value ≡ hashed known.args.rows.old (job js k) =
+        grind (get_elem?-eq-get_or known.extract_all-roots.result [] {n = j} grind, known.extract_all-roots.ensures.value j grind,
+            known.pairs.ensures.value j grind, held, same) in
+    known.settle.ensures.value vs ok (m.invariant vs ok p) hit.0
+        (root ∙ loaded_hash vs js known.args.rows.old known.args.ready.old k ok p hit)
+
+pub packed-hash-fill-loop-j-preserved {𝓁} : needs.packed-hash-fill-loop-j-preserved-goal {𝓁}
+packed-hash-fill-loop-j-preserved known =
+    let now = known.loop-j.invariant in let j = known.loop-j.j in
+    let found = get_elem?-eq-get_or known.args.batch.now 0 {n = j} grind in
+    let first = known.put_root.ensures.value in let second = known.put_root-in-Some.ensures.value in
+    (grind, grind, λ q lt.
+      let cases : (q < j) ⊎ (q ≡ j) = grind in
+      elim cases [
+        inl before ↦ ((now.2 q before).0, λ t is.
+            (second.2 (64 * q + t) (inl omega) ∙ first.2 (64 * q + t) (inl omega) ∙ ((now.2 q before).1 t is).0,
+              second.2 (64 * q + 32 + t) (inl omega) ∙ first.2 (64 * q + 32 + t) (inl omega) ∙ ((now.2 q before).1 t is).1))
+      | inr here ↦ (grind (found, known.children_of.ensures.value), λ t is.
+            (grind (found, known.children_of.ensures.value, second.2 (64 * j + t) (inl omega), first.1 t is),
+              grind (found, known.children_of.ensures.value, second.1 t is))) ])
+
+pub packed-hash-fill-returns {𝓁} : needs.packed-hash-fill-returns-goal {𝓁}
+packed-hash-fill-returns known = λ yes j lt.
+    let now = known.loop-j.invariant in let xs = known.args.rows.now in
+    let q = job known.args.jobs.now (at known.args.batch.now j) in
+    let held = now.2 j grind in
+    (held.0, λ i is. grind (placed_message known.loop-j.messages (row xs q.0) (row xs q.1) j omega
+      (λ t small. (held.1 t small).0) (λ t small. (held.1 t small).1) i is))
+
+pub packed-hash-hash_wide-loop-j-preserved {𝓁} : needs.packed-hash-hash_wide-loop-j-preserved-goal {𝓁}
+packed-hash-hash_wide-loop-j-preserved known = λ vs ok p.
+    let j = known.loop-j.j in let js = known.args.jobs.now in let xs = known.args.rows.old in
+    let found = get_elem?-eq-get_or known.args.batch.now 0 {n = j} grind in
+    let k = known.element-batch.value in
+    let same : at known.args.batch.now j ≡ k = grind (found) in
+    let held = known.fill.ensures.value known.if-not-fill.is j grind in
+    let hit : Loaded xs known.args.ready.old js k = rw (← same) held.0 in
+    let q = job js (at known.args.batch.now j) in
+    let m = placed known.borrow-fill.new in let start = known.args.start.now in let pad = known.args.pad.now in
+    let l = row xs q.0 in let r = row xs q.1 in
+    let st = compressed (compressed start (schedules m) constants) pad constants in
+    let got = known.slot_root.ensures.value in let made = known.digests16.ensures.value in
+    let root : known.slot_root.result ≡ pair l r =
+      digests_root st j known.slot_root.result omega got.0 (λ t is. rw (← made.1) (got.1 t is))
+      ∙ wide_pair m start pad constants l r j omega refl (known.requires.1 j omega) (known.requires.2 j omega) held.1 in
+    known.settle.ensures.value vs ok (known.loop-j.invariant vs ok p) hit.0
+        (grind (root, same) ∙ loaded_hash vs js xs known.args.ready.old k ok p hit)
+
+pub packed-hash-replay-check_bound-2-allowed {𝓁} : needs.packed-hash-replay-check_bound-2-allowed-goal {𝓁}
+packed-hash-replay-check_bound-2-allowed known = λ bad ok.
+    let l = known.loop-k in let js = known.args.jobs.now in
+    let found = job_is js l.k known.element-jobs.value known.element-jobs.is in
+    grind (found, l.invariant.1 ok, runs_job known.args.rows js 0 l.k ok found.0)
+
+pub packed-hash-replay-check_bound-3-allowed {𝓁} : needs.packed-hash-replay-check_bound-3-allowed-goal {𝓁}
+packed-hash-replay-check_bound-3-allowed known = λ bad ok.
+    let l = known.loop-k in let js = known.args.jobs.now in
+    let found = job_is js l.k known.element-jobs.value known.element-jobs.is in
+    grind (found, l.invariant.1 ok, runs_job known.args.rows js 0 l.k ok found.0)
+
+pub packed-hash-replay-check_bound-4-allowed {𝓁} : needs.packed-hash-replay-check_bound-4-allowed-goal {𝓁}
+packed-hash-replay-check_bound-4-allowed known = λ bad ok.
+    let l = known.loop-k in let js = known.args.jobs.now in
+    let found = job_is js l.k known.element-jobs.value known.element-jobs.is in
+    grind (found, l.invariant.1 ok, runs_job known.args.rows js 0 l.k ok found.0)
+
+pub packed-hash-replay-loop-k-preserved {𝓁} : needs.packed-hash-replay-loop-k-preserved-goal {𝓁}
+packed-hash-replay-loop-k-preserved known =
+    let l = known.loop-k in let js = known.args.jobs.now in
+    let found = job_is js l.k known.element-jobs.value known.element-jobs.is in
+    (grind, λ ok. let now = l.invariant.1 ok in
+      grind (found, now, job_split js l.k found.0, get_elem?-eq-get_or l.rows [], runs_job known.args.rows js 0 l.k ok found.0,
+          length-set l.rows known.fields_of-q.out (hashed l.rows (job js l.k))))
+
+pub packed-hash-replay-returns {𝓁} : needs.packed-hash-replay-returns-goal {𝓁}
+packed-hash-replay-returns known = λ ok.
+    let l = known.loop-k in let js = known.args.jobs.now in
+    grind (l.invariant, drop_of_length-le js {i = l.k} grind)
+
+pub packed-hash-finish-loop-t-init {𝓁} : needs.packed-hash-finish-loop-t-init-goal {𝓁}
+packed-hash-finish-loop-t-init known = λ ok.
+    grind (partial_start known.fields_of-plan.rows known.fields_of-plan.jobs known.known-ready.result, known.known-ready.ensures.value)
+
+pub packed-hash-finish-returns-then-deref {𝓁} : needs.packed-hash-finish-returns-then-deref-goal {𝓁}
+packed-hash-finish-returns-then-deref known = λ ok ready.
+    let p = known.args.plan in let i = known.fields_of-answer.index in
+    let now = known.loop-t.invariant ok.0 in let len = runs_length p.rows p.jobs in
+    grind (now.2 i, len, get_elem?-eq-get_or known.loop-t.ready false, get_elem?-eq-get_or known.loop-t.rows [])
+
+pub packed-hash-finish-check_bound-2-allowed {𝓁} : needs.packed-hash-finish-check_bound-2-allowed-goal {𝓁}
+packed-hash-finish-check_bound-2-allowed known = λ bad ok ready.
+    let p = known.args.plan in let now = known.loop-t.invariant ok.0 in
+    let made = known.replay.ensures.value grind in
+    grind (runs_length p.rows p.jobs, runs_length known.loop-t.rows p.jobs, made, now.0)
+
+pub packed-hash-finish-returns {𝓁} : needs.packed-hash-finish-returns-goal {𝓁}
+packed-hash-finish-returns known = λ ok ready.
+    let p = known.args.plan in let now = known.loop-t.invariant ok.0 in let i = known.fields_of-answer.index in
+    let made = known.replay.ensures.value grind in
+    let len = runs_length p.rows p.jobs in let low : i < length p.rows = grind (len, ready) in
+    grind (len, made, partial_done p.rows p.jobs known.loop-t.rows known.loop-t.ready i ok.0 now low,
+        get_elem?-eq-get_or known.replay.result [])
 
 pub packed-hash-impl-Plan-mix-join-allowed {𝓁} : needs.packed-hash-impl-Plan-mix-join-allowed-goal {𝓁}
 packed-hash-impl-Plan-mix-join-allowed known = λ bad ok ready.
@@ -787,57 +921,8 @@ packed-hash-impl-Plan-bytes-returns known = λ ok.
     let done = known.reduce.ensures.value (chunk_roots known.args.«data».now) made.0 (grind (made.2)) in
     (done.0, (λ i h hit. done.1 i h (made.1 i h hit)), done.2)
 
-pub packed-hash-ready-returns {𝓁} : needs.packed-hash-ready-returns-goal {𝓁}
-packed-hash-ready-returns known = grind (get_elem?-eq-get_or known.args.values.now [])
-
-pub packed-hash-runnable-returns {𝓁} : needs.packed-hash-runnable-returns-goal {𝓁}
-packed-hash-runnable-returns known = grind (length-eq-zero_iff known.loop-jobs.jobs.now)
-
 pub packed-hash-chunk-returns {𝓁} : needs.packed-hash-chunk-returns-goal {𝓁}
 packed-hash-chunk-returns known = grind (drop-replicate {A = ℕ} known.len.result 32 0, take_of_length-le known.args.bytes.now {i = 32} grind)
-
-pub packed-hash-fetch-check_bound-2-allowed {𝓁} : needs.packed-hash-fetch-check_bound-2-allowed-goal {𝓁}
-packed-hash-fetch-check_bound-2-allowed known = grind (get_elem?-eq-get_or known.args.values.now [])
-
-pub packed-hash-fetch-returns {𝓁} : needs.packed-hash-fetch-returns-goal {𝓁}
-packed-hash-fetch-returns known = grind (get_elem?-eq-get_or known.args.values.now [], get_elem?-eq-get_or known.deref.result.now [])
-
-job-at : (xs : Jobs) (i : ℕ) (x : Id × Id) → get_elem? xs i ≡ some x → job (map (λ t. (t.0, t.1)) xs) i ≡ (x.0, x.1)
-job-at [] i x bad = grind
-job-at (y ∷ ys) zero x hit = grind
-job-at (y ∷ ys) (suc i) x hit = job-at ys i x hit
-
-pub packed-hash-gather-fetch-rows-requires {𝓁} : needs.packed-hash-gather-fetch-rows-requires-goal {𝓁}
-packed-hash-gather-fetch-rows-requires known =
-    let xs = known.args.group.now in let i = known.if-i-len.k in
-    let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
-    grind (job-at xs i, job_ready known.args.values.now (map (λ x. (x.0, x.1)) xs) i grind grind)
-
-pub packed-hash-gather-loop-i-preserved {𝓁} : needs.packed-hash-gather-loop-i-preserved-goal {𝓁}
-packed-hash-gather-loop-i-preserved known =
-    let i = known.loop-i.i in let xs = known.loop-i.rows in let x = known.fetch-rows.result in
-    (grind, λ j lt. grind (job-at known.args.group.now i, get_or-set_same xs i x [] grind, get_or-set-ne xs i j x []))
-
-pub packed-hash-batch-loop-j-init {𝓁} : needs.packed-hash-batch-loop-j-init-goal {𝓁}
-packed-hash-batch-loop-j-init known = grind (append-nil known.args.out.old)
-
-pub packed-hash-batch-loop-j-preserved {𝓁} : needs.packed-hash-batch-loop-j-preserved-goal {𝓁}
-packed-hash-batch-loop-j-preserved known =
-    let xs = known.args.group.now in let i = known.loop-j.j in
-    let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
-    grind (job_next known.args.values.now (map (λ x. (x.0, x.1)) xs) i grind,
-        known.gather.ensures.value i grind, known.gather-2.ensures.value i grind, known.pairs-hashes.ensures.value i grind,
-        known.extract_all-roots.ensures.value i grind, get_elem?-eq-get_or known.extract_all-roots.result [] {n = i} grind,
-        append_assoc {A = List ℕ})
-
-pub packed-hash-evaluate-loop-jobs-preserved {𝓁} : needs.packed-hash-evaluate-loop-jobs-preserved-goal {𝓁}
-packed-hash-evaluate-loop-jobs-preserved known =
-    let xs = known.loop-jobs.jobs.now in
-    grind (job_cut known.args.values.now (map (λ x. (x.0, x.1)) xs) 8 grind,
-        map-take {B = Id × Id} (λ x. (x.0, x.1)) 8 xs, map-drop {B = Id × Id} (λ x. (x.0, x.1)) 8 xs, append_assoc {A = List ℕ})
-
-pub packed-hash-evaluate-returns {𝓁} : needs.packed-hash-evaluate-returns-goal {𝓁}
-packed-hash-evaluate-returns known = grind (length-eq-zero_iff known.loop-jobs.jobs.now, append-nil known.loop-jobs.out)
 
 insertion-at : (xs : List (ℕ × Record)) (i : ℕ) (x : ℕ × Record) → get_elem? xs i ≡ some x →
     get_elem? {A = ℕ × Record} (map (λ t. (t.0, t.1)) xs) i ≡ some (x.0, x.1)
@@ -1613,96 +1698,6 @@ sha256-padding16-returns known = λ j lt.
       λ i is.
         let row : (16 * i + j) / 16 ≡ i = omega in
         grind (each (16 * i + j) (grind (length-replicate {A = ℕ} 1024 0))))
-
--- Sixteen pairs through the wide kernels.
-pub packed-hash-fill-fetch-requires {𝓁} : needs.packed-hash-fill-fetch-requires-goal {𝓁}
-packed-hash-fill-fetch-requires known =
-    let xs = known.args.group.now in let i = known.loop-j.j in
-    let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
-    grind (job-at xs i, job_ready known.args.values.now (map (λ x. (x.0, x.1)) xs) i grind grind)
-
-pub packed-hash-fill-fetch-2-requires {𝓁} : needs.packed-hash-fill-fetch-2-requires-goal {𝓁}
-packed-hash-fill-fetch-2-requires known =
-    let xs = known.args.group.now in let i = known.loop-j.j in
-    let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
-    grind (job-at xs i, job_ready known.args.values.now (map (λ x. (x.0, x.1)) xs) i grind grind)
-
-pub packed-hash-fill-put_root-requires {𝓁} : needs.packed-hash-fill-put_root-requires-goal {𝓁}
-packed-hash-fill-put_root-requires known = grind
-
-pub packed-hash-fill-put_root-2-requires {𝓁} : needs.packed-hash-fill-put_root-2-requires-goal {𝓁}
-packed-hash-fill-put_root-2-requires known = grind
-
-pub packed-hash-fill-loop-j-init {𝓁} : needs.packed-hash-fill-loop-j-init-goal {𝓁}
-packed-hash-fill-loop-j-init known = (omega, known.ranges.rows-length, λ q lt. absurd omega)
-
-pub packed-hash-fill-loop-j-preserved {𝓁} : needs.packed-hash-fill-loop-j-preserved-goal {𝓁}
-packed-hash-fill-loop-j-preserved known =
-    let now = known.loop-j.invariant in let j = known.loop-j.j in
-    let first = known.put_root.ensures.value in let second = known.put_root-2.ensures.value in
-    (grind, grind, λ q lt t is.
-      let cases : (q < j) ⊎ (q ≡ j) = omega in
-      elim cases [
-        | inl before ↦
-            (second.2 (64 * q + t) (inl omega) ∙ first.2 (64 * q + t) (inl omega) ∙ (now.2 q before t is).0,
-              second.2 (64 * q + 32 + t) (inl omega) ∙ first.2 (64 * q + 32 + t) (inl omega) ∙ (now.2 q before t is).1)
-        | inr here ↦
-            (grind (second.2 (64 * j + t) (inl omega), first.1 t is, job-at known.args.group.now j),
-              grind (second.1 t is, job-at known.args.group.now j))
-      ])
-
-pub packed-hash-fill-returns {𝓁} : needs.packed-hash-fill-returns-goal {𝓁}
-packed-hash-fill-returns known = λ j lt i is.
-    let now = known.loop-j.invariant in
-    let xs = known.args.group.now in let vs = known.args.values.now in
-    let js : Jobs = map (λ x. (x.0, x.1)) xs in
-    let inside : j < known.loop-j.j = grind in
-    grind (placed_message known.loop-j.rows (fetch vs (job js j).0) (fetch vs (job js j).1) j omega
-      (λ t small. (now.2 j inside t small).0) (λ t small. (now.2 j inside t small).1) i is)
-
-pub packed-hash-wide-loop-j-init {𝓁} : needs.packed-hash-wide-loop-j-init-goal {𝓁}
-packed-hash-wide-loop-j-init known = grind (append-nil known.args.out.old)
-
-pub packed-hash-wide-loop-j-preserved {𝓁} : needs.packed-hash-wide-loop-j-preserved-goal {𝓁}
-packed-hash-wide-loop-j-preserved known =
-    let xs = known.args.group.now in let j = known.loop-j.j in let vs = known.args.values.now in
-    let js : Jobs = map (λ x. (x.0, x.1)) xs in
-    let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
-    let inside : j < length xs = grind in
-    let m = placed known.borrow-fill.new in let start = known.args.start.now in let pad = known.args.pad.now in
-    let l = fetch vs (job js j).0 in let r = fetch vs (job js j).1 in
-    let st = compressed (compressed start (schedules m) constants) pad constants in
-    let got = known.slot_root.ensures.value in let made = known.digests16.ensures.value in
-    let root : known.slot_root.result ≡ pair l r =
-      digests_root st j known.slot_root.result omega got.0 (λ t is. rw (← made.1) (got.1 t is))
-      ∙ wide_pair m start pad constants l r j omega refl (known.requires.2 j omega) (known.requires.3 j omega)
-          (known.fill.ensures.value j inside) in
-    grind (job_next vs js j grind, root, append_assoc {A = List ℕ})
-
-pub packed-hash-wide-returns {𝓁} : needs.packed-hash-wide-returns-goal {𝓁}
-packed-hash-wide-returns known =
-    let xs = known.args.group.now in
-    let len = length-map {B = Id × Id} xs (λ x. (x.0, x.1)) in
-    grind (take_of_length-le {A = Id × Id} (map (λ x. (x.0, x.1)) xs) {i = length xs} grind)
-
-pub packed-hash-evaluate_wide-wide-requires {𝓁} : needs.packed-hash-evaluate_wide-wide-requires-goal {𝓁}
-packed-hash-evaluate_wide-wide-requires known =
-    let xs = known.loop-jobs.jobs.now in let n = known.if-len-ge16.n in
-    let cut = job_cut known.args.values.now (map (λ x. (x.0, x.1)) xs) n known.loop-jobs.invariant.0 in
-    (grind (length-take n xs),
-      grind (cut.0, map-take {B = Id × Id} (λ x. (x.0, x.1)) n xs),
-      known.requires.2, known.requires.3, known.requires.4)
-
-pub packed-hash-evaluate_wide-loop-jobs-preserved {𝓁} : needs.packed-hash-evaluate_wide-loop-jobs-preserved-goal {𝓁}
-packed-hash-evaluate_wide-loop-jobs-preserved known =
-    let xs = known.loop-jobs.jobs.now in let vs = known.args.values.now in
-    grind (job_cut vs (map (λ x. (x.0, x.1)) xs) 16 grind, job_cut vs (map (λ x. (x.0, x.1)) xs) (length xs) grind,
-        map-take {B = Id × Id} (λ x. (x.0, x.1)) 16 xs, map-drop {B = Id × Id} (λ x. (x.0, x.1)) 16 xs,
-        map-take {B = Id × Id} (λ x. (x.0, x.1)) (length xs) xs, map-drop {B = Id × Id} (λ x. (x.0, x.1)) (length xs) xs,
-        append_assoc {A = List ℕ})
-
-pub packed-hash-evaluate_wide-returns {𝓁} : needs.packed-hash-evaluate_wide-returns-goal {𝓁}
-packed-hash-evaluate_wide-returns known = grind (length-eq-zero_iff known.loop-jobs.jobs.now, append-nil known.loop-jobs.out)
 
 pub sha256-put_root-returns {𝓁} : needs.sha256-put_root-returns-goal {𝓁}
 sha256-put_root-returns known =
