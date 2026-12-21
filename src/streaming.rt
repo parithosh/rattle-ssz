@@ -4,6 +4,7 @@ ghost { from Rattle.ssz.types use Error };
 ghost { use Rattle.ssz.specs.Streaming };
 
 use crate::{Error, Schema, Value, add, append_bytes, encode_uint32, header_size};
+use crate::expr::copy_schema;
 
 /// Streams the encoding of a borrowed value in chunks, without building it.
 /// Besides the borrows it holds two counters. Each `write` walks down to its window and back: it keeps one
@@ -332,8 +333,16 @@ fn append_window(out: &mut Vec<u8>, bytes: &[u8], from: usize, budget: usize)
 
 /// A streaming decoder for one schema. Give every call the same schema. In the contracts, `bs` is every
 /// byte fed so far and `Holds` says what the decoder holds for them (specs/Streaming.antt).
-/// A list or vector of fixed-size items holds the values decoded so far, at most one item's worth of what
-/// the current item's decoder holds, and three counters; any other schema holds its bytes.
+/// What it holds:
+/// - a list or vector of fixed-size items: the values decoded so far, and less than one item's worth of what
+///   the current item's decoder holds;
+/// - a container or vector with a variable-size field: its header (fixed part and offsets), the values of the
+///   variable parts read so far, and what the current part's decoder holds;
+/// - a list of variable-size items: its bytes until the whole header (as many offsets as the first one counts)
+///   is in, then what the vector of as many items holds;
+/// - a union: its selector, a byte count, and what the selected option's decoder holds;
+/// - a progressive type: what the type it wraps holds;
+/// - a schema of fixed size, or bytes that cannot be a valid frame: its bytes.
 pub enum ValueDecoder {
     /// Every byte so far.
     Whole(Vec<u8>),
@@ -341,6 +350,38 @@ pub enum ValueDecoder {
     Items(Box<ItemsState>),
     /// A container or vector with a variable-size field.
     Fields(Box<FieldsState>),
+    /// A list of variable-size items whose header has arrived: read as the vector of as many items.
+    Listed(Box<ListedState>),
+    /// A progressive type: the state of the type it wraps.
+    Inside(Box<ValueDecoder>),
+    /// A union whose selector has arrived.
+    Chosen(Box<ChosenState>),
+}
+
+/// A union whose selector has arrived: the selector, how many bytes so far, and the selected option's state.
+pub struct ChosenState {
+    tag: u8,
+    len: usize,
+    inner: ValueDecoder,
+}
+
+impl core::marker::Model for ChosenState {
+    ghost Value = { Streaming.DState };
+    ghost any = { Streaming.whole [] };
+    ghost ChosenState = { λ tag len inner. Streaming.option tag len inner };
+}
+
+/// A list of variable-size items, once its first offset and the whole header are in: the vector of as many
+/// items as the first offset counts, and its state, which holds what a vector's does.
+pub struct ListedState {
+    count: usize,
+    fields: FieldsState,
+}
+
+impl core::marker::Model for ListedState {
+    ghost Value = { Streaming.DState };
+    ghost any = { Streaming.whole [] };
+    ghost ListedState = { λ count fields. Streaming.listed count fields };
 }
 
 /// Items of `w` bytes: how many are complete, their values, whether one was refused, the bytes of the current
@@ -365,6 +406,9 @@ impl core::marker::Model for ValueDecoder {
     ghost Whole = { Streaming.whole };
     ghost Items = { λ st. st };
     ghost Fields = { λ st. st };
+    ghost Listed = { λ st. st };
+    ghost Inside = { Streaming.inside };
+    ghost Chosen = { λ st. st };
 }
 
 impl core::marker::Model for ItemsState {
@@ -396,9 +440,12 @@ impl ValueDecoder {
             Some((item, w)) => ValueDecoder::Items(Box::new(ItemsState {
                 w, count: 0, values: Vec::new(), bad: false, filled: 0, current: Box::new(ValueDecoder::new(item)),
             })),
-            None => match FieldsState::open_sequence(schema) {
-                Some(st) => ValueDecoder::Fields(Box::new(st)),
-                None => ValueDecoder::Whole(Vec::new()),
+            None => match schema {
+                Schema::Progressive(inner, _) => ValueDecoder::Inside(Box::new(ValueDecoder::new(inner))),
+                _ => match FieldsState::open_sequence(schema) {
+                    Some(st) => ValueDecoder::Fields(Box::new(st)),
+                    None => ValueDecoder::Whole(Vec::new()),
+                },
             },
         }
     }
@@ -412,11 +459,41 @@ impl ValueDecoder {
             ValueDecoder::Whole(bytes) => {
                 if let Err(e) = add(bytes.len(), chunk.len()) { return Err(e); }
                 append_bytes(bytes, chunk);
-                Ok(())
             }
-            ValueDecoder::Items(st) => st.feed(schema, chunk),
-            ValueDecoder::Fields(st) => st.feed(schema, chunk),
+            ValueDecoder::Items(st) => return st.feed(schema, chunk),
+            ValueDecoder::Fields(st) => return st.feed(schema, chunk),
+            ValueDecoder::Listed(st) => return st.feed(schema, chunk),
+            ValueDecoder::Inside(inner) => return match schema {
+                Schema::Progressive(body, _) => inner.feed(body, chunk),
+                _ => Ok(()),
+            },
+            ValueDecoder::Chosen(st) => return st.feed(schema, chunk),
         }
+        self.promote(schema);
+        Ok(())
+    }
+
+    /// Bytes held whole move to a streaming state once they can: a list of variable-size items once its
+    /// header is in, a union once its selector is.
+    #[total]
+    fn promote(&mut self, schema: &Schema)
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → Streaming.Holds schema.now self.new bs }
+    {
+        let ValueDecoder::Whole(bytes) = self else { return; };
+        let next = match schema {
+            Schema::List(_, _) => {
+                let Some((vector, mut fields)) = ListedState::open(schema, bytes) else { return; };
+                if fields.feed(&vector, bytes).is_err() { return; }
+                let Schema::Vector(_, count) = vector else { return; };
+                ValueDecoder::Listed(Box::new(ListedState { count, fields }))
+            }
+            Schema::Union(_) | Schema::CompatibleUnion(_) => match choose(schema, bytes) {
+                Some(st) => st,
+                None => return,
+            },
+            _ => return,
+        };
+        *self = next;
     }
 
     #[total]
@@ -427,7 +504,110 @@ impl ValueDecoder {
             ValueDecoder::Whole(bytes) => schema.decode(&bytes),
             ValueDecoder::Items(st) => st.finish(schema),
             ValueDecoder::Fields(st) => st.finish(schema),
+            ValueDecoder::Listed(st) => st.finish(schema),
+            ValueDecoder::Inside(inner) => finish_inside(*inner, schema),
+            ValueDecoder::Chosen(st) => st.finish(schema),
         }
+    }
+}
+
+/// A union's selector and the bytes after it, once the selector names an option.
+#[total]
+fn choose(schema: &Schema, bytes: &[u8]) -> Option<ValueDecoder>
+    ensures { elim result [ Some st ↦ Streaming.Holds schema.now st bytes.now | None ↦ ⊤ ] }
+{
+    if bytes.len() > u32::MAX as usize { return None; }
+    let Some((&tag, rest)) = bytes.split_first() else { return None; };
+    let Ok(option) = schema.option(tag) else { return None; };
+    let mut inner = ValueDecoder::new(option);
+    if inner.feed(option, rest).is_err() { return None; }
+    Some(ValueDecoder::Chosen(Box::new(ChosenState { tag, len: bytes.len(), inner })))
+}
+
+#[total]
+fn finish_inside(inner: ValueDecoder, schema: &Schema) -> Result<Value, Error>
+    ensures { (bs : List ℕ) → Streaming.Holds schema.now (Streaming.inside inner) bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    if let Err(e) = schema.fixed() { return Err(e); }
+    match schema {
+        Schema::Progressive(body, _) => inner.finish(body),
+        _ => Err(Error::Type),
+    }
+}
+
+impl ChosenState {
+    #[total]
+    fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
+    {
+        let len = match add(self.len, chunk.len()) { Ok(n) => n, Err(e) => return Err(e) };
+        let Ok(option) = schema.option(self.tag) else { return Ok(()); };
+        if let Err(e) = self.inner.feed(option, chunk) { return Err(e); }
+        self.len = len;
+        Ok(())
+    }
+
+    #[total]
+    fn finish(self, schema: &Schema) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if let Err(e) = schema.fixed() { return Err(e); }
+        let ChosenState { tag, len: _, inner } = self;
+        let Ok(option) = schema.option(tag) else { return Err(Error::Type); };
+        let v = match inner.finish(option) { Ok(v) => v, Err(e) => return Err(e) };
+        match schema {
+            Schema::Union(_) => Ok(Value::Selected(tag, Box::new(v))),
+            _ => Ok(Value::CompatibleSelected(tag, Box::new(v))),
+        }
+    }
+}
+
+impl ListedState {
+    /// For a list's bytes so far that hold its whole header: the vector of as many items as the first offset
+    /// counts, and that vector's state before any byte.
+    #[total]
+    fn open(schema: &Schema, bytes: &[u8]) -> Option<(Schema, FieldsState)>
+        ensures { elim result [ Some x ↦ Streaming.ListHead schema.now bytes.now × (x.0 ≡ specs.vector_of (Streaming.item_schema schema.now) (specs.first_start bytes.now / 4)) × Streaming.Holds x.0 x.1 [] | None ↦ ⊤ ] }
+    {
+        let Schema::List(item, max) = schema else { return None; };
+        let Ok(None) = item.fixed() else { return None; };
+        let Ok(first) = crate::offset(bytes, 0) else { return None; };
+        if first == 0 || first % 4 != 0 || first / 4 > *max || first > bytes.len() || bytes.len() > u32::MAX as usize {
+            return None;
+        }
+        let vector = Schema::Vector(Box::new(copy_schema(item)), first / 4);
+        let Some(fields) = FieldsState::open_sequence(&vector) else { return None; };
+        Some((vector, fields))
+    }
+
+    /// The vector that a list's state reads its bytes as.
+    #[total]
+    fn vector(&self, schema: &Schema) -> Option<Schema>
+        ensures { elim result [ Some v ↦ (v ≡ specs.vector_of (Streaming.item_schema schema.now) (Streaming.lcount self.now)) × (specs.schema_size v ≡ specs.schema_size schema.now) | None ↦ (bs : List ℕ) → Streaming.Holds schema.now self.now bs → ⊥ ] }
+    {
+        let count = self.count;
+        match schema {
+            Schema::List(item, _) => Some(Schema::Vector(Box::new(copy_schema(item)), count)),
+            _ => None,
+        }
+    }
+
+    #[total]
+    fn feed(&mut self, schema: &Schema, chunk: &[u8]) -> Result<(), Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → elim result [ Ok _ ↦ Streaming.Holds schema.now self.new (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new ≡ self.old) ] }
+    {
+        let Some(vector) = self.vector(schema) else { return Ok(()); };
+        self.fields.feed(&vector, chunk)
+    }
+
+    #[total]
+    fn finish(self, schema: &Schema) -> Result<Value, Error>
+        ensures { (bs : List ℕ) → Streaming.Holds schema.now self bs → let r = specs.read_value schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if let Err(e) = schema.fixed() { return Err(e); }
+        let Some(vector) = self.vector(schema) else { return Err(Error::Type); };
+        let ListedState { count: _, fields } = self;
+        fields.finish(&vector)
     }
 }
 
@@ -776,8 +956,7 @@ fn merge(schema: &Schema, widths: &[Option<usize>], head: &[u8], vars: Vec<Value
 }
 
 /// Decodes one SSZ frame from chunks, without an outer length. `finish` marks the end of the frame.
-/// For a list or vector of fixed-size items it holds the decoded items and less than one item's bytes,
-/// recursively; for any other schema it holds the frame's bytes (see `ValueDecoder`).
+/// It holds the decoded parts and what the current part needs, as `ValueDecoder` lists.
 pub struct StreamDecoder<'a> {
     schema: &'a Schema,
     state: ValueDecoder,

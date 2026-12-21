@@ -16,6 +16,9 @@ from std.Logic use ◌⊎◌, inl, inr, ◌↔◌
 from std.Option use Option, some, none
 from native.List use drop-drop, take-add
 from std.List use append-nil
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from package.Rattle.ssz.specs use option_smaller, selected, compat_selected, union_of, compatible_union, progressive_of, option_for, Countable, first_start, list_count, Reader, widths_count, parse_fields, Valid
+from package.Rattle.ssz.specs.Progressive use interleave_short
 
 -- The inline slots of a sequence hold parts of their own width.
 abbrev pub InlineOk : List Slot → List (List ℕ) → Type 0
@@ -181,6 +184,13 @@ pub data DState : Type 0 where
     -- how many are complete, the field of the current part, where it starts, its bytes so far, whether an offset
     -- runs backwards, and the state of the current part
     fields : List (Option ℕ) → ℕ → List ℕ → List ℕ → List Value → Bool → ℕ → ℕ → ℕ → ℕ → Bool → DState → DState
+    -- a list of variable-size items whose header has arrived: the vector of as many items, and its state
+    listed : ℕ → DState → DState
+    -- a progressive type: the state of the type it wraps
+    inside : DState → DState
+    -- a union whose selector has arrived: the selector, how many bytes so far, and the state of the selected
+    -- option's bytes
+    option : ℕ → ℕ → DState → DState
 
 -- A list or vector of items of one fixed size streams item by item.
 abbrev pub item_width : Schema → Option ℕ
@@ -264,6 +274,22 @@ FieldsBody inner s ws hs head table vs bad j slot start got stuck bs =
     elim stuck [ true ↦ (suc j < m) × (at table (suc j) < start)
                | false ↦ (suc j < m → start + got ≤ at table (suc j)) × inner c ]
 
+-- A list of variable-size items whose first offset has arrived and counts at least one item, within the
+-- limit, with the whole header in.
+abbrev pub ListHead : Schema → List ℕ → Type 0
+ListHead (list_of t n) bs = (fixed t ≡ none) × (3 < length bs) × (0 < first_start bs / 4) × (first_start bs % 4 ≡ 0) ×
+    (first_start bs / 4 < suc n) × (first_start bs < suc (length bs))
+ListHead _ _ = ⊥
+
+-- The type a progressive type wraps.
+abbrev pub Wraps : Schema → Type 0
+Wraps (progressive_of _ _) = Unit {0}
+Wraps _ = ⊥
+
+abbrev pub body_of : Schema → Schema
+body_of (progressive_of t _) = t
+body_of s = s
+
 abbrev pub Holds : Schema → DState → List ℕ → Type 0
 Holds s (whole b) bs = b ≡ bs
 Holds s (items w k vs bad n cur) bs = (item_width s ≡ some w) × ItemsBody (Holds (item_schema s) cur (drop (k * w) bs)) s w k vs bad n bs
@@ -273,6 +299,10 @@ Holds s (fields ws hs head table vs bad j slot start got stuck cur) bs =
     elim (ltb (length bs) hs) [
       true ↦ (head ≡ bs) × (vs ≡ []) × (bad ≡ false)
     | false ↦ FieldsBody (λ c. elim (child s slot) [ none ↦ ⊥ | some t ↦ Holds t cur c ]) s ws hs head table vs bad j slot start got stuck bs ]
+Holds s (listed k cur) bs = ListHead s bs × (k ≡ first_start bs / 4) × Holds (vector_of (item_schema s) k) cur bs
+Holds s (inside cur) bs = Wraps s × Holds (body_of s) cur bs
+Holds s (option tag n cur) bs = (bs ≡ tag ∷ drop 1 bs) × (n ≡ length bs) × (n < 2 ^ 32) ×
+    elim (option_for s tag) [ none ↦ ⊥ | some t ↦ Holds t cur (drop 1 bs) ]
 
 pub items_open : (s : Schema) (w k : ℕ) (vs : List Value) (bad : Bool) (n : ℕ) (cur : DState) (bs : List ℕ) →
     item_width s ≡ some w → Holds s (items w k vs bad n cur) bs → ItemsBody (Holds (item_schema s) cur (drop (k * w) bs)) s w k vs bad n bs
@@ -294,6 +324,18 @@ fhs _ = 0
 abbrev pub fhead : DState → List ℕ
 fhead (fields _ _ head _ _ _ _ _ _ _ _ _) = head
 fhead _ = []
+
+abbrev pub otag : DState → ℕ
+otag (option tag _ _) = tag
+otag _ = 0
+
+abbrev pub olen : DState → ℕ
+olen (option _ n _) = n
+olen _ = 0
+
+abbrev pub lcount : DState → ℕ
+lcount (listed k _) = k
+lcount _ = 0
 
 abbrev pub ftable : DState → List ℕ
 ftable (fields _ _ _ table _ _ _ _ _ _ _ _) = table
@@ -319,6 +361,9 @@ abbrev pub state_size : DState → ℕ
 state_size (whole _) = 1
 state_size (items _ _ _ _ _ cur) = suc (state_size cur)
 state_size (fields _ _ _ _ _ _ _ _ _ _ _ cur) = suc (state_size cur)
+state_size (listed _ cur) = suc (state_size cur)
+state_size (inside cur) = suc (state_size cur)
+state_size (option _ _ cur) = suc (state_size cur)
 
 -- ---- reading items of one fixed size
 
@@ -1003,3 +1048,89 @@ consume c rest n rest_is le fits =
     (ap (λ m. take m c) sum ∙ take-add used n c ∙ ap (λ r. take used c ++ take n r) rest_is,
      ap (λ m. drop m c) sum ∙ sym (drop-drop n used c) ∙ ap (drop n) rest_is,
      grind (length-drop n rest))
+
+-- ---- a list of variable-size items reads as the vector of as many items as its first offset counts
+
+pub child_list_vector : (t : Schema) (n k i : ℕ) → i < n → i < k → child (list_of t n) i ≡ child (vector_of t k) i
+child_list_vector t n k i ln lk = grind
+
+pub children_list_vector : (t : Schema) (n k c : ℕ) → c < suc n → c < suc k → Children (list_of t n) c ≡ Children (vector_of t k) c
+children_list_vector t n k zero _ _ = refl
+children_list_vector t n k (suc c) ln lk =
+    ap₂ (λ a b. a × elim b [ none ↦ ⊥ | some u ↦ Valid u ]) (children_list_vector t n k c omega omega) (child_list_vector t n k c omega omega)
+
+pub widths_list_vector : (t : Schema) (n k c : ℕ) → c < suc n → c < suc k → field_widths (list_of t n) c ≡ field_widths (vector_of t k) c
+widths_list_vector t n k zero _ _ = refl
+widths_list_vector t n k (suc c) ln lk =
+    ap₂ (λ a b. a ++ [ elim b [ none ↦ none | some u ↦ fixed u ] ]) (widths_list_vector t n k c omega omega) (child_list_vector t n k c omega omega)
+
+pub parts_list_vector : (r : Reader) (t : Schema) (n k i : ℕ) (bs : List (List ℕ)) →
+    i + length bs < suc n → i + length bs < suc k →
+    read_parts r (list_of t n) i bs ≡ read_parts r (vector_of t k) i bs
+parts_list_vector r t n k i [] _ _ = refl
+parts_list_vector r t n k i (b ∷ bs) ln lk = grind (parts_list_vector r t n k (suc i) bs omega omega)
+
+-- With `k` the count that the first offset gives, the list and the vector read alike, apart from the
+-- list's count check.
+pub list_as_vector : (t : Schema) (n : ℕ) (bs : List ℕ) → fixed t ≡ none →
+    let k = first_start bs / 4 in 0 < k → k < suc n →
+    ((read_value (vector_of t k) bs).0 → Countable none n bs → (read_value (list_of t n) bs).0) ×
+    ((read_value (list_of t n) bs).0 → (read_value (vector_of t k) bs).0) ×
+    ((read_value (list_of t n) bs).1 ≡ (read_value (vector_of t k) bs).1)
+list_as_vector t n bs var pos ln =
+    let k = first_start bs / 4 in
+    let fw = widths_list_vector t n k k ln omega in
+    let ch = children_list_vector t n k k ln omega in
+    let ss = widths (field_widths (list_of t n) k) in
+    let short : length (parse_fields ss bs) < suc k =
+        grind (interleave_short ss (take (head_size ss) bs) (split (head_size ss) (drop 1 (starts ss (take (head_size ss) bs) ++ [ length bs ])) (drop (head_size ss) bs)),
+               widths_count (field_widths (list_of t n) k), field_count_exact (list_of t n) k) in
+    let rp = parts_list_vector (smaller_reads (list_of t n)) t n k 0 (parse_fields ss bs) (omega only (short, ln)) (omega only short) in
+    (λ ok count. grind, λ ok. grind, grind)
+
+-- A list's head stays put as bytes come after it.
+pub list_head_more : (s : Schema) (bs c : List ℕ) → ListHead s bs → ListHead s (bs ++ c) × (first_start (bs ++ c) ≡ first_start bs)
+list_head_more (list_of t n) bs c h =
+    let same : take 4 (bs ++ c) ≡ take 4 bs = take-append_of_le 4 bs c (omega only h.1) in
+    let first : first_start (bs ++ c) ≡ first_start bs = ap of_little_endian same in
+    ((h.0, grind (length-append bs c, h.1), grind (first, h.2), grind (first, h.3), grind (first, h.4), grind (first, h.5, length-append bs c)), first)
+list_head_more _ bs c h = absurd h
+
+-- A list whose head is in reads as the vector of as many items.
+pub listed_read : (s : Schema) (bs : List ℕ) → ListHead s bs →
+    let v = vector_of (item_schema s) (first_start bs / 4) in
+    ((read_value v bs).0 → (read_value s bs).0) × ((read_value s bs).0 → (read_value v bs).0) × ((read_value s bs).1 ≡ (read_value v bs).1)
+listed_read (list_of t n) bs h =
+    let r = list_as_vector t n bs h.0 h.2 h.4 in
+    (λ ok. r.0 ok (inr (h.1, omega only h.2, h.5, h.3, h.4)), r.1, r.2)
+listed_read _ bs h = absurd h
+
+abbrev pub chosen : Schema → ℕ → Value → Value
+chosen (union_of _) tag v = selected tag v
+chosen _ tag v = compat_selected tag v
+
+-- A union reads as its selected option.
+pub union_read : (s t : Schema) (tag : ℕ) (rest : List ℕ) → option_for s tag ≡ some t →
+    let r = read_value s (tag ∷ rest) in let q = read_value t rest in
+    (r.0 → q.0) × (Valid s → length (tag ∷ rest) < 2 ^ 32 → q.0 → r.0) × (r.1 ≡ chosen s tag q.1)
+union_read (union_of ss) t tag rest hit =
+    let child = read_child (union_of ss) t (option_smaller (union_of ss) tag t hit) in
+    (λ ok. grind, λ valid small ok. grind, grind)
+union_read (compatible_union ss) t tag rest hit =
+    let child = read_child (compatible_union ss) t (option_smaller (compatible_union ss) tag t hit) in
+    (λ ok. grind, λ valid small ok. grind, grind)
+union_read _ t tag rest hit = absurd (grind)
+
+pub option_open : (s o : Schema) (tag n : ℕ) (cur : DState) (bs : List ℕ) → Holds s (option tag n cur) bs → option_for s tag ≡ some o →
+    Holds o cur (drop 1 bs) × (bs ≡ tag ∷ drop 1 bs) × (length bs < 2 ^ 32)
+option_open s o tag n cur bs held hit =
+    (subst (λ x. elim x [ none ↦ ⊥ | some t ↦ Holds t cur (drop 1 bs) ]) hit held.3, held.0, grind (held.1, held.2))
+
+pub option_read : (s o : Schema) (tag : ℕ) (bs : List ℕ) → option_for s tag ≡ some o → bs ≡ tag ∷ drop 1 bs → length bs < 2 ^ 32 → Valid s →
+    let r = read_value s bs in let q = read_value o (drop 1 bs) in (r.0 → q.0) × (q.0 → r.0) × (r.1 ≡ chosen s tag q.1)
+option_read s o tag bs hit split small valid =
+    let u = union_read s o tag (drop 1 bs) hit in
+    let back : tag ∷ drop 1 bs ≡ bs = sym split in
+    (λ ok. u.0 (subst (λ b. (read_value s b).0) split ok),
+     λ ok. subst (λ b. (read_value s b).0) back (u.1 valid (subst (λ b. length b < 2 ^ 32) split small) ok),
+     ap (λ b. (read_value s b).1) split ∙ u.2)

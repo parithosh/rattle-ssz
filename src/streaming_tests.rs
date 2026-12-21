@@ -186,3 +186,78 @@ fn stream_deneb_defaults() {
         }
     }
 }
+
+#[test]
+fn stream_decoder_variable_lists() {
+    let list = Schema::List(Box::new(Schema::ByteList(10)), 5);
+    let value = Value::Sequence(vec![
+        Value::Bytes(vec![1, 2, 3]),
+        Value::Bytes(vec![]),
+        Value::Bytes((0..10).collect()),
+    ]);
+    let bytes = list.encode(&value).unwrap();
+    check_decode(&list, &bytes);
+    check_decode(&list, &[]);
+    // Bad frames: a first offset that is not a multiple of 4, counts too many items, points past the end,
+    // or an offset that runs backwards.
+    for bad in [vec![5, 0, 0, 0, 1], vec![24, 0, 0, 0], vec![8, 0, 0, 0, 12, 0, 0], vec![8, 0, 0, 0, 7, 0, 0, 0, 1], vec![0, 0, 0, 0]] {
+        check_decode(&list, &bad);
+    }
+    // Once the header is in, the list streams its items: it no longer holds the bytes.
+    let mut d = crate::ValueDecoder::new(&list);
+    d.feed(&list, &bytes[..11]).unwrap();
+    assert!(matches!(d, crate::ValueDecoder::Whole(_)));
+    d.feed(&list, &bytes[11..13]).unwrap();
+    assert!(matches!(d, crate::ValueDecoder::Listed(_)));
+    // Nested: a list of lists of variable-size items, and a list in a container.
+    let nested = Schema::List(Box::new(list), 3);
+    let nv = Value::Sequence(vec![value_copy(&value), Value::Sequence(vec![]), value_copy(&value)]);
+    check_decode(&nested, &nested.encode(&nv).unwrap());
+}
+
+fn value_copy(v: &Value) -> Value {
+    crate::views::copy_value(v)
+}
+
+#[test]
+fn stream_decoder_unions_and_progressive() {
+    let union = Schema::Union(vec![(0, Schema::None), (1, Schema::List(Box::new(Schema::ByteList(4)), 3)), (2, Schema::Uint32)]);
+    for v in [
+        Value::Selected(0, Box::new(Value::None)),
+        Value::Selected(1, Box::new(Value::Sequence(vec![Value::Bytes(vec![9]), Value::Bytes(vec![1, 2])]))),
+        Value::Selected(2, Box::new(Value::Uint32(7))),
+    ] {
+        check_decode(&union, &union.encode(&v).unwrap());
+    }
+    check_decode(&union, &[3, 1, 2]);
+    check_decode(&union, &[2, 1, 2]);
+    let mut d = crate::ValueDecoder::new(&union);
+    d.feed(&union, &[1]).unwrap();
+    assert!(matches!(d, crate::ValueDecoder::Chosen(_)));
+
+    let compat = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::ByteList(9)), vec![]))]);
+    let cv = Value::CompatibleSelected(1, Box::new(Value::Bytes(vec![4, 5, 6])));
+    check_decode(&compat, &compat.encode(&cv).unwrap());
+
+    let prog = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint16), 100)), vec![]);
+    let pv = Value::Sequence((0..20).map(Value::Uint16).collect());
+    check_decode(&prog, &prog.encode(&pv).unwrap());
+    assert!(matches!(crate::ValueDecoder::new(&prog), crate::ValueDecoder::Inside(_)));
+}
+
+#[test]
+fn stream_deneb_blocks_with_transactions() {
+    let schema = crate::deneb::block(true);
+    let mut value = schema.default_value().unwrap();
+    let Value::Sequence(parts) = &mut value else { panic!() };
+    let Value::Sequence(block) = &mut parts[0] else { panic!() };
+    let Value::Sequence(body) = &mut block[4] else { panic!() };
+    let Value::Sequence(payload) = &mut body[9] else { panic!() };
+    payload[13] = Value::Sequence((0..40).map(|i| Value::Bytes(vec![i as u8; i * 37 % 300])).collect());
+    let bytes = schema.encode(&value).unwrap();
+    for chunk in [1, 13, 4096] {
+        let mut reader = schema.stream_decoder();
+        for part in bytes.chunks(chunk) { reader.feed(part).unwrap(); }
+        assert_eq!(reader.finish(), schema.decode(&bytes));
+    }
+}
