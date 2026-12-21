@@ -6,7 +6,7 @@ ghost { from std.List use map };
 ghost { from std.Bool use cond };
 
 use crate::{Error, Root, Value};
-use super::{Fixed, Variable, Checked, Bitlist, Transaction, DepositProof, U256, bytes_value, merkle, pick};
+use super::{Fixed, Variable, Checked, Bitlist, Bitvector, Transaction, DepositProof, U256, bytes_value, merkle, pick};
 use super::{write_list_bytes, write_vector_bytes, write_list_u8};
 use super::{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root};
 use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
@@ -1886,13 +1886,13 @@ impl Variable for Attestation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyncAggregate {
-    pub sync_committee_bits: Vec<bool>,
+    pub sync_committee_bits: Bitvector,
     pub sync_committee_signature: [u8; 96],
 }
 
 impl core::marker::Model for SyncAggregate {
     ghost Value = { specs.Value };
-    ghost SyncAggregate = { λ sync_committee_bits sync_committee_signature. specs.sequence (specs.values [ specs.bits_value sync_committee_bits, specs.octets sync_committee_signature ]) };
+    ghost SyncAggregate = { λ sync_committee_bits sync_committee_signature. specs.sequence (specs.values [ sync_committee_bits, specs.octets sync_committee_signature ]) };
 }
 
 impl SyncAggregate {
@@ -1900,7 +1900,7 @@ impl SyncAggregate {
     pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
         ensures { let w = specs.write_value (specs.deneb_SyncAggregate minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
     {
-        let n0 = match bitvector_size(&self.sync_committee_bits, pick(minimal, 32, 512)) { Ok(n) => n, Err(e) => return Err(e) };
+        let n0 = match self.sync_committee_bits.size(pick(minimal, 32, 512)) { Ok(n) => n, Err(e) => return Err(e) };
         if n0 != pick(minimal, 4, 64) { return Err(Error::Length); }
         self.sync_committee_signature.valid();
         Ok(pick(minimal, 100, 160))
@@ -1911,7 +1911,7 @@ impl SyncAggregate {
         requires { (specs.write_value (specs.deneb_SyncAggregate minimal) self.now).0 }
         ensures { out.new ≡ out.old ++ (specs.write_value (specs.deneb_SyncAggregate minimal) self.now).1 }
     {
-        write_bitvector(&self.sync_committee_bits, pick(minimal, 32, 512), out);
+        self.sync_committee_bits.write(pick(minimal, 32, 512), out);
         self.sync_committee_signature.write(out);
     }
 
@@ -1927,9 +1927,9 @@ impl SyncAggregate {
         let (x1, _) = rest.split_first().unwrap();
         let lim0 = pick(minimal, 32, 512);
         prove! { (specs.read_value (specs.deneb_SyncAggregate minimal) bytes.now).0 → (specs.read_value (specs.bit_vector lim0) x0.now.now).0 × (specs.read_value (specs.byte_vector 96) x1.now.now).0 };
-        let sync_committee_bits = match read_bitvector(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
+        let sync_committee_bits = match Bitvector::read(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
         let sync_committee_signature = match <[u8; 96] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
-        prove! { let r = specs.read_value (specs.deneb_SyncAggregate minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.bits_value sync_committee_bits, specs.octets sync_committee_signature ]) ≡ r.1) };
+        prove! { let r = specs.read_value (specs.deneb_SyncAggregate minimal) bytes.now in r.0 × (specs.sequence (specs.values [ sync_committee_bits, specs.octets sync_committee_signature ]) ≡ r.1) };
         Ok(SyncAggregate { sync_committee_bits, sync_committee_signature })
     }
 
@@ -1937,7 +1937,8 @@ impl SyncAggregate {
     pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
         ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.deneb_SyncAggregate minimal) self.now false []) | Err e ↦ ((specs.write_value (specs.deneb_SyncAggregate minimal) self.now).0 → ⊥) ] }
     {
-        Ok(merkle(&[bitvector_root(&self.sync_committee_bits, pick(minimal, 32, 512)), self.sync_committee_signature.root()], 1))
+        let r0 = match self.sync_committee_bits.root(pick(minimal, 32, 512)) { Ok(r) => r, Err(e) => return Err(e) };
+        Ok(merkle(&[r0, self.sync_committee_signature.root()], 1))
     }
 
     /// Nothing at run time: the value reads back as itself.
@@ -1945,6 +1946,7 @@ impl SyncAggregate {
     pub(crate) fn native_at(&self)
         ensures { specs.NativeValue self.now }
     {
+        self.sync_committee_bits.native();
         self.sync_committee_signature.valid();
     }
 
@@ -2871,7 +2873,7 @@ pub struct BeaconState {
     pub slashings: Vec<u64>,
     pub previous_epoch_participation: Vec<u8>,
     pub current_epoch_participation: Vec<u8>,
-    pub justification_bits: Vec<bool>,
+    pub justification_bits: Bitvector,
     pub previous_justified_checkpoint: Checkpoint,
     pub current_justified_checkpoint: Checkpoint,
     pub finalized_checkpoint: Checkpoint,
@@ -2886,7 +2888,7 @@ pub struct BeaconState {
 
 impl core::marker::Model for BeaconState {
     ghost Value = { specs.Value };
-    ghost BeaconState = { λ genesis_time genesis_validators_root slot fork latest_block_header block_roots state_roots historical_roots eth1_data eth1_data_votes eth1_deposit_index validators balances randao_mixes slashings previous_epoch_participation current_epoch_participation justification_bits previous_justified_checkpoint current_justified_checkpoint finalized_checkpoint inactivity_scores current_sync_committee next_sync_committee latest_execution_payload_header next_withdrawal_index next_withdrawal_validator_index historical_summaries. specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, specs.bits_value justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_header, specs.number 8 next_withdrawal_index, specs.number 8 next_withdrawal_validator_index, specs.sequence (specs.values (map (λ x. x) historical_summaries)) ]) };
+    ghost BeaconState = { λ genesis_time genesis_validators_root slot fork latest_block_header block_roots state_roots historical_roots eth1_data eth1_data_votes eth1_deposit_index validators balances randao_mixes slashings previous_epoch_participation current_epoch_participation justification_bits previous_justified_checkpoint current_justified_checkpoint finalized_checkpoint inactivity_scores current_sync_committee next_sync_committee latest_execution_payload_header next_withdrawal_index next_withdrawal_validator_index historical_summaries. specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_header, specs.number 8 next_withdrawal_index, specs.number 8 next_withdrawal_validator_index, specs.sequence (specs.values (map (λ x. x) historical_summaries)) ]) };
 }
 
 impl BeaconState {
@@ -2915,7 +2917,7 @@ impl BeaconState {
         if n14 != pick(minimal, 512, 65536) { return Err(Error::Length); }
         let n15 = match bytelist_size(&self.previous_epoch_participation, 1099511627776) { Ok(n) => n, Err(e) => return Err(e) };
         let n16 = match bytelist_size(&self.current_epoch_participation, 1099511627776) { Ok(n) => n, Err(e) => return Err(e) };
-        let n17 = match bitvector_size(&self.justification_bits, 4) { Ok(n) => n, Err(e) => return Err(e) };
+        let n17 = match self.justification_bits.size(4) { Ok(n) => n, Err(e) => return Err(e) };
         if n17 != 1 { return Err(Error::Length); }
         self.previous_justified_checkpoint.valid();
         self.current_justified_checkpoint.valid();
@@ -2974,7 +2976,7 @@ impl BeaconState {
         let s5 = match bytelist_size(&self.previous_epoch_participation, 1099511627776) { Ok(n) => n, Err(_) => 0 };
         let o5 = match crate::add(o4, s5) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o5 as u32));
-        write_bitvector(&self.justification_bits, 4, out);
+        self.justification_bits.write(4, out);
         self.previous_justified_checkpoint.write(out);
         self.current_justified_checkpoint.write(out);
         self.finalized_checkpoint.write(out);
@@ -3061,7 +3063,7 @@ impl BeaconState {
         let slashings = match read_vector(x14, lim14) { Ok(v) => v, Err(e) => return Err(e) };
         let previous_epoch_participation = match read_bytelist(x15, 1099511627776) { Ok(v) => v, Err(e) => return Err(e) };
         let current_epoch_participation = match read_bytelist(x16, 1099511627776) { Ok(v) => v, Err(e) => return Err(e) };
-        let justification_bits = match read_bitvector(x17, 4) { Ok(v) => v, Err(e) => return Err(e) };
+        let justification_bits = match Bitvector::read(x17, 4) { Ok(v) => v, Err(e) => return Err(e) };
         let previous_justified_checkpoint = match <Checkpoint as Fixed>::read(x18) { Ok(v) => v, Err(e) => return Err(e) };
         let current_justified_checkpoint = match <Checkpoint as Fixed>::read(x19) { Ok(v) => v, Err(e) => return Err(e) };
         let finalized_checkpoint = match <Checkpoint as Fixed>::read(x20) { Ok(v) => v, Err(e) => return Err(e) };
@@ -3072,7 +3074,7 @@ impl BeaconState {
         let next_withdrawal_index = match <u64 as Fixed>::read(x25) { Ok(v) => v, Err(e) => return Err(e) };
         let next_withdrawal_validator_index = match <u64 as Fixed>::read(x26) { Ok(v) => v, Err(e) => return Err(e) };
         let historical_summaries = match read_list(x27, 16777216) { Ok(v) => v, Err(e) => return Err(e) };
-        prove! { let r = specs.read_value (specs.deneb_BeaconState minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, specs.bits_value justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_header, specs.number 8 next_withdrawal_index, specs.number 8 next_withdrawal_validator_index, specs.sequence (specs.values (map (λ x. x) historical_summaries)) ]) ≡ r.1) };
+        prove! { let r = specs.read_value (specs.deneb_BeaconState minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_header, specs.number 8 next_withdrawal_index, specs.number 8 next_withdrawal_validator_index, specs.sequence (specs.values (map (λ x. x) historical_summaries)) ]) ≡ r.1) };
         Ok(BeaconState { genesis_time, genesis_validators_root, slot, fork, latest_block_header, block_roots, state_roots, historical_roots, eth1_data, eth1_data_votes, eth1_deposit_index, validators, balances, randao_mixes, slashings, previous_epoch_participation, current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, inactivity_scores, current_sync_committee, next_sync_committee, latest_execution_payload_header, next_withdrawal_index, next_withdrawal_validator_index, historical_summaries })
     }
 
@@ -3088,12 +3090,13 @@ impl BeaconState {
         let r12 = match basic_list_root(&self.balances, 1099511627776) { Ok(r) => r, Err(e) => return Err(e) };
         let r13 = match vector_root(&self.randao_mixes, pick(minimal, 64, 65536)) { Ok(r) => r, Err(e) => return Err(e) };
         let r14 = match basic_vector_root(&self.slashings, pick(minimal, 64, 8192)) { Ok(r) => r, Err(e) => return Err(e) };
+        let r17 = match self.justification_bits.root(4) { Ok(r) => r, Err(e) => return Err(e) };
         let r21 = match basic_list_root(&self.inactivity_scores, 1099511627776) { Ok(r) => r, Err(e) => return Err(e) };
         let r22 = match self.current_sync_committee.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
         let r23 = match self.next_sync_committee.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
         let r24 = match self.latest_execution_payload_header.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
         let r27 = match list_root(&self.historical_summaries, 16777216) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[self.genesis_time.root(), self.genesis_validators_root.root(), self.slot.root(), self.fork.root(), self.latest_block_header.root(), r5, r6, r7, self.eth1_data.root(), r9, self.eth1_deposit_index.root(), r11, r12, r13, r14, bytelist_root(&self.previous_epoch_participation, 1099511627776), bytelist_root(&self.current_epoch_participation, 1099511627776), bitvector_root(&self.justification_bits, 4), self.previous_justified_checkpoint.root(), self.current_justified_checkpoint.root(), self.finalized_checkpoint.root(), r21, r22, r23, r24, self.next_withdrawal_index.root(), self.next_withdrawal_validator_index.root(), r27], 5))
+        Ok(merkle(&[self.genesis_time.root(), self.genesis_validators_root.root(), self.slot.root(), self.fork.root(), self.latest_block_header.root(), r5, r6, r7, self.eth1_data.root(), r9, self.eth1_deposit_index.root(), r11, r12, r13, r14, bytelist_root(&self.previous_epoch_participation, 1099511627776), bytelist_root(&self.current_epoch_participation, 1099511627776), r17, self.previous_justified_checkpoint.root(), self.current_justified_checkpoint.root(), self.finalized_checkpoint.root(), r21, r22, r23, r24, self.next_withdrawal_index.root(), self.next_withdrawal_validator_index.root(), r27], 5))
     }
 
     /// Nothing at run time: the value reads back as itself.
@@ -3116,6 +3119,7 @@ impl BeaconState {
         native_items(&self.balances);
         native_items(&self.randao_mixes);
         native_items(&self.slashings);
+        self.justification_bits.native();
         self.previous_justified_checkpoint.valid();
         self.current_justified_checkpoint.valid();
         self.finalized_checkpoint.valid();

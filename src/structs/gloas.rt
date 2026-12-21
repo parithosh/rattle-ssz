@@ -7,7 +7,7 @@ ghost { from std.Bool use cond };
 ghost { use Rattle.ssz.specs.Forks };
 
 use crate::{Error, Root, Value};
-use super::{Fixed, Variable, Checked, Bitlist, Transaction, DepositProof, U256, bytes_value, merkle, pick};
+use super::{Fixed, Variable, Checked, Bitlist, Bitvector, Transaction, DepositProof, U256, bytes_value, merkle, pick};
 use super::{write_list_bytes, write_vector_bytes, write_list_u8};
 use super::{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root};
 use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
@@ -2445,12 +2445,12 @@ pub struct Attestation {
     pub aggregation_bits: Bitlist,
     pub data: AttestationData,
     pub signature: [u8; 96],
-    pub committee_bits: Vec<bool>,
+    pub committee_bits: Bitvector,
 }
 
 impl core::marker::Model for Attestation {
     ghost Value = { specs.Value };
-    ghost Attestation = { λ aggregation_bits «data» signature committee_bits. specs.sequence (specs.values [ aggregation_bits, «data», specs.octets signature, specs.bits_value committee_bits ]) };
+    ghost Attestation = { λ aggregation_bits «data» signature committee_bits. specs.sequence (specs.values [ aggregation_bits, «data», specs.octets signature, committee_bits ]) };
 }
 
 impl Attestation {
@@ -2461,7 +2461,7 @@ impl Attestation {
         let n0 = match self.aggregation_bits.size(pick(minimal, 8192, 131072)) { Ok(n) => n, Err(e) => return Err(e) };
         self.data.valid();
         self.signature.valid();
-        let n3 = match bitvector_size(&self.committee_bits, pick(minimal, 4, 64)) { Ok(n) => n, Err(e) => return Err(e) };
+        let n3 = match self.committee_bits.size(pick(minimal, 4, 64)) { Ok(n) => n, Err(e) => return Err(e) };
         if n3 != pick(minimal, 1, 8) { return Err(Error::Length); }
         let t0 = match crate::add(pick(minimal, 229, 236), n0) { Ok(t) => t, Err(e) => return Err(e) };
         Ok(t0)
@@ -2476,7 +2476,7 @@ impl Attestation {
         crate::append_bytes(out, &crate::encode_uint32(o0 as u32));
         self.data.write(out);
         self.signature.write(out);
-        write_bitvector(&self.committee_bits, pick(minimal, 4, 64), out);
+        self.committee_bits.write(pick(minimal, 4, 64), out);
         self.aggregation_bits.write(pick(minimal, 8192, 131072), out);
     }
 
@@ -2498,8 +2498,8 @@ impl Attestation {
         let aggregation_bits = match Bitlist::read(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
         let data = match <AttestationData as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
         let signature = match <[u8; 96] as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
-        let committee_bits = match read_bitvector(x3, lim3) { Ok(v) => v, Err(e) => return Err(e) };
-        prove! { let r = specs.read_value (Forks.gloas_Attestation minimal) bytes.now in r.0 × (specs.sequence (specs.values [ aggregation_bits, «data», specs.octets signature, specs.bits_value committee_bits ]) ≡ r.1) };
+        let committee_bits = match Bitvector::read(x3, lim3) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { let r = specs.read_value (Forks.gloas_Attestation minimal) bytes.now in r.0 × (specs.sequence (specs.values [ aggregation_bits, «data», specs.octets signature, committee_bits ]) ≡ r.1) };
         Ok(Attestation { aggregation_bits, data, signature, committee_bits })
     }
 
@@ -2508,7 +2508,8 @@ impl Attestation {
         ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.gloas_Attestation minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.gloas_Attestation minimal) self.now).0 → ⊥) ] }
     {
         let r0 = match self.aggregation_bits.root(pick(minimal, 8192, 131072)) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[r0, self.data.root(), self.signature.root(), bitvector_root(&self.committee_bits, pick(minimal, 4, 64))], 2))
+        let r3 = match self.committee_bits.root(pick(minimal, 4, 64)) { Ok(r) => r, Err(e) => return Err(e) };
+        Ok(merkle(&[r0, self.data.root(), self.signature.root(), r3], 2))
     }
 
     /// Nothing at run time: the value reads back as itself.
@@ -2519,6 +2520,7 @@ impl Attestation {
         self.aggregation_bits.native();
         self.data.valid();
         self.signature.valid();
+        self.committee_bits.native();
     }
 
     /// The SSZ bytes of the value, if it has them.
@@ -2584,13 +2586,13 @@ impl Variable for Attestation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyncAggregate {
-    pub sync_committee_bits: Vec<bool>,
+    pub sync_committee_bits: Bitvector,
     pub sync_committee_signature: [u8; 96],
 }
 
 impl core::marker::Model for SyncAggregate {
     ghost Value = { specs.Value };
-    ghost SyncAggregate = { λ sync_committee_bits sync_committee_signature. specs.sequence (specs.values [ specs.bits_value sync_committee_bits, specs.octets sync_committee_signature ]) };
+    ghost SyncAggregate = { λ sync_committee_bits sync_committee_signature. specs.sequence (specs.values [ sync_committee_bits, specs.octets sync_committee_signature ]) };
 }
 
 impl SyncAggregate {
@@ -2598,7 +2600,7 @@ impl SyncAggregate {
     pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
         ensures { let w = specs.write_value (Forks.gloas_SyncAggregate minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
     {
-        let n0 = match bitvector_size(&self.sync_committee_bits, pick(minimal, 32, 512)) { Ok(n) => n, Err(e) => return Err(e) };
+        let n0 = match self.sync_committee_bits.size(pick(minimal, 32, 512)) { Ok(n) => n, Err(e) => return Err(e) };
         if n0 != pick(minimal, 4, 64) { return Err(Error::Length); }
         self.sync_committee_signature.valid();
         Ok(pick(minimal, 100, 160))
@@ -2609,7 +2611,7 @@ impl SyncAggregate {
         requires { (specs.write_value (Forks.gloas_SyncAggregate minimal) self.now).0 }
         ensures { out.new ≡ out.old ++ (specs.write_value (Forks.gloas_SyncAggregate minimal) self.now).1 }
     {
-        write_bitvector(&self.sync_committee_bits, pick(minimal, 32, 512), out);
+        self.sync_committee_bits.write(pick(minimal, 32, 512), out);
         self.sync_committee_signature.write(out);
     }
 
@@ -2625,9 +2627,9 @@ impl SyncAggregate {
         let (x1, _) = rest.split_first().unwrap();
         let lim0 = pick(minimal, 32, 512);
         prove! { (specs.read_value (Forks.gloas_SyncAggregate minimal) bytes.now).0 → (specs.read_value (specs.bit_vector lim0) x0.now.now).0 × (specs.read_value (specs.byte_vector 96) x1.now.now).0 };
-        let sync_committee_bits = match read_bitvector(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
+        let sync_committee_bits = match Bitvector::read(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
         let sync_committee_signature = match <[u8; 96] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
-        prove! { let r = specs.read_value (Forks.gloas_SyncAggregate minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.bits_value sync_committee_bits, specs.octets sync_committee_signature ]) ≡ r.1) };
+        prove! { let r = specs.read_value (Forks.gloas_SyncAggregate minimal) bytes.now in r.0 × (specs.sequence (specs.values [ sync_committee_bits, specs.octets sync_committee_signature ]) ≡ r.1) };
         Ok(SyncAggregate { sync_committee_bits, sync_committee_signature })
     }
 
@@ -2635,7 +2637,8 @@ impl SyncAggregate {
     pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
         ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.gloas_SyncAggregate minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.gloas_SyncAggregate minimal) self.now).0 → ⊥) ] }
     {
-        Ok(merkle(&[bitvector_root(&self.sync_committee_bits, pick(minimal, 32, 512)), self.sync_committee_signature.root()], 1))
+        let r0 = match self.sync_committee_bits.root(pick(minimal, 32, 512)) { Ok(r) => r, Err(e) => return Err(e) };
+        Ok(merkle(&[r0, self.sync_committee_signature.root()], 1))
     }
 
     /// Nothing at run time: the value reads back as itself.
@@ -2643,6 +2646,7 @@ impl SyncAggregate {
     pub(crate) fn native_at(&self)
         ensures { specs.NativeValue self.now }
     {
+        self.sync_committee_bits.native();
         self.sync_committee_signature.valid();
     }
 
@@ -2676,14 +2680,14 @@ impl SyncAggregate {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PayloadAttestation {
-    pub aggregation_bits: Vec<bool>,
+    pub aggregation_bits: Bitvector,
     pub data: PayloadAttestationData,
     pub signature: [u8; 96],
 }
 
 impl core::marker::Model for PayloadAttestation {
     ghost Value = { specs.Value };
-    ghost PayloadAttestation = { λ aggregation_bits «data» signature. specs.sequence (specs.values [ specs.bits_value aggregation_bits, «data», specs.octets signature ]) };
+    ghost PayloadAttestation = { λ aggregation_bits «data» signature. specs.sequence (specs.values [ aggregation_bits, «data», specs.octets signature ]) };
 }
 
 impl PayloadAttestation {
@@ -2691,7 +2695,7 @@ impl PayloadAttestation {
     pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
         ensures { let w = specs.write_value (Forks.gloas_PayloadAttestation minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
     {
-        let n0 = match bitvector_size(&self.aggregation_bits, pick(minimal, 2, 512)) { Ok(n) => n, Err(e) => return Err(e) };
+        let n0 = match self.aggregation_bits.size(pick(minimal, 2, 512)) { Ok(n) => n, Err(e) => return Err(e) };
         if n0 != pick(minimal, 1, 64) { return Err(Error::Length); }
         self.data.valid();
         self.signature.valid();
@@ -2703,7 +2707,7 @@ impl PayloadAttestation {
         requires { (specs.write_value (Forks.gloas_PayloadAttestation minimal) self.now).0 }
         ensures { out.new ≡ out.old ++ (specs.write_value (Forks.gloas_PayloadAttestation minimal) self.now).1 }
     {
-        write_bitvector(&self.aggregation_bits, pick(minimal, 2, 512), out);
+        self.aggregation_bits.write(pick(minimal, 2, 512), out);
         self.data.write(out);
         self.signature.write(out);
     }
@@ -2721,10 +2725,10 @@ impl PayloadAttestation {
         let (x2, _) = rest.split_first().unwrap();
         let lim0 = pick(minimal, 2, 512);
         prove! { (specs.read_value (Forks.gloas_PayloadAttestation minimal) bytes.now).0 → (specs.read_value (specs.bit_vector lim0) x0.now.now).0 × (specs.read_value (Forks.gloas_PayloadAttestationData minimal) x1.now.now).0 × (specs.read_value (specs.byte_vector 96) x2.now.now).0 };
-        let aggregation_bits = match read_bitvector(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
+        let aggregation_bits = match Bitvector::read(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
         let data = match <PayloadAttestationData as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
         let signature = match <[u8; 96] as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
-        prove! { let r = specs.read_value (Forks.gloas_PayloadAttestation minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.bits_value aggregation_bits, «data», specs.octets signature ]) ≡ r.1) };
+        prove! { let r = specs.read_value (Forks.gloas_PayloadAttestation minimal) bytes.now in r.0 × (specs.sequence (specs.values [ aggregation_bits, «data», specs.octets signature ]) ≡ r.1) };
         Ok(PayloadAttestation { aggregation_bits, data, signature })
     }
 
@@ -2732,7 +2736,8 @@ impl PayloadAttestation {
     pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
         ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.gloas_PayloadAttestation minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.gloas_PayloadAttestation minimal) self.now).0 → ⊥) ] }
     {
-        Ok(merkle(&[bitvector_root(&self.aggregation_bits, pick(minimal, 2, 512)), self.data.root(), self.signature.root()], 2))
+        let r0 = match self.aggregation_bits.root(pick(minimal, 2, 512)) { Ok(r) => r, Err(e) => return Err(e) };
+        Ok(merkle(&[r0, self.data.root(), self.signature.root()], 2))
     }
 
     /// Nothing at run time: the value reads back as itself.
@@ -2740,6 +2745,7 @@ impl PayloadAttestation {
     pub(crate) fn native_at(&self)
         ensures { specs.NativeValue self.now }
     {
+        self.aggregation_bits.native();
         self.data.valid();
         self.signature.valid();
     }
@@ -3326,7 +3332,7 @@ pub struct BeaconState {
     pub slashings: Vec<u64>,
     pub previous_epoch_participation: Vec<u8>,
     pub current_epoch_participation: Vec<u8>,
-    pub justification_bits: Vec<bool>,
+    pub justification_bits: Bitvector,
     pub previous_justified_checkpoint: Checkpoint,
     pub current_justified_checkpoint: Checkpoint,
     pub finalized_checkpoint: Checkpoint,
@@ -3347,7 +3353,7 @@ pub struct BeaconState {
     pub pending_partial_withdrawals: Vec<PendingPartialWithdrawal>,
     pub pending_consolidations: Vec<PendingConsolidation>,
     pub proposer_lookahead: Vec<u64>,
-    pub execution_payload_availability: Vec<bool>,
+    pub execution_payload_availability: Bitvector,
     pub builder_pending_payments: Vec<BuilderPendingPayment>,
     pub builder_pending_withdrawals: Vec<BuilderPendingWithdrawal>,
     pub latest_block_hash: [u8; 32],
@@ -3356,7 +3362,7 @@ pub struct BeaconState {
 
 impl core::marker::Model for BeaconState {
     ghost Value = { specs.Value };
-    ghost BeaconState = { λ genesis_time genesis_validators_root slot fork latest_block_header block_roots state_roots historical_roots eth1_data eth1_data_votes eth1_deposit_index validators balances randao_mixes slashings previous_epoch_participation current_epoch_participation justification_bits previous_justified_checkpoint current_justified_checkpoint finalized_checkpoint inactivity_scores current_sync_committee next_sync_committee latest_execution_payload_bid next_withdrawal_index next_withdrawal_validator_index historical_summaries deposit_requests_start_index deposit_balance_to_consume exit_balance_to_consume earliest_exit_epoch consolidation_balance_to_consume earliest_consolidation_epoch pending_deposits pending_partial_withdrawals pending_consolidations proposer_lookahead execution_payload_availability builder_pending_payments builder_pending_withdrawals latest_block_hash latest_withdrawals_root. specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, specs.bits_value justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_bid, specs.number 8 next_withdrawal_index, specs.number 8 next_withdrawal_validator_index, specs.sequence (specs.values (map (λ x. x) historical_summaries)), specs.number 8 deposit_requests_start_index, specs.number 8 deposit_balance_to_consume, specs.number 8 exit_balance_to_consume, specs.number 8 earliest_exit_epoch, specs.number 8 consolidation_balance_to_consume, specs.number 8 earliest_consolidation_epoch, specs.sequence (specs.values (map (λ x. x) pending_deposits)), specs.sequence (specs.values (map (λ x. x) pending_partial_withdrawals)), specs.sequence (specs.values (map (λ x. x) pending_consolidations)), specs.sequence (specs.values (map (λ x. specs.number 8 x) proposer_lookahead)), specs.bits_value execution_payload_availability, specs.sequence (specs.values (map (λ x. x) builder_pending_payments)), specs.sequence (specs.values (map (λ x. x) builder_pending_withdrawals)), specs.octets latest_block_hash, specs.octets latest_withdrawals_root ]) };
+    ghost BeaconState = { λ genesis_time genesis_validators_root slot fork latest_block_header block_roots state_roots historical_roots eth1_data eth1_data_votes eth1_deposit_index validators balances randao_mixes slashings previous_epoch_participation current_epoch_participation justification_bits previous_justified_checkpoint current_justified_checkpoint finalized_checkpoint inactivity_scores current_sync_committee next_sync_committee latest_execution_payload_bid next_withdrawal_index next_withdrawal_validator_index historical_summaries deposit_requests_start_index deposit_balance_to_consume exit_balance_to_consume earliest_exit_epoch consolidation_balance_to_consume earliest_consolidation_epoch pending_deposits pending_partial_withdrawals pending_consolidations proposer_lookahead execution_payload_availability builder_pending_payments builder_pending_withdrawals latest_block_hash latest_withdrawals_root. specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_bid, specs.number 8 next_withdrawal_index, specs.number 8 next_withdrawal_validator_index, specs.sequence (specs.values (map (λ x. x) historical_summaries)), specs.number 8 deposit_requests_start_index, specs.number 8 deposit_balance_to_consume, specs.number 8 exit_balance_to_consume, specs.number 8 earliest_exit_epoch, specs.number 8 consolidation_balance_to_consume, specs.number 8 earliest_consolidation_epoch, specs.sequence (specs.values (map (λ x. x) pending_deposits)), specs.sequence (specs.values (map (λ x. x) pending_partial_withdrawals)), specs.sequence (specs.values (map (λ x. x) pending_consolidations)), specs.sequence (specs.values (map (λ x. specs.number 8 x) proposer_lookahead)), execution_payload_availability, specs.sequence (specs.values (map (λ x. x) builder_pending_payments)), specs.sequence (specs.values (map (λ x. x) builder_pending_withdrawals)), specs.octets latest_block_hash, specs.octets latest_withdrawals_root ]) };
 }
 
 impl BeaconState {
@@ -3385,7 +3391,7 @@ impl BeaconState {
         if n14 != pick(minimal, 512, 65536) { return Err(Error::Length); }
         let n15 = match bytelist_size(&self.previous_epoch_participation, 1099511627776) { Ok(n) => n, Err(e) => return Err(e) };
         let n16 = match bytelist_size(&self.current_epoch_participation, 1099511627776) { Ok(n) => n, Err(e) => return Err(e) };
-        let n17 = match bitvector_size(&self.justification_bits, 4) { Ok(n) => n, Err(e) => return Err(e) };
+        let n17 = match self.justification_bits.size(4) { Ok(n) => n, Err(e) => return Err(e) };
         if n17 != 1 { return Err(Error::Length); }
         self.previous_justified_checkpoint.valid();
         self.current_justified_checkpoint.valid();
@@ -3410,7 +3416,7 @@ impl BeaconState {
         let n36 = match list_size(&self.pending_consolidations, pick(minimal, 64, 262144)) { Ok(n) => n, Err(e) => return Err(e) };
         let n37 = match vector_size(&self.proposer_lookahead, pick(minimal, 16, 64)) { Ok(n) => n, Err(e) => return Err(e) };
         if n37 != pick(minimal, 128, 512) { return Err(Error::Length); }
-        let n38 = match bitvector_size(&self.execution_payload_availability, pick(minimal, 64, 8192)) { Ok(n) => n, Err(e) => return Err(e) };
+        let n38 = match self.execution_payload_availability.size(pick(minimal, 64, 8192)) { Ok(n) => n, Err(e) => return Err(e) };
         if n38 != pick(minimal, 8, 1024) { return Err(Error::Length); }
         let n39 = match vector_size(&self.builder_pending_payments, pick(minimal, 16, 64)) { Ok(n) => n, Err(e) => return Err(e) };
         if n39 != pick(minimal, 832, 3328) { return Err(Error::Length); }
@@ -3465,7 +3471,7 @@ impl BeaconState {
         let s5 = match bytelist_size(&self.previous_epoch_participation, 1099511627776) { Ok(n) => n, Err(_) => 0 };
         let o5 = match crate::add(o4, s5) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o5 as u32));
-        write_bitvector(&self.justification_bits, 4, out);
+        self.justification_bits.write(4, out);
         self.previous_justified_checkpoint.write(out);
         self.current_justified_checkpoint.write(out);
         self.finalized_checkpoint.write(out);
@@ -3496,7 +3502,7 @@ impl BeaconState {
         let o10 = match crate::add(o9, s10) { Ok(t) => t, Err(_) => 0 };
         crate::append_bytes(out, &crate::encode_uint32(o10 as u32));
         write_vector(&self.proposer_lookahead, pick(minimal, 16, 64), out);
-        write_bitvector(&self.execution_payload_availability, pick(minimal, 64, 8192), out);
+        self.execution_payload_availability.write(pick(minimal, 64, 8192), out);
         write_vector(&self.builder_pending_payments, pick(minimal, 16, 64), out);
         let s11 = match list_size(&self.pending_consolidations, pick(minimal, 64, 262144)) { Ok(n) => n, Err(_) => 0 };
         let o11 = match crate::add(o10, s11) { Ok(t) => t, Err(_) => 0 };
@@ -3596,7 +3602,7 @@ impl BeaconState {
         let slashings = match read_vector(x14, lim14) { Ok(v) => v, Err(e) => return Err(e) };
         let previous_epoch_participation = match read_bytelist(x15, 1099511627776) { Ok(v) => v, Err(e) => return Err(e) };
         let current_epoch_participation = match read_bytelist(x16, 1099511627776) { Ok(v) => v, Err(e) => return Err(e) };
-        let justification_bits = match read_bitvector(x17, 4) { Ok(v) => v, Err(e) => return Err(e) };
+        let justification_bits = match Bitvector::read(x17, 4) { Ok(v) => v, Err(e) => return Err(e) };
         let previous_justified_checkpoint = match <Checkpoint as Fixed>::read(x18) { Ok(v) => v, Err(e) => return Err(e) };
         let current_justified_checkpoint = match <Checkpoint as Fixed>::read(x19) { Ok(v) => v, Err(e) => return Err(e) };
         let finalized_checkpoint = match <Checkpoint as Fixed>::read(x20) { Ok(v) => v, Err(e) => return Err(e) };
@@ -3617,12 +3623,12 @@ impl BeaconState {
         let pending_partial_withdrawals = match read_list(x35, lim35) { Ok(v) => v, Err(e) => return Err(e) };
         let pending_consolidations = match read_list(x36, lim36) { Ok(v) => v, Err(e) => return Err(e) };
         let proposer_lookahead = match read_vector(x37, lim37) { Ok(v) => v, Err(e) => return Err(e) };
-        let execution_payload_availability = match read_bitvector(x38, lim38) { Ok(v) => v, Err(e) => return Err(e) };
+        let execution_payload_availability = match Bitvector::read(x38, lim38) { Ok(v) => v, Err(e) => return Err(e) };
         let builder_pending_payments = match read_vector(x39, lim39) { Ok(v) => v, Err(e) => return Err(e) };
         let builder_pending_withdrawals = match read_list(x40, 1048576) { Ok(v) => v, Err(e) => return Err(e) };
         let latest_block_hash = match <[u8; 32] as Fixed>::read(x41) { Ok(v) => v, Err(e) => return Err(e) };
         let latest_withdrawals_root = match <[u8; 32] as Fixed>::read(x42) { Ok(v) => v, Err(e) => return Err(e) };
-        prove! { let r = specs.read_value (Forks.gloas_BeaconState minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, specs.bits_value justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_bid, specs.number 8 next_withdrawal_index, specs.number 8 next_withdrawal_validator_index, specs.sequence (specs.values (map (λ x. x) historical_summaries)), specs.number 8 deposit_requests_start_index, specs.number 8 deposit_balance_to_consume, specs.number 8 exit_balance_to_consume, specs.number 8 earliest_exit_epoch, specs.number 8 consolidation_balance_to_consume, specs.number 8 earliest_consolidation_epoch, specs.sequence (specs.values (map (λ x. x) pending_deposits)), specs.sequence (specs.values (map (λ x. x) pending_partial_withdrawals)), specs.sequence (specs.values (map (λ x. x) pending_consolidations)), specs.sequence (specs.values (map (λ x. specs.number 8 x) proposer_lookahead)), specs.bits_value execution_payload_availability, specs.sequence (specs.values (map (λ x. x) builder_pending_payments)), specs.sequence (specs.values (map (λ x. x) builder_pending_withdrawals)), specs.octets latest_block_hash, specs.octets latest_withdrawals_root ]) ≡ r.1) };
+        prove! { let r = specs.read_value (Forks.gloas_BeaconState minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_bid, specs.number 8 next_withdrawal_index, specs.number 8 next_withdrawal_validator_index, specs.sequence (specs.values (map (λ x. x) historical_summaries)), specs.number 8 deposit_requests_start_index, specs.number 8 deposit_balance_to_consume, specs.number 8 exit_balance_to_consume, specs.number 8 earliest_exit_epoch, specs.number 8 consolidation_balance_to_consume, specs.number 8 earliest_consolidation_epoch, specs.sequence (specs.values (map (λ x. x) pending_deposits)), specs.sequence (specs.values (map (λ x. x) pending_partial_withdrawals)), specs.sequence (specs.values (map (λ x. x) pending_consolidations)), specs.sequence (specs.values (map (λ x. specs.number 8 x) proposer_lookahead)), execution_payload_availability, specs.sequence (specs.values (map (λ x. x) builder_pending_payments)), specs.sequence (specs.values (map (λ x. x) builder_pending_withdrawals)), specs.octets latest_block_hash, specs.octets latest_withdrawals_root ]) ≡ r.1) };
         Ok(BeaconState { genesis_time, genesis_validators_root, slot, fork, latest_block_header, block_roots, state_roots, historical_roots, eth1_data, eth1_data_votes, eth1_deposit_index, validators, balances, randao_mixes, slashings, previous_epoch_participation, current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, inactivity_scores, current_sync_committee, next_sync_committee, latest_execution_payload_bid, next_withdrawal_index, next_withdrawal_validator_index, historical_summaries, deposit_requests_start_index, deposit_balance_to_consume, exit_balance_to_consume, earliest_exit_epoch, consolidation_balance_to_consume, earliest_consolidation_epoch, pending_deposits, pending_partial_withdrawals, pending_consolidations, proposer_lookahead, execution_payload_availability, builder_pending_payments, builder_pending_withdrawals, latest_block_hash, latest_withdrawals_root })
     }
 
@@ -3638,6 +3644,7 @@ impl BeaconState {
         let r12 = match basic_list_root(&self.balances, 1099511627776) { Ok(r) => r, Err(e) => return Err(e) };
         let r13 = match vector_root(&self.randao_mixes, pick(minimal, 64, 65536)) { Ok(r) => r, Err(e) => return Err(e) };
         let r14 = match basic_vector_root(&self.slashings, pick(minimal, 64, 8192)) { Ok(r) => r, Err(e) => return Err(e) };
+        let r17 = match self.justification_bits.root(4) { Ok(r) => r, Err(e) => return Err(e) };
         let r21 = match basic_list_root(&self.inactivity_scores, 1099511627776) { Ok(r) => r, Err(e) => return Err(e) };
         let r22 = match self.current_sync_committee.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
         let r23 = match self.next_sync_committee.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
@@ -3646,9 +3653,10 @@ impl BeaconState {
         let r35 = match list_root(&self.pending_partial_withdrawals, pick(minimal, 64, 134217728)) { Ok(r) => r, Err(e) => return Err(e) };
         let r36 = match list_root(&self.pending_consolidations, pick(minimal, 64, 262144)) { Ok(r) => r, Err(e) => return Err(e) };
         let r37 = match basic_vector_root(&self.proposer_lookahead, pick(minimal, 16, 64)) { Ok(r) => r, Err(e) => return Err(e) };
+        let r38 = match self.execution_payload_availability.root(pick(minimal, 64, 8192)) { Ok(r) => r, Err(e) => return Err(e) };
         let r39 = match vector_root(&self.builder_pending_payments, pick(minimal, 16, 64)) { Ok(r) => r, Err(e) => return Err(e) };
         let r40 = match list_root(&self.builder_pending_withdrawals, 1048576) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[self.genesis_time.root(), self.genesis_validators_root.root(), self.slot.root(), self.fork.root(), self.latest_block_header.root(), r5, r6, r7, self.eth1_data.root(), r9, self.eth1_deposit_index.root(), r11, r12, r13, r14, bytelist_root(&self.previous_epoch_participation, 1099511627776), bytelist_root(&self.current_epoch_participation, 1099511627776), bitvector_root(&self.justification_bits, 4), self.previous_justified_checkpoint.root(), self.current_justified_checkpoint.root(), self.finalized_checkpoint.root(), r21, r22, r23, self.latest_execution_payload_bid.root(), self.next_withdrawal_index.root(), self.next_withdrawal_validator_index.root(), r27, self.deposit_requests_start_index.root(), self.deposit_balance_to_consume.root(), self.exit_balance_to_consume.root(), self.earliest_exit_epoch.root(), self.consolidation_balance_to_consume.root(), self.earliest_consolidation_epoch.root(), r34, r35, r36, r37, bitvector_root(&self.execution_payload_availability, pick(minimal, 64, 8192)), r39, r40, self.latest_block_hash.root(), self.latest_withdrawals_root.root()], 6))
+        Ok(merkle(&[self.genesis_time.root(), self.genesis_validators_root.root(), self.slot.root(), self.fork.root(), self.latest_block_header.root(), r5, r6, r7, self.eth1_data.root(), r9, self.eth1_deposit_index.root(), r11, r12, r13, r14, bytelist_root(&self.previous_epoch_participation, 1099511627776), bytelist_root(&self.current_epoch_participation, 1099511627776), r17, self.previous_justified_checkpoint.root(), self.current_justified_checkpoint.root(), self.finalized_checkpoint.root(), r21, r22, r23, self.latest_execution_payload_bid.root(), self.next_withdrawal_index.root(), self.next_withdrawal_validator_index.root(), r27, self.deposit_requests_start_index.root(), self.deposit_balance_to_consume.root(), self.exit_balance_to_consume.root(), self.earliest_exit_epoch.root(), self.consolidation_balance_to_consume.root(), self.earliest_consolidation_epoch.root(), r34, r35, r36, r37, r38, r39, r40, self.latest_block_hash.root(), self.latest_withdrawals_root.root()], 6))
     }
 
     /// Nothing at run time: the value reads back as itself.
@@ -3671,6 +3679,7 @@ impl BeaconState {
         native_items(&self.balances);
         native_items(&self.randao_mixes);
         native_items(&self.slashings);
+        self.justification_bits.native();
         self.previous_justified_checkpoint.valid();
         self.current_justified_checkpoint.valid();
         self.finalized_checkpoint.valid();
@@ -3691,6 +3700,7 @@ impl BeaconState {
         native_items(&self.pending_partial_withdrawals);
         native_items(&self.pending_consolidations);
         native_items(&self.proposer_lookahead);
+        self.execution_payload_availability.native();
         native_items(&self.builder_pending_payments);
         native_items(&self.builder_pending_withdrawals);
         self.latest_block_hash.valid();

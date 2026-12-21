@@ -403,9 +403,7 @@ impl Fixed for DepositProof {
 
     #[total]
     fn put(&self, out: &mut [u8]) {
-        let mut wire = Vec::with_capacity(1056);
-        write_items(&self.roots, &mut wire);
-        out.copy_from_slice(&wire);
+        out.copy_from_slice(self.roots.as_flattened());
     }
 
     #[total]
@@ -419,8 +417,7 @@ impl Fixed for DepositProof {
 
     #[total]
     fn valid(&self) {
-        check_items(&self.roots);
-        native_items(&self.roots);
+        let _ = self.roots.as_slice();
     }
 }
 
@@ -866,6 +863,98 @@ impl Bitlist {
         let chunks = chunk_roots(&raw);
         let cap = limit / 256 + (limit % 256 != 0) as usize;
         Ok(pair(merkle(&chunks, fit_depth(cap, chunks.len())), uint64_root(bits.len() as u64)))
+    }
+}
+
+/// A bitvector, as the bytes SSZ writes for it, and its count of bits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bitvector {
+    bytes: Vec<u8>,
+    bits: usize,
+    ghost valid: { StructsBits.BitvectorBytes bytes bits },
+}
+
+impl core::marker::Model for Bitvector {
+    ghost Value = { specs.Value };
+    ghost Bitvector = { λ bytes bits. specs.bits_value (specs.unpack_bits bytes bits) };
+}
+
+impl Bitvector {
+    /// The bitvector of `bits` bits whose bytes these are, if they are one's: the right length, and no bit past the count.
+    #[total]
+    pub fn from_bytes(bytes: &[u8], bits: usize) -> Option<Bitvector> {
+        let size = bits / 8 + (bits % 8 != 0) as usize;
+        if bits == 0 || size > u32::MAX as usize || bytes.len() != size { return None; }
+        if !crate::bitvector_padding(bytes[bytes.len() - 1], bits) { return None; }
+        let mut out = Vec::new();
+        append_bytes(&mut out, bytes);
+        Some(Bitvector { bytes: out, bits })
+    }
+
+    #[total]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[total]
+    pub fn len(&self) -> usize {
+        self.bits
+    }
+
+    /// The bits, low first.
+    #[total]
+    pub fn to_bits(&self) -> Vec<bool> {
+        match crate::unpack_bits(&self.bytes, self.bits) { Ok(b) => b, Err(_) => Vec::new() }
+    }
+
+    /// The size of the bitvector, if it has `n` bits.
+    #[total]
+    pub(crate) fn size(&self, n: usize) -> Result<usize, Error>
+        ensures { let w = specs.write_value (specs.bit_vector n) self.now in elim result [ Ok k ↦ w.0 × (k ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        if self.bits != n { return Err(Error::Length); }
+        Ok(self.bytes.len())
+    }
+
+    #[total]
+    pub(crate) fn write(&self, n: usize, out: &mut Vec<u8>)
+        requires { (specs.write_value (specs.bit_vector n) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (specs.bit_vector n) self.now).1 }
+    {
+        append_bytes(out, &self.bytes);
+    }
+
+    /// A bitvector of `n` bits, read from its bytes.
+    #[total]
+    pub(crate) fn read(bytes: &[u8], n: usize) -> Result<Bitvector, Error>
+        ensures { let r = specs.read_value (specs.bit_vector n) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let size = n / 8 + (n % 8 != 0) as usize;
+        if n == 0 || size > u32::MAX as usize || bytes.len() != size { return Err(Error::Length); }
+        let last = bytes[bytes.len() - 1];
+        if !crate::bitvector_padding(last, n) { return Err(Error::Length); }
+        let mut out = Vec::new();
+        append_bytes(&mut out, bytes);
+        Ok(Bitvector { bytes: out, bits: n })
+    }
+
+    /// The root of a bitvector of `n` bits: the chunks of its bytes.
+    #[total]
+    pub(crate) fn root(&self, n: usize) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (specs.bit_vector n) self.now false []) | Err e ↦ ((specs.write_value (specs.bit_vector n) self.now).0 → ⊥) ] }
+    {
+        if self.bits != n { return Err(Error::Length); }
+        let chunks = chunk_roots(&self.bytes);
+        let cap = n / 256 + (n % 256 != 0) as usize;
+        Ok(merkle(&chunks, fit_depth(cap, chunks.len())))
+    }
+
+    /// Nothing at run time: the bitvector reads back as itself.
+    #[total]
+    pub(crate) fn native(&self)
+        ensures { specs.NativeValue self.now }
+    {
+        let _ = &self.bytes;
     }
 }
 

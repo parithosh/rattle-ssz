@@ -561,7 +561,7 @@ def rtype(s):
     if k == 'fixed':
         return rust_type(s)
     if k == 'bitvector':
-        return 'Vec<bool>'
+        return 'Bitvector'
     if k == 'bitlist':
         return 'Bitlist'
     if k == 'bytes':
@@ -583,7 +583,7 @@ def cmodel(s, v):
     if k == 'fixed':
         return model(s, v)
     if k == 'bitvector':
-        return f'specs.bits_value {v}'
+        return v
     if k == 'bytes':
         return f'specs.octets {v}'
     if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
@@ -623,7 +623,7 @@ def size_call(s, f, N):
         return None
     lim = lambda n: num_rt(n)
     if k == 'bitvector':
-        return f'bitvector_size(&self.{f}, {lim(s[1])})', 'bitvector_size', True
+        return f'self.{f}.size({lim(s[1])})', 'size', False
     if k == 'bitlist':
         return f'self.{f}.size({lim(s[1])})', 'size', False
     if k == 'bytes':
@@ -646,7 +646,7 @@ def write_call(s, f):
     if k == 'fixed':
         return f'self.{f}.write(out)', 'write', False, True
     if k == 'bitvector':
-        return f'write_bitvector(&self.{f}, {lim(s[1])}, out)', 'write_bitvector', True, False
+        return f'self.{f}.write({lim(s[1])}, out)', 'write', False, False
     if k == 'bitlist':
         return f'self.{f}.write({lim(s[1])}, out)', 'write', False, False
     if k == 'bytes':
@@ -674,7 +674,7 @@ def read_call(s, x):
     if k == 'fixed':
         return f'<{rust_type(s)} as Fixed>::read({x})', 'read'
     if k == 'bitvector':
-        return f'read_bitvector({x}, {lim(s[1])})', 'read_bitvector'
+        return f'Bitvector::read({x}, {lim(s[1])})', 'read'
     if k == 'bitlist':
         return f'Bitlist::read({x}, {lim(s[1])})', 'read'
     if k == 'bytes':
@@ -697,7 +697,7 @@ def root_call(s, f):
     if k == 'fixed':
         return f'self.{f}.root()', 'root', False, False
     if k == 'bitvector':
-        return f'bitvector_root(&self.{f}, {lim(s[1])})', 'bitvector_root', False, True
+        return f'self.{f}.root({lim(s[1])})', 'root', True, False
     if k == 'bitlist':
         return f'self.{f}.root({lim(s[1])})', 'root', True, False
     if k == 'bytes':
@@ -957,7 +957,7 @@ def checked_type(name, variable_item, fixed_item=False):
             rt.append(f'        native_var_items(&self.{f});')
         elif k == 'list_checked':
             rt.append(f'        native_checked_items(&self.{f});')
-        elif k == 'bitlist':
+        elif k in ('bitlist', 'bitvector'):
             rt.append(f'        self.{f}.native();')
         elif k == 'checked':
             rt.append(f'        self.{f}.native_at();')
@@ -1360,7 +1360,7 @@ ghost {{ from std.List use map }};
 ghost {{ from std.Bool use cond }};
 {forks_use}
 use crate::{{Error, Root, Value}};
-use super::{{Fixed, Variable, Checked, Bitlist, Transaction, DepositProof, U256, bytes_value, merkle, pick}};
+use super::{{Fixed, Variable, Checked, Bitlist, Bitvector, Transaction, DepositProof, U256, bytes_value, merkle, pick}};
 use super::{{write_list_bytes, write_vector_bytes, write_list_u8}};
 use super::{{list_size, write_list, read_list, list_root, basic_list_root, vector_size, write_vector, read_vector, vector_root, basic_vector_root}};
 use super::{{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root}};

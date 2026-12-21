@@ -38,7 +38,7 @@ fn attestation_data_matches_the_generic_codec() {
 }
 
 use structs::deneb::{Attestation, Deposit, DepositData, SignedBeaconBlock, Withdrawal};
-use structs::{Bitlist, DepositProof, Transaction};
+use structs::{Bitlist, Bitvector, DepositProof, Transaction};
 
 /// A Deneb block with something in each kind of field: lists of fixed and variable items, bits, bytes.
 fn busy_block(minimal: bool) -> SignedBeaconBlock {
@@ -61,7 +61,10 @@ fn busy_block(minimal: bool) -> SignedBeaconBlock {
         proof: DepositProof::new(vec![[2; 32]; 33]).unwrap(),
         data: DepositData { pubkey: [1; 48], withdrawal_credentials: [3; 32], amount: 32_000_000_000, signature: [8; 96] },
     });
-    body.sync_aggregate.sync_committee_bits[1] = true;
+    let bits = if minimal { 32 } else { 512 };
+    let mut sync = vec![0u8; bits / 8];
+    sync[0] = 0b10;
+    body.sync_aggregate.sync_committee_bits = Bitvector::from_bytes(&sync, bits).unwrap();
     body.execution_payload.extra_data = vec![0xee; 7];
     body.execution_payload.transactions = vec![Transaction(vec![1, 2, 3]), Transaction(vec![]), Transaction(vec![7; 100])];
     for i in 0..4 {

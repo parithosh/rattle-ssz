@@ -10,7 +10,7 @@ from std.Option use Option, some, none
 from native.List use get_elem?-eq-get_or, length, take, drop, get_elem?, take-append-drop, length-take_of_le, length-append, length-drop
 from package.Rattle.ssz.specs use BitPayload, Value, Bytes, at, bit_count, bit_list, bit_vector, byte_list, bits_value, octets, unpack_bits, pack_bits, unpack_length
 from package.Rattle.ssz.specs use write_value, read_value, build_tree, root, pair, length_chunk, chunk_count, chunk_roots, chunks_length
-from package.Rattle.ssz.specs use depth, capacity, bitlist_canonical, tree_step, tree_root, mix_node, reduce_nodes
+from package.Rattle.ssz.specs use depth, capacity, bitlist_canonical, tree_step, tree_root, mix_node, reduce_nodes, bit_wire_back
 from package.Rattle.ssz.specs.Structs use merkle_roots, tree_roots
 from package.Rattle.ssz.specs.StructsList use fit_depth, chunk_list, chunk_roots_tree
 
@@ -106,3 +106,21 @@ bitlist_count_bound b pos nonzero byte =
 pub bitlist_payload : (b : List ℕ) (n : ℕ) → BitlistBytes b → at b (length b - 1) < 256 → bit_count b < suc n →
     BitPayload true n b
 bitlist_payload b n ok byte fits = (ok.0, ok.3, ok.1, fits, omega only (bitlist_count_bound b ok.0 ok.1 byte))
+
+-- A bitvector, as the bytes SSZ writes for it, with its count of bits.
+abbrev pub BitvectorBytes : List ℕ → ℕ → Type 0
+BitvectorBytes b n = Bytes b × BitPayload false n b × (0 < n) × (length b ≡ 1 + (n - 1) / 8) × (length b < 2 ^ 32)
+
+-- The bits of such bytes write as a bitvector of their count, and as those bytes.
+pub bitvector_write : (b : List ℕ) (n m : ℕ) → BitvectorBytes b n →
+    let w = write_value (bit_vector m) (bits_value (unpack_bits b n)) in
+    ((w.0 → n ≡ m) × (n ≡ m → w.0)) × (w.1 ≡ b)
+bitvector_write b n m ok =
+    let back : pack_bits (unpack_bits b n) false ≡ b = bit_wire_back false n b ok.0 ok.1 (λ _. (ok.2, ok.3)) in
+    let len = unpack_length b n in
+    ((λ w. grind (w.1.0, len), λ same. (grind (same, ok.2, ok.3, ok.4), (grind (same, len), grind (back, ok.4)))), back)
+
+-- What a reader checks of a bitvector's bytes: their length for `n` bits, and no bit set past them.
+pub bitvector_bytes : (b : List ℕ) (n : ℕ) → Bytes b → 0 < n → length b ≡ 1 + (n - 1) / 8 → length b < 2 ^ 32 →
+    ((n % 8 ≡ 0) ⊎ (at b (length b - 1) < 2 ^ (n % 8))) → BitvectorBytes b n
+bitvector_bytes b n bytes pos len small pad = (bytes, (grind (len), grind (len, pos), pad), pos, len, small)
