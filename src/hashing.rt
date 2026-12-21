@@ -6,7 +6,9 @@
 
 ghost { use Rattle.ssz.specs.Hashing };
 ghost { use Rattle.ssz.specs.Gindex as G };
-use crate::{Node, Proof, Root};
+use crate::{MultiProof, Node, Proof, Root};
+use crate::merkle::{put, take_sibling};
+use std::lang::rust::native::BTreeMap;
 
 /// A hash of two 32-byte nodes into their parent, such as SHA-256 of their concatenation.
 pub trait PairHash {
@@ -160,5 +162,50 @@ impl Node {
         let Some(leaves) = roots_with(self, indices, hasher) else { return None; };
         let Some(helpers) = roots_with(self, &helper_indices, hasher) else { return None; };
         Some(crate::MultiProof { leaves, helpers })
+    }
+}
+
+// ---- Multiproof verification under the hash
+
+#[total]
+fn reduce_with<H: PairHash>(mut pending: BTreeMap<u64, Root>, mut helpers: &[Root], expected: Root, hasher: &H) -> bool
+    ensures { (result ≡ true) ↔ Hashing.Fold_with (H-PairHash.digest hasher.now) pending helpers.now expected }
+{
+    loop {
+        let Some((index, hash)) = pending.pop_last() else { return false; };
+        if index == 1 {
+            return pending.is_empty() && helpers.is_empty() && crate::equal_root(&hash, &expected);
+        }
+        if index == 0 { return false; }
+        let sibling = match take_sibling(&mut pending, index) {
+            Some(h) => h,
+            None => {
+                let Some((&h, rest)) = helpers.split_first() else { return false; };
+                helpers = rest;
+                h
+            }
+        };
+        let parent = if index % 2 == 0 { hasher.pair(hash, sibling) } else { hasher.pair(sibling, hash) };
+        if !put(&mut pending, index / 2, parent) { return false; }
+    }
+}
+
+impl MultiProof {
+    /// `verify` for a multiproof of a tree hashed by `hasher`: whether its leaves sit at `indices` under the
+    /// root `expected`, with its helpers in descending index order.
+    #[total]
+    pub fn verify_with<H: PairHash>(&self, mut indices: &[u64], expected: Root, hasher: &H) -> bool
+        ensures { (result ≡ true) ↔ Hashing.Collect_with (H-PairHash.digest hasher.now) [] indices.now self.now.leaves self.now.helpers expected }
+    {
+        let mut leaves = self.leaves.as_slice();
+        let mut pending = BTreeMap::new();
+        while !indices.is_empty() {
+            let (&i, rest) = indices.split_first().unwrap();
+            let Some((&hash, more)) = leaves.split_first() else { return false; };
+            if i < 2 || !put(&mut pending, i, hash) { return false; }
+            indices = rest;
+            leaves = more;
+        }
+        leaves.is_empty() && reduce_with(pending, &self.helpers, expected, hasher)
     }
 }

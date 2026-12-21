@@ -146,3 +146,15 @@ fn views_strict() {
     assert!(covers(&nested(names(&["a", "epoch"])), &nested(names(&["epoch"]))));
     assert!(!covers(&nested(names(&["a", "epoch"])), &nested(names(&["era"]))));
 }
+
+#[test]
+fn views_reencode_strict() {
+    use crate::views::reencode_strict;
+    let deneb = crate::deneb::state(true);
+    let electra = crate::forks::electra_beacon_state(true);
+    let value = sample(&deneb, &mut 9);
+    let bytes = deneb.encode(&value).unwrap();
+    assert_eq!(reencode_strict(&deneb, &deneb_beacon_state(), &bytes, &electra, &electra_beacon_state()), Err(Error::Type));
+    let forward = reencode(&deneb, &deneb_beacon_state(), &bytes, &electra, &electra_beacon_state()).unwrap();
+    assert_eq!(reencode_strict(&electra, &electra_beacon_state(), &forward, &deneb, &deneb_beacon_state()), Ok(bytes));
+}

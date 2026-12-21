@@ -1,7 +1,7 @@
 -- Merkleization with any hash, as dynamic-ssz's `WithHashAlgorithm` has it. A tree's shape does not depend
 -- on the hash: `build_tree` makes the same tree for every hash, and only `root` and the zero subtrees in its
 -- padding hash. `root_with h` is `root` with `h` in place of SHA-256 there, and SHA-256 is its instance.
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌/◌, ◌%◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌/◌, ◌%◌, ◌+◌
 from native.Bool use eqb
 from std.Bool use cond
 from native.List use replicate
@@ -10,6 +10,10 @@ from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
 from std.Logic use ◌⊎◌, inl, inr
 from std.Option use Option, some, none
 from package.Rattle.ssz.specs use Tree, tip, fork, root, zero_root, pair, WellTree, Branch, padded, lookup
+from package.Rattle.ssz.specs use Check, Frontier, find_root, put_root, erase_root, sibling_index, weight, reduce_step, reduce_below, Fold, Collect, end_weight, erase_weight, put_weight
+from std.List use reverse, reverse-append, reverse-reverse
+from native.Bool use ltb
+from std.Logic use ◌↔◌
 
 -- The root of an all-zero subtree of depth d.
 abbrev pub zero_with : (List ℕ → List ℕ → List ℕ) → ℕ → List ℕ
@@ -74,3 +78,70 @@ located_with_hit h t [] rest i (r ∷ rs) l gone = subst (λ o. RootAt h o r) go
 located_with_hit h t [] rest i [] l gone = l
 located_with_hit h t (j ∷ js) rest i (r ∷ rs) l gone = located_with_hit h t js rest i rs l.1 gone
 located_with_hit h t (j ∷ js) rest i [] l gone = l
+
+-- ---- Multiproofs under the hash: `Fold` and `Collect` with the hash in place of SHA-256's pair. SHA-256
+-- is the instance: `fold_with_pair` and `collect_with_pair`.
+
+abbrev pub parent_with : (List ℕ → List ℕ → List ℕ) → ℕ → List ℕ → List ℕ → List ℕ
+parent_with h i x other = cond (eqb (i % 2) 0) (h x other) (h other x)
+
+abbrev pub combine_with : (List ℕ → List ℕ → List ℕ) → Check → Frontier → ℕ → List ℕ → List ℕ → List (List ℕ) → List ℕ → Type 0
+combine_with h next xs i x other hs r =
+    (find_root (i / 2) xs ≡ none) × next (put_root (i / 2) (parent_with h i x other) xs) hs r
+
+abbrev pub reduce_last_with : (List ℕ → List ℕ → List ℕ) → Check → Frontier → ℕ → List ℕ → List (List ℕ) → List ℕ → Type 0
+reduce_last_with h next xs i x hs r =
+    ((i ≡ 1) × (xs ≡ []) × (hs ≡ []) × (x ≡ r)) ⊎
+    ((1 < i) × let j = sibling_index i in let rest = erase_root j xs in
+        elim (find_root j xs) [ some other ↦ combine_with h next rest i x other hs r
+        | none ↦ elim hs [ [] ↦ ⊥ | ◌∷◌ other more ↦ combine_with h next rest i x other more r ] ])
+
+abbrev pub reduce_step_with : (List ℕ → List ℕ → List ℕ) → Check → Check
+reduce_step_with h next xs hs r = elim (reverse xs) [ [] ↦ ⊥ | ◌∷◌ x rest ↦ reduce_last_with h next (reverse rest) x.0 x.1 hs r ]
+
+abbrev pub reduce_below_with : (List ℕ → List ℕ → List ℕ) → ℕ → Check
+reduce_below_with h zero _ _ _ = ⊥
+reduce_below_with h (suc n) xs hs r = cond (ltb (weight xs) n) (reduce_below_with h n xs hs r) (reduce_step_with h (reduce_below_with h n) xs hs r)
+
+abbrev pub Fold_with : (List ℕ → List ℕ → List ℕ) → Check
+Fold_with h xs = reduce_step_with h (reduce_below_with h (weight xs)) xs
+
+abbrev pub Collect_with : (List ℕ → List ℕ → List ℕ) → Frontier → List ℕ → List (List ℕ) → List (List ℕ) → List ℕ → Type 0
+Collect_with h xs [] [] hs r = Fold_with h xs hs r
+Collect_with h xs (i ∷ is) (x ∷ hashes) hs r =
+    (1 < i) × (find_root i xs ≡ none) × Collect_with h (put_root i x xs) is hashes hs r
+Collect_with _ _ _ _ _ _ = ⊥
+
+pub reduce_step_pair : (next : Check) → reduce_step_with pair next ≡ reduce_step next
+reduce_step_pair next = refl
+
+pub reduce_below_pair : (n : ℕ) → reduce_below_with pair n ≡ reduce_below n
+reduce_below_pair zero = refl
+reduce_below_pair (suc n) =
+    ap (λ F. λ xs hs r. cond (ltb (weight xs) n) (F xs hs r) (reduce_step F xs hs r)) (reduce_below_pair n)
+
+pub fold_with_pair : (xs : Frontier) → Fold_with pair xs ≡ Fold xs
+fold_with_pair xs = ap (λ F. reduce_step F xs) (reduce_below_pair (weight xs))
+
+pub collect_with_pair : (xs : Frontier) (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) → Collect_with pair xs is ls hs r ≡ Collect xs is ls hs r
+collect_with_pair xs [] [] hs r = ap (λ F. F hs r) (fold_with_pair xs)
+collect_with_pair xs (i ∷ is) (x ∷ ls) hs r = ap (λ c. (1 < i) × (find_root i xs ≡ none) × c) (collect_with_pair (put_root i x xs) is ls hs r)
+collect_with_pair xs [] (x ∷ ls) hs r = refl
+collect_with_pair xs (i ∷ is) [] hs r = refl
+
+pub fold_stable_with : (h : List ℕ → List ℕ → List ℕ) (n : ℕ) (xs : Frontier) → weight xs < n → (hs : List (List ℕ)) (r : List ℕ) →
+    reduce_below_with h n xs hs r ≡ Fold_with h xs hs r
+fold_stable_with h zero xs bad _ _ = absurd omega
+fold_stable_with h (suc n) xs lt hs r =
+    let split : (weight xs ≡ n) ⊎ (weight xs < n) = omega in
+    elim split [ inl same ↦ grind | inr less ↦ grind (fold_stable_with h n xs less hs r) ]
+
+pub fold_last_with : (h : List ℕ → List ℕ → List ℕ) (xs : Frontier) (i : ℕ) (x : List ℕ) (hs : List (List ℕ)) (r : List ℕ) →
+    Fold_with h (xs ++ [ (i, x) ]) hs r ↔ reduce_last_with h (Fold_with h) xs i x hs r
+fold_last_with h xs i x hs r =
+    let n = weight (xs ++ [ (i, x) ]) in
+    let rest = erase_root (sibling_index i) xs in
+    let less : (other : List ℕ) → 1 < i → weight (put_root (i / 2) (parent_with h i x other) rest) < n = λ other gt.
+        omega only (gt, end_weight xs i x, erase_weight (sibling_index i) xs, put_weight (i / 2) (parent_with h i x other) rest) in
+    let stable_next = λ (other : List ℕ) (gt : 1 < i). fold_stable_with h n _ (less other gt) in
+    grind (reverse-append xs [ (i, x) ], reverse-reverse xs, stable_next)

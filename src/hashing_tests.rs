@@ -102,3 +102,31 @@ fn proofs_under_any_hash() {
     assert_eq!(swapped.helpers.len(), sha.helpers.len());
     assert_ne!(swapped.helpers, sha.helpers);
 }
+
+#[test]
+fn multiproofs_under_any_hash() {
+    let schema = Schema::Container(vec![
+        Schema::List(Box::new(Schema::Uint64), 1 << 10),
+        Schema::ByteVector(100),
+        Schema::Uint8,
+    ]);
+    let value = Value::Sequence(vec![
+        Value::Sequence((0..9).map(Value::Uint64).collect()),
+        Value::Bytes((0..100).collect()),
+        Value::Uint8(7),
+    ]);
+    let tree = schema.tree(&value).unwrap();
+    for indices in [vec![16u64, 9, 6], vec![21], vec![2148, 20, 7]] {
+        let sha = tree.prove_many(&indices).unwrap();
+        assert!(sha.verify_with(&indices, tree.root(), &Sha256));
+        assert_eq!(sha.verify_with(&indices, tree.root(), &Sha256), sha.verify(&indices, tree.root()));
+        let swapped = tree.prove_many_with(&indices, &Swapped).unwrap();
+        let root = tree.root_with(&Swapped);
+        assert!(swapped.verify_with(&indices, root, &Swapped), "{indices:?}");
+        assert!(!swapped.verify_with(&indices, tree.root(), &Swapped));
+        assert!(!swapped.verify_with(&indices, root, &Sha256));
+        let mut bad = swapped;
+        bad.leaves[0][0] ^= 1;
+        assert!(!bad.verify_with(&indices, root, &Swapped));
+    }
+}
