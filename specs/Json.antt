@@ -14,7 +14,7 @@ from std.Logic use ◌⊎◌, inl, inr
 from Rattle.core.specs.Numbers.Bits use of_little_endian
 from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
     container, progressive_of, no_fields, field, union_of, compatible_union, none_option, members, select
-from package.Rattle.ssz.specs use Value, truth, number, wide, octets, bits_value, sequence, empty_values, more_values, compat_selected,
+from package.Rattle.ssz.specs use Value, truth, number, wide, octets, bits_value, sequence, empty_values, more_values, selected, compat_selected,
     value_count, pack_bits, values, unpack_bits, bit_count, none_value, Bytes, ValueBytes, inverse, encoded_length,
     bytes_little_endian, unpack_length, NativeValue, decoded_bound, canonical, bytes_pack_bits, bits_round_trip, bitlist_round_trip
 from Rattle.core.specs.Numbers.Bits use little_endian
@@ -52,7 +52,7 @@ pub data Doc : Type 0 where
     object : Doc → Doc
     no_docs : Doc
     more_docs : Doc → Doc → Doc
-    -- EIP-8016's compatible union: the selector's decimal text and the document of the selected option's value.
+    -- A union of either kind: the selector's decimal text and the document of the selected option's value.
     selection : List ℕ → Doc → Doc
 
 abbrev pub docs : List Doc → Doc
@@ -76,8 +76,12 @@ pub data Part : Type 0 where
 abbrev pub Selector : ℕ → Type 0
 Selector t = (0 < t) × (t < 128)
 
--- The document of a value, and what the mapping needs to write it. Unions and the `None` option have no document
--- here: EIP-8016's compatible union is not our legacy union.
+-- A legacy union's selectors run from 0 to 127.
+abbrev pub LegacySelector : ℕ → Type 0
+LegacySelector t = t < 128
+
+-- The document of a value, and what the mapping needs to write it. The `None` option has no document: the
+-- specification gives a legacy union's `selector` and `data`, and does not say what the data of None is.
 abbrev pub json : Part → Schema → Value → Type 0 × Doc
 json whole boolean (truth b) = (Unit {0}, flag b)
 json whole (unsigned w) (number k x) = ((w ≡ k) × (x < 256 ^ w), text (decimal x))
@@ -98,6 +102,9 @@ json whole (progressive_of (container ss) _) (sequence vs) = let r = json fields
 -- EIP-8016: the selector, as decimal text, and the document of the value under the option it selects.
 json whole (compatible_union ss) (compat_selected tag v) = elim (select ss tag) [ none ↦ (⊥, no_docs) | some s ↦
     let r = json whole s v in (Selector tag × r.0, selection (decimal tag) r.1) ]
+-- A legacy union is written as a compatible one is; its selectors start at 0.
+json whole (union_of ss) (selected tag v) = elim (select ss tag) [ none ↦ (⊥, no_docs) | some s ↦
+    let r = json whole s v in (LegacySelector tag × r.0, selection (decimal tag) r.1) ]
 json items _ empty_values = (Unit {0}, no_docs)
 json items s (more_values v vs) = let a = json whole s v in let r = json items s vs in (a.0 × r.0, more_docs a.1 r.1)
 json fields_of no_fields empty_values = (Unit {0}, no_docs)
@@ -237,6 +244,8 @@ read whole (progressive_of (bit_list k) _) (text t) = let b = of_hex t in let bi
 read whole (progressive_of (container ss) _) (object d) = let r = read fields_of ss d in (r.0, sequence r.1)
 read whole (compatible_union ss) (selection t d) = let tag = of_decimal t in elim (select ss tag) [ none ↦ (⊥, none_value) | some s ↦
     let r = read whole s d in ((decimal tag ≡ t) × Selector tag × r.0, compat_selected tag r.1) ]
+read whole (union_of ss) (selection t d) = let tag = of_decimal t in elim (select ss tag) [ none ↦ (⊥, none_value) | some s ↦
+    let r = read whole s d in ((decimal tag ≡ t) × LegacySelector tag × r.0, selected tag r.1) ]
 read items _ no_docs = (Unit {0}, empty_values)
 read items s (more_docs a d) = let x = read whole s a in let r = read items s d in (x.0 × r.0, more_values x.1 r.1)
 read fields_of no_fields no_docs = (Unit {0}, empty_values)
@@ -272,6 +281,29 @@ pub read_some : (ss : Schema) (t : List ℕ) (d : Doc) (s : Schema) → select s
       ≡ ((decimal (of_decimal t) ≡ t) × Selector (of_decimal t) × (read whole s d).0, compat_selected (of_decimal t) (read whole s d).1)
 read_some ss t d s e = let tag = of_decimal t in ap (λ q. elim q [ none ↦ (⊥, none_value) | some s1 ↦
     let r = read whole s1 d in ((decimal tag ≡ t) × Selector tag × r.0, compat_selected tag r.1) ]) e
+
+-- ---- a legacy union, likewise
+
+pub json_union_none : (ss : Schema) (tag : ℕ) (v : Value) → select ss tag ≡ none
+    → json whole (union_of ss) (selected tag v) ≡ (⊥, no_docs)
+json_union_none ss tag v e = ap (λ q. elim q [ none ↦ (⊥, no_docs) | some s ↦
+    let r = json whole s v in (LegacySelector tag × r.0, selection (decimal tag) r.1) ]) e
+
+pub json_union_some : (ss : Schema) (tag : ℕ) (v : Value) (s : Schema) → select ss tag ≡ some s
+    → json whole (union_of ss) (selected tag v) ≡ (LegacySelector tag × (json whole s v).0, selection (decimal tag) (json whole s v).1)
+json_union_some ss tag v s e = ap (λ q. elim q [ none ↦ (⊥, no_docs) | some s1 ↦
+    let r = json whole s1 v in (LegacySelector tag × r.0, selection (decimal tag) r.1) ]) e
+
+pub read_union_none : (ss : Schema) (t : List ℕ) (d : Doc) → select ss (of_decimal t) ≡ none
+    → read whole (union_of ss) (selection t d) ≡ (⊥, none_value)
+read_union_none ss t d e = let tag = of_decimal t in ap (λ q. elim q [ none ↦ (⊥, none_value) | some s ↦
+    let r = read whole s d in ((decimal tag ≡ t) × LegacySelector tag × r.0, selected tag r.1) ]) e
+
+pub read_union_some : (ss : Schema) (t : List ℕ) (d : Doc) (s : Schema) → select ss (of_decimal t) ≡ some s
+    → read whole (union_of ss) (selection t d)
+      ≡ ((decimal (of_decimal t) ≡ t) × LegacySelector (of_decimal t) × (read whole s d).0, selected (of_decimal t) (read whole s d).1)
+read_union_some ss t d s e = let tag = of_decimal t in ap (λ q. elim q [ none ↦ (⊥, none_value) | some s1 ↦
+    let r = read whole s1 d in ((decimal tag ≡ t) × LegacySelector tag × r.0, selected tag r.1) ]) e
 
 -- ---- what is read is written back
 
@@ -327,6 +359,20 @@ read_sound whole (compatible_union ss) (selection t d) = λ ok.
             × ((json whole (compatible_union ss) (compat_selected tag (read whole s d).1)).1 ≡ selection t d) =
             subst (λ r. r.0 × (r.1 ≡ selection t d)) (sym written) ((got.1, inner.0), ap₂ selection got.0 inner.1) in
         subst (λ r. (json whole (compatible_union ss) r.1).0 × ((json whole (compatible_union ss) r.1).1 ≡ selection t d)) (sym eq) here ]
+read_sound whole (union_of ss) (selection t d) = λ ok.
+    let tag = of_decimal t in
+    elim (option_cases (select ss tag)) [
+      inl e ↦ absurd (subst (λ r. r.0) (read_union_none ss t d e) ok)
+    | inr found ↦
+        let s = found.0 in
+        let eq = read_union_some ss t d s found.1 in
+        let got : (decimal tag ≡ t) × LegacySelector tag × (read whole s d).0 = subst (λ r. r.0) eq ok in
+        let inner = read_sound whole s d got.2 in
+        let written = json_union_some ss tag (read whole s d).1 s found.1 in
+        let here : (json whole (union_of ss) (selected tag (read whole s d).1)).0
+            × ((json whole (union_of ss) (selected tag (read whole s d).1)).1 ≡ selection t d) =
+            subst (λ r. r.0 × (r.1 ≡ selection t d)) (sym written) ((got.1, inner.0), ap₂ selection got.0 inner.1) in
+        subst (λ r. (json whole (union_of ss) r.1).0 × ((json whole (union_of ss) r.1).1 ≡ selection t d)) (sym eq) here ]
 read_sound _ _ _ = λ ok. absurd ok
 
 -- ---- what is read holds bytes
@@ -363,6 +409,13 @@ read_bytes whole (compatible_union ss) (selection t d) = λ ok.
       inl e ↦ absurd (subst (λ r. r.0) (read_none ss t d e) ok)
     | inr found ↦
         let eq = read_some ss t d found.0 found.1 in
+        let got = subst (λ r. r.0) eq ok in
+        subst (λ r. ValueBytes r.1) (sym eq) (read_bytes whole found.0 d got.2) ]
+read_bytes whole (union_of ss) (selection t d) = λ ok.
+    elim (option_cases (select ss (of_decimal t))) [
+      inl e ↦ absurd (subst (λ r. r.0) (read_union_none ss t d e) ok)
+    | inr found ↦
+        let eq = read_union_some ss t d found.0 found.1 in
         let got = subst (λ r. r.0) eq ok in
         subst (λ r. ValueBytes r.1) (sym eq) (read_bytes whole found.0 d got.2) ]
 read_bytes _ _ _ = λ ok. absurd ok
@@ -564,4 +617,21 @@ read_write whole (compatible_union ss) (compat_selected tag v) = λ nv vb ok.
             ((ap decimal back, subst (λ k. Selector k) (sym back) got.0, inner.0), ap₂ compat_selected back inner.1) in
         subst (λ q. (read whole (compatible_union ss) q.1).0 × ((read whole (compatible_union ss) q.1).1 ≡ compat_selected tag v)) (sym w)
             (subst (λ q. q.0 × (q.1 ≡ compat_selected tag v)) (sym r) here) ]
+read_write whole (union_of ss) (selected tag v) = λ nv vb ok.
+    elim (option_cases (select ss tag)) [
+      inl e ↦ absurd (subst (λ r. r.0) (json_union_none ss tag v e) ok)
+    | inr found ↦
+        let s = found.0 in
+        let w = json_union_some ss tag v s found.1 in
+        let got : LegacySelector tag × (json whole s v).0 = subst (λ r. r.0) w ok in
+        let inner = read_write whole s v nv vb got.1 in
+        let t = decimal tag in
+        let back : of_decimal t ≡ tag = of_decimal_decimal tag in
+        let picked : select ss (of_decimal t) ≡ some s = ap (select ss) back ∙ found.1 in
+        let r = read_union_some ss t (json whole s v).1 s picked in
+        let here : ((decimal (of_decimal t) ≡ t) × LegacySelector (of_decimal t) × (read whole s (json whole s v).1).0)
+            × (selected (of_decimal t) (read whole s (json whole s v).1).1 ≡ selected tag v) =
+            ((ap decimal back, subst (λ k. LegacySelector k) (sym back) got.0, inner.0), ap₂ selected back inner.1) in
+        subst (λ q. (read whole (union_of ss) q.1).0 × ((read whole (union_of ss) q.1).1 ≡ selected tag v)) (sym w)
+            (subst (λ q. q.0 × (q.1 ≡ selected tag v)) (sym r) here) ]
 read_write _ _ _ = λ nv vb ok. absurd ok

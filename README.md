@@ -206,6 +206,11 @@ the loops to the mathematical recurrences.
   overflows the offset space. Compatible unions have no
   default on either side: where one is reached, `default_value` errs and
   EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
+- [JSON](src/json.rt): `to_json` and `from_json` follow simple-serialize.md's
+  mapping, and `read_write` proves a written document reads back. A union of
+  either kind is `{"selector": string, "data": …}`. A legacy union's `None`
+  option is refused in both directions, because the specification does not say
+  what its data is.
 - [Extended types](src/ext.rt), opt-in as in dynamic-ssz's
   `WithExtendedTypes`: `ExtSchema` adds `int8` to `int64`, `float32`,
   `float64`, big integers and optional values beside `Schema`, which is
