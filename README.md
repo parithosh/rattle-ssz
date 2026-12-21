@@ -206,6 +206,20 @@ the loops to the mathematical recurrences.
   overflows the offset space. Compatible unions have no
   default on either side: where one is reached, `default_value` errs and
   EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
+- [Extended types](src/ext.rt), opt-in as in dynamic-ssz's
+  `WithExtendedTypes`: `ExtSchema` adds `int8` to `int64`, `float32`,
+  `float64`, big integers and optional values beside `Schema`, which is
+  unchanged. Each maps onto a standard schema
+  ([specs/Ext.antt](specs/Ext.antt)): a signed integer is the unsigned one
+  of its width holding its two's complement, a float the unsigned one holding
+  its IEEE 754 bits (NaN payloads included), a big integer a byte list of its
+  sign byte and minimal big-endian magnitude, an optional `Union[None, T]`.
+  `encode`, `decode` and `hash_tree_root` are `Schema`'s after the mapping;
+  a big integer's root is dynamic-ssz's (its payload's length, then the
+  payload, as a byte vector). `ext_round_trip` and `ext_canonical` carry the
+  standard round trip and canonicality through the mapping. These types are
+  not SSZ, so EthLib says nothing of them; the tests check bytes and roots
+  against dynamic-ssz.
 - Storage bounds ([specs/Alloc.antt](specs/Alloc.antt)) bound what `decode`,
   `unpack`, `tree` and `hash_tree_root` return. `decode_storage`: fewer than
   `3 + 3 × (schema_size + 1) × n` value constructors. `unpack_storage`: fixed

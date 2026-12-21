@@ -1,0 +1,356 @@
+-- dynamic-ssz's extended types (docs/extended-types.md): signed integers, floating-point numbers, big integers
+-- and optional values. They are not SSZ, and no other SSZ library reads them. Adding them to `Schema` would
+-- change every contract over it, so they live in an `ExtSchema` beside it that maps each one onto a standard
+-- schema: encoding, decoding and the hash tree root are the standard ones after the mapping.
+--
+--   int8 .. int64     the unsigned integer of the same width, holding the two's complement bits
+--   float32, float64  uint32 and uint64, holding the IEEE 754 bits
+--   big integer       ByteList[limit]: a sign byte (1 if negative) and the minimal big-endian magnitude
+--   optional T        Union[None, T]: 0x00 when absent, 0x01 and T's encoding when present
+--
+-- A big integer's root is not its byte list's: dynamic-ssz hashes the payload's length as eight bytes, then
+-- the payload, as a byte vector (`big_root`). The root mapping (`lower true`) puts that root in a
+-- Bytes32 in its place, which is its own root. An optional's root, mix_in_length(root or zero, 1 or 0),
+-- is the union's. Everything else maps the same way for the wire and for the root.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from native.Bool use eqb, leb
+from native.List use length
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, ap, sym, subst, ◌∙◌
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.Option use Option, some, none
+from package.Rattle.ssz.specs use Schema, unsigned, byte_list, byte_vector, vector_of, list_of, container, union_of
+from package.Rattle.ssz.specs use field, no_fields, none_option, members
+from package.Rattle.ssz.specs use Value, number, octets, sequence, selected, none_value, empty_values, more_values, values
+from package.Rattle.ssz.specs use read_value, write_value, NativeSchema, NativeValue, Bytes, typed_round_trip, typed_canonical
+from package.Rattle.ssz.specs use root, build_tree, little_endian
+
+-- `standard` is any standard schema. Integers and floats carry their width in bytes, a big integer the
+-- most bytes its sign byte and magnitude may take. Containers chain their fields, as `Schema` does.
+pub data ExtSchema : Type 0 where
+    standard : Schema → ExtSchema
+    signed : ℕ → ExtSchema
+    float : ℕ → ExtSchema
+    big_integer : ℕ → ExtSchema
+    optional : ExtSchema → ExtSchema
+    ext_vector : ExtSchema → ℕ → ExtSchema
+    ext_list : ExtSchema → ℕ → ExtSchema
+    ext_container : ExtSchema → ExtSchema
+    ext_no_fields : ExtSchema
+    ext_field : ExtSchema → ExtSchema → ExtSchema
+
+-- An integer or a float is its width and its bits: an integer's two's complement, a float's IEEE 754
+-- pattern, NaN payloads included. A big integer is its sign (true if negative) and its big-endian magnitude.
+pub data ExtValue : Type 0 where
+    plain : Value → ExtValue
+    int_value : ℕ → ℕ → ExtValue
+    float_bits : ℕ → ℕ → ExtValue
+    big_value : Bool → List ℕ → ExtValue
+    absent : ExtValue
+    present : ExtValue → ExtValue
+    ext_sequence : ExtValue → ExtValue
+    ext_empty : ExtValue
+    ext_more : ExtValue → ExtValue → ExtValue
+
+abbrev pub ext_members : List ExtSchema → ExtSchema
+ext_members [] = ext_no_fields
+ext_members (s ∷ ss) = ext_field s (ext_members ss)
+
+abbrev pub ext_values : List ExtValue → ExtValue
+ext_values [] = ext_empty
+ext_values (v ∷ vs) = ext_more v (ext_values vs)
+
+abbrev pub sign_byte : Bool → ℕ
+sign_byte neg = cond neg 1 0
+
+-- The payload dynamic-ssz hashes for a big integer: the length of the sign byte and magnitude, as eight
+-- little-endian bytes, then the sign byte and the magnitude.
+abbrev pub big_payload : Bool → List ℕ → List ℕ
+big_payload neg mag = little_endian 8 (suc (length mag)) ++ (sign_byte neg ∷ mag)
+
+abbrev pub big_root : Bool → List ℕ → List ℕ
+big_root neg mag = let p = big_payload neg mag in root (build_tree (byte_vector (length p)) (octets p) false [])
+
+abbrev pub optional_of : Schema → Schema
+optional_of s = union_of (field 0 none_option (field 1 s no_fields))
+
+-- The standard schema an extended one maps to: `lower false` for the wire, `lower true` for the root.
+abbrev pub lower : Bool → ExtSchema → Schema
+lower _ (standard s) = s
+lower _ (signed n) = unsigned n
+lower _ (float n) = unsigned n
+lower r (big_integer n) = cond r (byte_vector 32) (byte_list n)
+lower r (optional t) = optional_of (lower r t)
+lower r (ext_vector t n) = vector_of (lower r t) n
+lower r (ext_list t n) = list_of (lower r t) n
+lower r (ext_container fs) = container (lower r fs)
+lower _ ext_no_fields = no_fields
+lower r (ext_field t rest) = field 0 (lower r t) (lower r rest)
+
+abbrev pub lower_value : Bool → ExtValue → Value
+lower_value _ (plain v) = v
+lower_value _ (int_value n b) = number n b
+lower_value _ (float_bits n b) = number n b
+lower_value r (big_value neg mag) = cond r (octets (big_root neg mag)) (octets (sign_byte neg ∷ mag))
+lower_value _ absent = selected 0 none_value
+lower_value r (present v) = selected 1 (lower_value r v)
+lower_value r (ext_sequence vs) = sequence (lower_value r vs)
+lower_value _ ext_empty = empty_values
+lower_value r (ext_more v vs) = more_values (lower_value r v) (lower_value r vs)
+
+-- dynamic-ssz writes a big integer's minimal magnitude, so it reads only that: no leading zero byte, and
+-- no negative zero.
+abbrev pub canonical_big : Bool → List ℕ → Bool
+canonical_big neg [] = not neg
+canonical_big _ (b ∷ _) = not (eqb b 0)
+
+-- Whether a value has an extended schema's shape: an integer or a float of its width, a canonical big
+-- integer, and the same for every part. The standard encoder judges the rest, such as lengths and limits.
+abbrev mutual
+  pub fits : ExtSchema → ExtValue → Bool
+  fits (standard _) (plain _) = true
+  fits (signed n) (int_value m _) = eqb n m
+  fits (float n) (float_bits m _) = eqb n m
+  fits (big_integer _) (big_value neg mag) = canonical_big neg mag
+  fits (optional _) absent = true
+  fits (optional t) (present v) = fits t v
+  fits (ext_vector t _) (ext_sequence vs) = fits_items t vs
+  fits (ext_list t _) (ext_sequence vs) = fits_items t vs
+  fits (ext_container fs) (ext_sequence vs) = fits_fields fs vs
+  fits _ _ = false
+
+  pub fits_items : ExtSchema → ExtValue → Bool
+  fits_items _ ext_empty = true
+  fits_items t (ext_more v vs) = fits t v && fits_items t vs
+  fits_items _ _ = false
+
+  pub fits_fields : ExtSchema → ExtValue → Bool
+  fits_fields ext_no_fields ext_empty = true
+  fits_fields (ext_field t rest) (ext_more v vs) = fits t v && fits_fields rest vs
+  fits_fields _ _ = false
+
+abbrev pub cons_ext : Option ExtValue → Option ExtValue → Option ExtValue
+cons_ext (some v) (some vs) = some (ext_more v vs)
+cons_ext _ _ = none
+
+abbrev pub wrap_ext : Option ExtValue → Option ExtValue
+wrap_ext (some vs) = some (ext_sequence vs)
+wrap_ext none = none
+
+abbrev pub present_of : Option ExtValue → Option ExtValue
+present_of (some v) = some (present v)
+present_of none = none
+
+abbrev pub raise_big : List ℕ → Option ExtValue
+raise_big [] = none
+raise_big (s ∷ mag) = cond (leb s 1 && canonical_big (eqb s 1) mag) (some (big_value (eqb s 1) mag)) none
+
+-- The extended value a standard value read under `lower false s` stands for, or none when it stands for
+-- none: a big integer that is not canonical, or a sign byte other than 0 and 1.
+abbrev mutual
+  pub raise : ExtSchema → Value → Option ExtValue
+  raise (standard _) w = some (plain w)
+  raise (signed n) (number m b) = cond (eqb n m) (some (int_value n b)) none
+  raise (float n) (number m b) = cond (eqb n m) (some (float_bits n b)) none
+  raise (big_integer _) (octets bs) = raise_big bs
+  raise (optional t) (selected zero none_value) = some absent
+  raise (optional t) (selected (suc zero) w) = present_of (raise t w)
+  raise (ext_vector t _) (sequence ws) = wrap_ext (raise_items t ws)
+  raise (ext_list t _) (sequence ws) = wrap_ext (raise_items t ws)
+  raise (ext_container fs) (sequence ws) = wrap_ext (raise_fields fs ws)
+  raise _ _ = none
+
+  pub raise_items : ExtSchema → Value → Option ExtValue
+  raise_items _ empty_values = some ext_empty
+  raise_items t (more_values w ws) = cons_ext (raise t w) (raise_items t ws)
+  raise_items _ _ = none
+
+  pub raise_fields : ExtSchema → Value → Option ExtValue
+  raise_fields ext_no_fields empty_values = some ext_empty
+  raise_fields (ext_field t rest) (more_values w ws) = cons_ext (raise t w) (raise_fields rest ws)
+  raise_fields _ _ = none
+
+-- ---- The lists the code builds
+
+abbrev pub lower_list : Bool → List ExtSchema → List Schema
+lower_list _ [] = []
+lower_list r (s ∷ ss) = lower r s ∷ lower_list r ss
+
+pub lower_members : (r : Bool) (ss : List ExtSchema) → members (lower_list r ss) ≡ lower r (ext_members ss)
+lower_members r [] = refl
+lower_members r (s ∷ ss) = ap (field 0 (lower r s)) (lower_members r ss)
+
+abbrev pub lower_values : Bool → List ExtValue → List Value
+lower_values _ [] = []
+lower_values r (v ∷ vs) = lower_value r v ∷ lower_values r vs
+
+pub lower_values_chain : (r : Bool) (vs : List ExtValue) → values (lower_values r vs) ≡ lower_value r (ext_values vs)
+lower_values_chain r [] = refl
+lower_values_chain r (v ∷ vs) = ap (more_values (lower_value r v)) (lower_values_chain r vs)
+
+abbrev pub ext_schema_size : ExtSchema → ℕ
+ext_schema_size (optional t) = suc (ext_schema_size t)
+ext_schema_size (ext_vector t _) = suc (ext_schema_size t)
+ext_schema_size (ext_list t _) = suc (ext_schema_size t)
+ext_schema_size (ext_container fs) = suc (ext_schema_size fs)
+ext_schema_size (ext_field t rest) = suc (ext_schema_size t + ext_schema_size rest)
+ext_schema_size _ = 1
+
+abbrev pub ext_value_size : ExtValue → ℕ
+ext_value_size (present v) = suc (ext_value_size v)
+ext_value_size (ext_sequence vs) = suc (ext_value_size vs)
+ext_value_size (ext_more v vs) = suc (ext_value_size v + ext_value_size vs)
+ext_value_size _ = 1
+
+-- What a loop that raises values one by one has, with `out` raised so far, as Defaults' `prefix` has it.
+abbrev pub ext_prefix : List ExtValue → Option ExtValue → Option ExtValue
+ext_prefix [] tail = tail
+ext_prefix (v ∷ vs) tail = cons_ext (some v) (ext_prefix vs tail)
+
+pub ext_push : (vs : List ExtValue) (x : ExtValue) (tail : Option ExtValue) →
+    ext_prefix (vs ++ [ x ]) tail ≡ ext_prefix vs (cons_ext (some x) tail)
+ext_push [] x tail = refl
+ext_push (v ∷ vs) x tail = ap (cons_ext (some v)) (ext_push vs x tail)
+
+pub ext_finish : (vs : List ExtValue) → ext_prefix vs (some ext_empty) ≡ some (ext_values vs)
+ext_finish [] = refl
+ext_finish (v ∷ vs) = ap (cons_ext (some v)) (ext_finish vs)
+
+pub ext_failed : (vs : List ExtValue) → ext_prefix vs none ≡ none
+ext_failed [] = refl
+ext_failed (v ∷ vs) = ap (cons_ext (some v)) (ext_failed vs)
+
+-- ---- Raising a lowered value gives it back
+
+pub both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both_true true true _ = (refl, refl)
+both_true true false bad = grind
+both_true false _ bad = grind
+
+pub big_lower : (neg : Bool) (mag : List ℕ) → canonical_big neg mag ≡ true →
+    raise_big (sign_byte neg ∷ mag) ≡ some (big_value neg mag)
+big_lower true mag ok = grind
+big_lower false mag ok = grind
+
+mutual
+  pub raise_lower : (s : ExtSchema) (v : ExtValue) → fits s v ≡ true → raise s (lower_value false v) ≡ some v
+  raise_lower (standard _) (plain _) _ = refl
+  raise_lower (signed n) (int_value m b) ok = grind
+  raise_lower (float n) (float_bits m b) ok = grind
+  raise_lower (big_integer _) (big_value neg mag) ok = big_lower neg mag ok
+  raise_lower (optional _) absent _ = refl
+  raise_lower (optional t) (present v) ok = ap present_of (raise_lower t v ok)
+  raise_lower (ext_vector t _) (ext_sequence vs) ok = ap wrap_ext (items_lower t vs ok)
+  raise_lower (ext_list t _) (ext_sequence vs) ok = ap wrap_ext (items_lower t vs ok)
+  raise_lower (ext_container fs) (ext_sequence vs) ok = ap wrap_ext (fields_lower fs vs ok)
+  raise_lower _ _ bad = grind
+
+  pub items_lower : (t : ExtSchema) (vs : ExtValue) → fits_items t vs ≡ true → raise_items t (lower_value false vs) ≡ some vs
+  items_lower _ ext_empty _ = refl
+  items_lower t (ext_more v vs) ok =
+      let h = both_true (fits t v) (fits_items t vs) ok in grind (raise_lower t v h.0, items_lower t vs h.1)
+  items_lower _ _ bad = grind
+
+  pub fields_lower : (fs : ExtSchema) (vs : ExtValue) → fits_fields fs vs ≡ true → raise_fields fs (lower_value false vs) ≡ some vs
+  fields_lower ext_no_fields ext_empty _ = refl
+  fields_lower (ext_field t rest) (ext_more v vs) ok =
+      let h = both_true (fits t v) (fits_fields rest vs) ok in grind (raise_lower t v h.0, fields_lower rest vs h.1)
+  fields_lower _ _ bad = grind
+
+-- ---- Lowering a raised value gives it back
+
+abbrev pub Lowers : ExtSchema → Value → Option ExtValue → Type 0
+Lowers _ _ none = Unit {0}
+Lowers s w (some v) = (fits s v ≡ true) × (lower_value false v ≡ w)
+
+abbrev pub LowersItems : ExtSchema → Value → Option ExtValue → Type 0
+LowersItems _ _ none = Unit {0}
+LowersItems t ws (some vs) = (fits_items t vs ≡ true) × (lower_value false vs ≡ ws)
+
+abbrev pub LowersFields : ExtSchema → Value → Option ExtValue → Type 0
+LowersFields _ _ none = Unit {0}
+LowersFields fs ws (some vs) = (fits_fields fs vs ≡ true) × (lower_value false vs ≡ ws)
+
+pub int_raise : (n m b : ℕ) → Lowers (signed n) (number m b) (cond (eqb n m) (some (int_value n b)) none)
+int_raise n m b = grind
+
+pub float_raise : (n m b : ℕ) → Lowers (float n) (number m b) (cond (eqb n m) (some (float_bits n b)) none)
+float_raise n m b = grind
+
+pub big_raise : (k : ℕ) (bs : List ℕ) → Lowers (big_integer k) (octets bs) (raise_big bs)
+big_raise k [] = tt
+big_raise k (zero ∷ mag) = grind
+big_raise k (suc zero ∷ mag) = grind
+big_raise k (suc (suc s) ∷ mag) = grind
+
+pub present_raise : (t : ExtSchema) (w : Value) (o : Option ExtValue) → Lowers t w o →
+    Lowers (optional t) (selected 1 w) (present_of o)
+present_raise t w none _ = tt
+present_raise t w (some v) h = (h.0, ap (selected 1) h.1)
+
+pub items_wrap : (t : ExtSchema) (n : ℕ) (ws : Value) (o : Option ExtValue) → LowersItems t ws o →
+    (Lowers (ext_vector t n) (sequence ws) (wrap_ext o)) × (Lowers (ext_list t n) (sequence ws) (wrap_ext o))
+items_wrap t n ws none _ = (tt, tt)
+items_wrap t n ws (some vs) h = ((h.0, ap sequence h.1), (h.0, ap sequence h.1))
+
+pub fields_wrap : (fs : ExtSchema) (ws : Value) (o : Option ExtValue) → LowersFields fs ws o →
+    Lowers (ext_container fs) (sequence ws) (wrap_ext o)
+fields_wrap fs ws none _ = tt
+fields_wrap fs ws (some vs) h = (h.0, ap sequence h.1)
+
+pub items_cons : (t : ExtSchema) (w ws : Value) (o p : Option ExtValue) → Lowers t w o → LowersItems t ws p →
+    LowersItems t (more_values w ws) (cons_ext o p)
+items_cons t w ws (some v) (some vs) h k = grind
+items_cons t w ws none _ _ _ = tt
+items_cons t w ws (some v) none _ _ = tt
+
+pub fields_cons : (t rest : ExtSchema) (w ws : Value) (o p : Option ExtValue) → Lowers t w o → LowersFields rest ws p →
+    LowersFields (ext_field t rest) (more_values w ws) (cons_ext o p)
+fields_cons t rest w ws (some v) (some vs) h k = grind
+fields_cons t rest w ws none _ _ _ = tt
+fields_cons t rest w ws (some v) none _ _ = tt
+
+mutual
+  pub lower_raise : (s : ExtSchema) (w : Value) → Lowers s w (raise s w)
+  lower_raise (standard _) w = (refl, refl)
+  lower_raise (signed n) (number m b) = int_raise n m b
+  lower_raise (float n) (number m b) = float_raise n m b
+  lower_raise (big_integer k) (octets bs) = big_raise k bs
+  lower_raise (optional t) (selected zero none_value) = (refl, refl)
+  lower_raise (optional t) (selected (suc zero) w) = present_raise t w (raise t w) (lower_raise t w)
+  lower_raise (ext_vector t n) (sequence ws) = (items_wrap t n ws (raise_items t ws) (items_raise t ws)).0
+  lower_raise (ext_list t n) (sequence ws) = (items_wrap t n ws (raise_items t ws) (items_raise t ws)).1
+  lower_raise (ext_container fs) (sequence ws) = fields_wrap fs ws (raise_fields fs ws) (fields_raise fs ws)
+  lower_raise _ _ = tt
+
+  pub items_raise : (t : ExtSchema) (ws : Value) → LowersItems t ws (raise_items t ws)
+  items_raise _ empty_values = (refl, refl)
+  items_raise t (more_values w ws) = items_cons t w ws (raise t w) (raise_items t ws) (lower_raise t w) (items_raise t ws)
+  items_raise _ _ = tt
+
+  pub fields_raise : (fs : ExtSchema) (ws : Value) → LowersFields fs ws (raise_fields fs ws)
+  fields_raise ext_no_fields empty_values = (refl, refl)
+  fields_raise (ext_field t rest) (more_values w ws) =
+      fields_cons t rest w ws (raise t w) (raise_fields rest ws) (lower_raise t w) (fields_raise rest ws)
+  fields_raise _ _ = tt
+
+-- ---- Round trips through the standard codec
+
+-- Decoding what encoding wrote gives the value back: the standard round trip, then `raise_lower`.
+pub ext_round_trip : (s : ExtSchema) (v : ExtValue) → fits s v ≡ true →
+    NativeSchema (lower false s) → NativeValue (lower_value false v) →
+    let w = write_value (lower false s) (lower_value false v) in w.0 →
+    let r = read_value (lower false s) w.1 in r.0 × (raise s r.1 ≡ some v)
+ext_round_trip s v fit ns nv ok =
+    let rt = typed_round_trip (lower false s) ns (lower_value false v) nv ok in
+    (rt.0, ap (raise s) rt.1 ∙ raise_lower s v fit)
+
+-- Encoding what decoding accepted gives the bytes back: `lower_raise`, then the standard canonical theorem.
+pub ext_canonical : (s : ExtSchema) (b : List ℕ) → Bytes b → (read_value (lower false s) b).0 →
+    (v : ExtValue) → raise s (read_value (lower false s) b).1 ≡ some v →
+    (fits s v ≡ true) × (let w = write_value (lower false s) (lower_value false v) in w.0 × (w.1 ≡ b))
+ext_canonical s b bytes ok v raised =
+    let r = (read_value (lower false s) b).1 in
+    let back : Lowers s r (some v) = subst (Lowers s r) raised (lower_raise s r) in
+    let c = typed_canonical (lower false s) b bytes ok in
+    (back.0, subst (λ x. let w = write_value (lower false s) x in w.0 × (w.1 ≡ b)) (sym back.1) c)
