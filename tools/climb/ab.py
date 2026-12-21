@@ -15,11 +15,13 @@ p.add_argument('--rounds', type=int, default=5)
 p.add_argument('--cpu', default=os.environ.get('CLIMB_CPU', '1'))
 p.add_argument('--res', default=os.path.expanduser('~/climb/res'))
 p.add_argument('--only', default='')
+p.add_argument('--cases', default='block-mainnet,block-minimal,state-mainnet,state-minimal')
+p.add_argument('--ops', default='HashTreeRoot,Marshal,Unmarshal')
 p.add_argument('bins', nargs='+')
 a = p.parse_args()
 bins = [(n, os.path.abspath(path)) for n, path in (b.split('=', 1) for b in a.bins)]
-cases = ['block-mainnet', 'block-minimal', 'state-mainnet', 'state-minimal']
-ops = ['HashTreeRoot', 'Marshal', 'Unmarshal']
+cases = a.cases.split(',')
+ops = a.ops.split(',')
 work = [(c, o) for c in cases for o in ops if a.only in f'{c} {o}']
 roots = {c: json.load(open(f'{a.res}/{c}-meta.json'))['htr'] for c in cases}
 t = {(c, o, n): [] for c, o in work for n, _ in bins}
@@ -30,11 +32,13 @@ def run(path, c, o):
     line = [l for l in out.splitlines() if l.startswith(o + ' ')][-1]
     return int(line.split()[2])
 
+raw = open(os.environ['AB_RAW'], 'a') if os.environ.get('AB_RAW') else None
 for r in range(a.rounds):
     for c, o in work:
         k = r % len(bins)
         for n, path in bins[k:] + bins[:k]:
             t[(c, o, n)].append(run(path, c, o))
+            if raw: raw.write(f'{n},{c},{o},{r},{t[(c, o, n)][-1]}\n'); raw.flush()
     print(f'round {r + 1}/{a.rounds} done', file=sys.stderr)
 
 first = bins[0][0]

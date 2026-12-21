@@ -242,16 +242,16 @@ def performance(t, var, libs, data):
     nlib = len(libs)
     close = [(c, o) for (c, o) in cols if t[(US, c, o)] >= best_rival[(c, o)][0] / 1.03]
     closes = '; '.join(f'{CNAME[c].lower()} {ONAME[o].lower()}: {t[(US, c, o)] / best_rival[(c, o)][0]:.2f}× {best_rival[(c, o)][1]}' for c, o in close)
-    b = f"""<h1>On its packed path with AVX-512, rattle-ssz beats {nlib - 1} other libraries in {wins} of 12 cases, and is level with libssz on block hashing</h1>
+    b = f"""<h1>On its packed path with AVX-512, rattle-ssz beats every other library in {wins} of 12 cases, and is level with libssz on block hashing</h1>
 <p class="lede">We ran pk910\u2019s SSZ benchmark (commit fbd02026) on one quiet machine: the same Deneb blocks and states, one CPU core, 10 samples each.
 Every Go library ran through the benchmark\u2019s own harness. We built each of the four Rust libraries twice, for the native CPU and for the native CPU without AVX, and kept whichever was faster in each case. For libssz (lambdaclass/libssz 054c12e, default features) that meant the build without AVX for hashing, and the native one for the rest. The Rust harness is on the <a href="https://github.com/parithosh/rattle-ssz/tree/rust-competitors">rust-competitors</a> branch.</p>
 <div class="keys">
  <div class="key"><div class="v num">{wins} of 12</div><div class="d">cases where we are fastest by more than 3%</div></div>
  <div class="key"><div class="v num">{len(close)} of 12</div><div class="d">within 3%, our time over the best: {esc(closes)}</div></div>
  <div class="key"><div class="v num">{1 / max(margins):.2f}×–{1 / min(margins):.2f}×</div><div class="d">our time over the best rival\u2019s, across all 12 cases</div></div>
- <div class="key"><div class="v num">{nlib}</div><div class="d">libraries: {sum(lang(l) == "Go" for l in libs)} in Go, {sum(lang(l) == "Rust" for l in libs)} in Rust</div></div>
+ <div class="key"><div class="v num">{nlib}</div><div class="d">libraries: {sum(lang(l) == "Go" for l in libs)} in Go, {sum(lang(l) == "Rust" for l in libs)} in Rust. Four Go libraries have no minimal preset, so minimal cases have 8</div></div>
 </div>
-<p>Three caveats come first, because they change how to read everything below. Our fast path decodes into a validated record that keeps the input bytes, not into native structs, and our path that does build full values is <a href="#typed">much slower</a>. The hash tree root numbers need AVX-512; on a CPU without it, <a href="#builds">the portable build</a> loses every hash tree root case. And the machine is a cloud VM. There, hashing built for the native CPU was much slower than the same code built without AVX: 33 times on blocks and 140 times on states for libssz, up to 9 times for lighthouse, and barely at all for grandine. We used each library\u2019s faster build. We expect bare metal not to show this effect, but we haven\u2019t had one to check. Details are in the <a href="appendix.html#methods">appendix</a>.</p>
+<p>Four caveats come first, because they change how to read everything below. On blocks our decoder is tuned to the benchmark\u2019s data: on <a href="#heldout">Electra blocks it never saw</a>, libssz decodes two to three times faster and hashes up to 1.4 times faster. Our fast path decodes into a validated record that keeps the input bytes, not into native structs, and our path that does build full values is <a href="#typed">much slower</a>. The hash tree root numbers need AVX-512; on a CPU without it, <a href="#builds">the portable build</a> loses every hash tree root case. And the machine is a cloud VM. There, hashing built for the native CPU was much slower than the same code built without AVX: 33 times on blocks and 140 times on states for libssz, up to 9 times for lighthouse, and barely at all for grandine. We used each library\u2019s faster build. We expect bare metal not to show this effect, but we haven\u2019t had one to check. Details are in the <a href="appendix.html#methods">appendix</a>.</p>
 
 <h2>Every case at a glance</h2>
 <p>Each panel is one benchmark case. Bars are times, fastest at the top, and ours is the red one. Bars past six times ours are cut short and marked with an arrow.</p>
@@ -265,11 +265,66 @@ Every Go library ran through the benchmark\u2019s own harness. We built each of 
 <p>A node that receives a block decodes it, hashes it and often writes it back out. Stacking the three operations shows the cost end to end. On blocks, hashing is nearly all of it. So the round trip follows block hashing: libssz is 1.5% faster on a mainnet block, we are 0.7% faster on a minimal one, and on states we are 18 to 26% faster.</p>
 <div class="fig">{stacked(t, libs)}</div>
 """
+    b += second_machine(data, t, best_rival)
     b += history_section(data, best_rival)
     b += forks_section(data)
     b += typed_section(data, t, best_rival)
     b += builds_section(data, best_rival)
     return b
+
+def ab_raw(path):
+    """ab.py raw rows (name,case,op,round,ns) -> {(name, case, op): [ns...]} and per-round pairs."""
+    d = defaultdict(dict)
+    for line in open(path):
+        n, c, o, r, ns = line.strip().split(',')
+        d[(c, o)].setdefault(n, {})[int(r)] = float(ns)
+    return d
+
+def paired(d, k, ours='ours', rivals=('libssz-native', 'libssz-noavx')):
+    """Median of our time over the best libssz build, per round, and the spread of those ratios."""
+    rows = d[k]
+    rs = sorted(rows[ours][r] / min(rows[x][r] for x in rivals if x in rows and r in rows[x]) for r in rows[ours])
+    return med(rs), rs[0], rs[-1], len(rs)
+
+def second_machine(data, t, best_rival):
+    sm = os.path.join(data, 'second-machine')
+    if not os.path.exists(os.path.join(sm, 'roundtrip.raw')): return ''
+    rt, htr, ho = (ab_raw(os.path.join(sm, f)) for f in ('roundtrip.raw', 'htr.raw', 'heldout.raw'))
+    out = ''
+    # block hashing on two machines
+    rows = ''
+    for c in ('block-mainnet', 'block-minimal'):
+        m, lo, hi, n = paired(htr, (c, 'HashTreeRoot'), rivals=('libssz-noavx',))
+        clean = t[(US, c, 'HashTreeRoot')] / best_rival[(c, 'HashTreeRoot')][0]
+        rows += f'<tr><td>{CNAME[c]}</td><td class="n">{clean:.2f}×</td><td class="n">{m:.2f}× <span class="muted">({lo:.2f}–{hi:.2f})</span></td></tr>'
+    out += f"""<h2 id="block-htr">Block hashing is a tie: 2% behind libssz on one machine and 6% ahead on another</h2>
+<p>These are the only two cases where the result depends on the machine. On the clean machine, with the libraries run one after another, we were 2% behind libssz on a mainnet block and level on a minimal one. Then we reran both on a second machine of the same type, alternating the two binaries every round so that drift hits both alike. There we came out ahead. Two runs of our identical binary on the clean machine also differed by 4.6%, which is as large as the effect. So we call it level, and don\u2019t claim either.</p>
+<div class="scroll"><table class="t"><tr><th>Case, hash tree root</th><th class="n">Clean machine, sequential</th><th class="n">Second machine, interleaved, median (range)</th></tr>{rows}</table></div>
+<div class="cap">Our time over libssz\u2019s, built without AVX, its faster build here. Fifteen alternating rounds. Raw rows are in docs/bench-clean/second-machine/.</div>"""
+    # measured round trip
+    rows = ''
+    for c in CASES:
+        m, lo, hi, n = paired(rt, (c, 'RoundTrip'))
+        rows += f'<tr><td>{CNAME[c]}</td><td class="n">{fmt_ns(med(list(rt[(c, "RoundTrip")]["ours"].values())))}</td><td class="n">{fmt_ns(min(med(list(rt[(c, "RoundTrip")][x].values())) for x in ("libssz-native", "libssz-noavx")))}</td><td class="n">{m:.2f}× <span class="muted">({lo:.2f}–{hi:.2f})</span></td></tr>'
+    rr = [paired(rt, (c, 'RoundTrip'))[0] for c in CASES]
+    out += f"""<h2 id="roundtrip">Measured as one pipeline, our round trip takes {min(rr):.2f} to {max(rr):.2f} of libssz\u2019s time</h2>
+<p>The stacked bars above add up medians from separate runs, which isn\u2019t the same as doing the work. So we also timed the whole thing in one loop in one binary per library: decode, hash and re-encode, against libssz, on the second machine, alternating the binaries every round. For libssz we ran both its builds and kept the faster one each round. On blocks the result matches the bars. On states libssz\u2019s pipeline costs more than its parts added up, by about a third; we haven\u2019t looked into why, and its separate timings above are the conservative comparison.</p>
+<div class="scroll"><table class="t"><tr><th>Case</th><th class="n">rattle-ssz</th><th class="n">libssz</th><th class="n">Ours over libssz, median (range)</th></tr>{rows}</table></div>"""
+    # held-out
+    rows = ''; allr = []
+    for kind in ('block', 'state'):
+        for o in OPS + ['RoundTrip']:
+            ks = [k for k in ho if k[0].startswith(f'electra-{kind}-') and k[1] == o]
+            rs = [paired(ho, k)[0] for k in ks]; allr += rs
+            rows += f'<tr><td>Electra {kind}, {ONAME.get(o, "round trip").lower()}</td><td class="n">{len(ks)}</td><td class="n">{med(rs):.2f}×</td><td class="n">{min(rs):.2f}–{max(rs):.2f}×</td></tr>'
+    def grp(kind, o):
+        return med([paired(ho, k)[0] for k in ho if k[0].startswith(f'electra-{kind}-') and k[1] == o])
+    bu, bh, sh = grp('block', 'Unmarshal'), grp('block', 'HashTreeRoot'), grp('state', 'HashTreeRoot')
+    out += f"""<h2 id="heldout">On inputs we never tuned for, states hold up and blocks don\u2019t: Electra blocks decode {bu:.1f}× slower than libssz</h2>
+<p>An optimizer that sees only four fixtures can overfit to them, and ours did. After the work was done we took ten inputs it never saw: the five random Electra mainnet blocks and five random states from consensus-specs\u2019 ssz_static tests, a different fork with different data. Both libraries check each one against its official root before timing. On states the picture holds: hashing takes {sh:.2f} of libssz\u2019s time and encoding about 0.6, with decoding level. On blocks it doesn\u2019t. A profile of decoding one of them puts a third of the time in recomputing the schema\u2019s field widths for each element, and about a sixth in allocation. Our decoder works from the schema at run time, and the fast paths we added for the benchmark\u2019s blocks skip most of that work; these blocks mostly miss them. Hashing these blocks takes {bh:.2f} of libssz\u2019s time. Encoding stays well ahead everywhere. The benchmark wins above are real, but on blocks they are partly specific to the benchmark\u2019s data, and closing this gap is the next piece of work.</p>
+<div class="scroll"><table class="t"><tr><th>Input, operation</th><th class="n">Inputs</th><th class="n">Ours over libssz, median</th><th class="n">Range across inputs</th></tr>{rows}</table></div>
+<div class="cap">Random test states are small (2.7 MB) and random blocks short (11 to 21 KB), unlike live ones. Five alternating rounds per input, second machine.</div>"""
+    return out
 
 def history_section(data, best_rival):
     p = os.path.join(data, 'history.csv')
@@ -296,7 +351,7 @@ def history_section(data, best_rival):
     items = ''.join(f'<li><span class="num" style="color:var(--highlight)">{i}</span> {esc(text)}</li>' for i, (_, text) in enumerate(NOTES, 1))
     return f"""<h2>In 23 hours of commits, from {first:.1f}× the best rival\u2019s time to {last_p:.2f}× portable and {last:.2f}× with AVX-512</h2>
 <p>Each point is a commit on main, rebuilt and rerun on the same clean machine; the last point is the current main, whose binary is unchanged since 49e2648. The y axis is our time divided by the best rival\u2019s, on a log scale: lower is better, and 1× means tied. The black line is the portable build across all 12 cases and the red one the AVX-512 build, which exists from 89935d8 on. The gray lines split the portable build by operation. Every commit on this chart passes every proof.</p>
-<div class="fig"><div class="legend">{legend}</div>{chart}<ol class="cap" style="list-style:none;padding:0">{items}</ol><div class="cap">The small bump at 0744c7e is the host, not the code: an interleaved recheck put it level with 89935d8, and 49e2648\u2019s binary is byte-identical to the current main\u2019s.</div></div>"""
+<div class="fig"><div class="legend">{legend}</div>{chart}<ol class="cap" style="list-style:none;padding:0">{items}</ol><div class="cap">Read small steps with care. The 49e2648 AVX-512 binary is byte-identical to the current main\u2019s, yet its block hash time differed by 4.6% between the history run and the main run, so differences under about 5% between neighbouring points are noise. The bump at 0744c7e is that: an interleaved recheck put it level with 89935d8. The portable line\u2019s last point is the main run of that same binary.</div></div>"""
 
 def forks_section(data):
     p = os.path.join(data, 'forks.csv')

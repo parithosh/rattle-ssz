@@ -143,7 +143,7 @@ each set saw a different window of host load.
   values. Every rival decodes into native structs. The typed path
   (`schema.decode` to `Value`) is the native-value comparison. It is 20 to
   40 times slower than `unpack`, and against the fastest rival (libssz)
-  typed decode is 19 to 33 times slower, typed encode 38 to 49 times, and
+  typed decode is 19 to 33 times slower, typed encode 38 to 52 times, and
   the typed root 9 to 12 times.
 - **The AVX-512 build is CPU-specific** (x86-64-v4 + VBMI2, VNNI,
   VPOPCNTDQ). Its HashTreeRoot uses 16-lane AVX-512 SHA-256; libssz uses

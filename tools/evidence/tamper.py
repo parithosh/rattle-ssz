@@ -24,7 +24,7 @@ CASES = [
     ('S1', 'spec', 'specs/Lib.antt',
      'decode width bytes = cond (eqb (length bytes) width) (some (of_little_endian bytes)) none',
      'decode width bytes = some (of_little_endian bytes)',
-     'Spec stops rejecting inputs of the wrong length (the first milestone\'s exact-length rule)'),
+     'Spec stops rejecting inputs of the wrong length'),
     ('S2', 'spec', 'specs/Gindex.antt', 'parent i = i / 2', 'parent i = (i + 1) / 2',
      'Generalized-index parent off by one, so it no longer equals EthLib\'s'),
     ('S3', 'spec', 'refine/Statement.antt',
@@ -42,8 +42,8 @@ CASES = [
      'Wrong-length input refused with the wrong error kind'),
     ('C3', 'contract', 'src/sha256.rt', '0x428a2f98, 0x71374491', '0x428a2f99, 0x71374491',
      'One bit flipped in SHA-256\'s first round constant'),
-    ('C4', 'contract', 'src/sha256.rt', 'vpaddd zmm24 zmm24 zmm23,', 'vpxord zmm24 zmm24 zmm23,',
-     'One AVX-512 instruction in the verified assembly changed from add to xor'),
+    ('C4', 'contract', 'src/sha256.rt', 'asm fn digests16|vpternlogd zmm26 zmm21 zmm22 0xCA,', 'vpternlogd zmm26 zmm21 zmm22 0xE8,',
+     'In the fused AVX-512 kernel the benchmark runs (digests16), SHA-256\'s choose function swapped for majority: one byte of one instruction'),
     ('G1', 'guard', 'specs/Lib.antt', None, None, 'Theorem round_trip deleted from the specs'),
     ('G2', 'guard', 'src/lib.rt',
      'ensures { elim result [ Ok n ↦ (length input.now ≡ $width) × (n ≡',
@@ -51,14 +51,25 @@ CASES = [
      'Decoder contract weakened: it no longer promises the input had exactly the right length'),
 ]
 
+# A break counts as caught only if the checker fails for the reason it should: its output must match this.
+EXPECT = {'S1': r'NoProofFound: in `rejects`', 'S2': r'Gindex|parent', 'S3': r'hash_tree_root_binding_at',
+          'S4': r'AxiomNotAccepted: .*Refine\.Statement\.cheat', 'C1': r'`decode_uint(16|32|64|128)` has goals',
+          'C2': r'`decode_fixed` has goals', 'C3': r'`compress` has goals|sha256', 'C4': r'digests16',
+          'G1': r'specs/Lib\.antt: public spec statement changed or removed: pub round_trip',
+          'G2': r'src/lib\.rt: public fn signature or contract changed or removed: .*\$decode'}
+
 def tree(dst):
     shutil.rmtree(dst, ignore_errors=True); os.makedirs(dst)
     subprocess.run(f'git -C {repo} archive {commit} | tar -x -C {dst}', shell=True, check=True)
 
 def mutate(root, f, old, new):
+    """Replace the first `old`; 'ANCHOR|old' replaces the first `old` after ANCHOR."""
     p = os.path.join(root, f); s = open(p).read()
-    assert s.count(old) >= 1, (f, old)
-    open(p, 'w').write(s.replace(old, new, 1))
+    start = 0
+    if '|' in old:
+        anchor, old = old.split('|', 1); start = s.index(anchor)
+    i = s.index(old, start)
+    open(p, 'w').write(s[:i] + new + s[i + len(old):])
 
 def delete_theorem(root):
     p = os.path.join(root, 'specs/Lib.antt'); s = open(p).read()
@@ -72,7 +83,11 @@ def diff(a, b, f):
 
 def record(case, verdict, caught, excerpt, d='', seconds=0):
     cid, layer, f, _, _, what = case
-    line = dict(id=cid, layer=layer, file=f, what=what, verdict=verdict, caught=caught,
+    if cid in EXPECT and verdict == 'rejected':
+        log = open(os.path.join(out, cid + '.log')).read()
+        if not re.search(EXPECT[cid], log):
+            verdict, caught = 'rejected for another reason', False
+    line = dict(id=cid, layer=layer, file=f, what=what, verdict=verdict, caught=caught, expect=EXPECT.get(cid),
                 excerpt=excerpt[:1800], diff=d, seconds=round(seconds))
     with open(os.path.join(out, 'results.jsonl'), 'a') as fh: fh.write(json.dumps(line, ensure_ascii=False) + '\n')
     print(cid, verdict, flush=True)

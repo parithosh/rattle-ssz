@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Timing phases for docs/bench-clean. Every sample runs pinned to CPU 1.
-# Usage: measure.sh PHASE...   (go, rust, rattle, typed, forks, history)
+# Usage: measure.sh [PHASE...]   (go rust rattle typed forks history; no argument runs them all)
+# Paths: OUT (results), RES (pk910/ssz-benchmark res/), BINS (built rattle-ssz binaries), RC (the Rust
+# competitor harness, built as target-native and target-noavx), SSZ_BENCH (the ssz-benchmark checkout).
 set -uo pipefail
-out=/home/user/workspace/repo/docs/bench-clean
-res=$HOME/ssz-benchmark/res
-bins=$HOME/bins
+out=${OUT:-$(cd "$(dirname "$0")" && pwd)}
+res=${RES:-$HOME/ssz-benchmark/res}
+bins=${BINS:-$HOME/bins}
 cpu=1
 mkdir -p "$out"
 cases=(block-mainnet block-minimal state-mainnet state-minimal)
@@ -13,16 +15,18 @@ log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$out/run.log"; }
 # sample CSV LIBRARY VARIANT CASE OP COMMAND... : one run, one row.
 sample() {
     local csv=$1 lib=$2 variant=$3 case=$4 op=$5; shift 5
-    local line
-    line=$(taskset -c $cpu "$@" 2>>"$out/stderr.log" | awk '$NF == "ns/op" { print $3 }')
-    if [ -n "$line" ]; then echo "$lib,$variant,$case,$op,$line" >> "$csv"
-    else log "FAILED $lib $variant $case $op"; fi
+    local output status line
+    # A row counts only if the process exits 0: every binary checks its result (bytes and root) after timing.
+    output=$(taskset -c $cpu "$@" 2>>"$out/stderr.log"); status=$?
+    line=$(awk '$NF == "ns/op" { print $3 }' <<< "$output")
+    if [ $status -eq 0 ] && [ -n "$line" ]; then echo "$lib,$variant,$case,$op,$line" >> "$csv"
+    else log "FAILED $lib $variant $case $op (exit $status)"; failures=$((failures + 1)); fi
 }
 header() { [ -f "$1" ] || echo "library,variant,case,op,sample_ns" > "$1"; }
 
 phase_go() {
-    log "go: pk910/ssz-benchmark $(git -C $HOME/ssz-benchmark rev-parse HEAD)"
-    cd $HOME/ssz-benchmark
+    log "go: pk910/ssz-benchmark $(git -C ${SSZ_BENCH:-$HOME/ssz-benchmark} rev-parse HEAD)"
+    cd ${SSZ_BENCH:-$HOME/ssz-benchmark}
     rm -f ./*_results.txt
     PATH=$HOME/goroot/bin:$PATH GOTOOLCHAIN=local CGO_ENABLED=1 BENCH_CPUS=$cpu BENCH_COUNT=10 scripts/run-benchmarks.sh >> "$out/run.log" 2>&1
     mkdir -p "$out/go-raw"; cp ./*_results.txt "$out/go-raw/"
@@ -33,7 +37,7 @@ phase_rust() {
     local csv=$out/rust.csv; header "$csv"
     for v in native noavx; do
         for l in lighthouse ssz-rs grandine libssz; do
-            local bin=$HOME/rc/target-$v/release/$l
+            local bin=${RC:-$HOME/rc}/target-$v/release/$l
             [ -x "$bin" ] || { log "missing $bin"; continue; }
             log "rust $l $v"
             for case in "${cases[@]}"; do
@@ -102,5 +106,8 @@ phase_history() {
     done
 }
 
-for p in "$@"; do phase_$p; done
-log "phases done: $*"
+failures=0
+phases=("$@"); [ ${#phases[@]} -eq 0 ] && phases=(go rust rattle typed forks history)
+for p in "${phases[@]}"; do declare -F "phase_$p" >/dev/null || { echo "unknown phase $p" >&2; exit 2; }; phase_$p; done
+log "phases done: ${phases[*]}; failed samples: $failures"
+[ $failures -eq 0 ]
