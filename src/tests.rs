@@ -497,6 +497,53 @@ fn packed_roots_agree_through_the_wide_kernel_and_the_eight_lanes() {
     }
 }
 
+/// consensus-specs simple-serialize.md, Union: the selector is the option's index, so data may sit at selector 0
+/// when the first option is not None. Roots from hashlib: sha256(root(value) ++ selector as a uint64 chunk).
+#[test]
+fn legacy_union_data_at_selector_zero() {
+    let one = Schema::Union(vec![(0, Schema::Uint64)]);
+    let v = Value::Selected(0, Box::new(Value::Uint64(0x0102030405060708)));
+    let bytes = vec![0, 8, 7, 6, 5, 4, 3, 2, 1];
+    assert_eq!(one.encode(&v).unwrap(), bytes);
+    assert_eq!(one.decode(&bytes).unwrap(), v);
+    assert_eq!(one.hash_tree_root(&v).unwrap(), [
+        52, 252, 241, 78, 242, 151, 34, 150, 23, 226, 193, 95, 74, 85, 219, 203, 163, 15, 10, 214, 142, 53, 192, 138,
+        25, 209, 181, 193, 118, 186, 8, 10,
+    ]);
+    assert_eq!(one.decode(&[1, 0, 0, 0, 0, 0, 0, 0, 0]), Err(Error::Type));
+    assert_eq!(one.decode(&[0, 1]), Err(Error::Length));
+
+    let two = Schema::Union(vec![(0, Schema::Uint64), (1, Schema::Uint32)]);
+    let a = Value::Selected(0, Box::new(Value::Uint64(9)));
+    let b = Value::Selected(1, Box::new(Value::Uint32(7)));
+    assert_eq!(two.encode(&a).unwrap(), vec![0, 9, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(two.encode(&b).unwrap(), vec![1, 7, 0, 0, 0]);
+    assert_eq!(two.decode(&[1, 7, 0, 0, 0]).unwrap(), b);
+    assert_eq!(two.hash_tree_root(&a).unwrap(), [
+        126, 209, 199, 42, 10, 11, 186, 64, 209, 189, 14, 211, 140, 250, 107, 142, 135, 132, 31, 182, 76, 81, 135, 35,
+        241, 216, 200, 43, 9, 16, 113, 115,
+    ]);
+    assert_eq!(two.hash_tree_root(&b).unwrap(), [
+        27, 188, 2, 69, 201, 172, 73, 227, 9, 107, 53, 26, 211, 102, 133, 77, 98, 213, 53, 110, 230, 236, 113, 29,
+        162, 235, 230, 87, 211, 87, 24, 178,
+    ]);
+    // Several selectors may share a type.
+    let same = Schema::Union(vec![(0, Schema::Uint8), (1, Schema::Uint8)]);
+    assert_eq!(same.decode(&[1, 5]).unwrap(), Value::Selected(1, Box::new(Value::Uint8(5))));
+
+    // Still refused: a selector used twice, one above 127, None after data, and a compatible union at 0.
+    let data = Value::Selected(0, Box::new(Value::Uint8(1)));
+    for bad in [
+        Schema::Union(vec![(0, Schema::Uint8), (0, Schema::Uint16)]),
+        Schema::Union(vec![(0, Schema::Uint8), (128, Schema::Uint16)]),
+        Schema::Union(vec![(0, Schema::Uint8), (1, Schema::None)]),
+    ] {
+        assert_eq!(bad.encode(&data), Err(Error::Schema));
+        assert_eq!(bad.decode(&[0, 1]), Err(Error::Schema));
+    }
+    assert_eq!(Schema::CompatibleUnion(vec![(0, Schema::Uint8)]).decode(&[0, 1]), Err(Error::Schema));
+}
+
 #[test]
 fn legacy_union_none_option() {
     let schema = Schema::Union(vec![
@@ -544,7 +591,7 @@ fn legacy_union_none_option() {
 
     for bad in [
         Schema::Union(vec![(1, Schema::Uint8), (0, Schema::None)]),
-        Schema::Union(vec![(0, Schema::Uint8), (1, Schema::Uint16)]),
+        Schema::Union(vec![(0, Schema::Uint8), (0, Schema::None)]),
         Schema::Union(vec![(0, Schema::None)]),
         Schema::Union(vec![(1, Schema::None), (2, Schema::Uint8)]),
         Schema::Union(vec![(1, Schema::None)]),
