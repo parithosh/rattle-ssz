@@ -196,6 +196,8 @@ def num_spec(n):
 def spec(s, minimal='false'):
     """The schema as AnTT text, with the preset `minimal`."""
     k = s[0]
+    if k == 'none':
+        return 'none_option'
     if k == 'uint':
         return f'unsigned {s[1]}'
     if k == 'bool':
@@ -280,6 +282,8 @@ def rowed(s):
 
 def rust_type(s):
     k = s[0]
+    if k == 'none':
+        return 'NoneValue'
     if k == 'uint':
         return {1: 'u8', 2: 'u16', 4: 'u32', 8: 'u64', 16: 'u128', 32: 'U256'}[s[1]]
     if k == 'bool':
@@ -1506,6 +1510,8 @@ def checked_type(name, variable_item, fixed_item=False):
 def rt_schema(s):
     """A schema's runtime `Schema`, in a function with `minimal` in scope."""
     k = s[0]
+    if k == 'none':
+        return 'Schema::None'
     if k == 'uint':
         return {1: 'Schema::Uint8', 2: 'Schema::Uint16', 4: 'Schema::Uint32', 8: 'Schema::Uint64', 16: 'Schema::Uint128',
                 32: 'Schema::Uint256'}[s[1]]
@@ -1632,7 +1638,7 @@ def exotic_type(name, variable_item):
         rt.append('        let (tag, rest) = match bytes.split_first() { Some(p) => p, None => return Err(Error::Type) };')
         rt.append('        match *tag {')
         for tag, o, ty in t[1]:
-            rt.append(f'            {tag} => match {ty[1]}::read_at(rest, minimal) {{ Ok(v) => Ok({name}::{variant(o)}(v)), Err(e) => Err(e) }},')
+            rt.append(f'            {tag} => match {rust_type(ty)}::read_at(rest, minimal) {{ Ok(v) => Ok({name}::{variant(o)}(v)), Err(e) => Err(e) }},')
         rt.append('            _ => Err(Error::Type),\n        }\n    }\n')
     else:
         if t[1][0] == 'struct':
@@ -1713,34 +1719,38 @@ def exotic_type(name, variable_item):
     if t[0] == 'union':
         opts = t[1]
         k = len(opts)
-        assert k >= 2, f'{name}: a union needs two options'
         arm = lambda j, n: 'inr (' * j + ('inl way' if j < n - 1 else 'way') + ')' * j
         nth = lambda base, j: base if j <= 1 else f'{base}-{j}'
         ss = 'choices [ ' + ', '.join(f'({tag}, {spec(ty, "m")})' for tag, o, ty in opts) + ' ]'
         wl, rl = ('compat_write', 'compat_read') if t[2] else ('union_write', 'union_read')
-        # size_at: the option's size and the selector
-        arms = []
-        for j, (tag, o, ty) in enumerate(opts):
+        # size_at: the option's size and the selector. One option is no branch: its value is the field of `self`.
+        def by_option(body):
+            if k == 1:
+                tag, o, ty = opts[0]
+                return '    let m = known.args.minimal in let way = known in\n' + body(0, tag, o, ty, 'fields_of-self', None)
+            arms = [f'      {arm(j, k)} ↦\n' + body(j, tag, o, ty, f'in-{variant(o)}', 'way.n-is') for j, (tag, o, ty) in enumerate(opts)]
+            return '    let m = known.args.minimal in\n    elim known.match-self.branch [\n' + '\n    |'.join(arms).replace('      ', '    ', 1) + ' ]'
+
+        def size_body(j, tag, o, ty, fn, nis):
             V, os_ = variant(o), spec(ty, 'm')
             call = 'size_at' if j == 0 else f'size_at-in-{V}'
             okn = 'in-Ok' if j == 0 else nth('in-Ok-size_at', j)
-            arms.append(f'      {arm(j, k)} ↦\n'
-                        f'        let x = way.in-{V}.field-0 in let u = {wl} ({ss}) {tag} ({os_}) x (grind) in\n'
-                        f'        let e = rw way.{okn}.is at way.{call}.ensures.value in\n'
-                        f'        let len : known.match-self.n ≡ length (write_value ({os_}) x).1 = grind (way.n-is, e.1) in\n'
-                        f'        rw (way.in-{V}.is) (u.2 ({T}_valid m) e.0 (grind (len, known.if-n-ge4294967295.is)), grind (u.0, len))')
-        goal('size_at-returns', '    let m = known.args.minimal in\n    elim known.match-self.branch [\n' + '\n    |'.join(arms).replace('      ', '    ', 1) + ' ]')
+            n = 'known.match-self.n' if nis else 'known.in-Ok.field-0'
+            return (f'        let x = way.{fn}.field-0 in let u = {wl} ({ss}) {tag} ({os_}) x (grind) in\n'
+                    f'        let e = rw way.{okn}.is at way.{call}.ensures.value in\n'
+                    f'        let len : {n} ≡ length (write_value ({os_}) x).1 = grind ({nis + ", " if nis else ""}e.1) in\n'
+                    f'        rw (way.{fn}.is) (u.2 ({T}_valid m) e.0 (grind (len, known.if-n-ge4294967295.is)), grind (u.0, len))')
+        goal('size_at-returns', by_option(size_body))
+
         # write_at: the selector, then the option
-        arms = []
-        for j, (tag, o, ty) in enumerate(opts):
+        def write_body(j, tag, o, ty, fn, nis):
             V, os_ = variant(o), spec(ty, 'm')
             app = 'append_bytes' if j == 0 else f'append_bytes-in-{V}'
             wr = 'write_at' if j == 0 else f'write_at-in-{V}'
-            arms.append(f'      {arm(j, k)} ↦\n'
-                        f'        let x = way.in-{V}.field-0 in let u = {wl} ({ss}) {tag} ({os_}) x (grind) in\n'
-                        f'        rw (way.in-{V}.is, u.0) (way.{wr}.ensures.value ∙ ap (λ b. b ++ (write_value ({os_}) x).1) way.{app}.ensures.value ∙\n'
-                        f'            append_assoc known.args.out.old [ {tag} ] (write_value ({os_}) x).1)')
-        goal('write_at-returns', '    let m = known.args.minimal in\n    elim known.match-self.branch [\n' + '\n    |'.join(arms).replace('      ', '    ', 1) + ' ]')
+            return (f'        let x = way.{fn}.field-0 in let u = {wl} ({ss}) {tag} ({os_}) x (grind) in\n'
+                    f'        rw (way.{fn}.is, u.0) (way.{wr}.ensures.value ∙ ap (λ b. b ++ (write_value ({os_}) x).1) way.{app}.ensures.value ∙\n'
+                    f'            append_assoc known.args.out.old [ {tag} ] (write_value ({os_}) x).1)')
+        goal('write_at-returns', by_option(write_body))
         # read_at: the selector picks the option that reads the rest
         arms = []
         for j, (tag, o, ty) in enumerate(opts):
@@ -1918,7 +1928,29 @@ def read_description(path):
             tag, name = head.split()
             fields.append((int(tag), name, description_type(t)))
             names[current].append(name)
+    for name, t in schemas.items():
+        if t[0] == 'union':
+            check_union(name, t[1], t[2], schemas)
     return schemas, names
+
+
+def check_union(name, options, compatible, schemas):
+    """Refuse the unions the model refuses (`Valid` in specs/Lib.antt), saying why. EthLib models only EIP-7495
+    compatible unions, and refuses the same ones: no options, a selector outside 1..127, or one used twice."""
+    kind_ = 'compatible_union' if compatible else 'union'
+    assert options, f'{name}: a {kind_} needs an option'
+    tags = [o[0] for o in options]
+    assert len(set(tags)) == len(tags), f'{name}: selector {[x for x in tags if tags.count(x) > 1][0]} is used twice'
+    for i, (tag, o, ty) in enumerate(options):
+        if ty == ('none',):
+            assert not compatible, (f'{name}: an EIP-7495 compatible union has no None option (EthLib refuses it, '
+                                    'and so does the model: selectors are 1..127)')
+            assert tag == 0 and i == 0, f'{name}: None must be the first option, at selector 0'
+            assert len(options) > 1, f'{name}: a union of only None is not valid SSZ'
+        else:
+            assert 0 < tag < 128, (f'{name}: option {o} has selector {tag}; the model takes 1..127 for an option with '
+                                   'data, and keeps 0 for None' + (' (EthLib too)' if compatible else ''))
+            assert ty[0] == 'struct' and ty[1] in schemas, f'{name}: option {o} must be a declared type or none'
 
 
 def description_type(t):
@@ -1935,6 +1967,8 @@ def description_type(t):
         return ('uint', int(t[4:]) // 8)
     if t == 'bool':
         return ('bool',)
+    if t == 'none':
+        return ('none',)
     if re.fullmatch(r'bytes\d+', t):
         assert 0 < int(t[5:]) < 2 ** 32, t
         return ('byte_vector', num(t[5:]))
@@ -1955,7 +1989,8 @@ def schema_text(name):
 
 TYPES_HEAD = '''-- Generated by tools/structs.py from tools/structs/{family}.ssz. Do not edit.
 from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list,
-    bit_vector, bit_list, vector_of, list_of, container, members, union_of, compatible_union, choices, progressive_of
+    bit_vector, bit_list, vector_of, list_of, container, members, union_of, compatible_union, choices, progressive_of,
+    none_option
 from std.Bool use Bool, cond, true, false
 from std.List use [], ◌∷◌
 '''
@@ -2014,7 +2049,7 @@ def generate(fork):
             f'\nabbrev pub {F}_{t} : Bool → Schema\n{F}_{t} minimal = {schema_text(t)}\n' for t in SCHEMAS))
     head = RT_HEAD.format(Fork=Fork, schema_file=schema_file, forks_use=forks_use)
     if SM not in ('specs.', 'Forks.'):
-        head = head.replace(f'the {Fork} schemas of specs/{schema_file}', f'tools/structs/{fork}.ssz') + 'use crate::sha256::pair;\nuse super::uint64_root;\n'
+        head = head.replace(f'the {Fork} schemas of specs/{schema_file}', f'tools/structs/{fork}.ssz') + 'use crate::sha256::pair;\nuse super::{uint64_root, NoneValue};\n'
     (ROOT / f'src/structs/{fork}.rt').write_text(head + '\n' + '\n'.join(rts))
     imports = ', '.join(f'{F}_{t}' for t in plain_types + checked + exotic)
     (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + '\n' + '\n'.join(sps))
@@ -2027,7 +2062,7 @@ def generate(fork):
         proof_head += (f'from Rattle.ssz.specs.Structs{Fork} use ' + ', '.join(f'{F}_{t}_valid' for t in exotic) +
                        ''.join(f', {F}_{t}_native' for t in exotic if SCHEMAS[t][0] == 'progressive') + '\n'
                        'from Rattle.ssz.specs.StructsExotic use union_write, compat_write, union_read, compat_read, union_read_none\n'
-                       'from Rattle.ssz.specs use choices\n')
+                       'from Rattle.ssz.specs use choices, none_option\n')
     (ROOT / f'proofs/Structs{Fork}.antt').write_text(proof_head + '\n' + '\n'.join(pfs))
 
 

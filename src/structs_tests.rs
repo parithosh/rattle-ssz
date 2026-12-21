@@ -128,10 +128,10 @@ fn a_preset_limit_is_the_presets() {
 // ---- types from a description (tools/structs/examples.ssz): any container, union or progressive type
 
 use structs::examples::{
-    self as ex, Album, Circle, CircleBody, Figure, Item, Note, Path, Pixel, Point, Polygon, Reading, Record, Scene,
-    Shape, Square, SquareBody,
+    self as ex, Album, Circle, CircleBody, Figure, Item, Note, Path, Lone, Maybe, Only, Pixel, Point, Polygon, Reading,
+    Record, Scene, Shape, Square, SquareBody,
 };
-use structs::U256;
+use structs::{NoneValue, U256};
 
 fn polygon() -> Polygon {
     Polygon {
@@ -172,7 +172,14 @@ fn scene(items: usize) -> Scene {
             .collect(),
         levels: vec![1, u16::MAX, 300],
         peaks: vec![u32::MAX, 0, 65536],
+        only: Only::Point(Point { x: 21, y: 34 }),
+        maybes: vec![Maybe::Empty(NoneValue::new()), Maybe::Note(note()), Maybe::Empty(NoneValue::new())],
+        lone: Lone::Circle(Circle(CircleBody { radius: 9, center: Point { x: 1, y: 0 } })),
     }
+}
+
+fn note() -> Note {
+    Note { author: Point { x: 2, y: 3 }, text: b"maybe".to_vec(), seen: Bitlist::from_bytes(&[0b0000_0101]).unwrap(), digest: [8; 64] }
 }
 
 #[test]
@@ -240,5 +247,39 @@ fn a_union_refuses_what_the_generic_codec_refuses() {
     for bad in [vec![], vec![0], vec![3, 0, 0], [vec![2], good[1..].to_vec()].concat(), good[..5].to_vec()] {
         assert!(Shape::ssz_decode(&bad).is_err(), "{bad:?}");
         assert!(ex::schema_Shape(false).decode(&bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn one_option_and_optional_unions_match_the_generic_codec() {
+    fn check(bytes: &[u8], root: Root, schema: Schema) {
+        let value = schema.decode(bytes).unwrap();
+        assert_eq!(schema.encode(&value).unwrap(), bytes);
+        assert_eq!(root, schema.hash_tree_root(&value).unwrap());
+    }
+    let only = Only::Point(Point { x: 5, y: 6 });
+    let bytes = only.ssz_encode().unwrap();
+    assert_eq!(bytes[0], 5);
+    assert_eq!(Only::ssz_decode(&bytes), Ok(only.clone()));
+    check(&bytes, only.hash_tree_root().unwrap(), ex::schema_Only(false));
+    let lone = scene(0).lone;
+    let bytes = lone.ssz_encode().unwrap();
+    assert_eq!(Lone::ssz_decode(&bytes), Ok(lone.clone()));
+    check(&bytes, lone.hash_tree_root().unwrap(), ex::schema_Lone(false));
+    for m in [Maybe::Empty(NoneValue::new()), Maybe::Note(note())] {
+        let bytes = m.ssz_encode().unwrap();
+        assert_eq!(Maybe::ssz_decode(&bytes), Ok(m.clone()));
+        check(&bytes, m.hash_tree_root().unwrap(), ex::schema_Maybe(false));
+    }
+    assert_eq!(Maybe::Empty(NoneValue::new()).ssz_encode().unwrap(), vec![0]);
+    // A selector the union lacks, None with bytes after it, and no selector at all are refused, as the generic codec does.
+    let good = only.ssz_encode().unwrap();
+    for (bad, schema, ours) in [
+        ([vec![1], good[1..].to_vec()].concat(), ex::schema_Only(false), Only::ssz_decode(&[vec![1], good[1..].to_vec()].concat()).is_err()),
+        (vec![0, 0], ex::schema_Maybe(false), Maybe::ssz_decode(&[0, 0]).is_err()),
+        (vec![], ex::schema_Maybe(false), Maybe::ssz_decode(&[]).is_err()),
+    ] {
+        assert!(ours, "{bad:?}");
+        assert!(schema.decode(&bad).is_err(), "{bad:?}");
     }
 }
