@@ -1,0 +1,163 @@
+-- Streaming encoder and decoder: what they emit and what they hold, stated over `write_value` and `read_value`.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌*◌
+from native.List use length, take, drop, length-append, take-append, drop-append, length-drop, take-nil, drop-nil, drop_of_length-le, take_of_length-le
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, subst, sym
+from package.Rattle.ssz.specs use Slot, inline_bytes, pointer, Fits, header, payload, variables, head_size
+from package.Rattle.ssz.specs use Schema, Value, Writer, write_value, write_parts, smaller_writes, write_child, values, values_length,
+    write_sequence, Repeats, repeats_child, homogeneous, fixed, fixed_slots, fixed_empty, field_widths, widths, child, schema_size,
+    list_of, vector_of, serialize_fields, more_values, repeated, value_count
+from std.Option use some, none
+from native.List use drop-drop
+from std.List use append-nil
+
+-- The inline slots of a sequence hold parts of their own width.
+abbrev pub InlineOk : List Slot → List (List ℕ) → Type 0
+InlineOk [] [] = Unit {0}
+InlineOk (inline_bytes n ∷ ss) (x ∷ xs) = (length x ≡ n) × InlineOk ss xs
+InlineOk (pointer ∷ ss) (x ∷ xs) = InlineOk ss xs
+InlineOk _ _ = ⊥
+
+-- The bytes the variable parts take after the header.
+abbrev pub tail_size : List Slot → List (List ℕ) → ℕ
+tail_size (inline_bytes n ∷ ss) (x ∷ xs) = tail_size ss xs
+tail_size (pointer ∷ ss) (x ∷ xs) = length x + tail_size ss xs
+tail_size _ _ = 0
+
+pub tail_payload : (ss : List Slot) (xs : List (List ℕ)) → length (payload (variables ss xs)) ≡ tail_size ss xs
+tail_payload [] xs = refl
+tail_payload (inline_bytes n ∷ ss) [] = refl
+tail_payload (pointer ∷ ss) [] = refl
+tail_payload (inline_bytes n ∷ ss) (x ∷ xs) = tail_payload ss xs
+tail_payload (pointer ∷ ss) (x ∷ xs) = grind (length-append x (payload (variables ss xs)), tail_payload ss xs)
+
+pub fits_inline : (ss : List Slot) (xs : List (List ℕ)) (p : ℕ) → Fits ss xs p → InlineOk ss xs
+fits_inline [] [] p fit = tt
+fits_inline (inline_bytes n ∷ ss) (x ∷ xs) p fit = (fit.0, fits_inline ss xs p fit.1)
+fits_inline (pointer ∷ ss) (x ∷ xs) p fit = fits_inline ss xs (p + length x) fit.1
+fits_inline [] (x ∷ xs) p fit = absurd fit
+fits_inline (inline_bytes n ∷ ss) [] p fit = absurd fit
+fits_inline (pointer ∷ ss) [] p fit = absurd fit
+
+-- Every offset lies below the end of the payload, so a bounded end makes every offset fit.
+pub inline_fits : (ss : List Slot) (xs : List (List ℕ)) (p : ℕ) → InlineOk ss xs → p + tail_size ss xs < 2 ^ 32 → Fits ss xs p
+inline_fits [] [] p ok small = tt
+inline_fits (inline_bytes n ∷ ss) (x ∷ xs) p ok small = (ok.0, inline_fits ss xs p ok.1 small)
+inline_fits (pointer ∷ ss) (x ∷ xs) p ok small = (omega only small, inline_fits ss xs (p + length x) ok (omega only small))
+inline_fits [] (x ∷ xs) p ok small = absurd ok
+inline_fits (inline_bytes n ∷ ss) [] p ok small = absurd ok
+inline_fits (pointer ∷ ss) [] p ok small = absurd ok
+
+-- A window of a concatenation is the window of the first part, then what is left of the window in the second.
+pub cut_append : (f k : ℕ) (x r : List ℕ) →
+    take k (drop f (x ++ r)) ≡ take k (drop f x) ++ take (k - (length x - f)) (drop (f - length x) r)
+cut_append f k x r = rw (drop-append f x r, take-append k (drop f x) (drop (f - length x) r), length-drop f x) refl
+
+pub cut_head : (k t : ℕ) (b : List ℕ) → 0 < k → take k (t ∷ b) ≡ t ∷ take (k - 1) b
+cut_head zero t b bad = absurd (omega only bad)
+cut_head (suc k) t b _ = ap (λ n. t ∷ take n b) (omega)
+
+pub cut_tail : (f : ℕ) (t : ℕ) (b : List ℕ) → 0 < f → drop f (t ∷ b) ≡ drop (f - 1) b
+cut_tail zero t b bad = absurd (omega only bad)
+cut_tail (suc f) t b _ = ap (λ n. drop n b) (omega)
+
+pub cut_past : (f k : ℕ) (b : List ℕ) → length b ≤ f → take k (drop f b) ≡ []
+cut_past f k b le = rw (drop_of_length-le b {i = f} le) (take-nil k)
+
+pub cut_none : (f : ℕ) (b : List ℕ) → take 0 (drop f b) ≡ []
+cut_none f b = refl
+
+-- One part of a window: emitted when the window starts inside it, skipped when the window starts past it.
+pub step_inside : (out0 t out x r : List ℕ) (f k : ℕ) → f < length x →
+    out0 ++ t ≡ out ++ take k (drop f (x ++ r)) →
+    out0 ++ t ≡ (out ++ take k (drop f x)) ++ take (k - (length x - f)) (drop 0 r)
+step_inside out0 t out x r f k lt eq =
+    let zero_left : f - length x ≡ 0 = omega in
+    eq ∙ rw (cut_append f k x r, zero_left, append_assoc out (take k (drop f x)) (take (k - (length x - f)) (drop 0 r))) refl
+
+pub step_past : (out0 t out x r : List ℕ) (f k : ℕ) → length x ≤ f →
+    out0 ++ t ≡ out ++ take k (drop f (x ++ r)) →
+    out0 ++ t ≡ out ++ take k (drop (f - length x) r)
+step_past out0 t out x r f k le eq =
+    let none_left : k - (length x - f) ≡ k = omega in
+    eq ∙ rw (cut_append f k x r, cut_past f k x le, none_left) refl
+
+-- ---- a list or vector of fixed-size items writes the items' encodings back to back, with no offsets
+
+abbrev pub item_bytes : Schema → List Value → List ℕ
+item_bytes s [] = []
+item_bytes s (v ∷ vs) = (write_value s v).1 ++ item_bytes s vs
+
+abbrev pub ItemsOk : Schema → ℕ → List Value → Type 0
+ItemsOk s w [] = Unit {0}
+ItemsOk s w (v ∷ vs) = (write_value s v).0 × (length (write_value s v).1 ≡ w) × ItemsOk s w vs
+
+pub header_inline : (w p : ℕ) (xs : List (List ℕ)) → header (fixed_slots w (length xs)) xs p ≡ payload xs
+header_inline w p [] = refl
+header_inline w p (x ∷ xs) = ap (λ t. x ++ t) (header_inline w p xs)
+
+pub parts_cons : (wr : Writer) (p s : Schema) (i : ℕ) (v : Value) (vs : List Value) → child p i ≡ some s →
+    (write_parts wr p i (values (v ∷ vs))).1 ≡ (wr s v).1 ∷ (write_parts wr p (suc i) (values vs)).1
+parts_cons wr p s i v vs hit = rw (hit) refl
+
+pub parts_ok : (wr : Writer) (p s : Schema) (i : ℕ) (v : Value) (vs : List Value) → child p i ≡ some s →
+    (write_parts wr p i (values (v ∷ vs))).0 → (wr s v).0 × (write_parts wr p (suc i) (values vs)).0
+parts_ok wr p s i v vs hit = rw (hit) (λ ok. ok)
+
+pub items_parts : (p s : Schema) (w i : ℕ) (vs : List Value) → schema_size s < schema_size p →
+    ((j : ℕ) → j < i + length vs → child p j ≡ some s) →
+    let r = write_parts (smaller_writes p) p i (values vs) in
+    r.0 → InlineOk (fixed_slots w (length vs)) r.1 →
+    ItemsOk s w vs × (payload r.1 ≡ item_bytes s vs) × (length r.1 ≡ length vs)
+items_parts p s w i [] small all ok fine = (tt, refl, refl)
+items_parts p s w i (v ∷ vs) small all ok fine =
+    let hit = all i omega in
+    let same = write_child p s small in
+    let shape = parts_cons (smaller_writes p) p s i v vs hit in
+    let oks = parts_ok (smaller_writes p) p s i v vs hit ok in
+    let r1 = write_parts (smaller_writes p) p (suc i) (values vs) in
+    let cons = shape ∙ ap (λ f. (f v).1 ∷ r1.1) same in
+    let fine1 = subst (λ z. InlineOk (fixed_slots w (length (v ∷ vs))) z) cons fine in
+    let first = subst (λ f. (f v).0) same oks.0 in
+    let rest = items_parts p s w (suc i) vs small (λ j lt. all j omega) oks.1 fine1.1 in
+    ((first, fine1.0, rest.0), ap payload cons ∙ ap (λ t. (write_value s v).1 ++ t) rest.1, ap length cons ∙ ap suc rest.2)
+
+pub repeats_smaller : (p s : Schema) → Repeats p s → schema_size s < schema_size p
+repeats_smaller (list_of t k) s same = grind (same)
+repeats_smaller (vector_of t k) s same = grind (same)
+repeats_smaller _ s same = absurd same
+
+pub fixed_items : (p s : Schema) (w : ℕ) (vs : List Value) → Repeats p s → fixed s ≡ some w →
+    let r = write_sequence (smaller_writes p) p (values vs) in r.0 →
+    ItemsOk s w vs × (r.1 ≡ item_bytes s vs)
+fixed_items p s w vs rep hit ((arity, children, ok, fit), small) =
+    let n = length vs in let m = value_count (values vs) in
+    let cnt : m ≡ n = values_length vs in
+    let ss = widths (field_widths p m) in
+    let xs = (write_parts (smaller_writes p) p 0 (values vs)).1 in
+    let all : (j : ℕ) → j < m → child p j ≡ some s = λ j lt. repeats_child p s m j rep arity lt in
+    let slots : ss ≡ fixed_slots w n = homogeneous p s m all ∙ ap (λ o. repeated o m) hit ∙ ap (fixed_slots w) cnt in
+    let fine : InlineOk (fixed_slots w n) xs = subst (λ z. InlineOk z xs) slots (fits_inline ss xs (head_size ss) fit) in
+    let got = items_parts p s w 0 vs (repeats_smaller p s rep) (λ j lt. all j (omega only (lt, cnt))) ok fine in
+    let ss2 : ss ≡ fixed_slots w (length xs) = slots ∙ ap (fixed_slots w) (sym got.2) in
+    let bytes : serialize_fields ss xs ≡ item_bytes s vs =
+        rw (ss2, header_inline w (head_size (fixed_slots w (length xs))) xs, fixed_empty w xs, append-nil (payload xs), got.1) refl in
+    (got.0, bytes)
+
+pub items_length : (s : Schema) (w : ℕ) (vs : List Value) → ItemsOk s w vs → length (item_bytes s vs) ≡ length vs * w
+items_length s w [] ok = omega
+items_length s w (v ∷ vs) ok =
+    grind (length-append (write_value s v).1 (item_bytes s vs), items_length s w vs ok.2)
+
+-- Skipping whole items skips their bytes.
+pub items_skip : (s : Schema) (w q : ℕ) (vs : List Value) → ItemsOk s w vs →
+    (drop (q * w) (item_bytes s vs) ≡ item_bytes s (drop q vs)) × ItemsOk s w (drop q vs)
+items_skip s w zero vs ok = let none : 0 * w ≡ 0 = omega in (ap (λ n. drop n (item_bytes s vs)) none, ok)
+items_skip s w (suc q) [] ok = (drop-nil (suc q * w), tt)
+items_skip s w (suc q) (v ∷ vs) ok =
+    let x = (write_value s v).1 in let rest = item_bytes s vs in
+    let ih = items_skip s w q vs ok.2 in
+    let past : drop w (x ++ rest) ≡ rest = grind (drop-append w x rest, drop_of_length-le x {i = w} (omega only ok.1)) in
+    let sum : suc q * w ≡ w + q * w = omega in
+    let split : drop (suc q * w) (x ++ rest) ≡ drop (q * w) (drop w (x ++ rest)) = ap (λ n. drop n (x ++ rest)) sum ∙ sym (drop-drop (q * w) w (x ++ rest)) in
+    (split ∙ ap (drop (q * w)) past ∙ ih.0, ih.1)

@@ -1,0 +1,331 @@
+#![dialect(Rust)]
+
+ghost { from Rattle.ssz.types use Error };
+ghost { use Rattle.ssz.specs.Streaming };
+
+use crate::{Error, Schema, Value, add, append_bytes, encode_uint32, header_size};
+
+/// Streams the encoding of a borrowed value in chunks, without building it.
+/// Besides the borrows it holds two counters. Each `write` walks down to its window and back: it keeps one
+/// frame per schema level, the field widths of the sequences on that path, and at most one leaf's bytes.
+pub struct ValueEncoder<'a> {
+    schema: &'a Schema,
+    value: &'a Value,
+    pos: usize,
+    len: usize,
+    ghost valid: { (specs.write_value schema.now value.now).0 × (len ≡ length (specs.write_value schema.now value.now).1) × (pos ≤ len) },
+}
+
+impl ValueEncoder<'_> {
+    #[total]
+    pub fn remaining(&self) -> usize
+        ensures { result ≡ length (drop self.now.pos (specs.write_value self.now.schema.now self.now.value.now).1) }
+    {
+        self.len - self.pos
+    }
+
+    /// Appends the next `budget` bytes of the encoding, or what is left of it, and returns how many.
+    #[total]
+    pub fn write(&mut self, out: &mut Vec<u8>, budget: usize) -> usize
+        ensures { let b = drop self.old.pos (specs.write_value self.old.schema.now self.old.value.now).1 in (out.new ≡ out.old ++ take budget b) × (self.new.schema ≡ self.old.schema) × (self.new.value ≡ self.old.value) × (self.new.pos ≡ self.old.pos + result) × (result ≡ length (take budget b)) }
+    {
+        let left = self.len - self.pos;
+        let n = if budget < left { budget } else { left };
+        self.schema.emit(self.value, self.pos, n, out);
+        self.pos += n;
+        n
+    }
+}
+
+impl Schema {
+    /// Checks the value against the schema once, then streams its encoding.
+    #[total]
+    pub fn value_encoder<'a>(&'a self, value: &'a Value) -> Result<ValueEncoder<'a>, Error>
+        ensures { let r = specs.write_value self.now value.now in elim result [ Ok w ↦ r.0 × (w.schema.now ≡ self.now) × (w.value.now ≡ value.now) × (w.pos ≡ 0) × (w.len ≡ length r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match self.encoded_size(value) {
+            Ok(len) => Ok(ValueEncoder { schema: self, value, pos: 0, len }),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The length of `encode(value)`, without building it. Refuses exactly when `encode` refuses.
+    #[total]
+    pub fn encoded_size(&self, value: &Value) -> Result<usize, Error>
+        ensures { let r = specs.write_value self.now value.now in elim result [ Ok n ↦ r.0 × (n ≡ length r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if let Err(e) = self.fixed() { return Err(e); }
+        if let Self::Progressive(inner, _) = self { return inner.encoded_size(value); }
+        if let Value::Sequence(items) = value { return self.sequence_size(items); }
+        if let Self::Union(_) = self {
+            let Value::Selected(id, data) = value else { return Err(Error::Type); };
+            let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
+            let n = match option.encoded_size(data) { Ok(n) => n, Err(e) => return Err(e) };
+            return add(1, n);
+        }
+        if let Self::CompatibleUnion(_) = self {
+            let Value::CompatibleSelected(id, data) = value else { return Err(Error::Type); };
+            let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
+            let n = match option.encoded_size(data) { Ok(n) => n, Err(e) => return Err(e) };
+            return add(1, n);
+        }
+        self.leaf_size(value)
+    }
+
+    #[total]
+    fn leaf_size(&self, value: &Value) -> Result<usize, Error>
+        ensures { let r = specs.bounded_wire (specs.leaf_wire self.now value.now) in elim result [ Ok n ↦ r.0 × (n ≡ length r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match (self, value) {
+            (Self::ByteVector(n) | Self::ByteList(n), Value::Bytes(v)) => {
+                if v.len() > *n || (matches!(self, Self::ByteVector(_)) && v.len() != *n) {
+                    return Err(Error::Length);
+                }
+                add(0, v.len())
+            }
+            // Every other leaf encodes to at most an eighth of its value's size.
+            _ => match self.encode_leaf(value) { Ok(b) => Ok(b.len()), Err(e) => Err(e) },
+        }
+    }
+
+    #[total]
+    fn sequence_size(&self, items: &[Value]) -> Result<usize, Error>
+        ensures { let r = specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now) in elim result [ Ok n ↦ r.0 × (n ≡ length r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match self {
+            Self::Container(fields) => { if items.len() != fields.len() { return Err(Error::Type); } }
+            Self::Vector(_, n) => { if items.len() != *n { return Err(Error::Length); } }
+            Self::List(_, n) => { if items.len() > *n { return Err(Error::Length); } }
+            _ => return Err(Error::Type),
+        }
+        let widths = match self.field_widths(items.len()) { Ok(ws) => ws, Err(e) => return Err(e) };
+        let mut rest = items;
+        let mut slots = widths.as_slice();
+        let mut index = 0;
+        let mut head = 0;
+        let mut tail = 0;
+        while !rest.is_empty() {
+            let (v, more) = rest.split_first().unwrap();
+            let (slot, next) = slots.split_first().unwrap();
+            let field = match self.child(index) { Ok(s) => s, Err(_) => return Err(Error::Type) };
+            let n = match field.encoded_size(v) { Ok(n) => n, Err(e) => return Err(e) };
+            match *slot {
+                Some(w) => {
+                    if n != w { return Err(Error::Length); }
+                    head = match add(head, w) { Ok(k) => k, Err(e) => return Err(e) };
+                }
+                None => {
+                    head = match add(head, 4) { Ok(k) => k, Err(e) => return Err(e) };
+                    tail = match add(tail, n) { Ok(k) => k, Err(e) => return Err(e) };
+                }
+            }
+            index += 1;
+            rest = more;
+            slots = next;
+        }
+        add(head, tail)
+    }
+
+    /// The length of an encoding known to succeed. A list or vector of fixed-size items takes one multiplication.
+    #[total]
+    fn written_len(&self, value: &Value) -> usize
+        requires { (specs.write_value self.now value.now).0 }
+        ensures { result ≡ length (specs.write_value self.now value.now).1 }
+    {
+        if let Self::Progressive(inner, _) = self { return inner.written_len(value); }
+        match value {
+            Value::Sequence(items) => return self.sequence_len(items),
+            Value::Selected(id, data) => {
+                let Ok(o) = self.option(*id) else { return 0; };
+                return 1 + o.written_len(data);
+            }
+            Value::CompatibleSelected(id, data) => {
+                let Ok(o) = self.option(*id) else { return 0; };
+                return 1 + o.written_len(data);
+            }
+            Value::Bytes(v) => return v.len(),
+            Value::Bits(bits) => {
+                if matches!(self, Self::BitList(_)) { return bits.len() / 8 + 1; }
+                return (bits.len() + 7) / 8;
+            }
+            Value::Bool(_) => return 1,
+            Value::Uint8(_) => return 1,
+            Value::Uint16(_) => return 2,
+            Value::Uint32(_) => return 4,
+            Value::Uint64(_) => return 8,
+            Value::Uint128(_) => return 16,
+            Value::Uint256(v) => return v.len(),
+            Value::None => return 0,
+        }
+    }
+
+    #[total]
+    fn sequence_len(&self, items: &[Value]) -> usize
+        requires { (specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now)).0 }
+        ensures { result ≡ length (specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now)).1 }
+    {
+        if let Self::List(item, _) | Self::Vector(item, _) = self {
+            if let Ok(Some(w)) = item.fixed() { return items.len() * w; }
+        }
+        let widths = match self.field_widths(items.len()) { Ok(ws) => ws, Err(_) => return 0 };
+        let mut rest = items;
+        let mut slots = widths.as_slice();
+        let mut index = 0;
+        let mut total = 0;
+        while !rest.is_empty() {
+            let (v, more) = rest.split_first().unwrap();
+            let (slot, next) = slots.split_first().unwrap();
+            match *slot {
+                Some(w) => total += w,
+                None => {
+                    let Ok(field) = self.child(index) else { return 0; };
+                    total += 4 + field.written_len(v);
+                }
+            }
+            index += 1;
+            rest = more;
+            slots = next;
+        }
+        total
+    }
+
+    /// Appends `take budget (drop from encoding)` to `out` for an encoding known to succeed.
+    #[total]
+    fn emit(&self, value: &Value, from: usize, budget: usize, out: &mut Vec<u8>)
+        requires { (specs.write_value self.now value.now).0 }
+        ensures { out.new ≡ out.old ++ take budget (drop from (specs.write_value self.now value.now).1) }
+    {
+        if budget == 0 { return; }
+        if let Self::Progressive(inner, _) = self { return inner.emit(value, from, budget, out); }
+        match value {
+            Value::Sequence(items) => return self.emit_sequence(items, from, budget, out),
+            Value::Selected(id, data) => {
+                let Ok(o) = self.option(*id) else { return; };
+                if from == 0 {
+                    out.push(*id);
+                    return o.emit(data, 0, budget - 1, out);
+                }
+                return o.emit(data, from - 1, budget, out);
+            }
+            Value::CompatibleSelected(id, data) => {
+                let Ok(o) = self.option(*id) else { return; };
+                if from == 0 {
+                    out.push(*id);
+                    return o.emit(data, 0, budget - 1, out);
+                }
+                return o.emit(data, from - 1, budget, out);
+            }
+            Value::Bytes(v) => return append_window(out, v, from, budget),
+            _ => {
+                let Ok(bytes) = self.encode_leaf(value) else { return; };
+                return append_window(out, &bytes, from, budget);
+            }
+        }
+    }
+
+    #[total]
+    fn emit_sequence(&self, items: &[Value], from: usize, budget: usize, out: &mut Vec<u8>)
+        requires { (specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now)).0 }
+        ensures { out.new ≡ out.old ++ take budget (drop from (specs.write_sequence (specs.smaller_writes self.now) self.now (specs.values items.now)).1) }
+    {
+        if let Self::List(item, _) | Self::Vector(item, _) = self {
+            // Items of one fixed size: no header, and the window starts in item from / w.
+            if let Ok(Some(w)) = item.fixed() { return emit_items(item, w, items, from, budget, out); }
+        }
+        let Ok(widths) = self.field_widths(items.len()) else { return; };
+        let Ok(start) = header_size(&widths) else { return; };
+        let mut f = from;
+        let mut k = budget;
+        if f >= start {
+            f -= start;
+        } else {
+            // The header: each fixed part in place, and the offset of each variable part.
+            let mut rest = items;
+            let mut slots = widths.as_slice();
+            let mut index = 0;
+            let mut offset = start;
+            while !rest.is_empty() && k > 0 {
+                let (v, more) = rest.split_first().unwrap();
+                let (slot, next) = slots.split_first().unwrap();
+                let Ok(field) = self.child(index) else { return; };
+                match *slot {
+                    Some(w) => {
+                        if f < w {
+                            field.emit(v, f, k, out);
+                            k = k.saturating_sub(w - f);
+                            f = 0;
+                        } else {
+                            f -= w;
+                        }
+                    }
+                    None => {
+                        if f < 4 {
+                            append_window(out, &encode_uint32(offset as u32), f, k);
+                            k = k.saturating_sub(4 - f);
+                            f = 0;
+                        } else {
+                            f -= 4;
+                        }
+                        offset += field.written_len(v);
+                    }
+                }
+                index += 1;
+                rest = more;
+                slots = next;
+            }
+        }
+        // The variable parts, in order.
+        let mut parts = items;
+        let mut kinds = widths.as_slice();
+        let mut at = 0;
+        while !parts.is_empty() && k > 0 {
+            let (v, more) = parts.split_first().unwrap();
+            let (slot, next) = kinds.split_first().unwrap();
+            if slot.is_none() {
+                let Ok(field) = self.child(at) else { return; };
+                let n = field.written_len(v);
+                if f < n {
+                    field.emit(v, f, k, out);
+                    k = k.saturating_sub(n - f);
+                    f = 0;
+                } else {
+                    f -= n;
+                }
+            }
+            at += 1;
+            parts = more;
+            kinds = next;
+        }
+    }
+}
+
+/// Appends `take budget (drop from bytes)` of items that each encode to `w` bytes.
+#[total]
+fn emit_items(item: &Schema, w: usize, items: &[Value], from: usize, budget: usize, out: &mut Vec<u8>)
+    requires { (0 < w) × Streaming.ItemsOk item.now w items.now }
+    ensures { out.new ≡ out.old ++ take budget (drop from (Streaming.item_bytes item.now items.now)) }
+{
+    let skip = from / w;
+    if skip >= items.len() { return; }
+    let mut rest = items.split_at(skip).1;
+    let mut f = from - skip * w;
+    let mut k = budget;
+    while !rest.is_empty() && k > 0 {
+        let (v, more) = rest.split_first().unwrap();
+        item.emit(v, f, k, out);
+        k = k.saturating_sub(w - f);
+        f = 0;
+        rest = more;
+    }
+}
+
+/// Appends `take budget (drop from bytes)` to `out`.
+#[total]
+fn append_window(out: &mut Vec<u8>, bytes: &[u8], from: usize, budget: usize)
+    ensures { out.new ≡ out.old ++ take budget (drop from bytes.now) }
+{
+    if from >= bytes.len() { return; }
+    let rest = bytes.split_at(from).1;
+    let chunk = if budget < rest.len() { rest.split_at(budget).0 } else { rest };
+    append_bytes(out, chunk);
+}
