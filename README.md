@@ -325,14 +325,26 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   (`serialize_injective_of_encoding`). `embed_inj` shows by induction on the
   schema that `embed` is injective on encodable values, without our own
   round trip.
-- Generalized indices of progressive lists: `progressive_element_index`
-  shows our `get_generalized_index` of a progressive list's composite element
-  is EthLib's `progressiveChunkGindex` of its position, below 2^64, and
-  `progressive_element_depth` carries EthLib's depth law: the elements of
-  spine level `l` sit at depth `3l + 2`. Other type paths are proved against
-  our tree only, not tied to EthLib's `getGeneralizedIndex`.
-  `progressive_field_address` and `union_option_address` show fields at one
-  layout slot share an index and every union option hangs at node 2.
+- Type paths: `path_gindex` (refine/Paths.antt) shows that wherever our
+  `get_generalized_index` gives a schema path an index, EthLib's
+  `getGeneralizedIndex` gives the same path the same index. It covers
+  container fields (named by the naming, by slot in a progressive
+  container), packed basic elements (their chunk), vectors and lists of
+  composites, byte and bit arrays, the length, layout and selector mix-ins,
+  progressive lists and containers, and compatible-union options. Its
+  premises are `Shared`, `Valid`, SSZ integer widths, distinct field names
+  and progressive limits of at most 2^64; `deneb_paths` and `forks_paths`
+  discharge them for every shipped block and state. `path_selects` carries
+  EthLib's `PathSelects.reads` over: the node EthLib selects along one of our
+  paths is our tree's node at our index. The two differ in two places, both
+  proved: EthLib ignores a progressive list's limit, so it indexes positions
+  past it that our model refuses (`progressive_absent`), and our progressive
+  tree ends after 2^64 chunks while EthLib's spine continues (`spine_cap`).
+  `progressive_element_index` and `progressive_element_depth` give the
+  progressive case in EthLib's level arithmetic: the elements of spine level
+  `l` sit at depth `3l + 2`. `progressive_field_address` and
+  `union_option_address` show fields at one layout slot share an index and
+  every union option hangs at node 2.
 - Summaries: `list_summary` and `container_summary` (EthLib's
   `hash_tree_root-list_summary` and `-container_roots`) show EthLib's root
   of the summary value is our root of the full value, as do

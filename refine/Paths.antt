@@ -24,7 +24,7 @@ from ml.Init.Data.List.Pairwise use List-nodup_cons
 from ml.Init.Data.String.Compare use String-inst_linear_order_package
 from Refine.Compatible use same_name, names_same, names_differ
 from ml.Init.Control.Except use Except-bind, Except-pure
-from ml.Base.Nat use Nat-add, Nat-mul, Nat-sub, Nat-div
+from ml.Base.Nat use Nat-add, Nat-mul, Nat-sub, Nat-div, Nat-pow
 from ml.Base.Data use Prod
 from ml.Base.NatLaws use Nat-add_native, Nat-mul_native, Nat-sub_native, Nat-pow_native
 from ml.EthLib.Serialization.Ssz.Error use EthLib-Serialization-Ssz-Err
@@ -40,7 +40,8 @@ from ml.EthLib.Serialization.Proofs.Ssz.Type'.PathSteps use resolve_step-vector,
     resolve_step-byte_vector, resolve_step-byte_list, resolve_step-bit_vector, resolve_step-bit_list, resolve_step-progressive_bit_list,
     resolve_step-container, resolve_step-progressive_container, resolve_step-compatible_union
 from Refine.Codec use lt_in
-from ml.EthLib.Serialization.Proofs.Ssz.Type'.PathLaws use get_generalized_index_step, get_generalized_index_terminal, get_generalized_index-nil
+from ml.EthLib.Serialization.Proofs.Ssz.Type'.PathLaws use get_generalized_index_step, get_generalized_index_terminal, get_generalized_index-nil,
+    get_generalized_index-cons
 from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc
 from Rattle.ssz.specs use Schema, PathPart, field_at, element_at, list_length, active_fields, union_selector, union_payload,
     boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of, container, progressive_of,
@@ -71,7 +72,10 @@ from native.Bool use ltb
 from std.Bool use ◌&&◌
 from Refine.Nodes use log2_unique
 from Refine.Merkle use le_in, depth_native
-from Refine.Coverage use binary_index, spine_index, capacity_low, slot_found, slot_option, slot_of
+from Refine.Coverage use binary_index, spine_index, capacity_low, slot_found, slot_option, slot_of, levels, levels_same
+from ml.EthLib.Serialization.Proofs.Ssz.Merkle.ProgressiveLevels use level_start, progressive_chunk_gindex-depth
+from ml.Init.Data.Nat.Log2 use Nat-log2
+from Refine.Merkle use log_native
 from Refine.Inherit use descs_at
 from Refine.Embed use descs, ml_bools, chain_selectors
 from Rattle.ssz.specs use member_at, select, active_slot
@@ -921,3 +925,82 @@ path_selects_follow ν s v path bs node dom addr r sel =
     let at = schema_lookup s v path bs r in
     let both = path_selects ν s v path (path_index 1 bs) node dom addr at.0 sel in
     (λ gone. both.0 (at.1 ∙ gone), both.1)
+
+-- ---- where EthLib and our model part: positions past a progressive list's limit
+
+-- EthLib's index of a path step is fixed by how the step resolves: two types that resolve the step alike give it the
+-- same index.
+same_resolution : (d1 d2 child : EthLib-Serialization-Ssz-Desc) (step : PathStep) (g : ℕ) →
+    Desc-resolve_step d1 step ≡ resolved g child → Desc-resolve_step d2 step ≡ resolved g child →
+    eth_index d1 (List-cons-con step List-nil-con) ≡ eth_index d2 (List-cons-con step List-nil-con)
+same_resolution d1 d2 child step g r1 r2 =
+    get_generalized_index-cons d1 child step g r1 List-nil-con ∙ sym (get_generalized_index-cons d2 child step g r2 List-nil-con)
+
+absent_kind : (e : Schema) (n i : ℕ) (mask : List Bool) → n ≤ i → (k : Bool) → basic e ≡ k →
+    route_step (progressive_of (list_of e n) mask) (element_at i) ≡ none
+absent_kind e n i mask ge true isb = grind only (isb, ge)
+absent_kind e n i mask ge false notb = grind only (notb, ge)
+
+present_kind : (e : Schema) (m i : ℕ) (mask : List Bool) → i < m → (k : Bool) → basic e ≡ k →
+    (g : ℕ) × (get_generalized_index (progressive_of (list_of e m) mask) (element_at i ∷ []) ≡ some g)
+present_kind e m i mask lt true isb =
+    let B = false ∷ spine_path 33 0 (i / (32 / slot_size (fixed e))) in
+    (path_index 1 B, grind only (isb, lt, append-nil B))
+present_kind e m i mask lt false notb =
+    let B = false ∷ spine_path 33 0 (i / 1) in
+    (path_index 1 B, grind only (notb, lt, append-nil B))
+
+-- EthLib's progressive list ignores its limit (`positionCount` is none), so it names positions our model refuses:
+-- past the limit our `get_generalized_index` has no index, and EthLib's is the index our model gives the same position
+-- in the same list with any larger limit up to 2 ^ 64. Below the limit the two agree (`path_gindex`).
+pub progressive_absent : (ν : Naming) (e : Schema) (n m i : ℕ) (mask : List Bool) → Addressed ν false e → n ≤ i → i < m → m ≤ 2 ^ 64 →
+    (get_generalized_index (progressive_of (list_of e n) mask) (element_at i ∷ []) ≡ none) ×
+    ((g : ℕ) × (get_generalized_index (progressive_of (list_of e m) mask) (element_at i ∷ []) ≡ some g) ×
+     (eth_index (desc ν (progressive_of (list_of e n) mask)) (ml_path ν (progressive_of (list_of e n) mask) (element_at i ∷ []))
+        ≡ Except-ok-con g))
+progressive_absent ν e n m i mask dom ge lt limit =
+    let s = progressive_of (list_of e m) mask in
+    let none_here : route_step (progressive_of (list_of e n) mask) (element_at i) ≡ none = absent_kind e n i mask ge (basic e) refl in
+    let found = present_kind e m i mask lt (basic e) refl in
+    let g = found.0 in
+    let theirs = path_gindex_addressed ν s (element_at i ∷ []) g (limit, dom) found.1 in
+    let child = desc ν e in
+    (grind only (none_here), (g, found.1,
+        same_resolution (desc ν (progressive_of (list_of e n) mask)) (desc ν s) child (PathStep-position-con i) _
+            (resolve_step-progressive_list child (Option-some-con n) i) (resolve_step-progressive_list child (Option-some-con m) i)
+        ∙ theirs))
+
+-- ---- where they part: past 2 ^ 64 chunks
+
+times_back : (x : ℕ) → (x * 32) / 32 ≡ x
+times_back x = omega
+
+deep_pos : (x : ℕ) → log2 x ≡ 101 → 1 ≤ x
+deep_pos zero d = absurd (omega only (d))
+deep_pos (suc x) d = omega
+
+-- Our progressive tree ends after 33 spine levels, which hold more than 2 ^ 64 chunks; EthLib's spine goes on. So
+-- `spine_ok` is needed: in a progressive list of 2 ^ 66 chunk-wide elements, element 2 ^ 65 lies past our 33 levels. Our
+-- index stops at depth 34 (the 33 right turns of our spine), while EthLib's sits on its spine level 33, at depth 101.
+pub spine_cap : (ν : Naming) →
+    (get_generalized_index (progressive_of (list_of (byte_vector 32) (2 ^ 66)) []) (element_at (2 ^ 65) ∷ []) ≡ some (2 ^ 34 + 2 ^ 33 - 1)) ×
+    ((g : ℕ) × (eth_index (desc ν (progressive_of (list_of (byte_vector 32) (2 ^ 66)) []))
+        (ml_path ν (progressive_of (list_of (byte_vector 32) (2 ^ 66)) []) (element_at (2 ^ 65) ∷ [])) ≡ Except-ok-con g) × (log2 g ≡ 101))
+spine_cap ν =
+    let s = progressive_of (list_of (byte_vector 32) (2 ^ 66)) [] in
+    let i = 2 ^ 65 in
+    let start : levels 33 ≡ 24595658764946068821 = refl in
+    let position = i - levels 33 in
+    let at_level : Nat-add (level_start 33) position ≡ i =
+        Nat-add_native (level_start 33) position ∙ ap (λ x. position + x) (levels_same 33) ∙ omega only (start) in
+    let wide : 4 ^ 33 ≡ 73786976294838206464 = refl in
+    let inside = lt_in position (Nat-pow 4 33) (subst (λ m. position < m) (sym (Nat-pow_native 4 33)) (omega only (start, wide))) in
+    let g = progressive_chunk_gindex i 0 2 in
+    let deep : log2 g ≡ 101 =
+        sym (log_native g) ∙ ap (λ x. Nat-log2 (progressive_chunk_gindex x 0 2)) (sym at_level)
+        ∙ progressive_chunk_gindex-depth 33 position inside ∙ omega only (Nat-add_native (Nat-mul 3 33) 2, Nat-mul_native 3 33) in
+    let chunk : Nat-div (Nat-mul i (Desc-item_length (desc ν (byte_vector 32)))) bytes_per_chunk ≡ i = ml_chunk i 32 ∙ times_back i in
+    let r = resolve_step-progressive_list (desc ν (byte_vector 32)) (Option-some-con (2 ^ 66)) i
+        ∙ ap (λ x. resolved (progressive_chunk_gindex x 0 2) (desc ν (byte_vector 32))) chunk in
+    let pos : 1 ≤ g = deep_pos g deep in
+    (refl, (g, packed_end (desc ν s) (PathStep-position-con i) g (desc ν (byte_vector 32)) r pos, deep))
