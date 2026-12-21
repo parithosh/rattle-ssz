@@ -5,7 +5,8 @@
 //! whose roots are `hash_tree_root`'s.
 
 ghost { use Rattle.ssz.specs.Hashing };
-use crate::Root;
+ghost { use Rattle.ssz.specs.Gindex as G };
+use crate::{Node, Proof, Root};
 
 /// A hash of two 32-byte nodes into their parent, such as SHA-256 of their concatenation.
 pub trait PairHash {
@@ -61,5 +62,103 @@ fn branch_with<H: PairHash>(index: u64, hash: Root, siblings: &[Root], expected:
             let parent = if index % 2 == 0 { hasher.pair(hash, *sibling) } else { hasher.pair(*sibling, hash) };
             branch_with(index / 2, parent, rest, expected, hasher)
         }
+    }
+}
+
+// ---- Proofs under the hash
+
+/// Where an index sits: its node, or the depth of the zero subtree it is the root of, and the hashes of
+/// its siblings under the hash, from the bottom up.
+struct PositionWith<'a> {
+    node: Option<&'a Node>,
+    depth: u32,
+    siblings: Vec<Root>,
+}
+
+#[total]
+fn locate_with<'a, H: PairHash>(tree: &'a Node, index: u64, hasher: &H) -> Option<PositionWith<'a>>
+    requires { 0 < index }
+    ensures { let h = H-PairHash.digest hasher.now in elim result [ Some p ↦ let at : specs.Tree = elim p.node [ Some n ↦ n.now | None ↦ specs.padded p.depth ] in specs.Present tree.now index at × Hashing.Branch_with h index (Hashing.root_with h at) p.siblings (Hashing.root_with h tree.now) | None ↦ specs.Absent tree.now index ] }
+{
+    if index == 1 {
+        return Some(PositionWith { node: Some(tree), depth: 0, siblings: Vec::new() });
+    }
+    let Some(parent) = locate_with(tree, index / 2, hasher) else { return None; };
+    let mut siblings = parent.siblings;
+    let depth = match parent.node {
+        Some(node) => match &node.children {
+            Some(children) => {
+                let (child, sibling) = if index % 2 == 0 {
+                    (&children.0, children.1.root_with(hasher))
+                } else {
+                    (&children.1, children.0.root_with(hasher))
+                };
+                siblings.insert(0, sibling);
+                return Some(PositionWith { node: Some(child), depth: 0, siblings });
+            }
+            None => node.padding_depth,
+        },
+        None => parent.depth,
+    };
+    if depth == 0 { return None; }
+    siblings.insert(0, zero_with(hasher, depth - 1));
+    Some(PositionWith { node: None, depth: depth - 1, siblings })
+}
+
+impl Node {
+    /// A proof of the node at generalized index `index` in the tree hashed by `hasher`, as `prove` gives
+    /// under SHA-256: its root under the hash, and its siblings' roots under the hash, from the bottom up.
+    #[total]
+    pub fn prove_with<H: PairHash>(&self, index: u64, hasher: &H) -> Option<Proof>
+        ensures { let h = H-PairHash.digest hasher.now in elim result [ Some p ↦ (1 < index) × Hashing.RootAt h (specs.lookup self.now index) p.leaf × Hashing.Branch_with h index p.leaf p.siblings (Hashing.root_with h self.now) | None ↦ (index < 2) ⊎ specs.Absent self.now index ] }
+    {
+        if index < 2 { return None; }
+        let Some(pos) = locate_with(self, index, hasher) else { return None; };
+        let leaf = match pos.node {
+            Some(node) => node.root_with(hasher),
+            None => zero_with(hasher, pos.depth),
+        };
+        Some(Proof { leaf, siblings: pos.siblings })
+    }
+
+    /// The root under the hash of the node at generalized index `index`, as `get` gives under SHA-256.
+    #[total]
+    pub fn get_with<H: PairHash>(&self, index: u64, hasher: &H) -> Option<Root>
+        ensures { let h = H-PairHash.digest hasher.now in elim result [ Some r ↦ Hashing.RootAt h (specs.lookup self.now index) r | None ↦ (index ≡ 0) ⊎ specs.Absent self.now index ] }
+    {
+        if index == 1 { return Some(self.root_with(hasher)); }
+        match self.prove_with(index, hasher) {
+            Some(p) => Some(p.leaf),
+            None => None,
+        }
+    }
+}
+
+/// The roots under the hash of the nodes at these indices.
+#[total]
+fn roots_with<H: PairHash>(tree: &Node, mut indices: &[u64], hasher: &H) -> Option<Vec<Root>>
+    ensures { let h = H-PairHash.digest hasher.now in elim result [ Some rs ↦ Hashing.LocatedWith h tree.now indices.now rs | None ↦ (rs : List (List ℕ)) → Hashing.LocatedWith h tree.now indices.now rs → ⊥ ] }
+{
+    let mut out = Vec::new();
+    while !indices.is_empty() {
+        let (&i, rest) = indices.split_first().unwrap();
+        let Some(r) = tree.get_with(i, hasher) else { return None; };
+        out.push(r);
+        indices = rest;
+    }
+    Some(out)
+}
+
+impl Node {
+    /// A multiproof of the nodes at `indices` in the tree hashed by `hasher`, as `prove_many` gives under
+    /// SHA-256: their roots under the hash, then those of the helper nodes, at `get_helper_indices(indices)`.
+    #[total]
+    pub fn prove_many_with<H: PairHash>(&self, indices: &[u64], hasher: &H) -> Option<crate::MultiProof>
+        ensures { let h = H-PairHash.digest hasher.now in elim result [ Some p ↦ Hashing.LocatedWith h self.now indices.now p.leaves × elim (G.helpers indices.now) [ None ↦ ⊥ | Some ks ↦ Hashing.LocatedWith h self.now ks p.helpers ] | None ↦ elim (G.helpers indices.now) [ None ↦ ⊤ | Some ks ↦ (ls hs : List (List ℕ)) → Hashing.LocatedWith h self.now indices.now ls → Hashing.LocatedWith h self.now ks hs → ⊥ ] ] }
+    {
+        let Ok(helper_indices) = crate::get_helper_indices(indices) else { return None; };
+        let Some(leaves) = roots_with(self, indices, hasher) else { return None; };
+        let Some(helpers) = roots_with(self, &helper_indices, hasher) else { return None; };
+        Some(crate::MultiProof { leaves, helpers })
     }
 }

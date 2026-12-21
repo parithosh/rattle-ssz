@@ -66,3 +66,39 @@ fn verify_proofs_with_a_hash() {
     assert!(!verify_proof_with(&proof, 2, crate::pair(a, b), &Swapped));
     assert!(!verify_proof_with(&proof, 3, crate::pair(b, a), &Swapped));
 }
+
+#[test]
+fn proofs_under_any_hash() {
+    use crate::hashing::verify_proof_with;
+    let schema = Schema::Container(vec![
+        Schema::List(Box::new(Schema::Uint64), 1 << 10),
+        Schema::ByteVector(100),
+        Schema::Uint8,
+    ]);
+    let value = Value::Sequence(vec![
+        Value::Sequence((0..9).map(Value::Uint64).collect()),
+        Value::Bytes((0..100).collect()),
+        Value::Uint8(7),
+    ]);
+    let tree = schema.tree(&value).unwrap();
+    // 4 = the list, 9 = its length, 16 = its first chunk, 2148 = padding deep in the list, 6 = the uint8.
+    let indices = [4u64, 9, 16, 2148, 6, 21];
+    for &i in &indices {
+        let sha = tree.prove_with(i, &Sha256);
+        assert_eq!(sha.as_ref().map(|p| (p.leaf, p.siblings.clone())), tree.prove(i).map(|p| (p.leaf, p.siblings)), "{i}");
+        assert_eq!(tree.get_with(i, &Sha256), tree.get(i));
+        let p = tree.prove_with(i, &Swapped).unwrap();
+        let root = tree.root_with(&Swapped);
+        assert!(verify_proof_with(&p, i, root, &Swapped), "{i}");
+        assert!(!verify_proof_with(&p, i, tree.root(), &Swapped));
+        assert_eq!(tree.get_with(i, &Swapped), Some(p.leaf));
+    }
+    assert!(tree.prove_with(7 * 64, &Swapped).is_none());
+    let many = tree.prove_many_with(&[16, 9, 6], &Sha256).unwrap();
+    let sha = tree.prove_many(&[16, 9, 6]).unwrap();
+    assert_eq!(many.leaves, sha.leaves);
+    assert_eq!(many.helpers, sha.helpers);
+    let swapped = tree.prove_many_with(&[16, 9, 6], &Swapped).unwrap();
+    assert_eq!(swapped.helpers.len(), sha.helpers.len());
+    assert_ne!(swapped.helpers, sha.helpers);
+}
