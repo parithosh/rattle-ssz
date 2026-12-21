@@ -189,3 +189,50 @@ pub fn reencode(from: &Schema, from_names: &Names, bytes: &[u8], to: &Schema, to
     let Some(view) = project(from_names, &value, to, to_names) else { return Err(Error::Type); };
     to.encode(&view)
 }
+
+// ---- Strict views
+
+/// The names of the source field with this name.
+#[total]
+fn find_names<'a>(name: &[u8], mut names: &'a [(Vec<u8>, Names)]) -> Option<&'a Names>
+    ensures { Views.find_names name.now (Views.name_list (map (λ x. (x.0, x.1)) names.now)) ≡ elim result [ None ↦ None | Some n ↦ Some n.now ] }
+{
+    loop {
+        let Some((first, rest)) = names.split_first() else { return None; };
+        if same(&first.0, name) { return Some(&first.1); }
+        names = rest;
+    }
+}
+
+/// Whether every field that `to` names, at any depth, has a source field of its name in `from`.
+#[total]
+pub fn covers(from: &Names, to: &Names) -> bool
+    ensures { result ≡ Views.covers from.now to.now }
+{
+    match (from, to) {
+        (_, Names::Leaf) => true,
+        (Names::Fields(sources), Names::Fields(targets)) => covers_fields(sources, targets),
+        (Names::Items(source), Names::Items(target)) => covers(source, target),
+        _ => false,
+    }
+}
+
+#[total]
+fn covers_fields(sources: &[(Vec<u8>, Names)], targets: &[(Vec<u8>, Names)]) -> bool
+    ensures { result ≡ Views.covers_fields (Views.name_list (map (λ x. (x.0, x.1)) sources.now)) (Views.name_list (map (λ x. (x.0, x.1)) targets.now)) }
+{
+    let Some((first, rest)) = targets.split_first() else { return true; };
+    let Some(sub) = find_names(&first.0, sources) else { return false; };
+    if !covers(sub, &first.1) { return false; }
+    covers_fields(sources, rest)
+}
+
+/// `project`, but a target field that the source lacks is an error, as in dynamic-ssz: `None` unless
+/// `covers(from, names)`, and then `project`'s value.
+#[total]
+pub fn project_strict(from: &Names, value: &Value, to: &Schema, names: &Names) -> Option<Value>
+    ensures { result ≡ Views.project_strict from.now value.now to.now names.now }
+{
+    if !covers(from, names) { return None; }
+    project(from, value, to, names)
+}

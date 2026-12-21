@@ -123,3 +123,26 @@ fn views_by_name() {
     // A leaf goes over as it is; the target's encoder judges it.
     assert_eq!(project(&Names::Leaf, &value, &Schema::Uint8, &Names::Leaf), Some(Value::Sequence(vec![Value::Uint8(1), Value::Uint16(2), Value::Uint32(3)])));
 }
+
+#[test]
+fn views_strict() {
+    use crate::views::{covers, project_strict};
+    let deneb = crate::deneb::state(true);
+    let electra = crate::forks::electra_beacon_state(true);
+    let value = sample(&deneb, &mut 3);
+    // Electra adds fields that a Deneb state lacks, so the strict view refuses; the other way it agrees with project.
+    assert!(!covers(&deneb_beacon_state(), &electra_beacon_state()));
+    assert_eq!(project_strict(&deneb_beacon_state(), &value, &electra, &electra_beacon_state()), None);
+    let moved = project(&deneb_beacon_state(), &value, &electra, &electra_beacon_state()).unwrap();
+    assert!(covers(&electra_beacon_state(), &deneb_beacon_state()));
+    assert_eq!(
+        project_strict(&electra_beacon_state(), &moved, &deneb, &deneb_beacon_state()),
+        project(&electra_beacon_state(), &moved, &deneb, &deneb_beacon_state())
+    );
+    assert_eq!(project_strict(&electra_beacon_state(), &moved, &deneb, &deneb_beacon_state()), Some(value));
+    // A missing name deep inside: the fork's `epoch` renamed in the target.
+    let names = |list: &[&str]| Names::Fields(list.iter().map(|n| (n.as_bytes().to_vec(), Names::Leaf)).collect());
+    let nested = |inner: Names| Names::Fields(vec![(b"fork".to_vec(), inner)]);
+    assert!(covers(&nested(names(&["a", "epoch"])), &nested(names(&["epoch"]))));
+    assert!(!covers(&nested(names(&["a", "epoch"])), &nested(names(&["era"]))));
+}
