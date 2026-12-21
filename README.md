@@ -197,7 +197,7 @@ the loops to the mathematical recurrences.
   their expected roots, on both the packed and the recursive paths.
 - [Defaults](src/defaults.rt): `default_value` returns the schema's default
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
-  has none. `is_zero` holds exactly when a value is that default.
+  has none. A legacy union defaults to its first option's default. `is_zero` holds exactly when a value is that default.
   `default_refines` proves the default equals EthLib's `Desc.default` of the
   embedded schema on every valid schema of the `Shared` domain, and
   `default_fits` that it fits that type (EthLib's `default_fits`). Fitting is
