@@ -31,7 +31,7 @@ body{margin:0;font-family:var(--font-body,"Outfit",system-ui,sans-serif);font-we
 .page{max-width:1080px;margin:0 auto;padding:0 5vw 96px}
 header.site{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 28px;padding:28px 0 20px;border-bottom:var(--rule-thin,1px) solid var(--line)}
 header.site .mark{font-weight:600;font-size:18px;letter-spacing:-.01em;color:var(--fg);text-decoration:none}
-nav a{color:var(--fg-muted);text-decoration:none;font-weight:300;text-transform:uppercase;letter-spacing:var(--tracking-caps,.1em);font-size:12px;margin-right:18px}
+nav a{white-space:nowrap;display:inline-block;color:var(--fg-muted);text-decoration:none;font-weight:300;text-transform:uppercase;letter-spacing:var(--tracking-caps,.1em);font-size:12px;margin-right:18px}
 nav a[aria-current]{color:var(--fg)} nav a:hover{color:var(--accent)}
 h1{font-weight:600;font-size:clamp(28px,4.2vw,42px);line-height:1.12;letter-spacing:-.015em;margin:56px 0 16px;max-width:22ch;text-wrap:balance}
 h2{font-weight:600;font-size:24px;line-height:1.25;margin:64px 0 12px;text-wrap:balance}
@@ -59,7 +59,7 @@ table.t td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:to
 .pill.ok{border-color:var(--success);color:var(--success)} .pill.part{border-color:var(--warning);color:var(--warning)} .pill.no{color:var(--fg-muted)}
 footer{margin-top:80px;padding-top:16px;border-top:1px solid var(--line);font-size:13px;color:var(--fg-muted)}
 /* small multiples */
-.sm{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:28px 28px}
+.sm{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:28px 28px}
 .panel .pt{font-weight:600;font-size:14px}.panel .ps{font-size:12px;color:var(--fg-muted);margin-bottom:6px}
 .hb{display:grid;grid-template-columns:118px minmax(0,1fr);align-items:center;gap:0 8px;font-size:12px;line-height:18px}
 .hb .l{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg-muted)} .hb.u .l{color:var(--signal);font-weight:600}
@@ -68,7 +68,7 @@ footer{margin-top:80px;padding-top:16px;border-top:1px solid var(--line);font-si
 /* heatmap */
 .hm{border-collapse:separate;border-spacing:2px;font-size:12px}
 .hm th{font-weight:300;font-size:11px;color:var(--fg-muted);text-align:left;padding:2px 6px;white-space:nowrap}
-.hm th.col{writing-mode:vertical-rl;transform:rotate(180deg);height:118px;text-align:left;vertical-align:bottom}
+.hm th.col{writing-mode:vertical-rl;transform:rotate(180deg);height:165px;text-align:left;vertical-align:bottom}
 .hm td{width:44px;height:30px;text-align:center;font-variant-numeric:tabular-nums;border-radius:2px}
 .hm td.na{color:var(--fg-muted);background:transparent}
 .hm tr.u th{color:var(--signal);font-weight:600}
@@ -167,17 +167,17 @@ def stacked(t, libs):
             if all((l, c, o) in t for o in OPS):
                 u, h, m = (t[(l, c, 'Unmarshal')], t[(l, c, 'HashTreeRoot')], t[(l, c, 'Marshal')])
                 rows.append((u + h + m, l, u, h, m))
-        rows.sort(); mx = rows[-1][0]
+        rows.sort(); mx = min(rows[-1][0], rows[0][0] * 6)
         lines = ''.join(
             f'<div class="st{" u" if l == US else ""}"><div class="l">{esc(l)}</div><div class="b">'
-            f'<i class="seg-u" style="width:{u / mx * 100:.2f}%" title="unmarshal {fmt_ns(u)}"></i>'
-            f'<i class="seg-h" style="width:{h / mx * 100:.2f}%" title="hash tree root {fmt_ns(h)}"></i>'
-            f'<i class="seg-m" style="width:{m / mx * 100:.2f}%" title="marshal {fmt_ns(m)}"></i></div>'
-            f'<div class="v">{fmt_ns(tot)}</div></div>' for tot, l, u, h, m in rows)
-        out += f'<div class="panel"><div class="pt">{CNAME[c]}</div><div class="ps">decode, hash, re-encode one object; shorter is faster</div>{lines}</div>'
+            f'<i class="seg-u" style="width:{min(u, mx) / mx * 100:.2f}%" title="unmarshal {fmt_ns(u)}"></i>'
+            f'<i class="seg-h" style="width:{min(h, max(0, mx - u)) / mx * 100:.2f}%" title="hash tree root {fmt_ns(h)}"></i>'
+            f'<i class="seg-m" style="width:{min(m, max(0, mx - u - h)) / mx * 100:.2f}%" title="marshal {fmt_ns(m)}"></i></div>'
+            f'<div class="v">{fmt_ns(tot)}{" →" if tot > mx else ""}</div></div>' for tot, l, u, h, m in rows)
+        out += f'<div class="panel"><div class="pt">{CNAME[c]}</div><div class="ps">decode, hash and re-encode one object; bars past six times the fastest are cut and marked →</div>{lines}</div>'
     legend = ('<div class="legend"><span><i class="seg-u"></i>Unmarshal</span><span><i class="seg-h"></i>Hash tree root</span>'
               '<span><i class="seg-m"></i>Marshal</span></div>')
-    return legend + '<div class="sm" style="grid-template-columns:repeat(auto-fill,minmax(420px,1fr))">' + out + '</div>'
+    return legend + '<div class="sm" style="grid-template-columns:repeat(auto-fill,minmax(min(420px,100%),1fr))">' + out + '</div>'
 
 DASH = {'Marshal, portable': '6 4', 'Unmarshal, portable': '1.5 3.5'}
 def svg_line(series, xlabels, notes=(), height=300, yfmt=lambda v: f'{v:.2f}', ylabel='', ref=None):
@@ -223,8 +223,8 @@ def css_vars(svg):
 # ---------------------------------------------------------------- performance page
 HISTORY = ['5a547b8', '087f27a', 'a696062', '3057dac', 'cdf29cb', '41011f6', '47594ad', '000d5d5', 'cce7b00', '89935d8', '0744c7e', '49e2648']
 NOTES = [  # what we tried between commits: (after commit, text); shown as dashed rules on the history chart
-    ('3057dac', 'Started the agent swarm (nanoclimb): many short-lived workers, each keeping only the best code so far.'),
-    ('41011f6', 'Four more orbs ran swarms in parallel. Their gains did not reproduce on the reference machine, so we shut them down.'),
+    ('3057dac', 'Started an automated search: many short-lived agents, each starting from the best code so far and keeping a change only if the proofs and the benchmark improved.'),
+    ('41011f6', 'Ran four more searches on other machines. Their gains didn\u2019t reproduce on the reference machine, so we stopped them.'),
     ('000d5d5', 'Redesigned Unmarshal by hand after profiling against libssz: 38% of our time was the allocator.'),
     ('cce7b00', 'Wrote AVX-512 SHA-256 kernels in Rattle\u2019s verified assembly. Rattle has no rotate instruction, so each rotate costs three.'),
     ('89935d8', 'Tried and dropped: zero-copy hash groups (only 4% of block pairs qualify), word-block nodes (slower), inlined accessors (2.5% slower).'),
@@ -240,17 +240,18 @@ def performance(t, var, libs, data):
     margins = [best_rival[k][0] / t[(US, *k)] for k in cols]
     wins, ties = verdicts(t, best_rival)
     nlib = len(libs)
-    tied = [f'{CNAME[c].lower()} {ONAME[o].lower()}' for (c, o) in cols if 1 / 1.03 <= t[(US, c, o)] / best_rival[(c, o)][0] <= 1.03]
-    b = f"""<h1>rattle-ssz is the fastest of {nlib} libraries in {wins} of 12 cases, and ties {best_rival[cols[0]][1]} in the other {ties}</h1>
-<p class="lede">We ran pk910\u2019s SSZ benchmark on one quiet machine: the same Deneb blocks and states, one CPU core, 10 samples each.
-Every Go library ran through the benchmark\u2019s own harness. We built each of the four Rust libraries twice, for the native CPU and for the native CPU without AVX, and kept whichever was faster in each case. For libssz that meant the build without AVX for hashing, and the native one for the rest.</p>
+    close = [(c, o) for (c, o) in cols if t[(US, c, o)] >= best_rival[(c, o)][0] / 1.03]
+    closes = '; '.join(f'{CNAME[c].lower()} {ONAME[o].lower()}: {t[(US, c, o)] / best_rival[(c, o)][0]:.2f}× {best_rival[(c, o)][1]}' for c, o in close)
+    b = f"""<h1>On its packed path with AVX-512, rattle-ssz beats {nlib - 1} other libraries in {wins} of 12 cases, and is level with libssz on block hashing</h1>
+<p class="lede">We ran pk910\u2019s SSZ benchmark (commit fbd02026) on one quiet machine: the same Deneb blocks and states, one CPU core, 10 samples each.
+Every Go library ran through the benchmark\u2019s own harness. We built each of the four Rust libraries twice, for the native CPU and for the native CPU without AVX, and kept whichever was faster in each case. For libssz (lambdaclass/libssz 054c12e, default features) that meant the build without AVX for hashing, and the native one for the rest. The Rust harness is on the <a href="https://github.com/parithosh/rattle-ssz/tree/rust-competitors">rust-competitors</a> branch.</p>
 <div class="keys">
  <div class="key"><div class="v num">{wins} of 12</div><div class="d">cases where we are fastest by more than 3%</div></div>
- <div class="key"><div class="v num">{ties} of 12</div><div class="d">ties, within 3%: {", ".join(tied)}</div></div>
- <div class="key"><div class="v num">{min(margins):.2f}×–{max(margins):.2f}×</div><div class="d">the best rival\u2019s time over ours, by case</div></div>
+ <div class="key"><div class="v num">{len(close)} of 12</div><div class="d">within 3%, our time over the best: {esc(closes)}</div></div>
+ <div class="key"><div class="v num">{1 / max(margins):.2f}×–{1 / min(margins):.2f}×</div><div class="d">our time over the best rival\u2019s, across all 12 cases</div></div>
  <div class="key"><div class="v num">{nlib}</div><div class="d">libraries: {sum(lang(l) == "Go" for l in libs)} in Go, {sum(lang(l) == "Rust" for l in libs)} in Rust</div></div>
 </div>
-<p>Three caveats come first, because they change how to read everything below. Our fast path decodes into a validated record that keeps the input bytes, not into native structs, and our path that does build full values is <a href="#typed">much slower</a>. The hash tree root numbers need AVX-512; on a CPU without it, <a href="#builds">the portable build</a> loses every hash tree root case. And the machine is a cloud VM, where libssz\u2019s SHA-NI path misbehaves when built for the native CPU, so we used its faster build without AVX (details in the <a href="appendix.html#methods">appendix</a>).</p>
+<p>Three caveats come first, because they change how to read everything below. Our fast path decodes into a validated record that keeps the input bytes, not into native structs, and our path that does build full values is <a href="#typed">much slower</a>. The hash tree root numbers need AVX-512; on a CPU without it, <a href="#builds">the portable build</a> loses every hash tree root case. And the machine is a cloud VM. There, hashing built for the native CPU was much slower than the same code built without AVX: 33 times on blocks and 140 times on states for libssz, up to 9 times for lighthouse, and barely at all for grandine. We used each library\u2019s faster build. We expect bare metal not to show this effect, but we haven\u2019t had one to check. Details are in the <a href="appendix.html#methods">appendix</a>.</p>
 
 <h2>Every case at a glance</h2>
 <p>Each panel is one benchmark case. Bars are times, fastest at the top, and ours is the red one. Bars past six times ours are cut short and marked with an arrow.</p>
@@ -261,7 +262,7 @@ Every Go library ran through the benchmark\u2019s own harness. We built each of 
 <div class="fig">{heat(t, libs)}<div class="cap">A dot means the library has no result for that case. Some Go libraries only implement the mainnet preset.</div></div>
 
 <h2>A full round trip</h2>
-<p>A node that receives a block decodes it, hashes it and often writes it back out. Stacking the three operations shows what that costs end to end.</p>
+<p>A node that receives a block decodes it, hashes it and often writes it back out. Stacking the three operations shows the cost end to end. On blocks, hashing is nearly all of it. So the round trip follows block hashing: libssz is 1.5% faster on a mainnet block, we are 0.7% faster on a minimal one, and on states we are 18 to 26% faster.</p>
 <div class="fig">{stacked(t, libs)}</div>
 """
     b += history_section(data, best_rival)
@@ -277,6 +278,9 @@ def history_section(data, best_rival):
     for r in csv.DictReader(open(p)):
         if r['op'] in OPS and r['case'] in CASES: h[(r['commit'], r['variant'], r['case'], r['op'])].append(float(r['sample_ns']))
     commits = [c for c in HISTORY if any(k[0] == c for k in h)]
+    main = load_samples(os.path.join(data, 'samples.csv'))  # main's binary is 49e2648's: fill its portable point from the main run
+    for (l, v, c, o), xs in main.items():
+        if l == US and v == 'portable' and not h.get(('49e2648', 'portable', c, o)): h[('49e2648', 'portable', c, o)] = xs
     def gm(c, v, ops):
         rs = [med(h[(c, v, cc, o)]) / best_rival[(cc, o)][0] for cc in CASES for o in ops if (c, v, cc, o) in h]
         return math.exp(sum(map(math.log, rs)) / len(rs)) if len(rs) == 4 * len(ops) else None
@@ -290,8 +294,8 @@ def history_section(data, best_rival):
     legend = ''.join(f'<span><svg width="22" height="8" style="margin-right:6px"><line x1="0" x2="22" y1="4" y2="4" style="stroke:{c or "var(--line-strong)"}" stroke-width="{2.4 if c else 1.6}" stroke-dasharray="{DASH.get(n, "0")}"/></svg>{esc(n)}</span>' for n, _, c in series)
     last_p = [v for v in series[1][1] if v][-1]
     items = ''.join(f'<li><span class="num" style="color:var(--highlight)">{i}</span> {esc(text)}</li>' for i, (_, text) in enumerate(NOTES, 1))
-    return f"""<h2>Two days of work: from {first:.1f}× the best rival\u2019s time to {last_p:.2f}× portable, and {last:.2f}× with AVX-512</h2>
-<p>Each point is a commit on main, rebuilt and rerun on the same clean machine. The y axis is our time divided by the best rival\u2019s, on a log scale: lower is better, and 1× means tied. The black line is the portable build across all 12 cases and the red one the AVX-512 build, which exists from 89935d8 on. The gray lines split the portable build by operation. Every commit on this chart passes every proof.</p>
+    return f"""<h2>In 23 hours of commits, from {first:.1f}× the best rival\u2019s time to {last_p:.2f}× portable and {last:.2f}× with AVX-512</h2>
+<p>Each point is a commit on main, rebuilt and rerun on the same clean machine; the last point is the current main, whose binary is unchanged since 49e2648. The y axis is our time divided by the best rival\u2019s, on a log scale: lower is better, and 1× means tied. The black line is the portable build across all 12 cases and the red one the AVX-512 build, which exists from 89935d8 on. The gray lines split the portable build by operation. Every commit on this chart passes every proof.</p>
 <div class="fig"><div class="legend">{legend}</div>{chart}<ol class="cap" style="list-style:none;padding:0">{items}</ol><div class="cap">The small bump at 0744c7e is the host, not the code: an interleaved recheck put it level with 89935d8, and 49e2648\u2019s binary is byte-identical to the current main\u2019s.</div></div>"""
 
 def forks_section(data):
@@ -342,12 +346,14 @@ def typed_section(data, t, best_rival):
     for c in CASES:
         for po, to, name in pairs:
             br = best_rival[(c, po)]
-            rows += (f'<tr><td>{CNAME[c]}</td><td>{name}</td><td class="n">{fmt_ns(med(ty[(c, po)]))}</td><td class="n">{med(ty[(c, po)]) / br[0]:.2f}×</td>'
+            rows += (f'<tr><td>{CNAME[c]}</td><td>{name}</td><td class="n">{fmt_ns(t[(US, c, po)])}</td><td class="n">{t[(US, c, po)] / br[0]:.2f}×</td>'
                      f'<td class="n">{fmt_ns(med(ty[(c, to)]))}</td><td class="n">{med(ty[(c, to)]) / br[0]:.0f}×</td><td>{esc(br[1])} {fmt_ns(br[0])}</td></tr>')
     rr = [med(ty[(c, to)]) / best_rival[(c, po)][0] for c in CASES for po, to, _ in pairs]
     head = '<th>Case</th><th>Operation</th><th class="n">Packed</th><th class="n">vs best</th><th class="n">Typed</th><th class="n">vs best</th><th>Best rival</th>'
-    return f"""<h2 id="typed">Our typed path takes {min(rr):.0f} to {max(rr):.0f} times as long as libssz, and that matters</h2>
-<p>Everything above uses our packed path. <code>unpack</code> checks every byte against the spec and keeps one copy of the input in a validated record. <code>hash_tree_root</code>, <code>encode</code> and field access then work from that record. Rival libraries decode into native structs, which is more work. If what you need is to check a block, hash it and pass it on, the packed path is the honest comparison. If you need every field as a typed value, the comparison is our typed path: <code>decode</code> into an owned <code>Value</code> tree, <code>encode</code> and <code>hash_tree_root</code> from it. That path takes {min(rr):.0f} to {max(rr):.0f} times as long as libssz. It\u2019s the generic, proof-first code, and nobody has optimized it yet. Turning a packed record into values (<code>expand</code>) costs about the same as a typed decode.</p>
+    byop = {name: [med(ty[(c, to)]) / best_rival[(c, po)][0] for c in CASES] for po, to, name in pairs}
+    spans = '; '.join(f'{n} {min(v):.0f} to {max(v):.0f} times' for n, v in byop.items())
+    return f"""<h2 id="typed">Decoding to full values, our typed path takes {min(rr):.0f} to {max(rr):.0f} times as long as libssz</h2>
+<p>Everything above uses our packed path. <code>unpack</code> checks every byte against the spec and keeps one copy of the input in a validated record. <code>hash_tree_root</code> and <code>encode</code> then work from that record. It doesn\u2019t give you fields: a packed record hands out its variable-size children by index, and reading a fixed field such as a slot means expanding it to values. Rival libraries decode into native structs, which is more work and more useful. If what you need is to check a block, hash it and pass it on, the packed path is the honest comparison. If you need every field as a typed value, the comparison is our typed path: <code>decode</code> into an owned <code>Value</code> tree, <code>encode</code> and <code>hash_tree_root</code> from it. Against libssz that is {spans}. It\u2019s the generic code we proved first, and nobody has optimized it yet. Turning a packed record into values (<code>expand</code>) costs about the same as a typed decode.</p>
 <div class="scroll"><table class="t"><tr>{head}</tr>{rows}</table></div>"""
 
 def builds_section(data, best_rival):
@@ -360,11 +366,11 @@ def builds_section(data, best_rival):
         for c in CASES:
             a, q = med(s[(US, 'avx512', c, o)]), med(s[(US, 'portable', c, o)])
             br = best_rival[(c, o)][0]
-            rows += f'<tr><td>{CNAME[c]} · {ONAME[o].lower()}</td><td class="n">{fmt_ns(a)}</td><td class="n">{br / a:.2f}×</td><td class="n">{fmt_ns(q)}</td><td class="n">{br / q:.2f}×</td></tr>'
+            rows += f'<tr><td>{CNAME[c]} · {ONAME[o].lower()}</td><td class="n">{fmt_ns(a)}</td><td class="n">{a / br:.2f}×</td><td class="n">{fmt_ns(q)}</td><td class="n">{q / br:.2f}×</td></tr>'
     lost = [f'{CNAME[c].lower()}' for c in CASES if best_rival[(c, 'HashTreeRoot')][0] < med(s[(US, 'portable', c, 'HashTreeRoot')])]
     return f"""<h2 id="builds">Without AVX-512, we lose all four hash tree root cases and keep the rest</h2>
-<p>AVX-512 only changes hashing. Built without it, rattle-ssz runs on any x86-64-v3 machine, with the same proved code hashing eight lanes at a time instead of sixteen. Decode and encode don\u2019t change. Hash tree root does: libssz uses the CPU\u2019s SHA instructions, which Rattle\u2019s verified assembly can\u2019t express, and on a CPU without AVX-512 that wins. The columns marked \u201cbest rival over ours\u201d read above 1 when we win.</p>
-<div class="scroll"><table class="t"><tr><th>Case</th><th class="n">AVX-512</th><th class="n">best rival over ours</th><th class="n">Portable</th><th class="n">best rival over ours</th></tr>{rows}</table></div>"""
+<p>AVX-512 only changes hashing. Built without it, rattle-ssz runs on any x86-64-v3 machine, with the same proved code hashing eight lanes at a time instead of sixteen. Decode and encode don\u2019t change. Hash tree root does: libssz uses the CPU\u2019s SHA instructions, which Rattle\u2019s verified assembly can\u2019t express, and on a CPU without AVX-512 that wins. Ratios are our time over the best rival\u2019s, as everywhere on this site: below 1 is a win.</p>
+<div class="scroll"><table class="t"><tr><th>Case</th><th class="n">AVX-512</th><th class="n">vs best</th><th class="n">Portable</th><th class="n">vs best</th></tr>{rows}</table></div>"""
 
 def main():
     s = load_samples(os.path.join(DATA, 'samples.csv'))

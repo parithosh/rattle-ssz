@@ -11,10 +11,12 @@ import json, os, re, shutil, subprocess, sys, time, fcntl
 
 commit, out = sys.argv[1], os.path.abspath(sys.argv[2])
 os.makedirs(out, exist_ok=True)
-repo = '/home/user/workspace/repo'
-rattle = '/home/user/rattle/rattle'
-ethlib = '/home/user/climb/ethlib/tree'
-home = os.path.expanduser('~')
+# Paths: REPO is a checkout with a warm Bazel cache (contract cases copy files into it and restore them);
+# RATTLE the built Rattle; ETHLIB the translated EthLib; CLIMB a folder holding keep.txt and eval.lock.
+repo = os.environ.get('REPO', '/home/user/workspace/repo')
+rattle = os.environ.get('RATTLE', '/home/user/rattle/rattle')
+ethlib = os.environ.get('ETHLIB', '/home/user/climb/ethlib/tree')
+home = os.path.dirname(os.environ['CLIMB']) if 'CLIMB' in os.environ else os.path.expanduser('~')
 
 CASES = [
     # id, layer, file, old, new, what it means
