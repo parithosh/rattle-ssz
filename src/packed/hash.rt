@@ -610,61 +610,29 @@ fn poke(v: &mut [u32], i: usize, x: usize) {
     if i < v.len() { v[i] = short(x); }
 }
 
-// Each job's rank, smallest first: the longer the chain of jobs that waits for it, the sooner it runs. So the other
-// jobs fill the lanes beside the longest chain.
+// The jobs by the length of the chain of jobs that waits for each: for each length, its first job, and for each job
+// the next of its length, both one past their place, and zero for none. Then the longest length.
 #[total]
-fn ranks(jobs: &[Job], n: usize) -> Vec<u32> {
-    let mut rank = vec![0; n];
+fn waiting(jobs: &[Job], n: usize) -> (Vec<u32>, Vec<u32>, usize) {
+    let mut length = vec![0; n];
+    let mut first = vec![0; jobs.len()];
+    let mut next = vec![0; jobs.len()];
     let mut top = 0;
     let mut k = jobs.len();
+    // The jobs that wait for a job come after it, so going backwards its length is known.
     while k > 0 {
+        let q = jobs[k - 1];
+        let own = peek(&length, q.out);
+        if own > top { top = own; }
+        let past = peek(&first, own);
+        poke(&mut next, k - 1, past);
+        poke(&mut first, own, k);
+        let above = own.wrapping_add(1);
+        if peek(&length, q.left) < above { poke(&mut length, q.left, above); }
+        if peek(&length, q.right) < above { poke(&mut length, q.right, above); }
         k -= 1;
-        let q = jobs[k];
-        let above = peek(&rank, q.out).wrapping_add(1);
-        if above > top { top = above; }
-        if peek(&rank, q.left) < above { poke(&mut rank, q.left, above); }
-        if peek(&rank, q.right) < above { poke(&mut rank, q.right, above); }
     }
-    while k < jobs.len() {
-        let out = jobs[k].out;
-        let above = peek(&rank, out);
-        poke(&mut rank, out, top.wrapping_sub(above));
-        k += 1;
-    }
-    rank
-}
-
-// The jobs' places in the plan, by rank.
-#[total]
-fn sorted(jobs: &[Job], rank: &[u32]) -> Vec<u32> {
-    let mut starts = vec![0; jobs.len()];
-    let mut top = 0;
-    let mut k = 0;
-    while k < jobs.len() {
-        let r = peek(rank, jobs[k].out);
-        if r > top { top = r; }
-        let count = peek(&starts, r);
-        poke(&mut starts, r, count.wrapping_add(1));
-        k += 1;
-    }
-    let mut sum = 0usize;
-    let mut r = 0;
-    while r < starts.len() && r <= top {
-        let count = peek(&starts, r);
-        poke(&mut starts, r, sum);
-        sum = sum.wrapping_add(count);
-        r += 1;
-    }
-    let mut order = vec![0; jobs.len()];
-    k = 0;
-    while k < jobs.len() {
-        let r = peek(rank, jobs[k].out);
-        let at = peek(&starts, r);
-        poke(&mut order, at, k);
-        poke(&mut starts, r, at.wrapping_add(1));
-        k += 1;
-    }
-    order
+    (first, next, top)
 }
 
 // The first batch from `t` on with room for a job. A full batch's `skip` is a later one, past only full ones.
@@ -725,32 +693,38 @@ fn by_level(jobs: &[Job], width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
 #[total]
 fn batches(jobs: &[Job], n: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
     if jobs.len() > MANY { return by_level(jobs, width); }
-    let order = sorted(jobs, &ranks(jobs, n));
+    let (first, next, top) = waiting(jobs, n);
     let mut after = vec![0; n];
     let mut slots = Vec::with_capacity(jobs.len() / 8);
     let mut taken = Vec::with_capacity(jobs.len() / 8);
     let mut skip = Vec::with_capacity(jobs.len() / 8);
     let mut low = 0;
-    let mut i = 0;
-    while i < order.len() {
-        let k = order[i] as usize;
-        if k < jobs.len() {
-            let q = jobs[k];
-            let ready = peek(&after, q.left).max(peek(&after, q.right)).max(low);
-            let mut t = room(&taken, &mut skip, ready, width);
-            if t >= taken.len() {
-                t = taken.len();
-                slots.push([0; 16]);
-                taken.push(0);
-                skip.push(0);
-            }
-            let have = peek(&taken, t);
-            if t < slots.len() && have < 16 { slots[t][have] = short(k); }
-            poke(&mut taken, t, have.wrapping_add(1));
-            poke(&mut after, q.out, t.wrapping_add(1));
-            low = room(&taken, &mut skip, low, width);
+    // The longest chains first, so that the other jobs fill the lanes beside them.
+    let mut length = top;
+    let mut k = peek(&first, top);
+    let mut left = jobs.len();
+    while left > 0 {
+        while k == 0 && length > 0 {
+            length -= 1;
+            k = peek(&first, length);
         }
-        i += 1;
+        if k == 0 || k > jobs.len() { return (slots, taken); }
+        let q = jobs[k - 1];
+        let ready = peek(&after, q.left).max(peek(&after, q.right)).max(low);
+        let mut t = room(&taken, &mut skip, ready, width);
+        if t >= taken.len() {
+            t = taken.len();
+            slots.push([0; 16]);
+            taken.push(0);
+            skip.push(0);
+        }
+        let have = peek(&taken, t);
+        if t < slots.len() && have < 16 { slots[t][have] = short(k - 1); }
+        poke(&mut taken, t, have.wrapping_add(1));
+        poke(&mut after, q.out, t.wrapping_add(1));
+        if t == low { low = room(&taken, &mut skip, low, width); }
+        k = peek(&next, k - 1);
+        left -= 1;
     }
     (slots, taken)
 }
