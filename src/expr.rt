@@ -1,0 +1,759 @@
+#![dialect(Rust)]
+
+//! Spec expressions: sizes such as `(EPOCHS_PER_HISTORICAL_VECTOR*SLOTS_PER_EPOCH)/8` read against a
+//! table of named constants, as dynamic-ssz resolves its `dynssz-max` tags. Each function equals its
+//! twin in `specs/Expr.antt`.
+
+ghost { use Rattle.ssz.specs.Expr };
+ghost { from std.List use map };
+ghost { from Rattle.ssz.specs use members };
+use crate::Schema;
+
+/// Named constants, such as a loaded preset. A later entry hides an earlier one with the same name.
+pub type Constants = Vec<(Vec<u8>, u64)>;
+
+#[total]
+fn is_space(c: u8) -> bool
+    ensures { result ≡ Expr.is_space c }
+{
+    c == 32 || c == 9 || c == 13
+}
+
+#[total]
+fn is_digit(c: u8) -> bool
+    ensures { result ≡ Expr.is_digit c }
+{
+    48 <= c && c < 58
+}
+
+#[total]
+fn is_letter(c: u8) -> bool
+    ensures { result ≡ Expr.is_letter c }
+{
+    (65 <= c && c <= 90) || (97 <= c && c <= 122) || c == 95
+}
+
+#[total]
+fn is_word(c: u8) -> bool
+    ensures { result ≡ Expr.is_word c }
+{
+    is_letter(c) || is_digit(c)
+}
+
+#[total]
+fn spaces(text: &[u8]) -> usize
+    ensures { result ≡ Expr.spaces text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut n = 0;
+    let mut rest = text;
+    loop {
+        let Some((&c, more)) = rest.split_first() else { return n; };
+        if !is_space(c) {
+            return n;
+        }
+        n += 1;
+        rest = more;
+    }
+}
+
+#[total]
+fn word_len(text: &[u8]) -> usize
+    ensures { result ≡ Expr.word_len text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut n = 0;
+    let mut rest = text;
+    loop {
+        let Some((&c, more)) = rest.split_first() else { return n; };
+        if !is_word(c) {
+            return n;
+        }
+        n += 1;
+        rest = more;
+    }
+}
+
+#[total]
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ Expr.same a.now b.now }
+{
+    match (a.split_first(), b.split_first()) {
+        (None, None) => true,
+        (Some((x, xs)), Some((y, ys))) => *x == *y && same(xs, ys),
+        _ => false,
+    }
+}
+
+/// The value of the last constant with this name.
+#[total]
+pub fn lookup(name: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
+    ensures { result ≡ Expr.lookup name.now (map (λ x. (x.0, x.1)) constants.now) }
+{
+    let Some((first, rest)) = constants.split_first() else { return None; };
+    if let Some(v) = lookup(name, rest) {
+        return Some(v);
+    }
+    if same(&first.0, name) { Some(first.1) } else { None }
+}
+
+#[total]
+fn digits(n: u64, text: &[u8]) -> Option<(u64, usize)>
+    ensures { Expr.Gives (Expr.digits n text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    let Some((&c, rest)) = text.split_first() else { return Some((n, 0)); };
+    if !is_digit(c) {
+        return Some((n, 0));
+    }
+    let d = (c - 48) as u64;
+    if n > (u64::MAX - d) / 10 {
+        return None;
+    }
+    match digits(10 * n + d, rest) {
+        None => None,
+        Some((v, k)) => Some((v, k + 1)),
+    }
+}
+
+#[total]
+fn apply(op: u8, a: u64, b: u64) -> Option<u64>
+    ensures { result ≡ Expr.apply op a b }
+{
+    if op == 43 {
+        if a > u64::MAX - b { None } else { Some(a + b) }
+    } else if op == 45 {
+        if b > a { None } else { Some(a - b) }
+    } else if op == 42 {
+        a.checked_mul(b)
+    } else if b == 0 {
+        None
+    } else {
+        Some(a / b)
+    }
+}
+
+#[total]
+fn is_sum_op(c: u8) -> bool
+    ensures { result ≡ Expr.is_sum_op c }
+{
+    c == 43 || c == 45
+}
+
+#[total]
+fn is_product_op(c: u8) -> bool
+    ensures { result ≡ Expr.is_product_op c }
+{
+    c == 42 || c == 47
+}
+
+/// After `k` characters, spaces and then `)`.
+#[total]
+fn close(v: u64, k: usize, text: &[u8]) -> Option<(u64, usize)>
+    requires { k ≤ length text.now }
+    ensures { Expr.Gives (Expr.close v k text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    let j = k + spaces(text.split_at(k).1);
+    let Some((&c, _)) = text.split_at(j).1.split_first() else { return None; };
+    if c == 41 { Some((v, j + 1)) } else { None }
+}
+
+#[total]
+fn sum(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(u64, usize)>
+    ensures { Expr.Gives (Expr.sum fuel (map (λ x. (x.0, x.1)) constants.now) text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    if fuel == 0 {
+        return None;
+    }
+    match product(fuel - 1, constants, text) {
+        None => None,
+        Some((v, k)) => sums(fuel - 1, constants, v, k, text),
+    }
+}
+
+#[total]
+fn sums(mut fuel: u64, constants: &[(Vec<u8>, u64)], mut acc: u64, mut k: usize, text: &[u8]) -> Option<(u64, usize)>
+    requires { k ≤ length text.now }
+    ensures { Expr.Gives (Expr.sums fuel (map (λ x. (x.0, x.1)) constants.now) acc k text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    loop {
+        if fuel == 0 {
+            return None;
+        }
+        let j = k + spaces(text.split_at(k).1);
+        let Some((&c, rest)) = text.split_at(j).1.split_first() else { return Some((acc, k)); };
+        if !is_sum_op(c) {
+            return Some((acc, k));
+        }
+        let Some((v, n)) = product(fuel - 1, constants, rest) else { return None; };
+        let Some(w) = apply(c, acc, v) else { return None; };
+        fuel -= 1;
+        acc = w;
+        k = j + 1 + n;
+    }
+}
+
+#[total]
+fn product(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(u64, usize)>
+    ensures { Expr.Gives (Expr.product fuel (map (λ x. (x.0, x.1)) constants.now) text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    if fuel == 0 {
+        return None;
+    }
+    match atom(fuel - 1, constants, text) {
+        None => None,
+        Some((v, k)) => products(fuel - 1, constants, v, k, text),
+    }
+}
+
+#[total]
+fn products(mut fuel: u64, constants: &[(Vec<u8>, u64)], mut acc: u64, mut k: usize, text: &[u8]) -> Option<(u64, usize)>
+    requires { k ≤ length text.now }
+    ensures { Expr.Gives (Expr.products fuel (map (λ x. (x.0, x.1)) constants.now) acc k text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    loop {
+        if fuel == 0 {
+            return None;
+        }
+        let j = k + spaces(text.split_at(k).1);
+        let Some((&c, rest)) = text.split_at(j).1.split_first() else { return Some((acc, k)); };
+        if !is_product_op(c) {
+            return Some((acc, k));
+        }
+        let Some((v, n)) = atom(fuel - 1, constants, rest) else { return None; };
+        let Some(w) = apply(c, acc, v) else { return None; };
+        fuel -= 1;
+        acc = w;
+        k = j + 1 + n;
+    }
+}
+
+#[total]
+fn atom(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(u64, usize)>
+    ensures { Expr.Gives (Expr.atom fuel (map (λ x. (x.0, x.1)) constants.now) text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    if fuel == 0 {
+        return None;
+    }
+    let s = spaces(text);
+    let after = text.split_at(s).1;
+    let Some((&c, rest)) = after.split_first() else { return None; };
+    if c == 40 {
+        match sum(fuel - 1, constants, rest) {
+            None => None,
+            Some((v, n)) => close(v, s + 1 + n, text),
+        }
+    } else if is_digit(c) {
+        match digits(0, after) {
+            None => None,
+            Some((v, n)) => Some((v, s + n)),
+        }
+    } else if is_letter(c) {
+        let n = word_len(after);
+        match lookup(after.split_at(n).0, constants) {
+            None => None,
+            Some(v) => Some((v, s + n)),
+        }
+    } else {
+        None
+    }
+}
+
+/// The value of `text` with these constants, or `None` when the text is not an expression, names a
+/// constant that is missing, or overflows, underflows or divides by zero on the way.
+#[total]
+pub fn eval(text: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
+    ensures { result ≡ Expr.eval (map (λ x. (x.0, x.1)) constants.now) text.now }
+{
+    let fuel = if (text.len() as u64) < 1u64 << 32 { 4 * (text.len() as u64) + 4 } else { 0 };
+    match sum(fuel, constants, text) {
+        None => None,
+        Some((v, k)) => {
+            if k + spaces(text.split_at(k).1) == text.len() { Some(v) } else { None }
+        }
+    }
+}
+
+// ---- Shapes
+
+/// A schema whose sizes are expressions, as dynamic-ssz's `dynssz-size` and `dynssz-max` tags give them.
+/// `Exact` holds a part with no size to read.
+pub enum Shape {
+    Exact(Schema),
+    List(Box<Shape>, Vec<u8>),
+    Vector(Box<Shape>, Vec<u8>),
+    ByteList(Vec<u8>),
+    ByteVector(Vec<u8>),
+    BitList(Vec<u8>),
+    BitVector(Vec<u8>),
+    Container(Vec<Shape>),
+}
+
+impl Drop for Shape {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Shape {
+    ghost Value = { Expr.Shape };
+    ghost Exact = { Expr.exact };
+    ghost List = { Expr.sized_list };
+    ghost Vector = { Expr.sized_vector };
+    ghost ByteList = { Expr.sized_byte_list };
+    ghost ByteVector = { Expr.sized_byte_vector };
+    ghost BitList = { Expr.sized_bit_list };
+    ghost BitVector = { Expr.sized_bit_vector };
+    ghost Container = { λ fields. Expr.record_of (Expr.shapes fields) };
+}
+
+/// A copy of a schema.
+#[total]
+pub fn copy_schema(schema: &Schema) -> Schema
+    ensures { result ≡ schema.now }
+{
+    match schema {
+        Schema::Bool => Schema::Bool,
+        Schema::Uint8 => Schema::Uint8,
+        Schema::Uint16 => Schema::Uint16,
+        Schema::Uint32 => Schema::Uint32,
+        Schema::Uint64 => Schema::Uint64,
+        Schema::Uint128 => Schema::Uint128,
+        Schema::Uint256 => Schema::Uint256,
+        Schema::ByteVector(n) => Schema::ByteVector(*n),
+        Schema::ByteList(n) => Schema::ByteList(*n),
+        Schema::BitVector(n) => Schema::BitVector(*n),
+        Schema::BitList(n) => Schema::BitList(*n),
+        Schema::Vector(item, n) => Schema::Vector(Box::new(copy_schema(item)), *n),
+        Schema::List(item, n) => Schema::List(Box::new(copy_schema(item)), *n),
+        Schema::Container(fields) => Schema::Container(copy_fields(fields)),
+        Schema::Progressive(item, mask) => Schema::Progressive(Box::new(copy_schema(item)), copy_mask(mask)),
+        Schema::Union(options) => Schema::Union(copy_options(options)),
+        Schema::CompatibleUnion(options) => Schema::CompatibleUnion(copy_options(options)),
+        Schema::None => Schema::None,
+    }
+}
+
+#[total]
+fn copy_fields(mut fields: &[Schema]) -> Vec<Schema>
+    ensures { result ≡ fields.now }
+{
+    let mut out = Vec::new();
+    while !fields.is_empty() {
+        let (field, rest) = fields.split_first().unwrap();
+        out.push(copy_schema(field));
+        fields = rest;
+    }
+    out
+}
+
+#[total]
+fn copy_options(mut options: &[(u8, Schema)]) -> Vec<(u8, Schema)>
+    ensures { result ≡ options.now }
+{
+    let mut out = Vec::new();
+    while !options.is_empty() {
+        let (option, rest) = options.split_first().unwrap();
+        out.push((option.0, copy_schema(&option.1)));
+        options = rest;
+    }
+    out
+}
+
+#[total]
+fn copy_mask(mut mask: &[bool]) -> Vec<bool>
+    ensures { result ≡ mask.now }
+{
+    let mut out = Vec::new();
+    while !mask.is_empty() {
+        let (&bit, rest) = mask.split_first().unwrap();
+        out.push(bit);
+        mask = rest;
+    }
+    out
+}
+
+/// The value of a size expression, when it fits a `usize`.
+#[total]
+fn size(text: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<usize>
+    ensures { result ≡ Expr.size usize_bits (map (λ x. (x.0, x.1)) constants.now) text.now }
+{
+    let Some(n) = eval(text, constants) else { return None; };
+    let m = n as usize;
+    if m as u64 != n { None } else { Some(m) }
+}
+
+impl Shape {
+    /// The schema with every size read from `constants`, or `None` when a size does not evaluate or
+    /// does not fit a `usize`.
+    #[total]
+    pub fn resolve(&self, constants: &[(Vec<u8>, u64)]) -> Option<Schema>
+        ensures { result ≡ Expr.resolve usize_bits (map (λ x. (x.0, x.1)) constants.now) self.now }
+    {
+        match self {
+            Shape::Exact(schema) => Some(copy_schema(schema)),
+            Shape::List(item, n) => {
+                let Some(item) = item.resolve(constants) else { return None; };
+                let Some(n) = size(n, constants) else { return None; };
+                Some(Schema::List(Box::new(item), n))
+            }
+            Shape::Vector(item, n) => {
+                let Some(item) = item.resolve(constants) else { return None; };
+                let Some(n) = size(n, constants) else { return None; };
+                Some(Schema::Vector(Box::new(item), n))
+            }
+            Shape::ByteList(n) => {
+                let Some(n) = size(n, constants) else { return None; };
+                Some(Schema::ByteList(n))
+            }
+            Shape::ByteVector(n) => {
+                let Some(n) = size(n, constants) else { return None; };
+                Some(Schema::ByteVector(n))
+            }
+            Shape::BitList(n) => {
+                let Some(n) = size(n, constants) else { return None; };
+                Some(Schema::BitList(n))
+            }
+            Shape::BitVector(n) => {
+                let Some(n) = size(n, constants) else { return None; };
+                Some(Schema::BitVector(n))
+            }
+            Shape::Container(fields) => {
+                let Some(fields) = resolve_fields(fields, constants) else { return None; };
+                Some(Schema::Container(fields))
+            }
+        }
+    }
+}
+
+#[total]
+fn resolve_fields(mut fields: &[Shape], constants: &[(Vec<u8>, u64)]) -> Option<Vec<Schema>>
+    ensures {
+        Expr.resolve usize_bits (map (λ x. (x.0, x.1)) constants.now) (Expr.shapes fields.now) ≡ elim result [ None ↦ None | Some ss ↦ Some (members ss) ]
+    }
+{
+    let mut out = Vec::new();
+    while !fields.is_empty() {
+        let (field, rest) = fields.split_first().unwrap();
+        let Some(schema) = field.resolve(constants) else { return None; };
+        out.push(schema);
+        fields = rest;
+    }
+    Some(out)
+}
+
+// ---- Presets
+
+/// One line of a preset.
+pub enum Line {
+    Blank,
+    Entry(Vec<u8>, u64),
+    Bad,
+}
+
+impl Drop for Line {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Line {
+    ghost Value = { Expr.Line };
+    ghost Blank = { Expr.blank };
+    ghost Entry = { Expr.entry };
+    ghost Bad = { Expr.bad };
+}
+
+/// Where the first `byte` is, or the length when there is none.
+#[total]
+fn until(byte: u8, text: &[u8]) -> usize
+    ensures { result ≡ Expr.until byte text.now }
+    ensures bound { result ≤ length text.now }
+{
+    let mut n = 0;
+    let mut rest = text;
+    loop {
+        let Some((&c, more)) = rest.split_first() else { return n; };
+        if c == byte {
+            return n;
+        }
+        n += 1;
+        rest = more;
+    }
+}
+
+#[total]
+fn copy_bytes(mut bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out = Vec::new();
+    while !bytes.is_empty() {
+        let (&b, rest) = bytes.split_first().unwrap();
+        out.push(b);
+        bytes = rest;
+    }
+    out
+}
+
+#[total]
+fn entry_value(name: &[u8], after: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
+    ensures { result ≡ Expr.entry_value (map (λ x. (x.0, x.1)) constants.now) name.now after.now }
+{
+    let Some((&d, value)) = after.split_at(spaces(after)).1.split_first() else { return Line::Bad; };
+    if d != 58 {
+        return Line::Bad;
+    }
+    match eval(value, constants) {
+        None => Line::Bad,
+        Some(v) => Line::Entry(copy_bytes(name), v),
+    }
+}
+
+/// Reads one line of a preset against the constants above it.
+#[total]
+pub fn read_line(line: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
+    ensures { result ≡ Expr.read_line (map (λ x. (x.0, x.1)) constants.now) line.now }
+{
+    let body = line.split_at(until(35, line)).0;
+    let start = body.split_at(spaces(body)).1;
+    let Some((&c, _)) = start.split_first() else { return Line::Blank; };
+    if !is_letter(c) {
+        return Line::Bad;
+    }
+    let (name, after) = start.split_at(word_len(start));
+    entry_value(name, after, constants)
+}
+
+/// Reads a consensus-specs preset (or config) YAML file onto `constants`: each `NAME: value` line adds
+/// a constant, whose value is an expression over the constants before it. Comments and blank lines
+/// are skipped. Returns how many other lines it could not read, such as quoted or hex values, or
+/// numbers from 2^64 up; it adds nothing for them. Load the forks' files in order, and a devnet's
+/// overrides last, since a later constant hides an earlier one.
+#[total]
+pub fn load_preset(text: &[u8], constants: &mut Vec<(Vec<u8>, u64)>) -> usize
+    ensures { Expr.load (map (λ x. (x.0, x.1)) constants.old, 0) [] text.now ≡ (map (λ x. (x.0, x.1)) constants.new, result) }
+{
+    let mut skipped: usize = 0;
+    let mut rest = text;
+    loop {
+        let k = until(10, rest);
+        let (line, after) = rest.split_at(k);
+        match read_line(line, constants) {
+            Line::Blank => {}
+            Line::Entry(name, v) => constants.push((name, v)),
+            Line::Bad => skipped += 1,
+        }
+        if after.is_empty() {
+            return skipped;
+        }
+        rest = after.split_at(1).1;
+    }
+}
+
+// ---- Deneb, sized from any preset
+
+#[total]
+fn exact(schema: Schema) -> Shape {
+    Shape::Exact(schema)
+}
+
+#[total]
+fn list(item: Shape, size: &[u8]) -> Shape {
+    Shape::List(Box::new(item), copy_bytes(size))
+}
+
+#[total]
+fn vector(item: Shape, size: &[u8]) -> Shape {
+    Shape::Vector(Box::new(item), copy_bytes(size))
+}
+
+#[total]
+fn root() -> Shape {
+    exact(Schema::ByteVector(32))
+}
+
+#[total]
+fn signed(message: Shape) -> Shape {
+    Shape::Container(vec![message, exact(Schema::ByteVector(96))])
+}
+
+#[total]
+fn checkpoint() -> Shape {
+    exact(Schema::Container(vec![Schema::Uint64, Schema::ByteVector(32)]))
+}
+
+#[total]
+fn eth1() -> Shape {
+    exact(Schema::Container(vec![Schema::ByteVector(32), Schema::Uint64, Schema::ByteVector(32)]))
+}
+
+#[total]
+fn header() -> Shape {
+    exact(Schema::Container(vec![
+        Schema::Uint64,
+        Schema::Uint64,
+        Schema::ByteVector(32),
+        Schema::ByteVector(32),
+        Schema::ByteVector(32),
+    ]))
+}
+
+#[total]
+fn attestation_data() -> Shape {
+    Shape::Container(vec![exact(Schema::Uint64), exact(Schema::Uint64), root(), checkpoint(), checkpoint()])
+}
+
+#[total]
+fn indexed() -> Shape {
+    Shape::Container(vec![
+        list(exact(Schema::Uint64), b"MAX_VALIDATORS_PER_COMMITTEE"),
+        attestation_data(),
+        exact(Schema::ByteVector(96)),
+    ])
+}
+
+#[total]
+fn execution(header_only: bool) -> Shape {
+    let withdrawal = exact(Schema::Container(vec![
+        Schema::Uint64,
+        Schema::Uint64,
+        Schema::ByteVector(20),
+        Schema::Uint64,
+    ]));
+    Shape::Container(vec![
+        root(),
+        exact(Schema::ByteVector(20)),
+        root(),
+        root(),
+        Shape::ByteVector(copy_bytes(b"BYTES_PER_LOGS_BLOOM")),
+        root(),
+        exact(Schema::Uint64),
+        exact(Schema::Uint64),
+        exact(Schema::Uint64),
+        exact(Schema::Uint64),
+        Shape::ByteList(copy_bytes(b"MAX_EXTRA_DATA_BYTES")),
+        exact(Schema::Uint256),
+        root(),
+        if header_only {
+            root()
+        } else {
+            list(Shape::ByteList(copy_bytes(b"MAX_BYTES_PER_TRANSACTION")), b"MAX_TRANSACTIONS_PER_PAYLOAD")
+        },
+        if header_only { root() } else { list(withdrawal, b"MAX_WITHDRAWALS_PER_PAYLOAD") },
+        exact(Schema::Uint64),
+        exact(Schema::Uint64),
+    ])
+}
+
+/// Deneb's `SignedBeaconBlock`, with its sizes named as consensus-specs names them. Resolved against
+/// the mainnet or minimal preset, it is `deneb::block`; against a devnet's preset, that devnet's block.
+#[total]
+pub fn deneb_block() -> Shape {
+    let proposer = Shape::Container(vec![signed(header()), signed(header())]);
+    let attester = Shape::Container(vec![indexed(), indexed()]);
+    let attestation = Shape::Container(vec![
+        Shape::BitList(copy_bytes(b"MAX_VALIDATORS_PER_COMMITTEE")),
+        attestation_data(),
+        exact(Schema::ByteVector(96)),
+    ]);
+    let deposit = Shape::Container(vec![
+        vector(root(), b"DEPOSIT_CONTRACT_TREE_DEPTH + 1"),
+        exact(Schema::Container(vec![
+            Schema::ByteVector(48),
+            Schema::ByteVector(32),
+            Schema::Uint64,
+            Schema::ByteVector(96),
+        ])),
+    ]);
+    let exit = signed(exact(Schema::Container(vec![Schema::Uint64, Schema::Uint64])));
+    let sync = Shape::Container(vec![
+        Shape::BitVector(copy_bytes(b"SYNC_COMMITTEE_SIZE")),
+        exact(Schema::ByteVector(96)),
+    ]);
+    let change = signed(exact(Schema::Container(vec![
+        Schema::Uint64,
+        Schema::ByteVector(48),
+        Schema::ByteVector(20),
+    ])));
+    let body = Shape::Container(vec![
+        exact(Schema::ByteVector(96)),
+        eth1(),
+        root(),
+        list(proposer, b"MAX_PROPOSER_SLASHINGS"),
+        list(attester, b"MAX_ATTESTER_SLASHINGS"),
+        list(attestation, b"MAX_ATTESTATIONS"),
+        list(deposit, b"MAX_DEPOSITS"),
+        list(exit, b"MAX_VOLUNTARY_EXITS"),
+        sync,
+        execution(false),
+        list(change, b"MAX_BLS_TO_EXECUTION_CHANGES"),
+        list(exact(Schema::ByteVector(48)), b"MAX_BLOB_COMMITMENTS_PER_BLOCK"),
+    ]);
+    signed(Shape::Container(vec![
+        exact(Schema::Uint64),
+        exact(Schema::Uint64),
+        root(),
+        root(),
+        body,
+    ]))
+}
+
+#[total]
+fn committee() -> Shape {
+    Shape::Container(vec![
+        vector(exact(Schema::ByteVector(48)), b"SYNC_COMMITTEE_SIZE"),
+        exact(Schema::ByteVector(48)),
+    ])
+}
+
+/// Deneb's `BeaconState`, sized from a preset as `deneb_block` is.
+#[total]
+pub fn deneb_state() -> Shape {
+    let fork = exact(Schema::Container(vec![Schema::ByteVector(4), Schema::ByteVector(4), Schema::Uint64]));
+    let validator = exact(Schema::Container(vec![
+        Schema::ByteVector(48),
+        Schema::ByteVector(32),
+        Schema::Uint64,
+        Schema::Bool,
+        Schema::Uint64,
+        Schema::Uint64,
+        Schema::Uint64,
+        Schema::Uint64,
+    ]));
+    Shape::Container(vec![
+        exact(Schema::Uint64),
+        root(),
+        exact(Schema::Uint64),
+        fork,
+        header(),
+        vector(root(), b"SLOTS_PER_HISTORICAL_ROOT"),
+        vector(root(), b"SLOTS_PER_HISTORICAL_ROOT"),
+        list(root(), b"HISTORICAL_ROOTS_LIMIT"),
+        eth1(),
+        list(eth1(), b"EPOCHS_PER_ETH1_VOTING_PERIOD * SLOTS_PER_EPOCH"),
+        exact(Schema::Uint64),
+        list(validator, b"VALIDATOR_REGISTRY_LIMIT"),
+        list(exact(Schema::Uint64), b"VALIDATOR_REGISTRY_LIMIT"),
+        vector(root(), b"EPOCHS_PER_HISTORICAL_VECTOR"),
+        vector(exact(Schema::Uint64), b"EPOCHS_PER_SLASHINGS_VECTOR"),
+        Shape::ByteList(copy_bytes(b"VALIDATOR_REGISTRY_LIMIT")),
+        Shape::ByteList(copy_bytes(b"VALIDATOR_REGISTRY_LIMIT")),
+        Shape::BitVector(copy_bytes(b"JUSTIFICATION_BITS_LENGTH")),
+        checkpoint(),
+        checkpoint(),
+        checkpoint(),
+        list(exact(Schema::Uint64), b"VALIDATOR_REGISTRY_LIMIT"),
+        committee(),
+        committee(),
+        execution(true),
+        exact(Schema::Uint64),
+        exact(Schema::Uint64),
+        list(exact(Schema::Container(vec![Schema::ByteVector(32), Schema::ByteVector(32)])), b"HISTORICAL_ROOTS_LIMIT"),
+    ])
+}
+
+/// The spec constants that consensus-specs fixes for every preset and Deneb's types use.
+#[total]
+pub fn deneb_constants() -> Vec<(Vec<u8>, u64)> {
+    vec![
+        (copy_bytes(b"DEPOSIT_CONTRACT_TREE_DEPTH"), 32),
+        (copy_bytes(b"JUSTIFICATION_BITS_LENGTH"), 4),
+    ]
+}

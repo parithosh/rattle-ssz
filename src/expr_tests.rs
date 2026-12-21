@@ -1,0 +1,133 @@
+use super::*;
+use crate::expr::{deneb_block, deneb_constants, deneb_state, eval, load_preset, lookup, Line, Shape};
+
+fn constants(pairs: &[(&str, u64)]) -> Vec<(Vec<u8>, u64)> {
+    pairs.iter().map(|(n, v)| (n.as_bytes().to_vec(), *v)).collect()
+}
+
+fn same_schema(a: &Schema, b: &Schema) -> bool {
+    use Schema::*;
+    let all = |x: &[Schema], y: &[Schema]| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same_schema(p, q));
+    let options = |x: &[(u8, Schema)], y: &[(u8, Schema)]| {
+        x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.0 == q.0 && same_schema(&p.1, &q.1))
+    };
+    match (a, b) {
+        (Bool, Bool) | (Uint8, Uint8) | (Uint16, Uint16) | (Uint32, Uint32) | (Uint64, Uint64)
+        | (Uint128, Uint128) | (Uint256, Uint256) | (None, None) => true,
+        (ByteVector(m), ByteVector(n)) | (ByteList(m), ByteList(n)) | (BitVector(m), BitVector(n))
+        | (BitList(m), BitList(n)) => m == n,
+        (Vector(x, m), Vector(y, n)) | (List(x, m), List(y, n)) => m == n && same_schema(x, y),
+        (Container(x), Container(y)) => all(x, y),
+        (Progressive(x, m), Progressive(y, n)) => m == n && same_schema(x, y),
+        (Union(x), Union(y)) | (CompatibleUnion(x), CompatibleUnion(y)) => options(x, y),
+        _ => false,
+    }
+}
+
+use crate::preset_files::{MAINNET, MINIMAL};
+
+fn preset(files: &[&[u8]]) -> Vec<(Vec<u8>, u64)> {
+    let mut table = deneb_constants();
+    for file in files {
+        assert_eq!(load_preset(file, &mut table), 0);
+    }
+    table
+}
+
+#[test]
+fn expr_precedence_and_order() {
+    let none = constants(&[]);
+    let cases: &[(&str, u64)] = &[
+        ("1+2*3", 7),
+        ("(1+2)*3", 9),
+        ("10-3-2", 5),
+        ("100/10/5", 2),
+        ("7/2*2", 6),
+        ("2*(3+4)*5", 70),
+        ("  ( 8 )  ", 8),
+        ("\t1\r+ 1 ", 2),
+        ("18446744073709551615", u64::MAX),
+        ("18446744073709551614+1", u64::MAX),
+        ("0-0", 0),
+        ("007", 7),
+    ];
+    for (text, want) in cases {
+        assert_eq!(eval(text.as_bytes(), &none), Some(*want), "{text}");
+    }
+}
+
+#[test]
+fn expr_refusals() {
+    let table = constants(&[("A", 4), ("B", 0)]);
+    for text in [
+        "", " ", "1+", "+1", "(1", "1)", "()", "1 2", "1**2", "-1", "2-3", "A/B", "1/0",
+        "18446744073709551616", "18446744073709551615+1", "4294967296*4294967296", "C", "A+C", "1.5", "0x10",
+        "A B", "a",
+    ] {
+        assert_eq!(eval(text.as_bytes(), &table), None, "{text:?}");
+    }
+}
+
+#[test]
+fn expr_names() {
+    let table = constants(&[("SLOTS_PER_EPOCH", 32), ("EPOCHS_PER_HISTORICAL_VECTOR", 65536), ("X_1", 3), ("SLOTS_PER_EPOCH", 8)]);
+    // A later entry hides an earlier one.
+    assert_eq!(lookup(b"SLOTS_PER_EPOCH", &table), Some(8));
+    assert_eq!(eval(b"(EPOCHS_PER_HISTORICAL_VECTOR*SLOTS_PER_EPOCH)/8", &table), Some(65536));
+    assert_eq!(eval(b"X_1*X_1", &table), Some(9));
+    assert_eq!(eval(b"_", &table), None);
+}
+
+#[test]
+fn expr_deep_and_long() {
+    let none = constants(&[]);
+    let depth = 2000;
+    let nested = format!("{}1{}", "(".repeat(depth), ")".repeat(depth));
+    assert_eq!(eval(nested.as_bytes(), &none), Some(1));
+    let long = vec!["1"; 200_000].join("+");
+    assert_eq!(eval(long.as_bytes(), &none), Some(200_000));
+    let spaced = format!("{}5{}", " ".repeat(1 << 20), " ".repeat(1 << 20));
+    assert_eq!(eval(spaced.as_bytes(), &none), Some(5));
+}
+
+#[test]
+fn preset_lines() {
+    let mut table = constants(&[("BASE", 10)]);
+    let text = b"# comment\n\nA: 2 # two\n  B : A*BASE\nC: 'mainnet'\nD: 0x01\nE: 99999999999999999999\nF:\n3: 4\nG 5\nBASE: 1\nH: BASE";
+    assert_eq!(load_preset(text, &mut table), 6);
+    assert_eq!(lookup(b"A", &table), Some(2));
+    assert_eq!(lookup(b"B", &table), Some(20));
+    assert_eq!(lookup(b"H", &table), Some(1));
+    assert_eq!(lookup(b"C", &table), None);
+    assert!(matches!(crate::expr::read_line(b"  # only a comment", &table), Line::Blank));
+    assert!(matches!(crate::expr::read_line(b"X: 1 +", &table), Line::Bad));
+    assert!(matches!(crate::expr::read_line(b"X: 1 + 1\r", &table), Line::Entry(_, 2)));
+    let mut empty = Vec::new();
+    assert_eq!(load_preset(b"", &mut empty), 0);
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn preset_deneb_matches_fixed_schemas() {
+    for (files, minimal) in [(&MAINNET, false), (&MINIMAL, true)] {
+        let table = preset(files);
+        let state = deneb_state().resolve(&table).unwrap();
+        let block = deneb_block().resolve(&table).unwrap();
+        assert!(same_schema(&state, &crate::deneb::state(minimal)));
+        assert!(same_schema(&block, &crate::deneb::block(minimal)));
+        let value = state.default_value().unwrap();
+        assert_eq!(state.hash_tree_root(&value), crate::deneb::state(minimal).hash_tree_root(&value));
+    }
+}
+
+#[test]
+fn preset_devnet_override() {
+    let mut table = preset(&MINIMAL);
+    assert_eq!(load_preset(b"SLOTS_PER_HISTORICAL_ROOT: 2 * SLOTS_PER_EPOCH\nMAX_BLOB_COMMITMENTS_PER_BLOCK: 6\n", &mut table), 0);
+    let state = deneb_state().resolve(&table).unwrap();
+    let Schema::Container(fields) = &state else { panic!() };
+    assert!(matches!(fields[5], Schema::Vector(_, 16)));
+    // A size that is missing from the table leaves the schema unresolved.
+    assert!(deneb_state().resolve(&deneb_constants()).is_none());
+    assert!(Shape::ByteList(b"1/0".to_vec()).resolve(&table).is_none());
+}
