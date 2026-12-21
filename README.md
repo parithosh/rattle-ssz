@@ -85,10 +85,12 @@ the loops to the mathematical recurrences.
   block, feed-forward and the padding block for a 512-bit message. The
   [eight-lane implementation](src/sha256.rt) proves the same result for each
   lane of `pairs` with `padding()`, from input bytes through `extract`.
-- The [packed hash evaluator](src/packed/hash.rt) checks references against
-  previously computed levels. For any supplied plan, `execute` rejects exactly
-  invalid references, including the final result index. Otherwise it returns
-  the scalar model's result, including for partial batches.
+- The [hash planner](src/packed/hash.rt) lists a tree's nodes as rows, and the
+  pairs to hash as jobs. It batches the jobs so that independent work fills the
+  lanes beside the longest chain. That order is only a hint: `finish` hashes a
+  job once its children's rows are final, and falls back to the plan's own
+  order. `partial_step` and `runs_agree` prove that any such order gives the
+  same rows, so a scheduling mistake can cost time but never change a root.
 - Starting with a sound plan and valid input references, adding leaves, pairs,
   length mix-ins and cached zero roots preserves earlier results. `reduce`
   computes the reference root for any sequence of represented subtrees.
@@ -243,7 +245,8 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
 - `hash_is_pair` and `pair_is_hash`: our `pair` is EthLib's
   `Sha256.hash` on every 64-byte input. `compress_is_compress` relates the
   compression functions at any state and block, and `lanes_are_sha256` and
-  `results_are_sha256` carry this to each lane of the 8-lane path.
+  `results_are_sha256` carry this to each lane, and to every row that a plan
+  hashes.
 - `branch_refines`: a single proof verifies in our model exactly when
   EthLib's `verifyMerkleProof` returns `ok true` (`valid_branch_refines` for
   `isValidMerkleBranch`). `prove_verifies` shows every proof our tree
