@@ -1,4 +1,5 @@
 use ssz::{Packed, Root, Schema, Value, deneb, forks};
+use ssz::expr::{deneb_block, deneb_constants};
 use ssz::structs::deneb::{BeaconState, SignedBeaconBlock};
 use std::hint::black_box;
 use std::time::Instant;
@@ -37,7 +38,7 @@ fn measure<T, F: FnMut() -> T>(name: &str, mut run: F) -> T {
     }
 }
 
-// BeaconState field names, in order, from consensus-specs v1.6.1, the Gloas
+// BeaconState field names, in order, from consensus-specs v1.7.0, the Gloas
 // layout src/forks.rt was generated from. Electra and Fulu extend Deneb.
 const DENEB_STATE: [&str; 28] = [
     "genesis_time", "genesis_validators_root", "slot", "fork", "latest_block_header", "block_roots",
@@ -53,9 +54,9 @@ const ELECTRA_ADDED: [&str; 9] = [
     "earliest_exit_epoch", "consolidation_balance_to_consume", "earliest_consolidation_epoch",
     "pending_deposits", "pending_partial_withdrawals", "pending_consolidations",
 ];
-const GLOAS_ADDED: [&str; 5] = [
-    "execution_payload_availability", "builder_pending_payments", "builder_pending_withdrawals",
-    "latest_block_hash", "latest_withdrawals_root",
+const GLOAS_ADDED: [&str; 8] = [
+    "builders", "next_withdrawal_builder_index", "execution_payload_availability", "builder_pending_payments",
+    "builder_pending_withdrawals", "latest_execution_payload_bid", "payload_expected_withdrawals", "ptc_window",
 ];
 
 fn state_names(fork: &str) -> Vec<&'static str> {
@@ -71,8 +72,8 @@ fn state_names(fork: &str) -> Vec<&'static str> {
     if fork == "fulu" {
         return names;
     }
-    // Gloas replaces the payload header with the payload bid.
-    names[24] = "latest_execution_payload_bid";
+    // Gloas replaces the payload header with the last payload's block hash.
+    names[24] = "latest_block_hash";
     names.extend_from_slice(&GLOAS_ADDED);
     names
 }
@@ -89,14 +90,22 @@ fn fork_state(fork: &str, deneb_bytes: &[u8]) -> (Schema, Vec<u8>) {
     };
     let mut value = deneb::state(false).decode(deneb_bytes).unwrap();
     let Value::Sequence(old) = &mut value else { panic!("state shape") };
-    let Schema::Container(fields) = &schema else { panic!("state schema") };
+    // Gloas's state is a progressive container.
+    let container = if let Schema::Progressive(inner, _) = &schema { &**inner } else { &schema };
+    let Schema::Container(fields) = container else { panic!("state schema") };
     let names = state_names(fork);
     assert_eq!(names.len(), fields.len());
     let mut items = Vec::new();
     let mut defaulted = Vec::new();
     for (name, field) in names.iter().zip(fields.iter()) {
         match DENEB_STATE.iter().position(|n| n == name) {
-            Some(i) => items.push(std::mem::replace(&mut old[i], Value::None)),
+            Some(i) => items.push(match (std::mem::replace(&mut old[i], Value::None), field) {
+                // Gloas's participation flags are a list of uint8, not of bytes.
+                (Value::Bytes(b), Schema::Progressive(inner, _)) if matches!(&**inner, Schema::List(..)) => {
+                    Value::Sequence(b.into_iter().map(Value::Uint8).collect())
+                }
+                (v, _) => v,
+            }),
             None => {
                 items.push(field.default_value().unwrap());
                 defaulted.push(*name);
@@ -106,6 +115,23 @@ fn fork_state(fork: &str, deneb_bytes: &[u8]) -> (Schema, Vec<u8>) {
     let bytes = schema.encode(&Value::Sequence(items)).unwrap();
     println!("fork-{} defaulted {:?}", fork, defaulted);
     (schema, bytes)
+}
+
+/// The minimal Deneb block of consensus-specs before v1.6.0, which held 32 blob commitments: the schema of the
+/// block-minimal fixture, built from that preset's constants. `deneb::block(true)` holds v1.7.0's 4096.
+fn old_minimal_block() -> Schema {
+    let mut constants = deneb_constants();
+    let sizes: [(&str, u64); 14] = [
+        ("MAX_VALIDATORS_PER_COMMITTEE", 2048), ("BYTES_PER_LOGS_BLOOM", 256), ("MAX_EXTRA_DATA_BYTES", 32),
+        ("MAX_BYTES_PER_TRANSACTION", 1 << 30), ("MAX_TRANSACTIONS_PER_PAYLOAD", 1 << 20),
+        ("MAX_WITHDRAWALS_PER_PAYLOAD", 4), ("SYNC_COMMITTEE_SIZE", 32), ("MAX_PROPOSER_SLASHINGS", 16),
+        ("MAX_ATTESTER_SLASHINGS", 2), ("MAX_ATTESTATIONS", 128), ("MAX_DEPOSITS", 16), ("MAX_VOLUNTARY_EXITS", 16),
+        ("MAX_BLS_TO_EXECUTION_CHANGES", 16), ("MAX_BLOB_COMMITMENTS_PER_BLOCK", 32),
+    ];
+    for (name, value) in sizes {
+        constants.push((name.as_bytes().to_vec(), value));
+    }
+    deneb_block().resolve(&constants).unwrap()
 }
 
 fn main() {
@@ -123,7 +149,7 @@ fn main() {
             let input = std::fs::read(format!("{}/{}.ssz", dir, case)).unwrap();
             let (schema, block) = match case.as_str() {
                 "block-mainnet" => (deneb::block(false), true),
-                "block-minimal" => (deneb::block(true), true),
+                "block-minimal" => (old_minimal_block(), true),
                 "state-mainnet" => (deneb::state(false), false),
                 _ => (deneb::state(true), false),
             };
@@ -201,6 +227,11 @@ fn main() {
     let fork = case.split('-').next().unwrap();
     let kind = if case.starts_with("block-") || case.starts_with("state-") { "deneb" } else { fork };
     match (kind, case.contains("block-")) {
+        // The native struct is v1.7.0's block, whose tree is deeper: this fixture runs on its run-time schema only.
+        ("deneb", true) if minimal => assert!(
+            !operation.as_deref().is_some_and(|o| o.starts_with("Struct")),
+            "block-minimal has the blob limit of an older preset, which the native structs don't hold"
+        ),
         ("deneb", true) => structs_case!(SignedBeaconBlock, |b: &SignedBeaconBlock| b.message.hash_tree_root(minimal).unwrap()),
         ("deneb", false) => structs_case!(BeaconState, |s: &BeaconState| s.hash_tree_root(minimal).unwrap()),
         ("electra", true) => structs_case!(electra::BeaconBlock, |b: &electra::BeaconBlock| b.hash_tree_root(minimal).unwrap()),

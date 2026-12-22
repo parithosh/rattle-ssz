@@ -92,6 +92,24 @@ fn a_block_matches_the_generic_codec_in_both_presets() {
     }
 }
 
+/// consensus-specs v1.7.0 holds 4096 blob commitments a block in both presets; v1.5.0's minimal preset held 32.
+#[test]
+fn a_minimal_block_holds_4096_blob_commitments() {
+    let schema = deneb::block(true);
+    let empty = schema.encode(&schema.default_value().unwrap()).unwrap();
+    let mut b = SignedBeaconBlock::ssz_decode(&empty, true).unwrap();
+    // The root of the all-default minimal body, as consensus-specs v1.7.0 has it.
+    assert_eq!(b.message.body.hash_tree_root(true).unwrap(), [
+        0x9a, 0x93, 0xf4, 0x8c, 0x8b, 0x8c, 0x44, 0x4c, 0xc7, 0x4b, 0x5c, 0xe8, 0x2e, 0xa6, 0x35, 0x4d,
+        0x15, 0xf4, 0xe9, 0xa4, 0xc2, 0x54, 0xc5, 0x47, 0x8c, 0xfd, 0xe6, 0xac, 0x19, 0xed, 0xab, 0xa9,
+    ]);
+    for (count, fits) in [(33, true), (4096, true), (4097, false)] {
+        b.message.body.blob_kzg_commitments = vec![[0xc0; 48]; count];
+        assert_eq!(b.ssz_encode(true).is_ok(), fits);
+        assert_eq!(b.hash_tree_root(true).is_ok(), fits);
+    }
+}
+
 #[test]
 fn a_block_refuses_what_the_generic_codec_refuses() {
     let bytes = busy_block(false).ssz_encode(false).unwrap();
@@ -123,6 +141,65 @@ fn a_preset_limit_is_the_presets() {
     let mut m = busy_block(false);
     m.message.body.execution_payload.withdrawals = b.message.body.execution_payload.withdrawals.clone();
     assert!(m.ssz_encode(false).is_ok());
+}
+
+// ---- Gloas: progressive containers and lists
+
+use structs::{gloas, ProgressiveBytes};
+
+/// Something in the Gloas fields whose types no earlier fork has.
+fn gloas_block_and_envelope(minimal: bool) -> (gloas::SignedBeaconBlock, gloas::SignedExecutionPayloadEnvelope) {
+    let empty = |schema: Schema| schema.encode(&schema.default_value().unwrap()).unwrap();
+    let mut b = gloas::SignedBeaconBlock::ssz_decode(&empty(forks::gloas_signed_beacon_block(minimal)), minimal).unwrap();
+    let mut e = gloas::SignedExecutionPayloadEnvelope::ssz_decode(
+        &empty(forks::gloas_signed_execution_payload_envelope(minimal)), minimal).unwrap();
+    let body = &mut b.message.body;
+    let checkpoint = |n: u8| gloas::Checkpoint { epoch: n as u64, root: [n; 32] };
+    let data = gloas::AttestationData { slot: 5, index: 1, beacon_block_root: [9; 32], source: checkpoint(3), target: checkpoint(4) };
+    let bits = |n: usize| Bitvector::from_bytes(&vec![0x55; n / 8], n).unwrap();
+    for i in 0..3 {
+        body.attestations.push(gloas::Attestation {
+            aggregation_bits: Bitlist::from_bytes(&vec![0xa5; 1 + 40 * i]).unwrap(),
+            data,
+            signature: [6; 96],
+            committee_bits: if minimal { Bitvector::from_bytes(&[0b101], 4).unwrap() } else { bits(64) },
+        });
+    }
+    body.payload_attestations.push(gloas::PayloadAttestation {
+        aggregation_bits: bits(if minimal { 16 } else { 512 }),
+        data: gloas::PayloadAttestationData { beacon_block_root: [7; 32], slot: 4, payload_present: true, blob_data_available: false },
+        signature: [8; 96],
+    });
+    body.signed_execution_payload_bid.message.blob_kzg_commitments = vec![[0xc0; 48]; 6];
+    body.parent_execution_requests.builder_exits = vec![gloas::BuilderExitRequest { source_address: [1; 20], pubkey: [2; 48] }; 7];
+    let payload = &mut e.message.payload;
+    payload.transactions = vec![ProgressiveBytes(vec![1, 2, 3]), ProgressiveBytes(vec![]), ProgressiveBytes(vec![7; 1000])];
+    payload.block_access_list = vec![0xba; 333];
+    payload.withdrawals = vec![gloas::Withdrawal { index: 1, validator_index: 2, address: [3; 20], amount: 4 }; 4];
+    (b, e)
+}
+
+#[test]
+fn gloas_types_match_the_generic_codec_in_both_presets() {
+    fn check(bytes: &[u8], root: Root, schema: Schema) {
+        let value = schema.decode(bytes).unwrap();
+        assert_eq!(schema.encode(&value).unwrap(), bytes);
+        assert_eq!(schema.hash_tree_root(&value).unwrap(), root);
+    }
+    for minimal in [false, true] {
+        let (b, mut e) = gloas_block_and_envelope(minimal);
+        let bytes = b.ssz_encode(minimal).unwrap();
+        assert_eq!(gloas::SignedBeaconBlock::ssz_decode(&bytes, minimal), Ok(b.clone()));
+        check(&bytes, b.hash_tree_root(minimal).unwrap(), forks::gloas_signed_beacon_block(minimal));
+        let bytes = e.ssz_encode(minimal).unwrap();
+        assert_eq!(gloas::SignedExecutionPayloadEnvelope::ssz_decode(&bytes, minimal), Ok(e.clone()));
+        check(&bytes, e.hash_tree_root(minimal).unwrap(), forks::gloas_signed_execution_payload_envelope(minimal));
+        // Minimal allows 4 withdrawals a payload, mainnet 16: progressive lists keep their limits.
+        let w = e.message.payload.withdrawals[0];
+        e.message.payload.withdrawals.push(w);
+        assert_eq!(e.ssz_encode(minimal).is_err(), minimal);
+        assert_eq!(e.hash_tree_root(minimal).is_err(), minimal);
+    }
 }
 
 // ---- types from a description (tools/structs/examples.ssz): any container, union or progressive type

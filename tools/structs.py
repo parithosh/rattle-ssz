@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Field names, in order, from consensus-specs (phase0 through deneb).
+# Deneb's field names, in order, from consensus-specs. The later forks' are in specs/Forks.antt's comments.
 FIELDS = {
     'Fork': ['previous_version', 'current_version', 'epoch'],
     'Checkpoint': ['epoch', 'root'],
@@ -65,41 +65,6 @@ FIELDS = {
 }
 
 
-ELECTRA_STATE = FIELDS['BeaconState'] + [
-    'deposit_requests_start_index', 'deposit_balance_to_consume', 'exit_balance_to_consume', 'earliest_exit_epoch',
-    'consolidation_balance_to_consume', 'earliest_consolidation_epoch', 'pending_deposits', 'pending_partial_withdrawals',
-    'pending_consolidations']
-ELECTRA = {
-    'Attestation': ['aggregation_bits', 'data', 'signature', 'committee_bits'],
-    'DepositRequest': ['pubkey', 'withdrawal_credentials', 'amount', 'signature', 'index'],
-    'WithdrawalRequest': ['source_address', 'validator_pubkey', 'amount'],
-    'ConsolidationRequest': ['source_address', 'source_pubkey', 'target_pubkey'],
-    'ExecutionRequests': ['deposits', 'withdrawals', 'consolidations'],
-    'BeaconBlockBody': FIELDS['BeaconBlockBody'] + ['execution_requests'],
-    'PendingDeposit': ['pubkey', 'withdrawal_credentials', 'amount', 'signature', 'slot'],
-    'PendingPartialWithdrawal': ['validator_index', 'amount', 'withdrawable_epoch'],
-    'PendingConsolidation': ['source_index', 'target_index'],
-    'BeaconState': ELECTRA_STATE,
-}
-FULU = dict(ELECTRA, BeaconState=ELECTRA_STATE + ['proposer_lookahead'])
-GLOAS_STATE = [('latest_execution_payload_bid' if f == 'latest_execution_payload_header' else f) for f in FULU['BeaconState']] + [
-    'execution_payload_availability', 'builder_pending_payments', 'builder_pending_withdrawals', 'latest_block_hash',
-    'latest_withdrawals_root']
-GLOAS = dict(FULU, **{
-    'ExecutionPayloadBid': ['parent_block_hash', 'parent_block_root', 'block_hash', 'fee_recipient', 'gas_limit',
-                            'builder_index', 'slot', 'value', 'blob_kzg_commitments_root'],
-    'SignedExecutionPayloadBid': ['message', 'signature'],
-    'PayloadAttestationData': ['beacon_block_root', 'slot', 'payload_present', 'blob_data_available'],
-    'PayloadAttestation': ['aggregation_bits', 'data', 'signature'],
-    'BuilderPendingWithdrawal': ['fee_recipient', 'amount', 'builder_index', 'withdrawable_epoch'],
-    'BuilderPendingPayment': ['weight', 'withdrawal'],
-    'BeaconBlockBody': ['randao_reveal', 'eth1_data', 'graffiti', 'proposer_slashings', 'attester_slashings', 'attestations',
-                        'deposits', 'voluntary_exits', 'sync_aggregate', 'bls_to_execution_changes',
-                        'signed_execution_payload_bid', 'payload_attestations'],
-    'BeaconState': GLOAS_STATE,
-})
-# Field names that change after Deneb, by fork.
-FORK_FIELDS = {'electra': ELECTRA, 'fulu': FULU, 'gloas': GLOAS}
 DENEB_FIELDS = dict(FIELDS)
 
 # The types this run generates, in dependency order.
@@ -113,10 +78,20 @@ TYPES = sys.argv[1:] or ['Fork', 'Checkpoint', 'Eth1Data', 'BeaconBlockHeader', 
 
 def parse_schemas():
     text = (ROOT / ('specs/Lib.antt' if F == 'deneb' else 'specs/Forks.antt')).read_text()
-    out = {}
-    for name, body in re.findall(rf'^{F}_(\w+) minimal = (.*)$', text, re.M):
-        out[name] = parse(body)
-    return out
+    out = {name: parse(body) for name, body in re.findall(rf'^{F}_(\w+) minimal = (.*)$', text, re.M)}
+    names = {name: fields.split(', ') for fields, name in re.findall(rf'^-- (.*)\nabbrev pub {F}_(\w+) :', text, re.M)}
+    schemas = {}
+    for name, t in out.items():
+        if t[0] == 'progressive_of':
+            # A progressive container, over the container `NAMEFields`: one struct, with the container's fields.
+            assert t[1] == ('struct', name + 'Fields') and len(t[2]) == len(out[name + 'Fields'][1]) and all(t[2]), name
+            t = ('pcontainer', out[name + 'Fields'][1], t[2])
+            names[name] = names.pop(name + 'Fields')
+            del schemas[name + 'Fields']
+        elif t[0] == 'vector_of':
+            t = ('alias', t)
+        schemas[name] = t
+    return schemas, names
 
 
 def tokens(s):
@@ -174,6 +149,17 @@ def parse(s):
         if t in ('list_of', 'vector_of'):
             item = atom()
             return (t, item, number())
+        if t == 'progressive_of':
+            item = atom()
+            assert take() == '['
+            mask = []
+            while peek() != ']':
+                mask.append(take() == 'true')
+                if peek() == ',':
+                    take()
+            take()
+            # Without a mask, a progressive list; with one, a progressive container.
+            return (t, item, mask) if mask else ('prog', item)
         if t.startswith(F + '_'):
             assert take() == 'minimal'
             return ('struct', t[len(F) + 1:])
@@ -183,7 +169,7 @@ def parse(s):
 
 
 F, SM = 'deneb', 'specs.'
-SCHEMAS = parse_schemas()
+SCHEMAS, _ = parse_schemas()
 
 # A deposit's Merkle proof: 33 roots, as `DepositProof`, a type of one width whose every value writes.
 DEPOSIT_PROOF = ('vector_of', ('byte_vector', (32, 32)), (33, 33))
@@ -207,6 +193,8 @@ def spec(s, minimal='false'):
         return f'{k} {num_spec(s[1])}'.replace('minimal', minimal)
     if k in ('list_of', 'vector_of'):
         return f'{k} ({spec(s[1], minimal)}) {num_spec(s[2])}'.replace(' minimal ', f' {minimal} ')
+    if k == 'prog':
+        return f'progressive_of ({spec(s[1], minimal)}) []'
     if k == 'struct':
         return f'{F}_{s[1]} {minimal}'
     raise ValueError(s)
@@ -217,7 +205,7 @@ def parts(name):
     t = SCHEMAS[name]
     if t[0] == 'union':
         return [o[2] for o in t[1]]
-    if t[0] == 'progressive':
+    if t[0] in ('progressive', 'alias'):
         return [t[1]]
     return t[1]
 
@@ -557,6 +545,8 @@ def preset(s):
         return s[1][0] != s[1][1]
     if k in ('list_of', 'vector_of'):
         return preset(s[1]) or s[2][0] != s[2][1]
+    if k == 'prog':
+        return preset(s[1])
     if k == 'struct':
         return any(preset(f) for f in parts(s[1]))
     return False
@@ -578,7 +568,7 @@ def width(s):
         return None if w is None else (w[0] * s[2][0], w[1] * s[2][1])
     if k == 'struct' and SCHEMAS[s[1]][0] == 'union':
         return None
-    if k == 'struct' and SCHEMAS[s[1]][0] == 'progressive':
+    if k == 'struct' and SCHEMAS[s[1]][0] in ('progressive', 'alias'):
         return width(SCHEMAS[s[1]][1])
     if k == 'struct':
         ws = [width(f) for f in SCHEMAS[s[1]][1]]
@@ -590,8 +580,25 @@ def basic(s):
     return s[0] in ('uint', 'bool')
 
 
+# A byte list with no limit, as an item: `ProgressiveBytes`.
+PROGRESSIVE_BYTES = ('prog', ('byte_list', (2 ** 64 - 1, 2 ** 64 - 1)))
+
+
+def inside(s):
+    """A progressive list as the list inside it: it holds the same Rust value."""
+    return s[1] if s[0] == 'prog' else s
+
+
+def progressive(call):
+    """The call that does for a progressive list what `call` does for the list inside it."""
+    code, callee = call[:2]
+    return (code.replace(f'{callee}(', f'progressive_{callee}(', 1), f'progressive_{callee}', *call[2:])
+
+
 def kind(s):
     k = s[0]
+    if k == 'prog':
+        return 'progressive'
     if plain(s):
         return 'fixed'
     if k == 'bit_vector':
@@ -603,6 +610,8 @@ def kind(s):
     if k == 'list_of':
         if s[1][0] == 'byte_list':
             return 'txs'
+        if s[1] == PROGRESSIVE_BYTES:
+            return 'ptxs'
         if plain(s[1]):
             return 'list_basic' if basic(s[1]) else 'list_fixed'
         return 'list_checked' if width(s[1]) is not None else 'list_var'
@@ -627,6 +636,7 @@ def num_sp(n, m):
 
 
 def rtype(s):
+    s = inside(s)
     k = kind(s)
     if k == 'fixed':
         return rust_type(s)
@@ -638,6 +648,8 @@ def rtype(s):
         return 'Vec<u8>'
     if k == 'txs':
         return 'Vec<Transaction>'
+    if k == 'ptxs':
+        return 'Vec<ProgressiveBytes>'
     if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
         return f'Vec<{rust_type(s[1])}>'
     if k in ('list_var', 'list_checked', 'vector_checked'):
@@ -649,6 +661,7 @@ def rtype(s):
 
 def cmodel(s, v):
     """The model of field `v` of schema `s`, as a `Value` (with `specs.`)."""
+    s = inside(s)
     k = kind(s)
     if k == 'fixed':
         return model(s, v)
@@ -658,7 +671,7 @@ def cmodel(s, v):
         return f'specs.octets {v}'
     if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
         return f'specs.sequence (specs.values (map (λ x. {model(s[1], "x")}) {v}))'
-    if k in ('txs', 'list_var', 'list_checked', 'vector_checked'):
+    if k in ('txs', 'ptxs', 'list_var', 'list_checked', 'vector_checked'):
         return f'specs.sequence (specs.values (map (λ x. x) {v}))'
     return v
 
@@ -688,6 +701,8 @@ class Names:
 
 def size_call(s, f, N):
     """The call that sizes field `f`: (code, callee base) or None for a fixed field."""
+    if s[0] == 'prog':
+        return progressive(size_call(s[1], f, N))
     k = kind(s)
     if k == 'fixed':
         return None
@@ -702,7 +717,7 @@ def size_call(s, f, N):
         return f'list_size(&self.{f}, {lim(s[2])})', 'list_size', True
     if k in ('vector_basic', 'vector_fixed'):
         return f'vector_size(&self.{f}, {lim(s[2])})', 'vector_size', True
-    if k in ('txs', 'list_var'):
+    if k in ('txs', 'ptxs', 'list_var'):
         return f'var_list_size(&self.{f}, {lim(s[2])}, minimal)', 'var_list_size', True
     if k == 'list_checked':
         return f'checked_list_size(&self.{f}, {lim(s[2])}, minimal)', 'checked_list_size', True
@@ -713,6 +728,8 @@ def size_call(s, f, N):
 
 def write_call(s, f):
     """(code, callee base, takes a slice, its ensures is a Fixed triple)."""
+    if s[0] == 'prog':
+        return progressive(write_call(s[1], f))
     k = kind(s)
     lim = num_rt
     if k == 'fixed':
@@ -733,7 +750,7 @@ def write_call(s, f):
         else:
             fn = 'write_list' if k.startswith('list') else 'write_vector'
         return f'{fn}(&self.{f}, {lim(s[2])}, out)', fn, True, False
-    if k in ('txs', 'list_var'):
+    if k in ('txs', 'ptxs', 'list_var'):
         return f'write_var_list(&self.{f}, {lim(s[2])}, minimal, out)', 'write_var_list', True, False
     if k == 'list_checked':
         return f'write_checked_list(&self.{f}, {lim(s[2])}, minimal, out)', 'write_checked_list', True, False
@@ -743,6 +760,8 @@ def write_call(s, f):
 
 
 def read_call(s, x):
+    if s[0] == 'prog':
+        return progressive(read_call(s[1], x))
     k = kind(s)
     lim = num_rt
     if k == 'fixed':
@@ -756,8 +775,10 @@ def read_call(s, x):
     if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
         # Byte arrays read in one copy.
         fn = ('read_list' if k.startswith('list') else 'read_vector') + ('_bytes' if s[1][0] == 'byte_vector' else '')
+        if s[1] == ('uint', 1) and k.startswith('list'):
+            fn = 'read_list_u8'
         return f'{fn}({x}, {lim(s[2])})', fn
-    if k in ('txs', 'list_var'):
+    if k in ('txs', 'ptxs', 'list_var'):
         return f'read_var_list({x}, {lim(s[2])}, minimal)', 'read_var_list'
     if k == 'list_checked':
         return f'read_checked_list({x}, {lim(s[2])}, minimal)', 'read_checked_list'
@@ -786,7 +807,7 @@ def root_call(s, f):
         return f'basic_vector_root(&self.{f}, {lim(s[2])})', 'basic_vector_root', True, True
     if k == 'vector_fixed':
         return f'vector_root(&self.{f}, {lim(s[2])})', 'vector_root', True, True
-    if k in ('txs', 'list_var'):
+    if k in ('txs', 'ptxs', 'list_var'):
         return f'var_list_root(&self.{f}, {lim(s[2])}, minimal)', 'var_list_root', True, True
     if k == 'list_checked':
         return f'checked_list_root(&self.{f}, {lim(s[2])}, minimal)', 'checked_list_root', True, True
@@ -805,7 +826,7 @@ def cons_eq(n):
 
 def rspec(t):
     """A schema's AnTT text as a Rattle contract writes it."""
-    return re.sub(r'\b(unsigned|byte_vector|byte_list|bit_vector|bit_list|boolean|list_of|vector_of)\b', r'specs.\1', t).replace(F + '_', SM + F + '_')
+    return re.sub(r'\b(unsigned|byte_vector|byte_list|bit_vector|bit_list|boolean|list_of|vector_of|progressive_of)\b', r'specs.\1', t).replace(F + '_', SM + F + '_')
 
 
 
@@ -831,7 +852,7 @@ def plan_call(s, f):
         return f'plan_list(&self.{f}, {lim(s[2])}, plan)', 'plan_list'
     if k == 'vector_fixed':
         return f'plan_vector(&self.{f}, {lim(s[2])}, plan)', 'plan_vector'
-    if k in ('txs', 'list_var'):
+    if k in ('txs', 'ptxs', 'list_var'):
         return f'plan_var_list(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_var_list'
     if k == 'list_checked':
         return f'plan_checked_list(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_checked_list'
@@ -853,7 +874,9 @@ def checked_type(name, variable_item, fixed_item=False):
     ws = [width(f) for f in fields]
     ptrs = [i for i in range(n) if ws[i] is None]
     head = (sum(4 if w is None else w[0] for w in ws), sum(4 if w is None else w[1] for w in ws))
-    S = f'{SM}{F}_{name} minimal'
+    # A progressive container's struct: the codec of the container inside it, which exotic_type wraps.
+    direct = SCHEMAS[name][0] == 'pcontainer'
+    S = f'{SM}{F}_{name}{"Fields" if direct else ""} minimal'
     rt, sp, pf = [], [], []
 
     # ---- the type
@@ -1021,11 +1044,13 @@ def checked_type(name, variable_item, fixed_item=False):
 
     # root
     rn = Names()
+    codec_end = len(rt)
+    hashed = [] if direct else list(zip(names, fields))
     rt.append(f'    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
               f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ ((specs.write_value ({S}) self.now).0 → ⊥) ] }}\n    {{')
     rfacts = []
     leaves = []
-    for i, (f, s) in enumerate(zip(names, fields)):
+    for i, (f, s) in enumerate(hashed):
         c = root_call(s, f)
         if c[2]:
             ex = []
@@ -1043,7 +1068,7 @@ def checked_type(name, variable_item, fixed_item=False):
         else:
             leaves.append(c[0])
     # the plain roots are evaluated in the array, after the matches
-    for i, (f, s) in enumerate(zip(names, fields)):
+    for i, (f, s) in enumerate(hashed):
         c = root_call(s, f)
         if not c[2]:
             for _ in range(c[0].count('pick(')):
@@ -1059,7 +1084,7 @@ def checked_type(name, variable_item, fixed_item=False):
               f'        ensures {{ specs.Builds plan.old plan.new result (specs.root (specs.build_tree ({S}) self.now false [])) }}\n    {{')
     pn = Names()
     pfacts = []
-    for i, (f, s_) in enumerate(zip(names, fields)):
+    for i, (f, s_) in enumerate(hashed):
         c = plan_call(s_, f)
         code_ = c[0]
         picks = [pn.call('pick') for _ in range(code_.count('pick('))]
@@ -1069,16 +1094,18 @@ def checked_type(name, variable_item, fixed_item=False):
         rt.append(f'        let r{i} = {code_};')
     rt.append(f'        plan.reduce(&[{", ".join(f"r{i}" for i in range(n))}], {n})\n    }}\n')
 
+    if direct:
+        del rt[codec_end:]
     # nativeness: the value reads back as itself
     rt.append(f'    /// Nothing at run time: the value reads back as itself.\n    #[total]\n    pub(crate) fn native_at(&self)\n'
               f'        ensures {{ specs.NativeValue self.now }}\n    {{')
     for f, s_ in zip(names, fields):
-        k = kind(s_)
+        k = kind(inside(s_))
         if k == 'fixed':
             rt.append(f'        self.{f}.valid();')
         elif k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
             rt.append(f'        native_items(&self.{f});')
-        elif k in ('list_var', 'txs'):
+        elif k in ('list_var', 'txs', 'ptxs'):
             rt.append(f'        native_var_items(&self.{f});')
         elif k in ('list_checked', 'vector_checked'):
             rt.append(f'        native_checked_items(&self.{f});')
@@ -1087,6 +1114,10 @@ def checked_type(name, variable_item, fixed_item=False):
         elif k == 'checked':
             rt.append(f'        self.{f}.native_at();')
     rt.append('    }\n')
+    if direct:
+        rt.append('}\n')
+        variable_item = fixed_item = False
+    codec_end = len(rt)
 
     # the public codec
     mp = 'minimal: bool' if pre else ''
@@ -1107,6 +1138,8 @@ def checked_type(name, variable_item, fixed_item=False):
     rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
               f'        ensures {{ let writes = (specs.write_value ({Sp}) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree ({Sp}) self.now false [])) | Err e ↦ (writes → ⊥) ] }}\n    {{\n'
               + body_ + '    }\n}\n')
+    if direct:
+        del rt[codec_end:]
     if variable_item:
         rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n\n'
                   f'    #[total]\n    fn facts(minimal: bool) {{}}\n\n'
@@ -1156,7 +1189,7 @@ def checked_type(name, variable_item, fixed_item=False):
             items.append(f'{wr(i)}.1')
     items += [f'{wr(i)}.1' for i in ptrs]
     wire = right_concat(items)
-    T = f'{F}_{name}'
+    T = f'{F}_{name}{"Fields" if direct else ""}'
     clauses = ['false', 'true'] if pre else ['m']
 
     def clause(lemma, args, text):
@@ -1229,7 +1262,7 @@ def checked_type(name, variable_item, fixed_item=False):
     if fixed_item:
         sp.append(f'pub {T}_fixed : (m : Bool) → (fixed ({T} m) ≡ some (cond m {head[0]} {head[1]})) × Valid ({T} m) × (basic ({T} m) ≡ false)\n' +
                   clause(f'{T}_fixed', '', '    (grind, grind, grind)').replace(f'{T}_fixed false  =', f'{T}_fixed false =').replace(f'{T}_fixed true  =', f'{T}_fixed true =').replace(f'{T}_fixed m  =', f'{T}_fixed m =') + '\n')
-    if name in PACKED_ROOT:
+    if name in PACKED_ROOT and not direct:
         sp.append(f'pub {T}_native : (m : Bool) → NativeSchema ({T} m) × Packable ({T} m)\n' +
                   clause(f'{T}_native', '', '    (grind, grind)').replace(f'{T}_native false  =', f'{T}_native false =').replace(f'{T}_native true  =', f'{T}_native true =') + '\n')
     rootlist = ', '.join(f'root (build_tree ({sch[i]}) v{i} false [])' for i in range(n))
@@ -1361,6 +1394,11 @@ def checked_type(name, variable_item, fixed_item=False):
                   '    let s = known.fields_of-self in let m = known.args.minimal in\n'
                   f'    let u = {T}_unwrite m {mv} (rw s.is at known.requires) in grind (u.{upos[i]}{ex})\n')
 
+    if n > 40:
+        # Past what the default tactic takes in: bytes without a layout read as nothing.
+        pf.append(f'pub {p}-read_at-returns-in-Err {{𝓁}} : needs.{p}-read_at-returns-in-Err-goal {{𝓁}}\n{p}-read_at-returns-in-Err known =\n'
+                  '    let bad = rw known.in-Err.is at known.parse_fields.ensures.value in\n'
+                  f'    λ ok. let a = {T}_reject known.args.minimal known.args.bytes.now ok in absurd (bad.0 (grind (a{"".join(f", known.{x}.ensures.value" for x in wpicks)})))\n')
     # read_at: the parts, their widths, and the fields read from them
     wpf = ''.join(f', known.{x}.ensures.value' for x in wpicks)
     common = ['    let b = known.args.bytes.now in let m = known.args.minimal in',
@@ -1415,6 +1453,11 @@ def checked_type(name, variable_item, fixed_item=False):
         g = f'{p}-read_at-returns-in-Err-{k}'
         pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n'
                   f'    let bad = rw known.{errn}.is at known.{cn}.ensures.value in λ ok. bad (known.prove ok){"" if n == 1 else "." + str(i)}\n')
+    if direct:
+        p_ = re.escape(p)
+        own = lambda ls: [re.sub(rf'({p_}-(?:size|write|read))_at-', r'\1_fields-', l) for l in ls]
+        rt = [re.sub(r'fn (size|write|read)_at\(', r'fn \1_fields(', l) for l in rt]
+        return '\n'.join(rt), '\n'.join(sp), '\n'.join(own(pf))
     # root_at: a field without a root does not write, so neither does the value.
     for r in rfacts:
         if r[0] != 'ok':
@@ -1558,7 +1601,7 @@ def reachable_exotic(fields):
     out, todo = [], list(fields)
     while todo:
         f = todo.pop()
-        if f[0] in ('list_of', 'vector_of'):
+        if f[0] in ('list_of', 'vector_of', 'prog'):
             todo.append(f[1])
         elif f[0] == 'struct':
             if SCHEMAS[f[1]][0] != 'container' and f[1] not in out:
@@ -1617,10 +1660,18 @@ def variant(name):
     return ''.join(w.capitalize() for w in name.split('_'))
 
 
+def schema_call(name):
+    """The function that builds a type's runtime schema."""
+    if SM == 'Forks.':
+        return f'crate::forks::{F}' + re.sub('([A-Z])', r'_\1', name).lower()
+    return f'schema_{name}'
+
+
 def exotic_type(name, variable_item, fixed_item=False):
     """A union, as an enum of its options, or a progressive type, as a newtype over the type inside it: the methods
     of a checked container, so that a container holding one treats it as any other."""
     t = SCHEMAS[name]
+    direct = t[0] == 'pcontainer'
     S = f'{SM}{F}_{name} minimal'
     pre = preset(('struct', name))
     rt = []
@@ -1634,7 +1685,7 @@ def exotic_type(name, variable_item, fixed_item=False):
         rt.append('}\n')
         ghosts = ''.join(f'    ghost {variant(o)} = {{ λ x. {sel} {tag} {f"({opt_model(ty, 'x')})" if opt_plain(ty) else "x"} }};\n' for tag, o, ty in t[1])
         rt.append(f'impl core::marker::Model for {name} {{\n    ghost Value = {{ specs.Value }};\n{ghosts}}}\n')
-    else:
+    elif not direct:
         rt.append(f'#[derive(Clone, Debug, PartialEq)]\npub struct {name}(pub {rtype(t[1])});\n')
         rt.append(f'impl core::marker::Model for {name} {{\n    ghost Value = {{ specs.Value }};\n'
                   f'    ghost {name} = {{ λ x. {cmodel(t[1], "x")} }};\n}}\n')
@@ -1648,7 +1699,7 @@ def exotic_type(name, variable_item, fixed_item=False):
             rt.append(f'            {name}::{variant(o)}(x) => match {opt_call(ty, "size")} {{ Ok(n) => n, Err(e) => return Err(e) }},')
         rt.append('        };\n        if n >= 4294967295 {\n            return Err(Error::Length);\n        }\n        Ok(n + 1)\n    }\n')
     else:
-        c = ('self.0.size_at(minimal)',) if t[1][0] == 'struct' else size_call(t[1], '0', None)
+        c = ('self.size_fields(minimal)',) if direct else ('self.0.size_at(minimal)',) if t[1][0] == 'struct' else size_call(t[1], '0', None)
         rt.append(f'        {c[0]}\n    }}\n')
     # write_at
     rt.append(f'    /// Appends the value\'s SSZ bytes.\n    #[total]\n    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)\n'
@@ -1660,7 +1711,7 @@ def exotic_type(name, variable_item, fixed_item=False):
             rt.append(f'            {name}::{variant(o)}(x) => {{\n                crate::append_bytes(out, &[{tag}]);\n                {call};\n            }}')
         rt.append('        }\n    }\n')
     else:
-        c = 'self.0.write_at(minimal, out)' if t[1][0] == 'struct' else write_call(t[1], '0')[0]
+        c = 'self.write_fields(minimal, out)' if direct else 'self.0.write_at(minimal, out)' if t[1][0] == 'struct' else write_call(t[1], '0')[0]
         rt.append(f'        {c};\n    }}\n')
     # read_at
     rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<{name}, Error>\n'
@@ -1673,7 +1724,9 @@ def exotic_type(name, variable_item, fixed_item=False):
             rt.append(f'            {tag} => match {opt_call(ty, "read")} {{ Ok(v) => Ok({name}::{variant(o)}(v)), Err(e) => Err(e) }},')
         rt.append('            _ => Err(Error::Type),\n        }\n    }\n')
     else:
-        if t[1][0] == 'struct':
+        if direct:
+            rt.append(f'        {name}::read_fields(bytes, minimal)\n    }}\n')
+        elif t[1][0] == 'struct':
             rt.append(f'        match {t[1][1]}::read_at(bytes, minimal) {{ Ok(v) => Ok({name}(v)), Err(e) => Err(e) }}\n    }}\n')
         else:
             rt.append(f'        match {read_call(t[1], "bytes")[0]} {{ Ok(v) => Ok({name}(v)), Err(e) => Err(e) }}\n    }}\n')
@@ -1686,12 +1739,14 @@ def exotic_type(name, variable_item, fixed_item=False):
             call = opt_call(ty, 'root')
             rt.append(f'            {name}::{variant(o)}(x) => match {call} {{ Ok(r) => Ok(pair(r, uint64_root({tag}))), Err(e) => Err(e) }},')
         rt.append('        }\n    }\n')
+    elif t[0] == 'alias':
+        rt.append(f'        {root_call(t[1], "0")[0]}\n    }}\n')
     else:
         # The progressive tree, from the value's bytes: the packed hasher has it.
         rt.append(f'        self.native_at();\n'
                   f'        let n = match self.size_at(minimal) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
                   f'        let mut bytes = Vec::with_capacity(n);\n        self.write_at(minimal, &mut bytes);\n'
-                  f'        let schema = schema_{name}(minimal);\n'
+                  f'        let schema = {schema_call(name)}(minimal);\n'
                   f'        let packed = match schema.unpack(&bytes) {{ Ok(p) => p, Err(e) => return Err(e) }};\n'
                   f'        Ok(packed.hash_tree_root())\n    }}\n')
     rt.append(f'    /// The value as a node in a plan of hashes, when it writes.\n    #[total]\n    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref\n'
@@ -1706,20 +1761,21 @@ def exotic_type(name, variable_item, fixed_item=False):
     else:
         rt.append('        match self.root_at(minimal) {\n            Ok(r) => plan.leaf(r),\n            Err(_) => plan.leaf([0; 32]),\n        }\n    }\n')
     # native_at
-    rt.append('    /// Nothing at run time: the value reads back as itself.\n    #[total]\n    pub(crate) fn native_at(&self)\n'
-              '        ensures { specs.NativeValue self.now }\n    {')
-    if t[0] == 'union':
-        rt.append('        match self {')
-        for tag, o, ty in t[1]:
-            rt.append(f'            {name}::{variant(o)}(x) => {opt_call(ty, "native")},')
-        rt.append('        }\n    }\n')
-    else:
-        k = 'checked' if t[1][0] == 'struct' else kind(t[1])
-        rt.append('        ' + {'fixed': 'self.0.valid();', 'list_basic': 'native_items(&self.0);', 'list_fixed': 'native_items(&self.0);',
-                                'vector_basic': 'native_items(&self.0);', 'vector_fixed': 'native_items(&self.0);',
-                                'list_var': 'native_var_items(&self.0);', 'txs': 'native_var_items(&self.0);',
-                                'list_checked': 'native_checked_items(&self.0);', 'bitlist': 'self.0.native();',
-                                'bitvector': 'self.0.native();', 'checked': 'self.0.native_at();', 'bytes': 'let _ = &self.0;'}[k] + '\n    }\n')
+    if not direct:
+        rt.append('    /// Nothing at run time: the value reads back as itself.\n    #[total]\n    pub(crate) fn native_at(&self)\n'
+                  '        ensures { specs.NativeValue self.now }\n    {')
+        if t[0] == 'union':
+            rt.append('        match self {')
+            for tag, o, ty in t[1]:
+                rt.append(f'            {name}::{variant(o)}(x) => {opt_call(ty, "native")},')
+            rt.append('        }\n    }\n')
+        else:
+            k = 'checked' if t[1][0] == 'struct' else kind(t[1])
+            rt.append('        ' + {'fixed': 'self.0.valid();', 'list_basic': 'native_items(&self.0);', 'list_fixed': 'native_items(&self.0);',
+                                    'vector_basic': 'native_items(&self.0);', 'vector_fixed': 'native_items(&self.0);',
+                                    'list_var': 'native_var_items(&self.0);', 'txs': 'native_var_items(&self.0);',
+                                    'list_checked': 'native_checked_items(&self.0);', 'bitlist': 'self.0.native();',
+                                    'bitvector': 'self.0.native();', 'checked': 'self.0.native_at();', 'bytes': 'let _ = &self.0;'}[k] + '\n    }\n')
     # the public codec
     mp = 'minimal: bool' if pre else ''
     ma = 'minimal' if pre else 'false'
@@ -1816,7 +1872,7 @@ def exotic_type(name, variable_item, fixed_item=False):
              '    let cons : known.args.bytes.now ≡ tag ∷ rest = grind (known.split_first.ensures.value, known.in-Some.is) in\n'
              '    let small : length (tag ∷ rest) < 2 ^ 32 = grind (cons, known.len.ensures.value, known.if-len-gt4294967295.is) in\n'
              '    rw (cons) (elim known.match-tag.branch [\n' + '\n    |'.join(arms).replace('      ', '    ', 1) + ' ])')
-    else:
+    elif t[0] != 'alias':
         sp += (f'\npub {T}_native : (m : Bool) → NativeSchema ({T} m) × Packable ({T} m)\n'
                f'{T}_native false = (grind, grind)\n{T}_native true = (grind, grind)\n')
         head = ('    let m = known.args.minimal in let v = known.args.self.now in let ns = ' + f'{T}_native m in\n'
@@ -1824,8 +1880,8 @@ def exotic_type(name, variable_item, fixed_item=False):
                 f'    let rt = typed_round_trip ({T} m) ns.0 v known.native_at.ensures.value e.0 in\n'
                 f'    let b_eq : known.deref.result.now ≡ (write_value ({T} m) v).1 =\n'
                 '        grind (known.deref.ensures.value, known.write_at.ensures.value, known.with_capacity-bytes.ensures.value) in\n'
-                f'    let sc = known.schema_{name}-schema.ensures.value in\n')
-        if width(('struct', name)) is None or not plain(t[1]):
+                f'    let sc = known.{schema_call(name).split("::")[-1]}-schema.ensures.value in\n')
+        if direct or width(('struct', name)) is None or not plain(t[1]):
             goal('root_at-returns-in-Err-2', head +
                  '    let bad = rw known.in-Err-unpack.is at known.unpack.ensures.value in\n'
                  '    let bad0 = rw (sc, b_eq) at bad.0 in\n    λ ok. bad0 ns.1 rt.0')
@@ -1841,10 +1897,15 @@ def exotic_type(name, variable_item, fixed_item=False):
         pf.append(f'pub {q} {{𝓁}} : needs.{q}-goal {{𝓁}}\n{q} known =\n    (grind, {T}_valid known.args.minimal, grind, grind)\n')
     if fixed_item:
         # A progressive container of one width, as an item of lists and vectors: its width and size are its container's.
-        inner = t[1]
+        inner = None if direct else t[1]
         wd = width(('struct', name))
-        mask = '[ ' + ', '.join('true' if b else 'false' for b in t[2]) + ' ]' if t[2] else '[]'
-        if plain(inner):
+        mask = '[]' if t[0] == 'alias' or not t[2] else '[ ' + ', '.join('true' if b else 'false' for b in t[2]) + ' ]'
+        if direct:
+            size_body = (f'        let _ = &self.{FIELDS[name][0]};\n        match self.size_fields(minimal) {{\n'
+                         '            Ok(n) => return Ok(n),\n            Err(e) => return Err(e),\n        }')
+        elif t[0] == 'alias':
+            size_body = f'        check_items(&self.0);\n        match {size_call(t[1], "0", None)[0]} {{\n            Ok(n) => return Ok(n),\n            Err(e) => return Err(e),\n        }}'
+        elif plain(inner):
             size_body = f'        let _ = &self.0;\n        self.0.valid();\n        Ok({wd[1]})'
         else:
             size_body = '        let _ = &self.0;\n        match self.0.size(minimal) {\n            Ok(n) => Ok(n),\n            Err(e) => Err(e),\n        }'
@@ -1863,6 +1924,31 @@ def exotic_type(name, variable_item, fixed_item=False):
         pf.append(f'pub {q}-width-returns {{𝓁}} : needs.{q}-width-returns-goal {{𝓁}}\n{q}-width-returns known =\n'
                   f'    let m = known.args.minimal in let f = {T}_fixed m in let e = known.pick.ensures.value in\n'
                   '    (e, grind (e), grind (e), grind (f.0, e), f.1, f.2)\n')
+        if direct:
+            # The container inside gives the size: its fields write at their widths.
+            mv = ' '.join('(' + cmodel(f, f's.{an(x)}').replace('specs.', '') + ')' for f, x in zip(t[1], FIELDS[name]))
+            pos, args = 0, []
+            for f in t[1]:
+                args += [f'u.{pos}', f'u.{pos + 1}']
+                pos += 2
+            for arm, body in (('Ok', f'    let u = {T}Fields_unwrite m {mv} e.0 in let w = {T}Fields_write m {mv} {" ".join(args)} u.{pos} in\n'
+                                     f'    rw (s.is) (pw.2 ({T}_valid m) e.0, grind (pw.0, e.1), e.1 ∙ w.2)\n'),
+                              ('Err', '    rw (s.is) (λ ok. e (pw.1 ok))\n')):
+                pf.append(f'pub {q}-size-returns-in-{arm} {{𝓁}} : needs.{q}-size-returns-in-{arm}-goal {{𝓁}}\n{q}-size-returns-in-{arm} known =\n'
+                          '    let s = known.fields_of-self in let m = known.args.minimal in\n'
+                          f'    let e = rw (s.is) at (rw known.in-{arm}.is at known.size_fields.ensures.value) in\n'
+                          f'    let pw = progressive_write ({F}_{name}Fields m) {mask} (sequence (values [ {", ".join(cmodel(f, f"s.{an(x)}").replace("specs.", "") for f, x in zip(t[1], FIELDS[name]))} ])) in\n' + body)
+            return '\n'.join(rt), sp, '\n'.join(pf)
+        if t[0] == 'alias':
+            item, count = t[1][1], num_sp(t[1][2], 'm')
+            vs = f'(map (λ x. {model_antt(item, "x")}) s.field-0)'
+            pf.append(f'pub {q}-size-returns-in-Ok {{𝓁}} : needs.{q}-size-returns-in-Ok-goal {{𝓁}}\n{q}-size-returns-in-Ok known =\n'
+                      '    let s = known.fields_of-self in let m = known.args.minimal in\n'
+                      '    let e = rw (known.deref-2.ensures.value, known.pick.ensures.value) at (rw known.in-Ok.is at known.vector_size.ensures.value) in\n'
+                      '    let c = rw (known.deref.ensures.value) at known.check_items.ensures.value in\n'
+                      f'    let wide = vector_wide ({spec(item)}) {count} {width(item)[0]} {vs} refl c.1 e.0 in\n'
+                      '    rw (s.is) (e.0, e.1, e.1 ∙ grind (wide))\n')
+            return '\n'.join(rt), sp, '\n'.join(pf)
         cs = spec(inner, 'm')
         pw = f'progressive_write ({cs}) {mask} x'
         if plain(inner):
@@ -1897,6 +1983,13 @@ use super::{{list_size, write_list, read_list, list_root, basic_list_root, vecto
 use super::{{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root}};
 use super::{{checked_list_size, write_checked_list, read_checked_list, checked_list_root, native_checked_items}};
 use super::{{native_items, native_var_items}};
+'''
+
+PROGRESSIVE_HEAD = '''use super::{progressive_list_size, progressive_write_list, progressive_read_list, progressive_write_list_bytes, progressive_read_list_bytes};
+use super::{progressive_write_list_u8, progressive_read_list_u8, progressive_var_list_size, progressive_write_var_list, progressive_read_var_list};
+use super::{progressive_checked_list_size, progressive_write_checked_list, progressive_read_checked_list, ProgressiveBytes};
+use super::{progressive_bytelist_size, progressive_write_bytelist, progressive_read_bytelist, check_items};
+use super::{checked_vector_size, write_checked_vector, read_checked_vector, checked_vector_root, plan_checked_vector};
 '''
 
 SPEC_HEAD = '''-- Generated by tools/structs.py from the {Fork} schemas in {schema_file}. Do not edit.
@@ -1959,9 +2052,8 @@ def configure(fork):
         FIELDS.update(names)
         return
     SM = 'specs.' if fork == 'deneb' else 'Forks.'
-    SCHEMAS = parse_schemas()
-    FIELDS.update(DENEB_FIELDS)
-    FIELDS.update(FORK_FIELDS.get(fork, {}))
+    SCHEMAS, names = parse_schemas()
+    FIELDS.update(DENEB_FIELDS if fork == 'deneb' else names)
 
 
 # ---- descriptions: any containers, unions and progressive types
@@ -2096,11 +2188,11 @@ def generate(fork):
     configure(fork)
     order = list(SCHEMAS)
     plain_types = [t for t in order if plain(('struct', t))]
-    checked = [t for t in order if t not in plain_types and SCHEMAS[t][0] == 'container']
+    checked = [t for t in order if t not in plain_types and SCHEMAS[t][0] in ('container', 'pcontainer')]
     items = set()
     fixed_items = set()
     for t in order:
-        for f in parts(t):
+        for f in map(inside, parts(t)):
             if f[0] in ('list_of', 'vector_of') and f[1][0] == 'struct' and not plain(f[1]):
                 (fixed_items if width(f[1]) is not None else items).add(f[1][1])
     for t in list(fixed_items):
@@ -2124,9 +2216,16 @@ def generate(fork):
         sps.append(s)
         pfs.append(p)
     exotic = [t for t in order if SCHEMAS[t][0] != 'container']
+    fields_of = [f'{t}Fields' for t in order if SCHEMAS[t][0] == 'pcontainer']
     for name in exotic:
         r, s, p = exotic_type(name, name in items, name in fixed_items)
-        rts.append(r)
+        if name in checked:
+            # A progressive container's struct has one impl block.
+            at = len(plain_types) + checked.index(name)
+            r = rts[at].rstrip()[:-1] + r.removeprefix(f'impl {name} {{\n')
+            rts[at] = r
+        else:
+            rts.append(r)
         sps.insert(len(plain_types), s)
         pfs.append(p)
     if SM not in ('specs.', 'Forks.'):
@@ -2145,20 +2244,25 @@ def generate(fork):
     head = RT_HEAD.format(Fork=Fork, schema_file=schema_file, forks_use=forks_use)
     if SM not in ('specs.', 'Forks.'):
         head = head.replace(f'the {Fork} schemas of specs/{schema_file}', f'tools/structs/{fork}.ssz') + 'use crate::sha256::pair;\nuse super::{uint64_root, NoneValue};\nuse super::{checked_vector_size, write_checked_vector, read_checked_vector, checked_vector_root, plan_checked_vector};\nuse super::{opt_size, opt_write, opt_read, opt_root, opt_plan, opt_native};\n'
+    if fields_of:
+        head += PROGRESSIVE_HEAD
     (ROOT / f'src/structs/{fork}.rt').write_text(head + '\n' + '\n'.join(rts))
-    imports = ', '.join(f'{F}_{t}' for t in plain_types + checked + exotic)
+    imports = ', '.join(f'{F}_{t}' for t in plain_types + checked + [t for t in exotic if t not in checked] + fields_of)
     sps = needed('\n'.join(sps), '\n'.join(rts + pfs))
-    (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + '\n' + sps)
+    (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) +
+        ('from package.Rattle.ssz.specs use progressive_of\n' if fields_of else '') + '\n' + sps)
     proofs = set(re.findall(r'[\w-]+', '\n'.join(pfs)))
     lemmas = ', '.join(l for l in [f'{F}_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
-                       [f'{F}_{t}_{k}' for t in checked for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
+                       [f'{F}_{t}_{k}' for t in checked + fields_of for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
                        [f'{F}_{t}_native' for t in checked if t in PACKED_ROOT] +
                        [f'{F}_{t}_fixed' for t in checked if t in fixed_items] if l in proofs)
     proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas)
+    if fields_of:
+        proof_head += 'from Rattle.ssz.specs use progressive_of\nfrom Rattle.ssz.specs.StructsList use vector_wide\n'
     if exotic:
-        proof_head += (f'from Rattle.ssz.specs.Structs{Fork} use ' + ', '.join(f'{F}_{t}_valid' for t in exotic) +
+        proof_head += (f'from Rattle.ssz.specs.Structs{Fork} use ' + ', '.join(f'{F}_{t}_valid' for t in exotic if t not in checked or f'{F}_{t}_valid' in proofs) +
                        ''.join(f', {F}_{t}_fixed' for t in exotic if t in fixed_items) +
-                       ''.join(f', {F}_{t}_native' for t in exotic if SCHEMAS[t][0] == 'progressive') + '\n'
+                       ''.join(f', {F}_{t}_native' for t in exotic if SCHEMAS[t][0] in ('progressive', 'pcontainer')) + '\n'
                        'from Rattle.ssz.specs.StructsExotic use union_write, compat_write, union_read, compat_read, union_read_none, progressive_write\n'
                        'from Rattle.ssz.specs use choices, none_option\nfrom std.Bool use true\n')
     (ROOT / f'proofs/Structs{Fork}.antt').write_text(proof_head + '\n' + '\n'.join(pfs))

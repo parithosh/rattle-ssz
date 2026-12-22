@@ -6,12 +6,14 @@ from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌, refl, ap, ◌∙◌
 from std.Bool use Bool, true, false, cond
 from std.Option use some, none
-from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, container, members
+from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, list_of, vector_of, container, members, field
+from package.Rattle.ssz.specs use deneb_SignedBeaconBlock, deneb_BeaconState, deneb_IndexedAttestation, deneb_Attestation, deneb_Deposit, deneb_SyncAggregate, deneb_ExecutionPayload,
+    deneb_BeaconBlockBody, deneb_SyncCommittee, deneb_ExecutionPayloadHeader
 from native.Bool use eqb
-from native.List use length, take, take-length, drop-length
-from package.Rattle.ssz.specs.Expr use is_letter, is_space, is_digit, is_word, shallow, word_len, atom, product, products, sum, sums,
+from native.List use length, take, drop, take-length, drop-length
+from package.Rattle.ssz.specs.Expr use is_letter, is_space, is_digit, is_word, shallow, word_len, apply, atom, product, products, sum, sums,
     fuel, Env, Shape, exact, sized_list, sized_vector, sized_byte_list, sized_byte_vector, sized_bit_list,
-    sized_bit_vector, record_of, shapes, lookup, eval, resolve
+    sized_bit_vector, record_of, shapes, shape_field, lookup, eval, resolve
 
 -- ---- the names, as ASCII
 
@@ -65,6 +67,12 @@ SLOTS_PER_HISTORICAL_ROOT = [ 83, 76, 79, 84, 83, 95, 80, 69, 82, 95, 72, 73, 83
 
 abbrev pub HISTORICAL_ROOTS_LIMIT : List ℕ
 HISTORICAL_ROOTS_LIMIT = [ 72, 73, 83, 84, 79, 82, 73, 67, 65, 76, 95, 82, 79, 79, 84, 83, 95, 76, 73, 77, 73, 84 ]
+
+abbrev pub EPOCHS_PER_ETH1_VOTING_PERIOD : List ℕ
+EPOCHS_PER_ETH1_VOTING_PERIOD = [ 69, 80, 79, 67, 72, 83, 95, 80, 69, 82, 95, 69, 84, 72, 49, 95, 86, 79, 84, 73, 78, 71, 95, 80, 69, 82, 73, 79, 68 ]
+
+abbrev pub SLOTS_PER_EPOCH : List ℕ
+SLOTS_PER_EPOCH = [ 83, 76, 79, 84, 83, 95, 80, 69, 82, 95, 69, 80, 79, 67, 72 ]
 
 abbrev pub VALIDATOR_REGISTRY_LIMIT : List ℕ
 VALIDATOR_REGISTRY_LIMIT = [ 86, 65, 76, 73, 68, 65, 84, 79, 82, 95, 82, 69, 71, 73, 83, 84, 82, 89, 95, 76, 73, 77, 73, 84 ]
@@ -180,6 +188,40 @@ fixed_constants = [ (DEPOSIT_CONTRACT_TREE_DEPTH, 32), (JUSTIFICATION_BITS_LENGT
 
 -- ---- what a table of constants must give
 
+-- The names a block's sizes use have a preset's values.
+abbrev pub BlockSizes : Bool → Env → Type 0
+BlockSizes minimal env =
+    (lookup MAX_VALIDATORS_PER_COMMITTEE env ≡ some 2048) ×
+    (lookup BYTES_PER_LOGS_BLOOM env ≡ some 256) ×
+    (lookup MAX_EXTRA_DATA_BYTES env ≡ some 32) ×
+    (lookup MAX_BYTES_PER_TRANSACTION env ≡ some 1073741824) ×
+    (lookup MAX_TRANSACTIONS_PER_PAYLOAD env ≡ some 1048576) ×
+    (lookup MAX_WITHDRAWALS_PER_PAYLOAD env ≡ some (cond minimal 4 16)) ×
+    (lookup DEPOSIT_CONTRACT_TREE_DEPTH env ≡ some 32) ×
+    (lookup SYNC_COMMITTEE_SIZE env ≡ some (cond minimal 32 512)) ×
+    (lookup MAX_PROPOSER_SLASHINGS env ≡ some 16) ×
+    (lookup MAX_ATTESTER_SLASHINGS env ≡ some 2) ×
+    (lookup MAX_ATTESTATIONS env ≡ some 128) ×
+    (lookup MAX_DEPOSITS env ≡ some 16) ×
+    (lookup MAX_VOLUNTARY_EXITS env ≡ some 16) ×
+    (lookup MAX_BLS_TO_EXECUTION_CHANGES env ≡ some 16) ×
+    (lookup MAX_BLOB_COMMITMENTS_PER_BLOCK env ≡ some 4096)
+
+-- And a state's.
+abbrev pub StateSizes : Bool → Env → Type 0
+StateSizes minimal env =
+    (lookup SYNC_COMMITTEE_SIZE env ≡ some (cond minimal 32 512)) ×
+    (lookup BYTES_PER_LOGS_BLOOM env ≡ some 256) ×
+    (lookup MAX_EXTRA_DATA_BYTES env ≡ some 32) ×
+    (lookup SLOTS_PER_HISTORICAL_ROOT env ≡ some (cond minimal 64 8192)) ×
+    (lookup HISTORICAL_ROOTS_LIMIT env ≡ some 16777216) ×
+    (lookup EPOCHS_PER_ETH1_VOTING_PERIOD env ≡ some (cond minimal 4 64)) ×
+    (lookup SLOTS_PER_EPOCH env ≡ some (cond minimal 8 32)) ×
+    (lookup VALIDATOR_REGISTRY_LIMIT env ≡ some 1099511627776) ×
+    (lookup EPOCHS_PER_HISTORICAL_VECTOR env ≡ some (cond minimal 64 65536)) ×
+    (lookup EPOCHS_PER_SLASHINGS_VECTOR env ≡ some (cond minimal 64 8192)) ×
+    (lookup JUSTIFICATION_BITS_LENGTH env ≡ some 4)
+
 -- ---- an expression that is a name, or starts with one
 
 atom_word : (f : ℕ) (env : Env) (c : ℕ) (cs : List ℕ) (v : ℕ) → is_letter c ≡ true → lookup (take (word_len (c ∷ cs)) (c ∷ cs)) env ≡ some v →
@@ -221,6 +263,36 @@ eval_word env c cs v letter word small hit =
         sum_from (suc (suc m)) env t v n (product_from (suc m) env t v n first ∙ ends) ∙ last in
     eval_from env t v (word_shallow 0 t word) (ap (λ f. sum f env t) units ∙ done)
 
+eval_proof : (env : Env) → lookup DEPOSIT_CONTRACT_TREE_DEPTH env ≡ some 32 → eval env proof_length ≡ some 33
+eval_proof env hit =
+    let t = proof_length in let m = 4 * length t + 1 in
+    let first : atom (suc m) env t ≡ some (32, 27) = atom_word m env 68 (drop 1 t) 32 refl hit in
+    let done : sum (suc (suc (suc m))) env t ≡ some (33, length t) =
+        sum_from (suc (suc m)) env t 32 27 (product_from (suc m) env t 32 27 first ∙ refl) ∙ refl in
+    eval_from env t 33 refl done
+
+atom_spaced : (f : ℕ) (env : Env) (c : ℕ) (cs : List ℕ) (v : ℕ) → is_letter c ≡ true → lookup (take (word_len (c ∷ cs)) (c ∷ cs)) env ≡ some v →
+    atom (suc f) env (32 ∷ c ∷ cs) ≡ some (v, suc (word_len (c ∷ cs)))
+atom_spaced f env c cs v letter hit =
+    let no_space : is_space c ≡ false = grind in
+    let no_paren : eqb c 40 ≡ false = grind in
+    let no_digit : is_digit c ≡ false = grind in
+    grind (no_space, no_paren, no_digit, letter, hit)
+
+eval_votes : (env : Env) (a b : ℕ) → lookup EPOCHS_PER_ETH1_VOTING_PERIOD env ≡ some a → lookup SLOTS_PER_EPOCH env ≡ some b → a * b < 2 ^ 64 →
+    eval env vote_limit ≡ some (a * b)
+eval_votes env a b ha hb small =
+    let t = vote_limit in let m = 4 * length t in
+    let first : atom (suc (suc m)) env t ≡ some (a, 29) = atom_word (suc m) env 69 (drop 1 t) a refl ha in
+    let second : atom (suc m) env (drop 31 t) ≡ some (b, 16) = atom_spaced m env 83 (drop 33 t) b refl hb in
+    let times : apply 42 a b ≡ some (a * b) = grind (small) in
+    let rest : products (suc (suc m)) env a 29 t ≡ some (a * b, length t) =
+        ap (λ o. elim o [ none ↦ none | some q ↦ elim (apply 42 a q.0) [ none ↦ none | some v ↦ products (suc m) env v (31 + q.1) t ] ]) second
+        ∙ ap (λ o. elim o [ none ↦ none | some v ↦ products (suc m) env v 47 t ]) times ∙ refl in
+    let done : sum (suc (suc (suc (suc m)))) env t ≡ some (a * b, length t) =
+        sum_from (suc (suc (suc m))) env t (a * b) (length t) (product_from (suc (suc m)) env t a 29 first ∙ rest) ∙ refl in
+    eval_from env t (a * b) refl done
+
 -- ---- resolving, part by part
 
 -- The shape resolves to the schema: a name that does not unfold, so that the parts can be read off it.
@@ -239,4 +311,149 @@ name : (env : Env) (c : ℕ) (cs : List ℕ) (v : ℕ) → is_letter c ≡ true 
 unfolding Reads
 name env c cs v letter word small hit = eval_word env c cs v letter word small hit
 
+proof_reads : (env : Env) → lookup DEPOSIT_CONTRACT_TREE_DEPTH env ≡ some 32 → Reads env proof_length 33
+unfolding Reads
+proof_reads env hit = eval_proof env hit
+
+bytes_ok : {bits : ℕ} {env : Env} {e : List ℕ} {n : ℕ} → Reads env e n → n < 2 ^ bits →
+    Resolves bits env (sized_byte_list e) (byte_list n)
+unfolding Resolves Reads
+bytes_ok hit small = grind
+
+bloom_ok : {bits : ℕ} {env : Env} {e : List ℕ} {n : ℕ} → Reads env e n → n < 2 ^ bits →
+    Resolves bits env (sized_byte_vector e) (byte_vector n)
+unfolding Resolves Reads
+bloom_ok hit small = grind
+
+bit_list_ok : {bits : ℕ} {env : Env} {e : List ℕ} {n : ℕ} → Reads env e n → n < 2 ^ bits →
+    Resolves bits env (sized_bit_list e) (bit_list n)
+unfolding Resolves Reads
+bit_list_ok hit small = grind
+
+bits_ok : {bits : ℕ} {env : Env} {e : List ℕ} {n : ℕ} → Reads env e n → n < 2 ^ bits →
+    Resolves bits env (sized_bit_vector e) (bit_vector n)
+unfolding Resolves Reads
+bits_ok hit small = grind
+
+list_ok : {bits : ℕ} {env : Env} {t : Shape} {e : List ℕ} {s : Schema} {n : ℕ} → Resolves bits env t s → Reads env e n → n < 2 ^ bits →
+    Resolves bits env (sized_list t e) (list_of s n)
+unfolding Resolves Reads
+list_ok item hit small = grind
+
+vector_ok : {bits : ℕ} {env : Env} {t : Shape} {e : List ℕ} {s : Schema} {n : ℕ} → Resolves bits env t s → Reads env e n → n < 2 ^ bits →
+    Resolves bits env (sized_vector t e) (vector_of s n)
+unfolding Resolves Reads
+vector_ok item hit small = grind
+
+record_ok : {bits : ℕ} {env : Env} {ts : Shape} {ss : Schema} → Resolves bits env ts ss →
+    Resolves bits env (record_of ts) (container ss)
+unfolding Resolves Reads
+record_ok fields = grind
+
+infixr 5 ◌&◌
+◌&◌ : {bits : ℕ} {env : Env} {t ts : Shape} {s ss : Schema} → Resolves bits env t s → Resolves bits env ts ss →
+    Resolves bits env (shape_field t ts) (field 0 s ss)
+unfolding Resolves Reads
+one & rest = grind
+
 -- ---- the schemas
+
+indexed_ok : (minimal : Bool) (bits : ℕ) (env : Env) → BlockSizes minimal env → 1073741824 < 2 ^ bits →
+    Resolves bits env indexed_shape (deneb_IndexedAttestation minimal)
+indexed_ok minimal bits env z wide =
+    record_ok (list_ok (now refl) (name env 77 (drop 1 MAX_VALIDATORS_PER_COMMITTEE) _ refl refl omega z.0) grind & now refl & now refl & now refl)
+
+attestation_ok : (minimal : Bool) (bits : ℕ) (env : Env) → BlockSizes minimal env → 1073741824 < 2 ^ bits →
+    Resolves bits env attestation_shape (deneb_Attestation minimal)
+attestation_ok minimal bits env z wide =
+    record_ok (bit_list_ok (name env 77 (drop 1 MAX_VALIDATORS_PER_COMMITTEE) _ refl refl omega z.0) grind & now refl & now refl & now refl)
+
+deposit_ok : (minimal : Bool) (bits : ℕ) (env : Env) → BlockSizes minimal env → 1073741824 < 2 ^ bits →
+    Resolves bits env deposit_shape (deneb_Deposit minimal)
+deposit_ok minimal bits env z wide =
+    record_ok (vector_ok (now refl) (proof_reads env z.6) grind & now refl & now refl)
+
+sync_ok : (minimal : Bool) (bits : ℕ) (env : Env) → BlockSizes minimal env → 1073741824 < 2 ^ bits →
+    Resolves bits env sync_shape (deneb_SyncAggregate minimal)
+sync_ok minimal bits env z wide =
+    record_ok (bits_ok (name env 83 (drop 1 SYNC_COMMITTEE_SIZE) _ refl refl omega z.7) grind & now refl & now refl)
+
+payload_ok : (minimal : Bool) (bits : ℕ) (env : Env) → BlockSizes minimal env → 1073741824 < 2 ^ bits →
+    Resolves bits env (execution_shape false) (deneb_ExecutionPayload minimal)
+payload_ok minimal bits env z wide =
+    record_ok (now refl & now refl & now refl & now refl & bloom_ok (name env 66 (drop 1 BYTES_PER_LOGS_BLOOM) _ refl refl omega z.1) grind & now refl & now refl & now refl & now refl & now refl & bytes_ok (name env 77 (drop 1 MAX_EXTRA_DATA_BYTES) _ refl refl omega z.2) grind & now refl & now refl & list_ok (bytes_ok (name env 77 (drop 1 MAX_BYTES_PER_TRANSACTION) _ refl refl omega z.3) grind) (name env 77 (drop 1 MAX_TRANSACTIONS_PER_PAYLOAD) _ refl refl omega z.4) grind & list_ok (now refl) (name env 77 (drop 1 MAX_WITHDRAWALS_PER_PAYLOAD) _ refl refl omega z.5) grind & now refl & now refl & now refl)
+
+body_ok : (minimal : Bool) (bits : ℕ) (env : Env) → BlockSizes minimal env → 1073741824 < 2 ^ bits →
+    Resolves bits env body_shape (deneb_BeaconBlockBody minimal)
+body_ok minimal bits env z wide =
+    record_ok (now refl & now refl & now refl & list_ok (now refl) (name env 77 (drop 1 MAX_PROPOSER_SLASHINGS) _ refl refl omega z.8) grind & list_ok (record_ok (indexed_ok minimal bits env z wide & indexed_ok minimal bits env z wide & now refl)) (name env 77 (drop 1 MAX_ATTESTER_SLASHINGS) _ refl refl omega z.9) grind & list_ok (attestation_ok minimal bits env z wide) (name env 77 (drop 1 MAX_ATTESTATIONS) _ refl refl omega z.10) grind & list_ok (deposit_ok minimal bits env z wide) (name env 77 (drop 1 MAX_DEPOSITS) _ refl refl omega z.11) grind & list_ok (now refl) (name env 77 (drop 1 MAX_VOLUNTARY_EXITS) _ refl refl omega z.12) grind & sync_ok minimal bits env z wide & payload_ok minimal bits env z wide & list_ok (now refl) (name env 77 (drop 1 MAX_BLS_TO_EXECUTION_CHANGES) _ refl refl omega z.13) grind & list_ok (now refl) (name env 77 (drop 1 MAX_BLOB_COMMITMENTS_PER_BLOCK) _ refl refl omega z.14) grind & now refl)
+
+block_ok : (minimal : Bool) (bits : ℕ) (env : Env) → BlockSizes minimal env → 1073741824 < 2 ^ bits →
+    Resolves bits env block_shape (deneb_SignedBeaconBlock minimal)
+block_ok minimal bits env z wide =
+    record_ok (record_ok (now refl & now refl & now refl & now refl & body_ok minimal bits env z wide & now refl) & now refl & now refl)
+
+-- `deneb_block`, resolved against a table that gives its names a preset's values, is that preset's signed block.
+pub deneb_block_resolves : (minimal : Bool) (bits : ℕ) (env : Env) → BlockSizes minimal env → 1073741824 < 2 ^ bits →
+    resolve bits env block_shape ≡ some (deneb_SignedBeaconBlock minimal)
+unfolding Resolves
+deneb_block_resolves minimal bits env z wide = block_ok minimal bits env z wide
+
+committee_ok : (minimal : Bool) (bits : ℕ) (env : Env) → StateSizes minimal env → 1099511627776 < 2 ^ bits →
+    Resolves bits env committee_shape (deneb_SyncCommittee minimal)
+committee_ok minimal bits env z wide =
+    record_ok (vector_ok (now refl) (name env 83 (drop 1 SYNC_COMMITTEE_SIZE) _ refl refl omega z.0) grind & now refl & now refl)
+
+payload_header_ok : (minimal : Bool) (bits : ℕ) (env : Env) → StateSizes minimal env → 1099511627776 < 2 ^ bits →
+    Resolves bits env (execution_shape true) (deneb_ExecutionPayloadHeader minimal)
+payload_header_ok minimal bits env z wide =
+    record_ok (now refl & now refl & now refl & now refl & bloom_ok (name env 66 (drop 1 BYTES_PER_LOGS_BLOOM) _ refl refl omega z.1) grind & now refl & now refl & now refl & now refl & now refl & bytes_ok (name env 77 (drop 1 MAX_EXTRA_DATA_BYTES) _ refl refl omega z.2) grind & now refl & now refl & now refl & now refl & now refl & now refl & now refl)
+
+votes_ok : (minimal : Bool) (env : Env) → StateSizes minimal env → Reads env vote_limit (cond minimal 32 2048)
+unfolding Reads
+votes_ok true env z = eval_votes env 4 8 z.5 z.6 omega
+votes_ok false env z = eval_votes env 64 32 z.5 z.6 omega
+
+state_ok : (minimal : Bool) (bits : ℕ) (env : Env) → StateSizes minimal env → 1099511627776 < 2 ^ bits →
+    Resolves bits env state_shape (deneb_BeaconState minimal)
+state_ok minimal bits env z wide =
+    record_ok (now refl & now refl & now refl & now refl & now refl & vector_ok (now refl) (name env 83 (drop 1 SLOTS_PER_HISTORICAL_ROOT) _ refl refl omega z.3) grind & vector_ok (now refl) (name env 83 (drop 1 SLOTS_PER_HISTORICAL_ROOT) _ refl refl omega z.3) grind & list_ok (now refl) (name env 72 (drop 1 HISTORICAL_ROOTS_LIMIT) _ refl refl omega z.4) grind & now refl & list_ok (now refl) (votes_ok minimal env z) grind & now refl & list_ok (now refl) (name env 86 (drop 1 VALIDATOR_REGISTRY_LIMIT) _ refl refl omega z.7) grind & list_ok (now refl) (name env 86 (drop 1 VALIDATOR_REGISTRY_LIMIT) _ refl refl omega z.7) grind & vector_ok (now refl) (name env 69 (drop 1 EPOCHS_PER_HISTORICAL_VECTOR) _ refl refl omega z.8) grind & vector_ok (now refl) (name env 69 (drop 1 EPOCHS_PER_SLASHINGS_VECTOR) _ refl refl omega z.9) grind & bytes_ok (name env 86 (drop 1 VALIDATOR_REGISTRY_LIMIT) _ refl refl omega z.7) grind & bytes_ok (name env 86 (drop 1 VALIDATOR_REGISTRY_LIMIT) _ refl refl omega z.7) grind & bits_ok (name env 74 (drop 1 JUSTIFICATION_BITS_LENGTH) _ refl refl omega z.10) grind & now refl & now refl & now refl & list_ok (now refl) (name env 86 (drop 1 VALIDATOR_REGISTRY_LIMIT) _ refl refl omega z.7) grind & committee_ok minimal bits env z wide & committee_ok minimal bits env z wide & payload_header_ok minimal bits env z wide & now refl & now refl & list_ok (now refl) (name env 72 (drop 1 HISTORICAL_ROOTS_LIMIT) _ refl refl omega z.4) grind & now refl)
+
+-- And `deneb_state` is that preset's state.
+pub deneb_state_resolves : (minimal : Bool) (bits : ℕ) (env : Env) → StateSizes minimal env → 1099511627776 < 2 ^ bits →
+    resolve bits env state_shape ≡ some (deneb_BeaconState minimal)
+unfolding Resolves
+deneb_state_resolves minimal bits env z wide = state_ok minimal bits env z wide
+
+-- The premises can be met: a table with each name's value, for either preset.
+abbrev pub preset_constants : Bool → Env
+preset_constants minimal =
+    [ (MAX_VALIDATORS_PER_COMMITTEE, 2048),
+      (BYTES_PER_LOGS_BLOOM, 256),
+      (MAX_EXTRA_DATA_BYTES, 32),
+      (MAX_BYTES_PER_TRANSACTION, 1073741824),
+      (MAX_TRANSACTIONS_PER_PAYLOAD, 1048576),
+      (MAX_WITHDRAWALS_PER_PAYLOAD, (cond minimal 4 16)),
+      (DEPOSIT_CONTRACT_TREE_DEPTH, 32),
+      (SYNC_COMMITTEE_SIZE, (cond minimal 32 512)),
+      (MAX_PROPOSER_SLASHINGS, 16),
+      (MAX_ATTESTER_SLASHINGS, 2),
+      (MAX_ATTESTATIONS, 128),
+      (MAX_DEPOSITS, 16),
+      (MAX_VOLUNTARY_EXITS, 16),
+      (MAX_BLS_TO_EXECUTION_CHANGES, 16),
+      (MAX_BLOB_COMMITMENTS_PER_BLOCK, 4096),
+      (SLOTS_PER_HISTORICAL_ROOT, (cond minimal 64 8192)),
+      (HISTORICAL_ROOTS_LIMIT, 16777216),
+      (EPOCHS_PER_ETH1_VOTING_PERIOD, (cond minimal 4 64)),
+      (SLOTS_PER_EPOCH, (cond minimal 8 32)),
+      (VALIDATOR_REGISTRY_LIMIT, 1099511627776),
+      (EPOCHS_PER_HISTORICAL_VECTOR, (cond minimal 64 65536)),
+      (EPOCHS_PER_SLASHINGS_VECTOR, (cond minimal 64 8192)),
+      (JUSTIFICATION_BITS_LENGTH, 4) ]
+
+pub block_sizes_met : (minimal : Bool) → BlockSizes minimal (preset_constants minimal)
+block_sizes_met minimal = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub state_sizes_met : (minimal : Bool) → StateSizes minimal (preset_constants minimal)
+state_sizes_met minimal = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)

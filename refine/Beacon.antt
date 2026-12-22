@@ -1,0 +1,265 @@
+-- The beacon containers themselves: every block, signed block and state we ship, and Gloas's payload envelopes, have
+-- the description EthLib reads off its own typed container (`SszType.desc`) for that fork and preset. EthLib's side is
+-- tools/translator-patches/BeaconDescs.lean, translated with EthLib by tools/gen-ethlib.sh.
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, true, false, cond
+from std.Path use ◌≡◌, refl, ap, sym, subst, ◌∙◌
+from native.Bool use eqb
+from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
+    container, field, progressive_of, deneb_BeaconBlock, deneb_SignedBeaconBlock, deneb_BeaconState
+from Rattle.ssz.specs.Forks use electra_BeaconBlock, electra_SignedBeaconBlock, electra_BeaconState,
+    fulu_BeaconBlock, fulu_SignedBeaconBlock, fulu_BeaconState, gloas_BeaconBlock, gloas_SignedBeaconBlock, gloas_BeaconState,
+    gloas_ExecutionPayloadEnvelope, gloas_SignedExecutionPayloadEnvelope
+from Refine.Embed use ml_bools
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, EthLib-Serialization-Ssz-Desc-list,
+    EthLib-Serialization-Ssz-Desc-list_nil, EthLib-Serialization-Ssz-Desc-list_cons, Desc-bool-con, Desc-uint-con,
+    Desc-byte_vector-con, Desc-byte_list-con, Desc-bit_vector-con, Desc-bit_list-con, Desc-vector-con, Desc-list-con,
+    Desc-container-con, Desc-progressive_list-con, Desc-progressive_bit_list-con, Desc-progressive_container-con
+from ml.Init.Prelude use Option-none-con, Option-some-con, List-nil-con
+use ml.Init.Prelude as P
+use ml.BeaconDescs as E
+from ml.EthLib.Consensus.Preset use Preset, Preset-mainnet, Preset-minimal
+from ml.EthLib.Base.Fork use Fork-dencun-con, Fork-pectra-con, Fork-fusaka-con, Fork-glamsterdam-con
+from ml.EthLib.Consensus.Containers.Block use inst_ssz_type_beacon_block, inst_ssz_type_signed_beacon_block
+from ml.EthLib.Consensus.Containers.State use BeaconState-inst_ssz_type
+from ml.EthLib.Consensus.Containers.Bid use ExecutionPayloadEnvelope-inst_ssz_type, inst_ssz_type_signed_execution_payload_envelope
+from ml.Init.Data.UInt.Basic use UInt64-pow, UInt64-pow-nat, UInt64-pow-nat_eq
+from ml.Init.Data.UInt.BasicAux use UInt64-of_nat, UInt64-of_nat-nat, UInt64-of_nat-nat_eq
+from ml.Init.Prelude use UInt64
+
+abbrev pub Desc : Type 0
+Desc = EthLib-Serialization-Ssz-Desc
+
+abbrev pub Descs : Type 0
+Descs = EthLib-Serialization-Ssz-Desc-list
+
+-- What we write for no limit is the largest `usize`; EthLib's progressive lists have none there.
+abbrev pub limit : ℕ → P.Option {0} ℕ
+limit n = cond (eqb n 18446744073709551615) Option-none-con (Option-some-con n)
+
+abbrev pub names_of : Desc → P.List {0} P.String
+names_of (Desc-container-con names _) = names
+names_of (Desc-progressive_container-con _ names _) = names
+names_of _ = List-nil-con
+
+abbrev pub no_descs : Descs
+no_descs = EthLib-Serialization-Ssz-Desc-list_nil
+
+abbrev pub fields_of : Desc → Descs
+fields_of (Desc-container-con _ ds) = ds
+fields_of (Desc-progressive_container-con _ _ ds) = ds
+fields_of _ = no_descs
+
+abbrev pub item_of : Desc → Desc
+item_of (Desc-vector-con d _) = d
+item_of (Desc-list-con d _) = d
+item_of (Desc-progressive_list-con d _) = d
+item_of d = d
+
+abbrev pub head_of : Descs → Desc
+head_of (EthLib-Serialization-Ssz-Desc-list_cons d _) = d
+head_of _ = Desc-bool-con
+
+abbrev pub tail_of : Descs → Descs
+tail_of (EthLib-Serialization-Ssz-Desc-list_cons _ ds) = ds
+tail_of _ = no_descs
+
+-- The description of a schema, with the field names of `d` at the same places: our schemas have no names. All else
+-- comes from the schema, so `named s d ≡ d` says that `d` describes `s`.
+abbrev pub named_pair : Schema → Desc → Descs → Desc × Descs
+named_pair boolean d ds = (Desc-bool-con, no_descs)
+named_pair (unsigned n) d ds = (Desc-uint-con n, no_descs)
+named_pair (byte_vector n) d ds = (Desc-byte_vector-con n, no_descs)
+named_pair (byte_list n) d ds = (Desc-byte_list-con n, no_descs)
+named_pair (bit_vector n) d ds = (Desc-bit_vector-con n, no_descs)
+named_pair (bit_list n) d ds = (Desc-bit_list-con n, no_descs)
+named_pair (vector_of s n) d ds = (Desc-vector-con (named_pair s (item_of d) no_descs).0 n, no_descs)
+named_pair (list_of s n) d ds = (Desc-list-con (named_pair s (item_of d) no_descs).0 n, no_descs)
+named_pair (container ss) d ds = (Desc-container-con (names_of d) (named_pair ss d (fields_of d)).1, no_descs)
+named_pair (progressive_of (list_of s n) _) d ds = (Desc-progressive_list-con (named_pair s (item_of d) no_descs).0 (limit n), no_descs)
+named_pair (progressive_of (byte_list n) _) d ds = (Desc-progressive_list-con (Desc-uint-con 1) (limit n), no_descs)
+named_pair (progressive_of (bit_list n) _) d ds = (Desc-progressive_bit_list-con (limit n), no_descs)
+named_pair (progressive_of (container ss) mask) d ds =
+    (Desc-progressive_container-con (ml_bools mask) (names_of d) (named_pair ss d (fields_of d)).1, no_descs)
+named_pair (field _ s rest) d ds =
+    (Desc-bool-con, EthLib-Serialization-Ssz-Desc-list_cons (named_pair s (head_of ds) no_descs).0 (named_pair rest d (tail_of ds)).1)
+named_pair _ d ds = (Desc-bool-con, no_descs)
+
+abbrev pub named : Schema → Desc → Desc
+named s d = (named_pair s d no_descs).0
+
+abbrev pub Describes : Desc → Schema → Type 0
+Describes d s = named s d ≡ d
+
+-- ---- the limits, as numbers: EthLib writes them as powers of two, which take the kernel too long inside a type
+
+abbrev two : UInt64
+two = UInt64-of_nat 2
+
+-- `UInt64-pow-nat` is EthLib's power over the checker's own arithmetic, and equal to it.
+power : (n a : ℕ) → UInt64-pow-nat (UInt64-of_nat-nat 2) n ≡ UInt64-of_nat-nat a → UInt64-pow two n ≡ UInt64-of_nat-nat a
+power n a h = ap (λ f. f two n) UInt64-pow-nat_eq ∙ ap (λ f. UInt64-pow-nat (f 2) n) UInt64-of_nat-nat_eq ∙ h
+
+-- A preset with these limits.
+abbrev sized : Preset → (x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 : UInt64) → Preset
+sized p x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 =
+    record { max_committees_per_slot = p.max_committees_per_slot; target_committee_size = p.target_committee_size; max_validators_per_committee = x12; shuffle_round_count = p.shuffle_round_count; hysteresis_quotient = p.hysteresis_quotient; hysteresis_downward_multiplier = p.hysteresis_downward_multiplier; hysteresis_upward_multiplier = p.hysteresis_upward_multiplier; min_deposit_amount = p.min_deposit_amount; max_effective_balance = p.max_effective_balance; effective_balance_increment = p.effective_balance_increment; min_attestation_inclusion_delay = p.min_attestation_inclusion_delay; slots_per_epoch = p.slots_per_epoch; min_seed_lookahead = p.min_seed_lookahead; max_seed_lookahead = p.max_seed_lookahead; epochs_per_eth1_voting_period = p.epochs_per_eth1_voting_period; slots_per_historical_root = x4; min_epochs_to_inactivity_penalty = p.min_epochs_to_inactivity_penalty; epochs_per_historical_vector = x2; epochs_per_slashings_vector = x3; historical_roots_limit = x0; validator_registry_limit = x1; base_reward_factor = p.base_reward_factor; whistleblower_reward_quotient = p.whistleblower_reward_quotient; proposer_reward_quotient = p.proposer_reward_quotient; inactivity_penalty_quotient = p.inactivity_penalty_quotient; min_slashing_penalty_quotient = p.min_slashing_penalty_quotient; proportional_slashing_multiplier = p.proportional_slashing_multiplier; max_proposer_slashings = p.max_proposer_slashings; max_attester_slashings = p.max_attester_slashings; max_attestations = p.max_attestations; max_deposits = p.max_deposits; max_voluntary_exits = p.max_voluntary_exits; inactivity_penalty_quotient_altair = p.inactivity_penalty_quotient_altair; min_slashing_penalty_quotient_altair = p.min_slashing_penalty_quotient_altair; proportional_slashing_multiplier_altair = p.proportional_slashing_multiplier_altair; sync_committee_size = p.sync_committee_size; epochs_per_sync_committee_period = p.epochs_per_sync_committee_period; min_sync_committee_participants = p.min_sync_committee_participants; update_timeout = p.update_timeout; inactivity_penalty_quotient_bellatrix = p.inactivity_penalty_quotient_bellatrix; min_slashing_penalty_quotient_bellatrix = p.min_slashing_penalty_quotient_bellatrix; proportional_slashing_multiplier_bellatrix = p.proportional_slashing_multiplier_bellatrix; max_bytes_per_transaction = x5; max_transactions_per_payload = x6; bytes_per_logs_bloom = p.bytes_per_logs_bloom; max_extra_data_bytes = p.max_extra_data_bytes; max_bls_to_execution_changes = p.max_bls_to_execution_changes; max_withdrawals_per_payload = p.max_withdrawals_per_payload; max_validators_per_withdrawals_sweep = p.max_validators_per_withdrawals_sweep; max_blob_commitments_per_block = x7; kzg_commitment_inclusion_proof_depth = p.kzg_commitment_inclusion_proof_depth; field_elements_per_blob = p.field_elements_per_blob; min_activation_balance = p.min_activation_balance; max_effective_balance_electra = p.max_effective_balance_electra; min_slashing_penalty_quotient_electra = p.min_slashing_penalty_quotient_electra; whistleblower_reward_quotient_electra = p.whistleblower_reward_quotient_electra; pending_deposits_limit = x8; pending_partial_withdrawals_limit = x9; pending_consolidations_limit = x10; max_attester_slashings_electra = p.max_attester_slashings_electra; max_attestations_electra = p.max_attestations_electra; max_deposit_requests_per_payload = x11; max_withdrawal_requests_per_payload = p.max_withdrawal_requests_per_payload; max_consolidation_requests_per_payload = p.max_consolidation_requests_per_payload; max_pending_partials_per_withdrawals_sweep = p.max_pending_partials_per_withdrawals_sweep; max_pending_deposits_per_epoch = p.max_pending_deposits_per_epoch; kzg_commitments_inclusion_proof_depth = p.kzg_commitments_inclusion_proof_depth; field_elements_per_cell = p.field_elements_per_cell; ptc_size = p.ptc_size; max_payload_attestations = p.max_payload_attestations; max_builder_deposit_requests_per_payload = p.max_builder_deposit_requests_per_payload; max_builder_exit_requests_per_payload = p.max_builder_exit_requests_per_payload; max_builders_per_withdrawals_sweep = p.max_builders_per_withdrawals_sweep; slots_per_epoch_ne_zero = p.slots_per_epoch_ne_zero; epochs_per_sync_committee_period_ne_zero = p.epochs_per_sync_committee_period_ne_zero }
+
+sized_same : (p : Preset) (x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 : UInt64) → (p.historical_roots_limit ≡ x0) → (p.validator_registry_limit ≡ x1) → (p.epochs_per_historical_vector ≡ x2) → (p.epochs_per_slashings_vector ≡ x3) → (p.slots_per_historical_root ≡ x4) → (p.max_bytes_per_transaction ≡ x5) → (p.max_transactions_per_payload ≡ x6) → (p.max_blob_commitments_per_block ≡ x7) → (p.pending_deposits_limit ≡ x8) → (p.pending_partial_withdrawals_limit ≡ x9) → (p.pending_consolidations_limit ≡ x10) → (p.max_deposit_requests_per_payload ≡ x11) → (p.max_validators_per_committee ≡ x12) → p ≡ sized p x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12
+sized_same p x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 = λ i. sized p (e0 i) (e1 i) (e2 i) (e3 i) (e4 i) (e5 i) (e6 i) (e7 i) (e8 i) (e9 i) (e10 i) (e11 i) (e12 i)
+
+abbrev minimal : Preset
+minimal = sized Preset-minimal (UInt64-of_nat-nat 16777216) (UInt64-of_nat-nat 1099511627776) (UInt64-of_nat-nat 64) (UInt64-of_nat-nat 64) (UInt64-of_nat-nat 64) (UInt64-of_nat-nat 1073741824) (UInt64-of_nat-nat 1048576) (UInt64-of_nat-nat 4096) (UInt64-of_nat-nat 134217728) (UInt64-of_nat-nat 64) (UInt64-of_nat-nat 64) (UInt64-of_nat-nat 8192) (UInt64-of_nat-nat 2048)
+
+minimal_same : minimal ≡ Preset-minimal
+minimal_same = sym (sized_same Preset-minimal (UInt64-of_nat-nat 16777216) (UInt64-of_nat-nat 1099511627776) (UInt64-of_nat-nat 64) (UInt64-of_nat-nat 64) (UInt64-of_nat-nat 64) (UInt64-of_nat-nat 1073741824) (UInt64-of_nat-nat 1048576) (UInt64-of_nat-nat 4096) (UInt64-of_nat-nat 134217728) (UInt64-of_nat-nat 64) (UInt64-of_nat-nat 64) (UInt64-of_nat-nat 8192) (UInt64-of_nat-nat 2048) (power 24 16777216 refl) (power 40 1099511627776 refl) (power 6 64 refl) (power 6 64 refl) (power 6 64 refl) (power 30 1073741824 refl) (power 20 1048576 refl) (power 12 4096 refl) (power 27 134217728 refl) (power 6 64 refl) (power 6 64 refl) (power 13 8192 refl) (power 11 2048 refl))
+
+abbrev mainnet : Preset
+mainnet = sized Preset-mainnet (UInt64-of_nat-nat 16777216) (UInt64-of_nat-nat 1099511627776) (UInt64-of_nat-nat 65536) (UInt64-of_nat-nat 8192) (UInt64-of_nat-nat 8192) (UInt64-of_nat-nat 1073741824) (UInt64-of_nat-nat 1048576) (UInt64-of_nat-nat 4096) (UInt64-of_nat-nat 134217728) (UInt64-of_nat-nat 134217728) (UInt64-of_nat-nat 262144) (UInt64-of_nat-nat 8192) (UInt64-of_nat-nat 2048)
+
+mainnet_same : mainnet ≡ Preset-mainnet
+mainnet_same = sym (sized_same Preset-mainnet (UInt64-of_nat-nat 16777216) (UInt64-of_nat-nat 1099511627776) (UInt64-of_nat-nat 65536) (UInt64-of_nat-nat 8192) (UInt64-of_nat-nat 8192) (UInt64-of_nat-nat 1073741824) (UInt64-of_nat-nat 1048576) (UInt64-of_nat-nat 4096) (UInt64-of_nat-nat 134217728) (UInt64-of_nat-nat 134217728) (UInt64-of_nat-nat 262144) (UInt64-of_nat-nat 8192) (UInt64-of_nat-nat 2048) (power 24 16777216 refl) (power 40 1099511627776 refl) (power 16 65536 refl) (power 13 8192 refl) (power 13 8192 refl) (power 30 1073741824 refl) (power 20 1048576 refl) (power 12 4096 refl) (power 27 134217728 refl) (power 27 134217728 refl) (power 18 262144 refl) (power 13 8192 refl) (power 11 2048 refl))
+
+-- ---- the theorems
+
+deneb_minimal_block : Describes E.deneb_minimal_block (deneb_BeaconBlock true)
+deneb_minimal_block =
+    subst (λ p. Describes ((inst_ssz_type_beacon_block {preset = p} {fork = Fork-dencun-con}).desc) (deneb_BeaconBlock true)) minimal_same refl
+
+deneb_mainnet_block : Describes E.deneb_mainnet_block (deneb_BeaconBlock false)
+deneb_mainnet_block =
+    subst (λ p. Describes ((inst_ssz_type_beacon_block {preset = p} {fork = Fork-dencun-con}).desc) (deneb_BeaconBlock false)) mainnet_same refl
+
+deneb_minimal_signed_block : Describes E.deneb_minimal_signed_block (deneb_SignedBeaconBlock true)
+deneb_minimal_signed_block =
+    subst (λ p. Describes ((inst_ssz_type_signed_beacon_block {preset = p} {fork = Fork-dencun-con}).desc) (deneb_SignedBeaconBlock true)) minimal_same refl
+
+deneb_mainnet_signed_block : Describes E.deneb_mainnet_signed_block (deneb_SignedBeaconBlock false)
+deneb_mainnet_signed_block =
+    subst (λ p. Describes ((inst_ssz_type_signed_beacon_block {preset = p} {fork = Fork-dencun-con}).desc) (deneb_SignedBeaconBlock false)) mainnet_same refl
+
+deneb_minimal_state : Describes E.deneb_minimal_state (deneb_BeaconState true)
+deneb_minimal_state =
+    subst (λ p. Describes ((BeaconState-inst_ssz_type {preset = p} {fork = Fork-dencun-con}).desc) (deneb_BeaconState true)) minimal_same refl
+
+deneb_mainnet_state : Describes E.deneb_mainnet_state (deneb_BeaconState false)
+deneb_mainnet_state =
+    subst (λ p. Describes ((BeaconState-inst_ssz_type {preset = p} {fork = Fork-dencun-con}).desc) (deneb_BeaconState false)) mainnet_same refl
+
+pub deneb_described : (minimal : Bool) →
+    Describes (cond minimal E.deneb_minimal_block E.deneb_mainnet_block) (deneb_BeaconBlock minimal) ×
+    Describes (cond minimal E.deneb_minimal_signed_block E.deneb_mainnet_signed_block) (deneb_SignedBeaconBlock minimal) ×
+    Describes (cond minimal E.deneb_minimal_state E.deneb_mainnet_state) (deneb_BeaconState minimal)
+deneb_described true = (deneb_minimal_block, deneb_minimal_signed_block, deneb_minimal_state)
+deneb_described false = (deneb_mainnet_block, deneb_mainnet_signed_block, deneb_mainnet_state)
+
+electra_minimal_block : Describes E.electra_minimal_block (electra_BeaconBlock true)
+electra_minimal_block =
+    subst (λ p. Describes ((inst_ssz_type_beacon_block {preset = p} {fork = Fork-pectra-con}).desc) (electra_BeaconBlock true)) minimal_same refl
+
+electra_mainnet_block : Describes E.electra_mainnet_block (electra_BeaconBlock false)
+electra_mainnet_block =
+    subst (λ p. Describes ((inst_ssz_type_beacon_block {preset = p} {fork = Fork-pectra-con}).desc) (electra_BeaconBlock false)) mainnet_same refl
+
+electra_minimal_signed_block : Describes E.electra_minimal_signed_block (electra_SignedBeaconBlock true)
+electra_minimal_signed_block =
+    subst (λ p. Describes ((inst_ssz_type_signed_beacon_block {preset = p} {fork = Fork-pectra-con}).desc) (electra_SignedBeaconBlock true)) minimal_same refl
+
+electra_mainnet_signed_block : Describes E.electra_mainnet_signed_block (electra_SignedBeaconBlock false)
+electra_mainnet_signed_block =
+    subst (λ p. Describes ((inst_ssz_type_signed_beacon_block {preset = p} {fork = Fork-pectra-con}).desc) (electra_SignedBeaconBlock false)) mainnet_same refl
+
+electra_minimal_state : Describes E.electra_minimal_state (electra_BeaconState true)
+electra_minimal_state =
+    subst (λ p. Describes ((BeaconState-inst_ssz_type {preset = p} {fork = Fork-pectra-con}).desc) (electra_BeaconState true)) minimal_same refl
+
+electra_mainnet_state : Describes E.electra_mainnet_state (electra_BeaconState false)
+electra_mainnet_state =
+    subst (λ p. Describes ((BeaconState-inst_ssz_type {preset = p} {fork = Fork-pectra-con}).desc) (electra_BeaconState false)) mainnet_same refl
+
+pub electra_described : (minimal : Bool) →
+    Describes (cond minimal E.electra_minimal_block E.electra_mainnet_block) (electra_BeaconBlock minimal) ×
+    Describes (cond minimal E.electra_minimal_signed_block E.electra_mainnet_signed_block) (electra_SignedBeaconBlock minimal) ×
+    Describes (cond minimal E.electra_minimal_state E.electra_mainnet_state) (electra_BeaconState minimal)
+electra_described true = (electra_minimal_block, electra_minimal_signed_block, electra_minimal_state)
+electra_described false = (electra_mainnet_block, electra_mainnet_signed_block, electra_mainnet_state)
+
+fulu_minimal_block : Describes E.fulu_minimal_block (fulu_BeaconBlock true)
+fulu_minimal_block =
+    subst (λ p. Describes ((inst_ssz_type_beacon_block {preset = p} {fork = Fork-fusaka-con}).desc) (fulu_BeaconBlock true)) minimal_same refl
+
+fulu_mainnet_block : Describes E.fulu_mainnet_block (fulu_BeaconBlock false)
+fulu_mainnet_block =
+    subst (λ p. Describes ((inst_ssz_type_beacon_block {preset = p} {fork = Fork-fusaka-con}).desc) (fulu_BeaconBlock false)) mainnet_same refl
+
+fulu_minimal_signed_block : Describes E.fulu_minimal_signed_block (fulu_SignedBeaconBlock true)
+fulu_minimal_signed_block =
+    subst (λ p. Describes ((inst_ssz_type_signed_beacon_block {preset = p} {fork = Fork-fusaka-con}).desc) (fulu_SignedBeaconBlock true)) minimal_same refl
+
+fulu_mainnet_signed_block : Describes E.fulu_mainnet_signed_block (fulu_SignedBeaconBlock false)
+fulu_mainnet_signed_block =
+    subst (λ p. Describes ((inst_ssz_type_signed_beacon_block {preset = p} {fork = Fork-fusaka-con}).desc) (fulu_SignedBeaconBlock false)) mainnet_same refl
+
+fulu_minimal_state : Describes E.fulu_minimal_state (fulu_BeaconState true)
+fulu_minimal_state =
+    subst (λ p. Describes ((BeaconState-inst_ssz_type {preset = p} {fork = Fork-fusaka-con}).desc) (fulu_BeaconState true)) minimal_same refl
+
+fulu_mainnet_state : Describes E.fulu_mainnet_state (fulu_BeaconState false)
+fulu_mainnet_state =
+    subst (λ p. Describes ((BeaconState-inst_ssz_type {preset = p} {fork = Fork-fusaka-con}).desc) (fulu_BeaconState false)) mainnet_same refl
+
+pub fulu_described : (minimal : Bool) →
+    Describes (cond minimal E.fulu_minimal_block E.fulu_mainnet_block) (fulu_BeaconBlock minimal) ×
+    Describes (cond minimal E.fulu_minimal_signed_block E.fulu_mainnet_signed_block) (fulu_SignedBeaconBlock minimal) ×
+    Describes (cond minimal E.fulu_minimal_state E.fulu_mainnet_state) (fulu_BeaconState minimal)
+fulu_described true = (fulu_minimal_block, fulu_minimal_signed_block, fulu_minimal_state)
+fulu_described false = (fulu_mainnet_block, fulu_mainnet_signed_block, fulu_mainnet_state)
+
+gloas_minimal_block : Describes E.gloas_minimal_block (gloas_BeaconBlock true)
+gloas_minimal_block =
+    subst (λ p. Describes ((inst_ssz_type_beacon_block {preset = p} {fork = Fork-glamsterdam-con}).desc) (gloas_BeaconBlock true)) minimal_same refl
+
+gloas_mainnet_block : Describes E.gloas_mainnet_block (gloas_BeaconBlock false)
+gloas_mainnet_block =
+    subst (λ p. Describes ((inst_ssz_type_beacon_block {preset = p} {fork = Fork-glamsterdam-con}).desc) (gloas_BeaconBlock false)) mainnet_same refl
+
+gloas_minimal_signed_block : Describes E.gloas_minimal_signed_block (gloas_SignedBeaconBlock true)
+gloas_minimal_signed_block =
+    subst (λ p. Describes ((inst_ssz_type_signed_beacon_block {preset = p} {fork = Fork-glamsterdam-con}).desc) (gloas_SignedBeaconBlock true)) minimal_same refl
+
+gloas_mainnet_signed_block : Describes E.gloas_mainnet_signed_block (gloas_SignedBeaconBlock false)
+gloas_mainnet_signed_block =
+    subst (λ p. Describes ((inst_ssz_type_signed_beacon_block {preset = p} {fork = Fork-glamsterdam-con}).desc) (gloas_SignedBeaconBlock false)) mainnet_same refl
+
+gloas_minimal_state : Describes E.gloas_minimal_state (gloas_BeaconState true)
+gloas_minimal_state =
+    subst (λ p. Describes ((BeaconState-inst_ssz_type {preset = p} {fork = Fork-glamsterdam-con}).desc) (gloas_BeaconState true)) minimal_same refl
+
+gloas_mainnet_state : Describes E.gloas_mainnet_state (gloas_BeaconState false)
+gloas_mainnet_state =
+    subst (λ p. Describes ((BeaconState-inst_ssz_type {preset = p} {fork = Fork-glamsterdam-con}).desc) (gloas_BeaconState false)) mainnet_same refl
+
+gloas_minimal_envelope : Describes E.gloas_minimal_envelope (gloas_ExecutionPayloadEnvelope true)
+gloas_minimal_envelope =
+    subst (λ p. Describes ((ExecutionPayloadEnvelope-inst_ssz_type {preset = p} {fork = Fork-glamsterdam-con}).desc) (gloas_ExecutionPayloadEnvelope true)) minimal_same refl
+
+gloas_mainnet_envelope : Describes E.gloas_mainnet_envelope (gloas_ExecutionPayloadEnvelope false)
+gloas_mainnet_envelope =
+    subst (λ p. Describes ((ExecutionPayloadEnvelope-inst_ssz_type {preset = p} {fork = Fork-glamsterdam-con}).desc) (gloas_ExecutionPayloadEnvelope false)) mainnet_same refl
+
+gloas_minimal_signed_envelope : Describes E.gloas_minimal_signed_envelope (gloas_SignedExecutionPayloadEnvelope true)
+gloas_minimal_signed_envelope =
+    subst (λ p. Describes ((inst_ssz_type_signed_execution_payload_envelope {preset = p} {fork = Fork-glamsterdam-con}).desc) (gloas_SignedExecutionPayloadEnvelope true)) minimal_same refl
+
+gloas_mainnet_signed_envelope : Describes E.gloas_mainnet_signed_envelope (gloas_SignedExecutionPayloadEnvelope false)
+gloas_mainnet_signed_envelope =
+    subst (λ p. Describes ((inst_ssz_type_signed_execution_payload_envelope {preset = p} {fork = Fork-glamsterdam-con}).desc) (gloas_SignedExecutionPayloadEnvelope false)) mainnet_same refl
+
+pub gloas_described : (minimal : Bool) →
+    Describes (cond minimal E.gloas_minimal_block E.gloas_mainnet_block) (gloas_BeaconBlock minimal) ×
+    Describes (cond minimal E.gloas_minimal_signed_block E.gloas_mainnet_signed_block) (gloas_SignedBeaconBlock minimal) ×
+    Describes (cond minimal E.gloas_minimal_state E.gloas_mainnet_state) (gloas_BeaconState minimal) ×
+    Describes (cond minimal E.gloas_minimal_envelope E.gloas_mainnet_envelope) (gloas_ExecutionPayloadEnvelope minimal) ×
+    Describes (cond minimal E.gloas_minimal_signed_envelope E.gloas_mainnet_signed_envelope) (gloas_SignedExecutionPayloadEnvelope minimal)
+gloas_described true = (gloas_minimal_block, gloas_minimal_signed_block, gloas_minimal_state, gloas_minimal_envelope, gloas_minimal_signed_envelope)
+gloas_described false = (gloas_mainnet_block, gloas_mainnet_signed_block, gloas_mainnet_state, gloas_mainnet_envelope, gloas_mainnet_signed_envelope)
