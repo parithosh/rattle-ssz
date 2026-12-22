@@ -84,6 +84,8 @@ All times are from one core of a 2.6 GHz Xeon with AVX-512, with the proved AVX-
 
 Numbers sit in pages of 128 chunks, and each page keeps the hashes above its chunks, so that a root hashes only what is over a changed chunk. A write to a shared page copies the page and those hashes, 8 KB in all. That is most of what a further state takes.
 
+Records sit in leaves of 16. A full leaf also keeps the hashes over each two of its records, so that a root after one validator changed hashes two records, not 16. A leaf that isn't full keeps none: the tree has zeros as tall as a pair past its last record, and not zero chunks.
+
 Our memory is what the process's resident memory grew by. Lighthouse's is what its allocator handed out.
 
 **A chain of ordinary slots.** Each slot sets the slot number, the latest header, two roots, one randao mix, 528 balances and the participation of 1/32 of the validators, all at random indices.
