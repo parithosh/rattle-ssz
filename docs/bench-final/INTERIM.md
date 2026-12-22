@@ -1,7 +1,7 @@
 # Interim state, 2026-12-22
 
 These are diagnostic timings, kept so the raw rounds are not lost. They are not
-the final benchmark. The current rattle-ssz version is bba4519, and a newer one
+the final benchmark. The current rattle-ssz version is bc903aa, and a newer one
 will replace it. METHODS.md and RESULTS.md still describe the original plan in
 places; where they disagree with this file, this file is right.
 
@@ -13,6 +13,7 @@ places; where they disagree with this file, this file is right.
 | heldout.csv | aafe555 |
 | second-machine/gloas.*, close.*, paired-bba4519.txt | bba4519 |
 | second-machine/versions.* | bba4519, aafe555 and f80370a |
+| second-machine/bc903aa* | bc903aa and f80370a |
 | second-machine/planner.* | f80370a (new) and 5e893fe (old) |
 | second-machine/deneb-blocks.* | f80370a |
 | second-machine/roots-aafe555.* | aafe555 |
