@@ -12,14 +12,14 @@ from RattleGenerated.Prelude use ⊤
 from std.Bool use true, false
 from RattleLanguage.Target use address_space
 from Prim.Native.Nat use ◌%◌, ◌/◌
-from native.Nat use mod-eq_of_lt, div-add-mod'
+from native.Nat use mod-eq_of_lt, div-add-mod', mul-le-mul_right, pow-le-pow_right
 from RattleSpecs.ThisTarget use usize_bits
 from RattleStatements.ThisTarget use usize_bits_cases
 from std.Path use ap₂
-from native.List use take_left
+from native.List use take_left, take-append-drop, length-take_of_le, drop_of_length-le
 from native.List use get_elem?, set, length-append, length-drop, length, take, drop, length-eq-zero_iff, length-map
 from Rattle.ssz.specs use boolean, basic, values, pair, write_value, build_tree, empty_tree, tree_root, zero_root, root, table, Forest, Builds, Holds, Sound
-from Rattle.ssz.specs use NativeValue, NativeSchema, Packable, Countable, read_value, fixed, vector_of, Valid, sequence
+from Rattle.ssz.specs use Schema, progressive_of, list_of, NativeValue, NativeSchema, Packable, Countable, read_value, fixed, vector_of, Valid, sequence
 from Rattle.ssz.specs.StructsList use rows_ready, Widths, fit_depth, ceil_div, read_list_fixed, read_vector_fixed, read_rows_step, read_rows_done, rows_step, rows, uniform_reads, joined_length, uniform_count, write_list_fixed, write_vector_fixed, write_list_count, write_vector_count, fixed_data, wrote_rows_step, wrote_rows_done, grown_items_step, grown_items_done, uniform_trees, uniform_writes, joined
 use Rattle.ssz.specs.Cached as C
 
@@ -767,3 +767,333 @@ cached-impl-Vector-T-ssz_decode-returns generics known =
           rw (q.value-is) (vec.0.1 size small e.0,
             ap (λ x. sequence (values (map I.value x))) is ∙ ap (λ x. sequence (values x)) e.1 ∙ sym (vec.1 size), ap length is ∙ e.2)
     | inr q ↦ let e = rw (q.in-Err.is, same) at known.read_run.ensures.value in rw (q.value-is) (λ ok. e (vec.0.0 ok).1) ]
+
+-- ---- progressive lists: functions over a row of subtrees
+
+
+pub cached-copy_all-returns {𝓁} : needs.cached-copy_all-returns-goal {𝓁}
+cached-copy_all-returns generics known = elim known.after-match-split_first.branch [
+      inl q ↦ let one : known.args.trees.now ≡ q.in-Some.field-0.0.now ∷ q.in-Some.field-0.1.now = grind (known.split_first.ensures.value, q.in-Some.is) in
+          grind (one, q.clone.ensures.value, q.push.ensures.value, q.copy_all.ensures.value, append_assoc known.args.out.old [ q.in-Some.field-0.0.now ] q.in-Some.field-0.1.now)
+    | inr q ↦ let none' : known.args.trees.now ≡ [] = grind (known.split_first.ensures.value, q.in-None.is, length-eq-zero_iff known.args.trees.now) in
+          grind (none', q.end-out, append-nil known.args.out.old) ]
+
+pub cached-valid_all-returns {𝓁} : needs.cached-valid_all-returns-goal {𝓁}
+cached-valid_all-returns generics known =
+    let I = generics.T-Item in elim known.after-match-split_first.branch [
+      inl q ↦ let t = q.in-Some.field-0.0.now in let ts = q.in-Some.field-0.1.now in
+          let one : known.args.trees.now ≡ t ∷ ts = grind (known.split_first.ensures.value, q.in-Some.is) in
+          rw (one) ((C.sized_halves I.schema I.width I.value (C.items t) (C.all ts)).0 q.valid.ensures.value q.valid_all.ensures.value)
+    | inr q ↦ let none' : known.args.trees.now ≡ [] = grind (known.split_first.ensures.value, q.in-None.is, length-eq-zero_iff known.args.trees.now) in
+          rw (none') (tt, tt) ]
+
+pub cached-write_all-returns {𝓁} : needs.cached-write_all-returns-goal {𝓁}
+cached-write_all-returns generics known =
+    let I = generics.T-Item in let o = known.args.out.old in elim known.after-match-split_first.branch [
+      inl q ↦ let t = q.in-Some.field-0.0.now in let ts = q.in-Some.field-0.1.now in
+          let one : known.args.trees.now ≡ t ∷ ts = grind (known.split_first.ensures.value, q.in-Some.is) in
+          let a = q.write.ensures.value in let b = q.write_all.ensures.value in
+          let both = (C.sized_halves I.schema I.width I.value (C.items t) (C.all ts)).0 (a.0, a.1) (b.0, b.1) in
+          let bytes = C.wires_append I.schema (map I.value (C.items t)) (map I.value (C.all ts)) in
+          rw (one) (both.0, both.1, grind (a.2, b.2, bytes, map-append I.value (C.items t) (C.all ts),
+              append_assoc o (joined (uniform_writes I.schema (values (map I.value (C.items t)))).1) (joined (uniform_writes I.schema (values (map I.value (C.all ts)))).1)))
+    | inr q ↦ let none' : known.args.trees.now ≡ [] = grind (known.split_first.ensures.value, q.in-None.is, length-eq-zero_iff known.args.trees.now) in
+          rw (none') (tt, tt, grind (q.end-out, append-nil o)) ]
+
+pub cached-climb-returns {𝓁} : needs.cached-climb-returns-goal {𝓁}
+cached-climb-returns generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let V = I.value in let d = known.args.depth in let old = known.args.trees.old in
+    elim known.match-split_first_mut.branch [
+      inl q ↦ let none' : (old ≡ []) × (known.args.trees.new ≡ old) = grind (known.split_first_mut.ensures.value, q.in-None.is, known.end-trees, length-eq-zero_iff old) in
+          rw (none'.1, none'.0) (grind (q.value-2-is, q.padding.ensures.value), tt, refl, (tt, tt))
+    | inr q ↦ let t = q.in-Some.field-0.0 in let ts = q.in-Some.field-0.1 in
+          let one : (old ≡ t.old ∷ ts.old) × (known.args.trees.new ≡ t.new ∷ ts.new) = grind (known.split_first_mut.ensures.value, q.in-Some.is, known.end-trees) in
+          let row : C.Row S W d (t.old ∷ ts.old) = subst (λ x. C.Row S W d x) one.0 known.requires in
+          let a = q.root-left.ensures.value in let b = rw (← q.end-rest) at q.climb-right.ensures.value in
+          let last : (ts.new ≡ []) ⊎ (length (C.items t.new) ≡ C.pack S W * 2 ^ d) = elim row.4 [
+              inl nil ↦ inl (grind (nil, q.end-rest, q.borrow-climb.length, length-eq-zero_iff ts.new)) | inr eq ↦ inr (grind (eq, a.1.0)) ] in
+          rw (one.1, one.0) (grind (q.value-2-is, q.pair.ensures.value, a.0, b.0),
+              (a.1.2, a.1.1 ∙ row.1, row.2, grind (row.3, a.1.0), last, b.1),
+              grind (a.1.0, b.2),
+              (C.sized_halves S W V (C.items t.old) (C.all ts.old)).0 a.2 b.3) ]
+
+pub cached-find-returns {𝓁} : needs.cached-find-returns-goal {𝓁}
+cached-find-returns generics known = let i = known.args.i in elim known.match-split_first.branch [
+      inl q ↦ let none' : known.args.trees.now ≡ [] = grind (known.split_first.ensures.value, q.in-None.is, length-eq-zero_iff known.args.trees.now) in
+          grind (none', q.value-is)
+    | inr q ↦ let t = q.in-Some.field-0.0.now in let ts = q.in-Some.field-0.1.now in let f = q.fields_of-t in
+          let one : known.args.trees.now ≡ t ∷ ts = grind (known.split_first.ensures.value, q.in-Some.is) in
+          let count : f.len ≡ length (C.items t) = grind (q.invariant_of-t.counted, f.is, (C.shape_same boolean 1 f.items f.kids f.depth f.hash none).0) in
+          elim q.if-i-len.branch [
+            inl e ↦ rw (one, q.value-is, e.value-is) (got_front (C.items t) (C.all ts) i e.get.result (grind (count, e.if-i-len.is)) e.get.ensures.value)
+          | inr e ↦ rw (one, q.value-is, e.value-is) (got_back (C.items t) (C.all ts) i e.find.result (grind (count, e.if-i-len.is)) (rw (count) at e.find.ensures.value)) ] ]
+
+pub cached-lend-returns-clause-item {𝓁} : needs.cached-lend-returns-clause-item-goal {𝓁}
+cached-lend-returns-clause-item generics known =
+    let i = known.args.i in let t = known.unwrap-t.result.0 in let ts = known.unwrap-t.result.1 in let f = known.fields_of-t in
+    let one : known.args.trees.old ≡ t.old ∷ ts.old = grind (known.split_first_mut.ensures.value, known.unwrap-t.ensures.value) in
+    let count : f.len ≡ length (C.items t.old) = grind (known.invariant_of-t.counted, f.is, (C.shape_same boolean 1 f.items f.kids f.depth f.hash none).0) in
+    elim known.if-i-here.branch [
+      inl e ↦ grind (one, C.at_front (C.items t.old) (C.all ts.old) i (grind (count, e.if-i-here.is)), e.slot.ensures.item, e.value-is)
+    | inr e ↦ grind (one, C.at_back (C.items t.old) (C.all ts.old) i (grind (count, e.if-i-here.is)), count, e.lend.ensures.item, e.value-is) ]
+
+pub cached-lend-returns-clause-items {𝓁} : needs.cached-lend-returns-clause-items-goal {𝓁}
+cached-lend-returns-clause-items generics known =
+    let i = known.args.i in let t = known.unwrap-t.result.0 in let ts = known.unwrap-t.result.1 in let f = known.fields_of-t in
+    let one : (known.args.trees.old ≡ t.old ∷ ts.old) × (known.args.trees.new ≡ t.new ∷ ts.new) = grind (known.split_first_mut.ensures.value, known.unwrap-t.ensures.value, known.end-trees) in
+    let count : f.len ≡ length (C.items t.old) = grind (known.invariant_of-t.counted, f.is, (C.shape_same boolean 1 f.items f.kids f.depth f.hash none).0) in
+    let x = known.if-i-here.value.new in
+    elim known.if-i-here.branch [
+      inl e ↦ grind (one, C.set_front (C.items t.old) (C.all ts.old) i x (grind (count, e.if-i-here.is)), e.slot.ensures.items, e.value-is, known.end-rest, e.rest-is)
+    | inr e ↦ grind (one, C.set_back (C.items t.old) (C.all ts.old) i x (grind (count, e.if-i-here.is)), count, e.lend.ensures.items, e.value-is, known.end-rest, e.rest-is, e.end-t) ]
+
+-- What adding an item to a row gives.
+abbrev Added : {A : Type 0} → Schema → ℕ → ℕ → List (C.Shape A) → List (C.Shape A) → A → Option A → Type 0
+Added s w d old new x none = C.Row s w d new × (C.all new ≡ C.all old ++ [ x ])
+Added s w d old new x (some y) = (y ≡ x) × (new ≡ old) × C.Full s w d old
+
+added_past : {A : Type 0} → (s : Schema) (w d : ℕ) (t : C.Shape A) (old new : List (C.Shape A)) (x : A) (o : Option A) → C.Row s w d (t ∷ old) →
+    0 < length old → length new ≡ length old → Added s w (d + 2) old new x o → Added s w d (t ∷ old) (t ∷ new) x o
+added_past s w d t old new x none row more same a =
+    let full : length (C.items t) ≡ C.pack s w * 2 ^ d = elim row.4 [ inl nil ↦ absurd (grind (nil, more)) | inr eq ↦ eq ] in
+    ((row.0, row.1, row.2, row.3, inr full, a.0), grind (a.1, append_assoc (C.items t) (C.all old) [ x ]))
+added_past s w d t old new x (some y) row more same a =
+    let full : length (C.items t) ≡ C.pack s w * 2 ^ d = elim row.4 [ inl nil ↦ absurd (grind (nil, more)) | inr eq ↦ eq ] in
+    (a.0, grind (a.1), (full, a.2))
+
+pub cached-add-returns-then-not-is_empty {𝓁} : needs.cached-add-returns-then-not-is_empty-goal {𝓁}
+cached-add-returns-then-not-is_empty generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let a = known.args in let d = a.depth in
+    let t = known.in-Some.field-0.0 in let ts = known.in-Some.field-0.1 in
+    let one : (a.trees.old ≡ t.old ∷ ts.old) × (a.trees.new ≡ t.old ∷ known.borrow-add.new) = grind (known.split_first_mut.ensures.value, known.in-Some.is, known.end-trees, known.end-rest, known.end-t) in
+    let row : C.Row S W d (t.old ∷ ts.old) = subst (λ x. C.Row S W d x) one.0 known.requires.0 in
+    rw (one.0, one.1) (added_past S W d t.old ts.old known.borrow-add.new a.x known.add-then-not-is_empty.result row
+        (grind (known.is_empty.ensures.value, known.if-not-is_empty.is)) known.borrow-add.length known.add-then-not-is_empty.ensures.value)
+
+pub cached-add-returns-then-room-here {𝓁} : needs.cached-add-returns-then-room-here-goal {𝓁}
+cached-add-returns-then-room-here generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let a = known.args in let d = a.depth in let f = known.fields_of-t in
+    let t = known.in-Some.field-0.0 in let ts = known.in-Some.field-0.1 in
+    let nil : ts.old ≡ [] = grind (known.is_empty.ensures.value, known.if-not-is_empty.is, length-eq-zero_iff ts.old) in
+    let one : (a.trees.old ≡ [ t.old ]) × (a.trees.new ≡ a.trees.old) = grind (nil, known.split_first_mut.ensures.value, known.in-Some.is, known.end-trees, known.end-rest, known.end-t) in
+    let row : C.Row S W d [ t.old ] = subst (λ x. C.Row S W d x) one.0 known.requires.0 in
+    let count : f.len ≡ length (C.items t.old) = grind (known.invariant_of-t.counted, f.is, (C.shape_same boolean 1 f.items f.kids f.depth f.hash none).0) in
+    let many : a.len ≡ length (C.items t.old) + 1 = grind (known.requires.1, one.0, append-nil (C.items t.old)) in
+    let most = C.pack S W * 2 ^ d in let r : known.room.result ≡ C.fit most a.len = known.room.ensures.value in
+    let small : length (C.items t.old) ≤ most = grind (C.good_small S W t.old row.0, row.1) in
+    let full : length (C.items t.old) ≡ most = elim (C.fit_cases most a.len) [
+        inl c ↦ omega only (c.1, r, known.if-room-here.is, count, small)
+      | inr c ↦ absurd (omega only (c.1, r, known.if-room-here.is, count, many)) ] in
+    rw (one.1, one.0) (refl, refl, (full, tt))
+
+pub cached-add-returns {𝓁} : needs.cached-add-returns-goal {𝓁}
+cached-add-returns generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let a = known.args in let d = a.depth in
+    elim known.match-split_first_mut.branch [
+      inl q ↦ let none' : (a.trees.old ≡ []) × (a.trees.new ≡ a.trees.old) = grind (known.split_first_mut.ensures.value, q.in-None.is, known.end-trees, length-eq-zero_iff a.trees.old) in
+          rw (q.value-2-is, none'.1, none'.0) (refl, refl, tt)
+    | inr q ↦ let t = q.in-Some.field-0.0 in let ts = q.in-Some.field-0.1 in
+          let nil : ts.old ≡ [] = grind (q.is_empty.ensures.value, q.if-not-is_empty.is, length-eq-zero_iff ts.old) in
+          let one : (a.trees.old ≡ [ t.old ]) × (a.trees.new ≡ [ t.new ]) = grind (nil, known.split_first_mut.ensures.value, q.in-Some.is, known.end-trees, q.end-rest) in
+          let row : C.Row S W d [ t.old ] = subst (λ x. C.Row S W d x) one.0 known.requires.0 in
+          let p = q.push.ensures.value in
+          rw (q.value-2-is, one.1, one.0) ((p.2, p.1 ∙ row.1, row.2, grind (p.0, length-append (C.items t.old) [ a.x ]), inl refl, tt),
+              grind (p.0, append-nil (C.items t.old), append-nil (C.items t.old ++ [ a.x ]))) ]
+
+pub cached-plant-returns-then-is_empty {𝓁} : needs.cached-plant-returns-then-is_empty-goal {𝓁}
+cached-plant-returns-then-is_empty generics known =
+    ([], grind (known.end-trees, append-nil known.args.trees.old), tt, grind (known.is_empty.ensures.value, known.if-is_empty.is, length-eq-zero_iff known.args.items.now))
+
+pub cached-plant-plant-requires {𝓁} : needs.cached-plant-plant-requires-goal {𝓁}
+cached-plant-plant-requires generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let a = known.args in let xs = a.items.now in let d = a.depth in
+    let most = C.pack S W * 2 ^ d in let cut = known.room-cut.ensures.value in
+    let two : (d + 2) % 2 ≡ 0 = omega only (known.requires.0) in
+    (two, elim (C.fit_cases most known.len.result) [
+      inl c ↦ inr (omega only (known.requires.0, C.shallow S W d known.len.result known.width.ensures.value.1 (omega only (c.0)) (grind (known.len.range, known.target-width))))
+    | inr c ↦ inl (grind (known.split_at-a.ensures.rest, cut, c.1, known.len.ensures.value, drop_of_length-le xs {i = length xs} omega)) ])
+
+pub cached-plant-returns {𝓁} : needs.cached-plant-returns-goal {𝓁}
+cached-plant-returns generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let a = known.args in let xs = a.items.now in let d = a.depth in
+    let most = C.pack S W * 2 ^ d in let n = known.len.result in let cut = known.room-cut.ensures.value in
+    let pos : 0 < n = grind (known.is_empty.ensures.value, known.if-is_empty.is, known.len.ensures.value) in
+    let t = known.build.result in let b = known.build.ensures.value in let more = known.plant.ensures.value in let ts = more.0 in
+    let front : C.items t ≡ take (C.fit most n) xs = grind (b.0, known.split_at-a.ensures.front, cut) in
+    let back : C.all ts ≡ drop (C.fit most n) xs = grind (more.3, known.split_at-a.ensures.rest, cut) in
+    let room = mul-le-mul_right (2 ^ d) (C.pack_pos S W known.width.ensures.value.1) in
+    let some_room : 0 < most = omega only (room, pow-le-pow_right {n = 2} omega {i = 0} {j = d} omega) in
+    let deep : d ≤ 64 = elim known.requires.1 [ inl nil ↦ absurd (grind (nil, pos, known.len.ensures.value)) | inr ok ↦ ok ] in
+    let ends : (0 < length (C.items t)) × ((ts ≡ []) ⊎ (length (C.items t) ≡ most)) = elim (C.fit_cases most n) [
+        inl c ↦ let len : length (C.items t) ≡ most = grind (front, c.1, length-take_of_le most xs (grind (c.0, known.len.ensures.value))) in (omega only (len, some_room), inr len)
+      | inr c ↦ let nil : C.all ts ≡ [] = grind (back, c.1, known.len.ensures.value, drop_of_length-le xs {i = length xs} omega) in
+          (grind (front, c.1, known.len.ensures.value, pos, length-take_of_le n xs (grind (known.len.ensures.value))), inl (C.row_none S W (d + 2) ts more.2 nil)) ] in
+    (t ∷ ts, grind (more.1, known.push.ensures.value, append_assoc a.trees.old [ t ] ts), (b.2, b.1, deep, ends.0, ends.1, more.2),
+        grind (front, back, take-append-drop (C.fit most n) xs))
+
+-- ---- progressive lists
+
+few_mod : (n : ℕ) → 2 * n ≤ 64 → n % 2 ^ 32 ≡ n
+few_mod n le = mod-eq_of_lt (omega only (le))
+
+-- A full row's next subtree, with one item.
+next_row : {A : Type 0} → (S : Schema) (W : ℕ) (old : List (C.Shape A)) (x : A) (o : Option A) (y : A) (mid : List (C.Shape A)) → C.Item S W →
+    length (C.all old) < 2 ^ 64 → Added S W 0 old mid x o → o ≡ some y →
+    (y ≡ x) × (mid ≡ old) × C.Full S W 0 old × (2 * length mid ≤ 64)
+next_row S W old x none y mid it small a e = absurd (grind (e))
+next_row S W old x (some z) y mid it small a e =
+    let same : z ≡ y = grind (e) in (sym same ∙ a.0, a.1, a.2, grind (a.1, C.full_depths S W 0 old it refl omega a.2 small))
+
+pub cached-impl-ProgressiveList-T-push-mul-allowed {𝓁} : needs.cached-impl-ProgressiveList-T-push-mul-allowed-goal {𝓁}
+cached-impl-ProgressiveList-T-push-mul-allowed generics known = λ bad.
+    let I = generics.T-Item in let F = known.fields_of-self in let held = known.invariant_of-self.held in
+    let old : known.deref_mut.result.old ≡ F.trees = grind (known.deref_mut.ensures.before) in
+    let new : known.deref_mut.result.new ≡ known.borrow-deref_mut.new = grind (known.deref_mut.ensures.after) in
+    let small : length (C.all F.trees) < 2 ^ 64 = grind (held.1, known.len.is, known.len.range, known.target-width) in
+    let n = next_row I.schema I.width F.trees known.args.x known.add.result known.in-Some.field-0 known.borrow-deref_mut.new known.width.ensures.value.1 small
+        (rw (old, new) at known.add.ensures.value) known.in-Some.is in
+    absurd (omega only (bad, n.3, known.len-2.ensures.value))
+
+pub cached-impl-ProgressiveList-T-push-push-requires {𝓁} : needs.cached-impl-ProgressiveList-T-push-push-requires-goal {𝓁}
+cached-impl-ProgressiveList-T-push-push-requires generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let F = known.fields_of-self in let held = known.invariant_of-self.held in let mid = known.borrow-deref_mut.new in
+    let old : known.deref_mut.result.old ≡ F.trees = grind (known.deref_mut.ensures.before) in
+    let new : known.deref_mut.result.new ≡ mid = grind (known.deref_mut.ensures.after) in
+    let small : length (C.all F.trees) < 2 ^ 64 = grind (held.1, known.len.is, known.len.range, known.target-width) in
+    let it = known.width.ensures.value.1 in let a = rw (old, new) at known.add.ensures.value in
+    let n = next_row S W F.trees known.args.x known.add.result known.in-Some.field-0 mid it small a known.in-Some.is in
+    let d = 2 * (known.len-2.result % 2 ^ 32) in
+    let deep : d ≤ 64 = grind (n.3, known.len-2.ensures.value, few_mod (length mid) n.3) in
+    let room = mul-le-mul_right (2 ^ d) (C.pack_pos S W it) in
+    let some_room : 1 ≤ C.pack S W * 2 ^ d = omega only (room, pow-le-pow_right {n = 2} omega {i = 0} {j = d} omega) in
+    let is : known.leaf-t.result ≡ C.run d [] none = grind (known.leaf-t.ensures.value, known.new.ensures.value) in
+    rw (is) ((omega, deep, inl refl), refl, some_room)
+
+pub cached-impl-ProgressiveList-T-push-invariant_of-self {𝓁} : needs.cached-impl-ProgressiveList-T-push-invariant_of-self-goal {𝓁}
+cached-impl-ProgressiveList-T-push-invariant_of-self generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let F = known.fields_of-self in let held = known.invariant_of-self.held in let mid = known.borrow-deref_mut.new in
+    let old : known.deref_mut.result.old ≡ F.trees = grind (known.deref_mut.ensures.before) in
+    let new : known.deref_mut.result.new ≡ mid = grind (known.deref_mut.ensures.after) in
+    let small : length (C.all F.trees) < 2 ^ 64 = grind (held.1, known.len.is, known.len.range, known.target-width) in
+    let it = known.width.ensures.value.1 in let a = rw (old, new) at known.add.ensures.value in
+    let done : C.Row S W 0 known.after-match-add.self-trees × (C.all known.after-match-add.self-trees ≡ C.all F.trees ++ [ known.args.x ]) = elim known.after-match-add.branch [
+        inl q ↦ let n = next_row S W F.trees known.args.x known.add.result q.in-Some.field-0 mid it small a q.in-Some.is in
+            let deep : 2 * (q.len-2.result % 2 ^ 32) ≡ 0 + 2 * length F.trees = grind (n.1, q.len-2.ensures.value, few_mod (length mid) n.3) in
+            let t = q.borrow-push.new in let p = q.push.ensures.value in
+            let its : C.items t ≡ [ known.args.x ] = grind (p.0, q.leaf-t.ensures.value, q.new.ensures.value, n.0) in
+            let high : C.height t ≡ 0 + 2 * length F.trees = grind (p.1, q.leaf-t.ensures.value, deep) in
+            let is : known.after-match-add.self-trees ≡ F.trees ++ [ t ] = grind (q.self-trees-is, q.push-in-Some.ensures.value, n.1) in
+            rw (is) (C.row_snoc S W 0 F.trees t held.0 n.2 (p.2, high, grind (n.1, n.3), grind (its), inl refl, tt),
+                C.all_append F.trees [ t ] ∙ ap (λ r. C.all F.trees ++ r) (append-nil (C.items t) ∙ its))
+      | inr q ↦ let b = rw (q.in-None.is) at a in rw (q.self-trees-is) b ] in
+    record { held = (done.0, grind (done.1, held.1, known.len.is, length-append (C.all F.trees) [ known.args.x ]), grind (known.len.is, known.if-len-limit.is)) }
+
+pub cached-impl-ProgressiveList-T-push-returns {𝓁} : needs.cached-impl-ProgressiveList-T-push-returns-goal {𝓁}
+cached-impl-ProgressiveList-T-push-returns generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let F = known.fields_of-self in let held = known.invariant_of-self.held in let mid = known.borrow-deref_mut.new in
+    let old : known.deref_mut.result.old ≡ F.trees = grind (known.deref_mut.ensures.before) in
+    let new : known.deref_mut.result.new ≡ mid = grind (known.deref_mut.ensures.after) in
+    let small : length (C.all F.trees) < 2 ^ 64 = grind (held.1, known.len.is, known.len.range, known.target-width) in
+    let it = known.width.ensures.value.1 in let a = rw (old, new) at known.add.ensures.value in
+    let done : C.Row S W 0 known.after-match-add.self-trees × (C.all known.after-match-add.self-trees ≡ C.all F.trees ++ [ known.args.x ]) = elim known.after-match-add.branch [
+        inl q ↦ let n = next_row S W F.trees known.args.x known.add.result q.in-Some.field-0 mid it small a q.in-Some.is in
+            let deep : 2 * (q.len-2.result % 2 ^ 32) ≡ 0 + 2 * length F.trees = grind (n.1, q.len-2.ensures.value, few_mod (length mid) n.3) in
+            let t = q.borrow-push.new in let p = q.push.ensures.value in
+            let its : C.items t ≡ [ known.args.x ] = grind (p.0, q.leaf-t.ensures.value, q.new.ensures.value, n.0) in
+            let high : C.height t ≡ 0 + 2 * length F.trees = grind (p.1, q.leaf-t.ensures.value, deep) in
+            let is : known.after-match-add.self-trees ≡ F.trees ++ [ t ] = grind (q.self-trees-is, q.push-in-Some.ensures.value, n.1) in
+            rw (is) (C.row_snoc S W 0 F.trees t held.0 n.2 (p.2, high, grind (n.1, n.3), grind (its), inl refl, tt),
+                C.all_append F.trees [ t ] ∙ ap (λ r. C.all F.trees ++ r) (append-nil (C.items t) ∙ its))
+      | inr q ↦ let b = rw (q.in-None.is) at a in rw (q.self-trees-is) b ] in
+    grind (known.end-self, F.is, done.1)
+
+pub cached-impl-ProgressiveList-T-ssz_decode-returns {𝓁} : needs.cached-impl-ProgressiveList-T-ssz_decode-returns-goal {𝓁}
+cached-impl-ProgressiveList-T-ssz_decode-returns generics known =
+    let I = generics.T-Item in let b = known.args.bytes.now in let m = known.args.limit in let w = known.width-w.ensures.value in let k = known.width-w.result in
+    let lst = read_list_fixed I.schema m I.width b w.4 w.3 w.1.0 in let prog = C.progressive_reads I.schema m b in
+    let count : Countable (some I.width) m b = (w.1.0, grind (w.0, known.if-rem-ne0.is, known.len-2.ensures.value), grind (w.0, known.if-div-limit.is, known.len-else-rem-ne0.ensures.value)) in
+    elim known.match-read_run.branch [
+      inl q ↦ let e = rw (q.in-Ok.is) at known.read_run.ensures.value in let o = q.plant.ensures.value in
+          let is : C.all q.borrow-plant.new ≡ q.in-Ok.field-0 = grind (o.1, o.3, q.new-trees.ensures.value, q.deref.ensures.value) in
+          rw (q.value-is) (prog.2 (lst.0.1 count (grind (known.if-len-truncating_cast.is, known.len.ensures.value)) e.0),
+            ap (λ x. sequence (values (map I.value x))) is ∙ ap (λ x. sequence (values x)) e.1 ∙ sym (lst.1 count) ∙ sym prog.0, refl)
+    | inr q ↦ let e = rw (q.in-Err.is) at known.read_run.ensures.value in rw (q.value-is) (λ ok. e (lst.0.0 (prog.1 ok)).1) ]
+
+pub cached-impl-ProgressiveList-T-ssz_decode-returns-then-len-truncating_cast {𝓁} : needs.cached-impl-ProgressiveList-T-ssz_decode-returns-then-len-truncating_cast-goal {𝓁}
+cached-impl-ProgressiveList-T-ssz_decode-returns-then-len-truncating_cast generics known =
+    λ ok. absurd (omega only (((C.progressive_reads generics.T-Item.schema known.args.limit known.args.bytes.now).1 ok).0, known.if-len-truncating_cast.is, known.len.ensures.value))
+
+pub cached-impl-ProgressiveList-T-ssz_encode-returns-in-Ok {𝓁} : needs.cached-impl-ProgressiveList-T-ssz_encode-returns-in-Ok-goal {𝓁}
+cached-impl-ProgressiveList-T-ssz_encode-returns-in-Ok generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in
+    let xs = C.all F.trees in let vs = map I.value xs in let w = known.width.ensures.value in
+    let e = rw (known.in-Ok.is) at known.vector_size.ensures.value in
+    let o = rw (known.deref.ensures.value) at known.write_all.ensures.value in
+    let wire = C.progressive_wire I.schema I.width F.limit vs w.3 w.4 (o.0, o.1) (grind (held.1, held.2, length-map xs I.value)) in
+    let is : known.borrow-write_all.new ≡ joined (uniform_writes I.schema (values vs)).1 = grind (o.2, known.with_capacity-out.ensures.value) in
+    let long : length (joined (uniform_writes I.schema (values vs)).1) < 2 ^ 32 =
+        grind (joined_length I.width (uniform_writes I.schema (values vs)).1 o.1, uniform_count I.schema vs, length-map xs I.value, held.1, w.0, e) in
+    rw (F.is) (wire.1 long, is ∙ sym wire.0)
+
+pub cached-impl-ProgressiveList-T-ssz_encode-returns-in-Err {𝓁} : needs.cached-impl-ProgressiveList-T-ssz_encode-returns-in-Err-goal {𝓁}
+cached-impl-ProgressiveList-T-ssz_encode-returns-in-Err generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in
+    let xs = C.all F.trees in let vs = map I.value xs in let w = known.width.ensures.value in
+    let e = rw (known.in-Err.is) at known.vector_size.ensures.value in
+    let o = rw (known.deref-in-Err.ensures.value) at known.valid_all.ensures.value in
+    let wire = C.progressive_wire I.schema I.width F.limit vs w.3 w.4 o (grind (held.1, held.2, length-map xs I.value)) in
+    let long : 2 ^ 32 ≤ length (joined (uniform_writes I.schema (values vs)).1) =
+        grind (joined_length I.width (uniform_writes I.schema (values vs)).1 o.1, uniform_count I.schema vs, length-map xs I.value, held.1, w.0, e) in
+    rw (F.is) (λ ok. absurd (omega only (wire.2 ok, long)))
+
+pub cached-impl-ProgressiveList-T-hash_tree_root-returns {𝓁} : needs.cached-impl-ProgressiveList-T-hash_tree_root-returns-goal {𝓁}
+cached-impl-ProgressiveList-T-hash_tree_root-returns generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in let w = known.width.ensures.value in
+    let old : known.deref_mut.result.old ≡ F.trees = grind (known.deref_mut.ensures.before) in
+    let new : known.deref_mut.result.new ≡ known.borrow-deref_mut.new = grind (known.deref_mut.ensures.after) in
+    let r = rw (old, new) at known.climb-root.ensures.value in
+    let own = C.progressive_root I.schema I.width F.limit I.value F.trees w.1 w.3 held.0 r.3 (grind (held.1, held.2)) in
+    (rw (F.is) (grind (own, known.pair.ensures.value, known.uint64_root.ensures.value, r.0, held.1)), grind (known.end-self, F.is, r.2))
+
+-- ---- roots through a shared reference
+
+pub cached-impl-Node-T-look-finish-allowed {𝓁} : needs.cached-impl-Node-T-look-finish-allowed-goal {𝓁}
+cached-impl-Node-T-look-finish-allowed generics known = λ bad.
+    let p = known.plan-node.ensures.planned [] (grind (known.new-refs.ensures.value)) in absurd (bad p.0 p.3.0)
+
+pub cached-impl-Node-T-look-returns {𝓁} : needs.cached-impl-Node-T-look-returns-goal {𝓁}
+cached-impl-Node-T-look-returns generics known =
+    let p = known.plan-node.ensures.planned [] (grind (known.new-refs.ensures.value)) in
+    (known.finish.ensures.value p.0 p.3.0 ∙ p.3.1, known.plan-node.ensures.sized)
+
+pub cached-impl-List-T-root-returns {𝓁} : needs.cached-impl-List-T-root-returns-goal {𝓁}
+cached-impl-List-T-root-returns generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in let g = known.fields_of-self-node in
+    let xs = C.items F.node in let vs = map I.value xs in let w = known.width.ensures.value in let r = known.look.ensures.value in
+    let own = C.list_root I.schema I.width F.limit vs w.1 w.3 r.1 (grind (held.2, length-map xs I.value)) in
+    let count : g.len ≡ length vs = grind (known.invariant_of-self-node.counted, g.is, (C.shape_same boolean 1 g.items g.kids g.depth g.hash none).0, length-map xs I.value) in
+    rw (F.is) (grind (own, known.pair.ensures.value, known.uint64_root.ensures.value, r.0, held.1, count))
+
+pub cached-impl-Vector-T-root-returns {𝓁} : needs.cached-impl-Vector-T-root-returns-goal {𝓁}
+cached-impl-Vector-T-root-returns generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in
+    let xs = C.items F.node in let w = known.width.ensures.value in let r = known.look.ensures.value in
+    let own = C.vector_root I.schema I.width (map I.value xs) w.1 w.3 r.1 in
+    rw (F.is) (grind (own, r.0, held.1, length-map xs I.value))
+
+pub cached-look_all-returns {𝓁} : needs.cached-look_all-returns-goal {𝓁}
+cached-look_all-returns generics known =
+    let I = generics.T-Item in elim known.match-split_first.branch [
+      inl q ↦ let none' : known.args.trees.now ≡ [] = grind (known.split_first.ensures.value, q.in-None.is, length-eq-zero_iff known.args.trees.now) in
+          rw (none') (grind (q.value-is, q.padding.ensures.value), (tt, tt))
+    | inr q ↦ let t = q.in-Some.field-0.0.now in let ts = q.in-Some.field-0.1.now in
+          let one : known.args.trees.now ≡ t ∷ ts = grind (known.split_first.ensures.value, q.in-Some.is) in
+          let a = q.look-left.ensures.value in let b = q.look_all.ensures.value in
+          rw (one) (grind (q.value-is, q.pair.ensures.value, a.0, b.0), (C.sized_halves I.schema I.width I.value (C.items t) (C.all ts)).0 a.1 b.1) ]
+
+pub cached-impl-ProgressiveList-T-root-returns {𝓁} : needs.cached-impl-ProgressiveList-T-root-returns-goal {𝓁}
+cached-impl-ProgressiveList-T-root-returns generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in let w = known.width.ensures.value in
+    let r = rw (known.deref.ensures.value) at known.look_all.ensures.value in
+    let own = C.progressive_root I.schema I.width F.limit I.value F.trees w.1 w.3 held.0 r.1 (grind (held.1, held.2)) in
+    rw (F.is) (grind (own, known.pair.ensures.value, known.uint64_root.ensures.value, r.0, held.1))

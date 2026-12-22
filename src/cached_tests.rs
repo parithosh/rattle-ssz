@@ -2,7 +2,7 @@
 //! operations, and a failure names the seed, the operations in play and the invariant that broke.
 
 use super::*;
-use cached::{Item, List, Vector};
+use cached::{Item, List, ProgressiveList, Vector};
 use std::fmt::Debug;
 use structs::deneb::Validator;
 
@@ -94,21 +94,59 @@ fn pick_ops(r: &mut Rng) -> Vec<&'static str> {
     OPS.iter().copied().filter(|_| r.below(2) == 0).collect()
 }
 
-fn check_list<T: Sample>(p: &Pair<List<T>, T>, limit: usize, at: &str) {
-    let schema = Schema::List(Box::new(T::schema()), limit);
-    let value = sequence(&p.plain);
-    assert_eq!((p.cached.len(), p.cached.limit()), (p.plain.len(), limit), "LIST-LEN {at}");
-    assert!((0..=p.plain.len()).all(|i| p.cached.get(i) == p.plain.get(i)), "LIST-ITEMS {at}");
-    assert_eq!(p.cached.ssz_encode(), schema.encode(&value), "LIST-WIRE {at}");
-    // A clone's root, so that the list itself stays as stale as it was.
-    assert_eq!(Ok(p.cached.clone().hash_tree_root()), schema.hash_tree_root(&value), "LIST-ROOT {at}");
+/// The two kinds of list, so that one run covers both.
+trait Cached<T>: Sized {
+    fn schema(item: Schema, limit: usize) -> Schema;
+    fn start(items: &[T], limit: usize) -> Option<Self>;
+    fn decode(wire: &[u8], limit: usize) -> Option<Self>;
+    fn encode(&self) -> Result<Vec<u8>, Error>;
+    fn size(&self) -> (usize, usize);
+    fn at(&self, i: usize) -> Option<&T>;
+    fn lend(&mut self, i: usize) -> Option<&mut T>;
+    fn add(&mut self, x: T) -> bool;
+    fn root(&mut self) -> Root;
+    fn look(&self) -> Root;
+    fn fork(&self) -> Self;
 }
 
-fn list_run<T: Sample>(seed: u64, limit: usize, start: usize, steps: usize) {
+macro_rules! cached {
+    ($list:ident, $schema:expr) => {
+        impl<T: Item> Cached<T> for $list<T> {
+            fn schema(item: Schema, limit: usize) -> Schema { $schema(Schema::List(Box::new(item), limit)) }
+            fn start(items: &[T], limit: usize) -> Option<Self> { $list::from_slice(items, limit).ok() }
+            fn decode(wire: &[u8], limit: usize) -> Option<Self> { $list::ssz_decode(wire, limit).ok() }
+            fn encode(&self) -> Result<Vec<u8>, Error> { self.ssz_encode() }
+            fn size(&self) -> (usize, usize) { (self.len(), self.limit()) }
+            fn at(&self, i: usize) -> Option<&T> { self.get(i) }
+            fn lend(&mut self, i: usize) -> Option<&mut T> { self.get_mut(i) }
+            fn add(&mut self, x: T) -> bool { self.push(x).is_ok() }
+            fn root(&mut self) -> Root { self.hash_tree_root() }
+            fn look(&self) -> Root { $list::root(self) }
+            fn fork(&self) -> Self { self.clone() }
+        }
+    };
+}
+
+cached!(List, |list| list);
+cached!(ProgressiveList, |list| Schema::Progressive(Box::new(list), vec![]));
+
+fn check_list<T: Sample, L: Cached<T>>(p: &Pair<L, T>, limit: usize, at: &str) {
+    let schema = L::schema(T::schema(), limit);
+    let value = sequence(&p.plain);
+    assert_eq!(p.cached.size(), (p.plain.len(), limit), "LIST-LEN {at}");
+    assert!((0..=p.plain.len()).all(|i| p.cached.at(i) == p.plain.get(i)), "LIST-ITEMS {at}");
+    assert_eq!(p.cached.encode(), schema.encode(&value), "LIST-WIRE {at}");
+    // A clone's root, so that the list itself stays as stale as it was.
+    let root = schema.hash_tree_root(&value);
+    assert_eq!(Ok(p.cached.fork().root()), root, "LIST-ROOT {at}");
+    assert_eq!(Ok(p.cached.look()), root, "LIST-LOOK {at}");
+}
+
+fn list_run<T: Sample, L: Cached<T>>(seed: u64, limit: usize, start: usize, steps: usize) {
     let mut r = Rng(seed);
     let ops = pick_ops(&mut r);
     let plain = items::<T>(&mut r, start.min(limit));
-    let cached = List::from_slice(&plain, limit).unwrap_or_else(|_| panic!("too long"));
+    let cached = L::start(&plain, limit).unwrap();
     let mut live = vec![Pair { cached, plain }];
     for step in 0..steps {
         let k = r.below(live.len());
@@ -120,7 +158,7 @@ fn list_run<T: Sample>(seed: u64, limit: usize, start: usize, steps: usize) {
             "set" => {
                 let i = r.below(p.plain.len() + 1);
                 let x = T::random(&mut r);
-                match (p.cached.get_mut(i), p.plain.get_mut(i)) {
+                match (p.cached.lend(i), p.plain.get_mut(i)) {
                     (Some(a), Some(b)) => {
                         assert_eq!(a, b, "LIST-LENT {at}");
                         *a = x.clone();
@@ -133,18 +171,18 @@ fn list_run<T: Sample>(seed: u64, limit: usize, start: usize, steps: usize) {
             "push" => {
                 let x = T::random(&mut r);
                 let fits = p.plain.len() < limit;
-                assert_eq!(p.cached.push(x.clone()).is_ok(), fits, "LIST-FULL {at}");
+                assert_eq!(p.cached.add(x.clone()), fits, "LIST-FULL {at}");
                 if fits { p.plain.push(x); }
             }
-            "root" => { p.cached.hash_tree_root(); }
+            "root" => { p.cached.root(); }
             "fork" if count < 4 => {
-                let copy = Pair { cached: p.cached.clone(), plain: p.plain.clone() };
+                let copy = Pair { cached: p.cached.fork(), plain: p.plain.clone() };
                 live.push(copy);
             }
             "drop" if count > 1 => { live.swap_remove(k); }
             "recode" => {
-                let wire = p.cached.ssz_encode().unwrap();
-                p.cached = List::ssz_decode(&wire, limit).unwrap_or_else(|e| panic!("LIST-DECODE {at}: {e:?}"));
+                let wire = p.cached.encode().unwrap();
+                p.cached = L::decode(&wire, limit).unwrap_or_else(|| panic!("LIST-DECODE {at}"));
             }
             _ => {}
         }
@@ -155,11 +193,24 @@ fn list_run<T: Sample>(seed: u64, limit: usize, start: usize, steps: usize) {
 
 /// Sizes on both sides of a leaf (`leaf` items) and of a power of two, under limits that are and aren't one.
 fn list_runs<T: Sample>(leaf: usize) {
+    runs::<T, List<T>>(leaf);
+    // A progressive list's subtrees end at 1, 5, 21 and 85 chunks.
+    let chunk = 32 / T::width().min(32);
+    for (n, end) in [1, 5, 21, 85].into_iter().enumerate() {
+        for run in 0..6 {
+            let seed = (6 * n + run + 1) as u64 * 0x9e37_79b9;
+            list_run::<T, ProgressiveList<T>>(seed, 1 << 40, (end * chunk).saturating_sub(run % 3), 16);
+        }
+    }
+    runs::<T, ProgressiveList<T>>(leaf);
+}
+
+fn runs<T: Sample, L: Cached<T>>(leaf: usize) {
     let mut seed = 1;
     for limit in [1, leaf, leaf + 1, 5 * leaf, 8 * leaf, 1 << 40] {
         for start in [0, 1, leaf - 2, 2 * leaf - 2, 3 * leaf + 1, 4 * leaf - 2] {
             for _ in 0..3 {
-                list_run::<T>(seed * 0x9e37_79b9, limit, start, 16);
+                list_run::<T, L>(seed * 0x9e37_79b9, limit, start, 16);
                 seed += 1;
             }
         }
@@ -187,7 +238,9 @@ fn check_vector<T: Sample>(p: &Pair<Vector<T>, T>, at: &str) {
     assert_eq!(p.cached.len(), p.plain.len(), "VECTOR-LEN {at}");
     assert!((0..=p.plain.len()).all(|i| p.cached.get(i) == p.plain.get(i)), "VECTOR-ITEMS {at}");
     assert_eq!(p.cached.ssz_encode(), schema.encode(&value), "VECTOR-WIRE {at}");
-    assert_eq!(Ok(p.cached.clone().hash_tree_root()), schema.hash_tree_root(&value), "VECTOR-ROOT {at}");
+    let root = schema.hash_tree_root(&value);
+    assert_eq!(Ok(p.cached.clone().hash_tree_root()), root, "VECTOR-ROOT {at}");
+    assert_eq!(Ok(p.cached.root()), root, "VECTOR-LOOK {at}");
 }
 
 fn vector_runs<T: Sample>(leaf: usize) {
@@ -242,6 +295,8 @@ fn cached_decoding_refuses_what_the_codec_does() {
         assert_eq!(List::<bool>::ssz_decode(&bytes, 40).is_ok(), list(Schema::Bool, 40), "bool {n}");
         assert_eq!(List::<u64>::ssz_decode(&bytes, 7).is_ok(), list(Schema::Uint64, 7), "u64 {n}");
         assert_eq!(List::<[u8; 32]>::ssz_decode(&bytes, 1).is_ok(), list(Schema::ByteVector(32), 1), "root {n}");
+        let progressive = Schema::Progressive(Box::new(Schema::List(Box::new(Schema::Uint64), 7)), vec![]);
+        assert_eq!(ProgressiveList::<u64>::ssz_decode(&bytes, 7).is_ok(), progressive.decode(&bytes).is_ok(), "progressive {n}");
         assert_eq!(Vector::<u64>::ssz_decode(&bytes, 5).is_ok(), vector(Schema::Uint64, 5), "u64 vector {n}");
         assert_eq!(Vector::<u64>::ssz_decode(&bytes, 0).is_ok(), vector(Schema::Uint64, 0), "no items {n}");
     }

@@ -11,7 +11,7 @@ ghost { from native.Bool use ltb };
 
 use std::sync::Arc;
 use crate::{Error, Root, Schema, append_bytes, merkle::padding};
-use crate::packed::hash::{Plan, Ref, finish_rows, start};
+use crate::packed::hash::{Plan, Ref, finish, finish_rows, start};
 use crate::sha256::pair;
 use crate::structs::deneb::Validator;
 use crate::structs::{Fixed, Rowed, ZEROS, fit_depth, uint64_root};
@@ -462,6 +462,18 @@ impl<T: Item> Node<T> {
         self.store(&roots);
         self.hash.unwrap()
     }
+
+    /// The subtree's root, from the hashes that it keeps, without keeping any more.
+    #[total]
+    fn look(&self) -> Root
+        requires { Cached.Good T-Item.schema T-Item.width self.now }
+        ensures { (result ≡ specs.root (Cached.tree T-Item.schema T-Item.value self.now)) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.now)) }
+    {
+        let mut plan = start(self.stale().saturating_mul(32));
+        let mut refs = Vec::new();
+        let node = self.plan(&mut plan, &mut refs);
+        finish(plan, node, crate::lanes::WIDE)
+    }
 }
 
 /// The most chunks that one plan takes.
@@ -623,6 +635,16 @@ impl<T: Item> List<T> {
         let root = self.node.root();
         pair(root, uint64_root(self.node.len as u64))
     }
+
+    /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
+    /// `hash_tree_root` before cloning or sharing.
+    #[total]
+    pub fn root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (specs.list_of T-Item.schema (Cached.limit self.now)) (Cached.seq T-Item.value (Cached.entries self.now)) false []) }
+    {
+        T::width();
+        pair(self.node.look(), uint64_root(self.node.len as u64))
+    }
 }
 
 /// A vector of items that keeps its tree's hashes, as `List` does. Its count is fixed when it is made.
@@ -711,6 +733,289 @@ impl<T: Item> Vector<T> {
     {
         T::width();
         self.node.root()
+    }
+
+    /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
+    /// `hash_tree_root` before cloning or sharing.
+    #[total]
+    pub fn root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (specs.vector_of T-Item.schema (length self.now)) (Cached.seq T-Item.value self.now) false []) }
+    {
+        T::width();
+        self.node.look()
+    }
+}
+
+/// The items as subtrees of 1, 4, 16, … chunks, from `depth` on, added to `trees`.
+#[total]
+fn plant<T: Item>(items: &[T], depth: u32, trees: &mut Vec<Node<T>>)
+    requires { (depth % 2 ≡ 0) × ((items.now ≡ []) ⊎ (depth ≤ 64)) }
+    ensures { (ts : List (Cached.Shape T)) × (trees.new ≡ trees.old ++ ts) × Cached.Row T-Item.schema T-Item.width depth ts × (Cached.all ts ≡ items.now) }
+{
+    if items.is_empty() { return; }
+    T::width();
+    let cut = room::<T>(depth, items.len());
+    let (a, b) = items.split_at(cut);
+    trees.push(Node::build(a, depth));
+    plant(b, depth + 2, trees);
+}
+
+/// Item `i` of the subtrees.
+#[total]
+fn find<T: Item>(trees: &[Node<T>], i: usize) -> Option<&T>
+    ensures { elim result [ Some x ↦ get_elem? (Cached.all trees.now) i ≡ Some x.now | None ↦ length (Cached.all trees.now) ≤ i ] }
+{
+    match trees.split_first() {
+        None => None,
+        Some((t, rest)) => if i < t.len { t.get(i) } else { find(rest, i - t.len) },
+    }
+}
+
+/// Lends one item of the subtrees for writing.
+#[total]
+fn lend<T: Item>(trees: &mut [Node<T>], i: usize) -> &mut T
+    requires { i < length (Cached.all trees.old) }
+    ensures item { get_elem? (Cached.all trees.old) i ≡ Some result.old }
+    ensures items { Cached.all trees.new ≡ set (Cached.all trees.old) i result.new }
+    ensures row { (d : ℕ) → Cached.Row T-Item.schema T-Item.width d trees.old → Cached.Row T-Item.schema T-Item.width d trees.new }
+{
+    let (t, rest) = trees.split_first_mut().unwrap();
+    let here = t.len;
+    if i < here { t.slot(i) } else { lend(rest, i - here) }
+}
+
+/// Adds an item to the last subtree, or gives it back if that is full. `len` is the count with it.
+#[total]
+fn add<T: Item>(trees: &mut [Node<T>], depth: u32, x: T, len: usize) -> Option<T>
+    requires { Cached.Row T-Item.schema T-Item.width depth trees.old × (len ≡ length (Cached.all trees.old) + 1) }
+    ensures { elim result [ None ↦ Cached.Row T-Item.schema T-Item.width depth trees.new × (Cached.all trees.new ≡ Cached.all trees.old ++ [ x ]) | Some y ↦ (y ≡ x) × (trees.new ≡ trees.old) × Cached.Full T-Item.schema T-Item.width depth trees.old ] }
+{
+    match trees.split_first_mut() {
+        None => Some(x),
+        Some((t, rest)) => {
+            let here = t.len;
+            if !rest.is_empty() { return add(rest, depth + 2, x, len - here); }
+            if room::<T>(depth, len) <= here { return Some(x); }
+            t.push(x, len);
+            None
+        }
+    }
+}
+
+/// The subtrees' bytes, appended one after another.
+#[total]
+fn write_all<T: Item>(trees: &[Node<T>], out: &mut Vec<u8>)
+    ensures { let a = StructsList.uniform_writes T-Item.schema (specs.values (map T-Item.value (Cached.all trees.now))) in a.0 × StructsList.Widths T-Item.width a.1 × (out.new ≡ out.old ++ StructsList.joined a.1) }
+{
+    if let Some((t, rest)) = trees.split_first() {
+        t.write(out);
+        write_all(rest, out);
+    }
+}
+
+/// Nothing at run time: every item writes, at the width.
+#[total]
+fn valid_all<T: Item>(trees: &[Node<T>])
+    ensures { Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.now)) }
+{
+    if let Some((t, rest)) = trees.split_first() {
+        t.valid();
+        valid_all(rest);
+    }
+}
+
+/// The root of the subtrees along EIP-7916's spine. Every node then keeps its hash, and nothing else changes.
+#[total]
+fn climb<T: Item>(trees: &mut [Node<T>], depth: u32) -> Root
+    requires { Cached.Row T-Item.schema T-Item.width depth trees.old }
+    ensures { (result ≡ Cached.climb T-Item.schema T-Item.value trees.old) × Cached.Row T-Item.schema T-Item.width depth trees.new × (Cached.all trees.new ≡ Cached.all trees.old) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.old)) }
+{
+    match trees.split_first_mut() {
+        None => padding(0),
+        Some((t, rest)) => {
+            let left = t.root();
+            let right = climb(rest, depth + 2);
+            pair(left, right)
+        }
+    }
+}
+
+/// The same root, from the hashes that the subtrees keep, without keeping any more.
+#[total]
+fn look_all<T: Item>(trees: &[Node<T>]) -> Root
+    requires { (d : ℕ) × Cached.Row T-Item.schema T-Item.width d trees.now }
+    ensures { (result ≡ Cached.climb T-Item.schema T-Item.value trees.now) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.now)) }
+{
+    match trees.split_first() {
+        None => padding(0),
+        Some((t, rest)) => {
+            let left = t.look();
+            pair(left, look_all(rest))
+        }
+    }
+}
+
+/// A progressive list (EIP-7916) of at most `limit` items that keeps its tree's hashes, as `List` does. The limit
+/// bounds what it takes and doesn't shape its root.
+#[keyed_by(Item)]
+pub struct ProgressiveList<T: Item> {
+    trees: Vec<Node<T>>,
+    len: usize,
+    limit: usize,
+    ghost held: { Cached.Row T-Item.schema T-Item.width 0 trees × (len ≡ length (Cached.all trees)) × (len ≤ limit) },
+}
+
+impl<T: Item> core::marker::Model for ProgressiveList<T> {
+    ghost Value = { Cached.Listing T };
+    ghost ProgressiveList = { λ trees len limit. Cached.listing limit (Cached.all trees) };
+}
+
+impl<T: Item> Clone for ProgressiveList<T> {
+    ghost is_clone = { λ old copy. copy ≡ old };
+
+    #[total]
+    fn clone(&self) -> ProgressiveList<T> {
+        let mut trees = Vec::with_capacity(self.trees.len());
+        copy_all(&self.trees, &mut trees);
+        ProgressiveList { trees, len: self.len, limit: self.limit }
+    }
+}
+
+/// The same subtrees again, added to `out`.
+#[total]
+fn copy_all<T: Item>(trees: &[Node<T>], out: &mut Vec<Node<T>>)
+    ensures { out.new ≡ out.old ++ trees.now }
+{
+    if let Some((t, rest)) = trees.split_first() {
+        out.push(t.clone());
+        copy_all(rest, out);
+    }
+}
+
+impl<T: Item> ProgressiveList<T> {
+    #[total]
+    pub fn new(limit: usize) -> ProgressiveList<T>
+        ensures { result ≡ Cached.listing limit [] }
+    {
+        ProgressiveList { trees: Vec::new(), len: 0, limit }
+    }
+
+    #[total]
+    pub fn from_slice(items: &[T], limit: usize) -> Result<ProgressiveList<T>, Error>
+        ensures { elim result [ Ok it ↦ it ≡ Cached.listing limit items.now | Err e ↦ limit < length items.now ] }
+    {
+        if items.len() > limit { return Err(Error::Length); }
+        let mut trees = Vec::new();
+        plant(items, 0, &mut trees);
+        Ok(ProgressiveList { trees, len: items.len(), limit })
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length (Cached.entries self.now) }
+    {
+        self.len
+    }
+
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { elim result [ true ↦ length (Cached.entries self.now) ≡ 0 | false ↦ 0 < length (Cached.entries self.now) ] }
+    {
+        self.len == 0
+    }
+
+    #[total]
+    pub fn limit(&self) -> usize
+        ensures { result ≡ Cached.limit self.now }
+    {
+        self.limit
+    }
+
+    #[total]
+    pub fn get(&self, i: usize) -> Option<&T>
+        ensures { elim result [ Some x ↦ get_elem? (Cached.entries self.now) i ≡ Some x.now | None ↦ length (Cached.entries self.now) ≤ i ] }
+    {
+        find(&self.trees, i)
+    }
+
+    /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
+    #[total]
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
+        ensures { elim result [ Some x ↦ (get_elem? (Cached.entries self.old) i ≡ Some x.old) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x.new)) | None ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
+    {
+        if i < self.len { Some(lend(&mut self.trees, i)) } else { None }
+    }
+
+    /// Adds an item at the end, unless the list is full.
+    #[total]
+    pub fn push(&mut self, x: T) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) (Cached.entries self.old ++ [ x ]) | Err e ↦ (Cached.limit self.old ≡ length (Cached.entries self.old)) × (self.new ≡ self.old) ] }
+    {
+        if self.len >= self.limit { return Err(Error::Length); }
+        T::width();
+        let len = self.len + 1;
+        if let Some(x) = add(&mut self.trees, 0, x, len) {
+            // Every subtree is full: one more, four times the last.
+            let mut t = Node::leaf(Vec::new(), 2 * self.trees.len() as u32);
+            t.push(x, 1);
+            self.trees.push(t);
+        }
+        self.len = len;
+        Ok(())
+    }
+
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], limit: usize) -> Result<ProgressiveList<T>, Error>
+        ensures { let r = specs.read_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) bytes.now in elim result [ Ok it ↦ r.0 × (Cached.seq T-Item.value (Cached.entries it) ≡ r.1) × (Cached.limit it ≡ limit) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let w = T::width();
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        if bytes.len() % w != 0 || bytes.len() / w > limit { return Err(Error::Length); }
+        match read_run::<T>(bytes) {
+            Ok(items) => {
+                let mut trees = Vec::new();
+                plant(&items, 0, &mut trees);
+                Ok(ProgressiveList { trees, len: items.len(), limit })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    #[total]
+    pub fn ssz_encode(&self) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (specs.progressive_of (specs.list_of T-Item.schema (Cached.limit self.now)) []) (Cached.seq T-Item.value (Cached.entries self.now)) in elim result [ Ok out ↦ w.0 × (out ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        match crate::vector_size(T::width(), self.len) {
+            Ok(n) => {
+                let mut out = Vec::with_capacity(n);
+                write_all(&self.trees, &mut out);
+                return Ok(out);
+            }
+            Err(e) => {
+                valid_all(&self.trees);
+                return Err(e);
+            }
+        }
+    }
+
+    /// The list's root. The trees then keep every hash, and the next root costs only what changed.
+    #[total]
+    pub fn hash_tree_root(&mut self) -> Root
+        ensures { (result ≡ specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Item.schema (Cached.limit self.old)) []) (Cached.seq T-Item.value (Cached.entries self.old)) false [])) × (self.new ≡ self.old) }
+    {
+        T::width();
+        let root = climb(&mut self.trees, 0);
+        pair(root, uint64_root(self.len as u64))
+    }
+
+    /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
+    /// `hash_tree_root` before cloning or sharing.
+    #[total]
+    pub fn root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Item.schema (Cached.limit self.now)) []) (Cached.seq T-Item.value (Cached.entries self.now)) false []) }
+    {
+        T::width();
+        pair(look_all(&self.trees), uint64_root(self.len as u64))
     }
 }
 

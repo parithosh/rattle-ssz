@@ -10,10 +10,12 @@ from native.Bits use log2_self-le
 from Prim.Native.Nat use log2
 from native.Nat use pow-suc, pow-le-pow_right, div-add-mod, div-add-mod', mod-lt, div-le_self, mod-eq_of_lt, mul-le-mul_right, mul-le-mul_left, suc-mul, mul_comm, mul_assoc, mul-add
 from package.Rattle.ssz.specs use Schema, Value, Tree, root, pair, zero_root, tree_root, basic, build_tree, write_value
-from package.Rattle.ssz.specs use Valid, list_of, vector_of, sequence, fixed, length_chunk, depth_bound, depth, capacity, reduce_nodes, full_depth, values, chunks, chunk_roots, chunk_count, chunks_length, empty_tree
+from package.Rattle.ssz.specs.Progressive use spine_step, spine_empty
+from package.Rattle.ssz.specs.StructsExotic use progressive_write
+from package.Rattle.ssz.specs use read_value, read_child, spine, progressive, progressive_of, Valid, list_of, vector_of, sequence, fixed, length_chunk, depth_bound, depth, capacity, reduce_nodes, full_depth, values, chunks, chunk_roots, chunk_count, chunks_length, empty_tree
 from package.Rattle.ssz.specs use Schedule, Id, Sound, Extends, Holds, Forest, Builds, Adds, table, fetch
 from package.Rattle.ssz.specs.Structs use forest_keep, forest_snoc
-from package.Rattle.ssz.specs.StructsList use list_node, basic_list_node, vector_node, basic_vector_node, fixed_data, write_list_fixed, write_vector_fixed, uniform_writes, uniform_trees, uniform_trees_length, joined, Widths, joined_length, uniform_count, chunks_split, chunks_front
+from package.Rattle.ssz.specs.StructsList use progressive_list_node, progressive_basic_node, list_node, basic_list_node, vector_node, basic_vector_node, fixed_data, write_list_fixed, write_vector_fixed, uniform_writes, uniform_trees, uniform_trees_length, joined, Widths, joined_length, uniform_count, chunks_split, chunks_front
 
 -- A subtree of a cached list, with the hashes that it keeps: a run of items under `d` levels, or two halves.
 -- An empty subtree of any depth is a run of no items.
@@ -537,3 +539,134 @@ pub vector_wire : (s : Schema) (w : ℕ) (vs : List Value) → fixed s ≡ some 
 vector_wire s w vs hit valid ok some_left =
     let k = length vs in let l = write_vector_fixed s k w vs hit in let long = wire_length s w vs ok in
     (l.0 refl, λ small. l.2 refl (some_left, valid, grind (hit, long, small, mul_comm k w), fixed_data s w hit) ok.0 ok.1 small, λ wrote. (rw (l.0 refl) at wrote).1.1)
+
+-- ---- progressive lists: subtrees of 1, 4, 16, … leaves along a spine
+
+-- The subtrees from depth `d` on: each one good and with something in it, and full unless it is the last.
+abbrev pub Row : {A : Type 0} → Schema → ℕ → ℕ → List (Shape A) → Type 0
+Row s w d [] = Unit {0}
+Row s w d (t ∷ ts) = Good s w t × (height t ≡ d) × (d ≤ 64) × (0 < length (items t)) ×
+    ((ts ≡ []) ⊎ (length (items t) ≡ pack s w * 2 ^ d)) × Row s w (d + 2) ts
+
+abbrev pub Full : {A : Type 0} → Schema → ℕ → ℕ → List (Shape A) → Type 0
+Full s w d [] = Unit {0}
+Full s w d (t ∷ ts) = (length (items t) ≡ pack s w * 2 ^ d) × Full s w (d + 2) ts
+
+abbrev pub all : {A : Type 0} → List (Shape A) → List A
+all [] = []
+all (t ∷ ts) = items t ++ all ts
+
+-- The spine's root, from the subtrees' roots.
+abbrev pub climb : {A : Type 0} → Schema → (A → Value) → List (Shape A) → List ℕ
+climb s v [] = zero_root 0
+climb s v (t ∷ ts) = pair (root (tree s v t)) (climb s v ts)
+
+pub leaves_some : (s : Schema) (w : ℕ) (xs : List Value) → Item s w → Sized s w xs → 0 < length xs → 0 < length (leaves s xs)
+leaves_some s w xs it ok pos = elim (basic s) as (λ b. basic s ≡ b → 0 < length (leaves s xs)) [
+    false ↦ λ e. grind (uniform_trees_length s xs)
+  | true ↦ λ e.
+      let a = joined (uniform_writes s (values xs)).1 in
+      let more : 1 * w ≤ length xs * w = mul-le-mul_right w pos in
+      let count : 0 < chunk_count (length a) = omega only (wire_length s w xs ok, more, it.0) in
+      grind (chunks_length a (chunk_count (length a)), count) ] refl
+
+last_at : (ts : List Tree) → 0 < length ts → length ts ≤ 2 ^ 64 →
+    root (progressive 64 ts) ≡ pair (root (tree_root 64 ts)) (zero_root 0)
+unfolding spine
+last_at ts pos small = grind (take_of_length-le ts {i = 2 ^ 64} small)
+
+last_step : (d : ℕ) (ts : List Tree) → d ≡ 64 → 0 < length ts → length ts ≤ 2 ^ d →
+    root (progressive d ts) ≡ pair (root (tree_root d ts)) (zero_root 0)
+last_step d ts e pos small =
+    subst (λ k. length ts ≤ 2 ^ k → root (progressive k ts) ≡ pair (root (tree_root k ts)) (zero_root 0)) (sym e) (last_at ts pos) small
+
+-- Row by row, the subtrees make the progressive tree of all the items.
+pub climb_root : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (d : ℕ) (ts : List (Shape A)) → Item s w → d % 2 ≡ 0 →
+    Row s w d ts → Sized s w (map v (all ts)) → climb s v ts ≡ root (progressive d (leaves s (map v (all ts))))
+climb_root s w v d [] it even row ok = grind (spine_empty d, leaves_none s)
+climb_root s w v d (t ∷ ts) it even row ok =
+    let xs = map v (items t) in let ys = map v (all ts) in
+    let parts = (sized_halves s w v (items t) (all ts)).1 ok in
+    let cat : map v (items t ++ all ts) ≡ xs ++ ys = map-append v (items t) (all ts) in
+    let len = length-map (items t) v in
+    let few = leaves_length s w (2 ^ d) xs it parts.0 (grind (len, row.1, good_small s w t row.0)) in
+    let some_left = leaves_some s w xs it parts.0 (grind (len, row.3)) in
+    let own : tree s v t ≡ tree_root d (leaves s xs) = grind (row.1) in
+    let ends : ts ≡ [] → (leaves s ys ≡ []) × (leaves s (xs ++ ys) ≡ leaves s xs) = λ e. grind (e, leaves_none s, append-nil xs) in
+    let cases : (d < 64) ⊎ (d ≡ 64) = omega only (row.2) in
+    elim cases [
+      inl lt ↦
+        let ih = climb_root s w v (d + 2) ts it omega row.5 parts.1 in
+        let split : (take (2 ^ d) (leaves s (xs ++ ys)) ≡ leaves s xs) × (drop (2 ^ d) (leaves s (xs ++ ys)) ≡ leaves s ys) = elim row.4 [
+            inl nil ↦ let e = ends nil in grind (e, take_of_length-le (leaves s xs) {i = 2 ^ d} few, drop_of_length-le (leaves s xs) {i = 2 ^ d} few)
+          | inr eq ↦
+              let app = leaves_append s w (2 ^ d) xs ys it parts.0 (grind (len, eq)) in
+              let full = leaves_full s w (2 ^ d) xs it parts.0 (grind (len, eq)) in
+              grind (app, full, take_left (leaves s xs) (leaves s ys), drop_left (leaves s xs) (leaves s ys)) ] in
+        let pos : 0 < length (leaves s (xs ++ ys)) = elim row.4 [
+            inl nil ↦ grind (ends nil, some_left)
+          | inr eq ↦ grind (leaves_append s w (2 ^ d) xs ys it parts.0 (grind (len, eq)), length-append (leaves s xs) (leaves s ys), some_left) ] in
+        let step = spine_step d (leaves s (xs ++ ys)) lt even pos in
+        grind (step, split, cat, own, ih)
+    | inr eq ↦
+        let nil : ts ≡ [] = elim ts as (λ us. Row s w (d + 2) us → us ≡ []) [ [] ↦ λ _. refl | _ ∷ _ ↦ λ r. absurd (omega only (r.2, eq)) ] row.5 in
+        let e = ends nil in
+        let step = last_step d (leaves s xs) eq some_left few in
+        grind (step, e, cat, own, nil) ]
+
+pub progressive_root : {A : Type 0} → (s : Schema) (w m : ℕ) (v : A → Value) (ts : List (Shape A)) → Item s w → fixed s ≡ some w →
+    Row s w 0 ts → Sized s w (map v (all ts)) → length (all ts) ≤ m →
+    root (build_tree (progressive_of (list_of s m) []) (seq v (all ts)) false []) ≡ pair (climb s v ts) (length_chunk (length (all ts)))
+progressive_root s w m v ts it hit row ok le =
+    let vs = map v (all ts) in let len = length-map (all ts) v in
+    let red = climb_root s w v 0 ts it refl row ok in
+    elim (basic s) as (λ b. basic s ≡ b → root (build_tree (progressive_of (list_of s m) []) (seq v (all ts)) false []) ≡ pair (climb s v ts) (length_chunk (length (all ts)))) [
+        false ↦ λ e. grind (progressive_list_node s m vs e (grind (len, le)), red, e, len)
+      | true ↦ λ e. grind (progressive_basic_node s m w vs e hit, (write_list_fixed s m w vs hit).0 (grind (len, le)), red, e, len) ] refl
+
+pub all_append : {A : Type 0} → (ts us : List (Shape A)) → all (ts ++ us) ≡ all ts ++ all us
+all_append [] us = refl
+all_append (t ∷ ts) us = ap (λ r. items t ++ r) (all_append ts us) ∙ sym (append_assoc (items t) (all ts) (all us))
+
+-- Full subtrees can take one more after them, which is still no deeper than 64 levels.
+pub row_snoc : {A : Type 0} → (s : Schema) (w d : ℕ) (ts : List (Shape A)) (t : Shape A) → Row s w d ts → Full s w d ts →
+    Row s w (d + 2 * length ts) [ t ] → Row s w d (ts ++ [ t ])
+row_snoc s w d [] t row full one = subst (λ k. Row s w k [ t ]) omega one
+row_snoc s w d (u ∷ us) t row full one =
+    (row.0, row.1, row.2, row.3, inr full.0,
+     row_snoc s w (d + 2) us t row.5 full.1 (subst (λ k. Row s w k [ t ]) omega one))
+
+pub pack_pos : (s : Schema) (w : ℕ) → Item s w → 0 < pack s w
+pack_pos s w it = elim (basic s) as (λ b. basic s ≡ b → 0 < pack s w) [ false ↦ λ e. grind | true ↦ λ e. grind (whole_pos w it.0 (it.1 e)) ] refl
+
+pub shallow : (s : Schema) (w d n : ℕ) → Item s w → pack s w * 2 ^ d ≤ n → n < 2 ^ 64 → d < 64
+shallow s w d n it le lt =
+    let one : 1 * 2 ^ d ≤ pack s w * 2 ^ d = mul-le-mul_right (2 ^ d) (pack_pos s w it) in
+    let cases : (d < 64) ⊎ (64 ≤ d) = omega in
+    elim cases [ inl ok ↦ ok | inr deep ↦ absurd (omega only (one, le, lt, pow-le-pow_right {n = 2} omega {i = 64} {j = d} deep)) ]
+
+pub full_depths : {A : Type 0} → (s : Schema) (w d : ℕ) (ts : List (Shape A)) → Item s w → d % 2 ≡ 0 → d ≤ 64 → Full s w d ts →
+    length (all ts) < 2 ^ 64 → d + 2 * length ts ≤ 64
+full_depths s w d [] it even le full small = omega
+full_depths s w d (t ∷ ts) it even le full small =
+    let len = length-append (items t) (all ts) in
+    let lt = shallow s w d (length (items t)) it (omega only (full.0)) (omega only (len, small)) in
+    omega only (full_depths s w (d + 2) ts it omega omega full.1 (omega only (len, small)))
+
+pub row_none : {A : Type 0} → (s : Schema) (w d : ℕ) (ts : List (Shape A)) → Row s w d ts → all ts ≡ [] → ts ≡ []
+row_none s w d [] row none' = refl
+row_none s w d (t ∷ ts) row none' = absurd (omega only (row.3, length-append (items t) (all ts), ap length none'))
+
+-- A progressive list reads and writes as the list inside.
+pub progressive_reads : (s : Schema) (m : ℕ) (b : List ℕ) →
+    let r = read_value (progressive_of (list_of s m) []) b in let x = read_value (list_of s m) b in (r.1 ≡ x.1) × (r.0 → x.0) × (x.0 → r.0)
+progressive_reads s m b =
+    let rc = read_child (progressive_of (list_of s m) []) (list_of s m) omega in
+    rw (rc) (refl, λ ok. ok.3, λ ok. (ok.0, (refl, ok.1), tt, ok))
+
+pub progressive_wire : (s : Schema) (w m : ℕ) (vs : List Value) → fixed s ≡ some w → Valid s → Sized s w vs → length vs ≤ m →
+    let r = write_value (progressive_of (list_of s m) []) (sequence (values vs)) in let b = joined (uniform_writes s (values vs)).1 in
+    (r.1 ≡ b) × (length b < 2 ^ 32 → r.0) × (r.0 → length b < 2 ^ 32)
+progressive_wire s w m vs hit valid ok le =
+    let l = list_wire s w m vs hit valid ok le in let p = progressive_write (list_of s m) [] (sequence (values vs)) in
+    (p.0 ∙ l.0, λ small. p.2 (refl, (valid, fixed_data s w hit)) (l.1 small), λ wrote. l.2 (p.1 wrote))
