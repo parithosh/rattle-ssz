@@ -1,7 +1,7 @@
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
 from std.List use List, [], ◌∷◌, ◌++◌, map, append-nil, append_assoc, map-append
 from std.Bool use Bool, false, true
-from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
 from std.Logic use ◌↔◌, ◌⊎◌, inl, inr
 from std.Option use some, none
 from native.List use replicate, length, take, drop, get_elem?, length-take_of_le, length-drop, length-append, length-map, take-append-drop
@@ -11,8 +11,12 @@ from native.Nat use div-add-mod', mul_comm, le-mul_of_pos_right
 from package.Rattle.ssz.specs use Schema, Value, sequence, values, more_values, empty_values, list_of, vector_of, child, fixed, Valid, is_none_option, none_option
 from package.Rattle.ssz.specs use write_value, write_parts, smaller_writes, write_child, child_smaller, values_length
 from package.Rattle.ssz.specs use read_value, read_parts, smaller_reads, read_child
+from package.Rattle.ssz.specs.Structs use bytes32_root
+from native.List use get_or, get_or-append, get_or-append_right, get_or-take, get_or-drop, take-take, drop-take, drop-drop
+from native.Nat use pow-suc, pow-add, pow-le-pow_right, min-eq_left
+from package.Rattle.ssz.specs use chunks_cons
 from package.Rattle.ssz.specs use chunk_at, chunks, chunk_roots, chunk_count, chunks_length, tip, byte_vector, octets
-from package.Rattle.ssz.specs use mix_node, tree_root, reduce_nodes
+from package.Rattle.ssz.specs use mix_node, tree_root, reduce_nodes, capacity
 from package.Rattle.ssz.specs use Tree, build_tree, child_nodes, smaller_trees, tree_child, root, pair, depth, basic, length_chunk, tree_step, sequence_tree
 from package.Rattle.ssz.specs.Structs use merkle_roots, tree_roots, Grown, grown_step, mixed
 from package.Rattle.ssz.specs use progressive_of, progressive, byte_list
@@ -792,3 +796,166 @@ rows_list s m vs p r t i j plain le b a =
     let h : pair (fetch (table r) i) (length_chunk (length vs)) ≡ root (build_tree (list_of s m) (sequence (values vs)) false []) =
         ap (λ x. pair x (length_chunk (length vs))) top ∙ sym (ap root (list_node s m vs plain le)) in
     (a.0, ext, subst (λ x. Holds (table t) j x) h a.3)
+
+-- ---- a run of chunks, hashed a level at a time
+
+-- `rs` are the hashes of the pairs of 32-byte chunks of `b`.
+abbrev pub Halves : List ℕ → List (List ℕ) → Type 0
+Halves b rs = (length b ≡ 64 * length rs) ×
+    ((i : ℕ) → i < length rs → get_or rs i [] ≡ pair (take 32 (drop (64 * i) b)) (take 32 (drop (64 * i + 32) b)))
+
+pub chunk_whole : (b : List ℕ) (i : ℕ) → 32 * i + 32 ≤ length b → chunk_at b i ≡ take 32 (drop (32 * i) b)
+unfolding replicate
+chunk_whole b i room =
+    let part = take 32 (drop (32 * i) b) in
+    let size : length part ≡ 32 = length-take_of_le 32 (drop (32 * i) b) (omega only (length-drop (32 * i) b, room)) in
+    rw (size) (append-nil part)
+
+pub chunk_list_at : (b : List ℕ) (n i : ℕ) → i < n → get_or (chunk_list b n) i [] ≡ chunk_at b i
+unfolding chunk_list
+chunk_list_at b zero i lt = absurd omega
+chunk_list_at b (suc n) i lt =
+    let len = chunk_list_length b n in
+    let split : (i < n) ⊎ (i ≡ n) = omega in
+    elim split [
+      inl low ↦ grind (chunk_list_at b n i low, get_or-append (chunk_list b n) [ chunk_at b n ] [] i)
+    | inr same ↦ grind (get_or-append_right (chunk_list b n) [ chunk_at b n ] [] i) ]
+
+-- A full level's tree is the tree of the level above it.
+pub level_up : (d : ℕ) (cs rs : List (List ℕ)) → length rs ≡ 2 ^ d → length cs ≡ 2 ^ suc d →
+    ((i : ℕ) → i < length rs → get_or rs i [] ≡ pair (get_or cs (2 * i) []) (get_or cs (2 * i + 1) [])) →
+    merkle_roots (suc d) cs ≡ merkle_roots d rs
+unfolding merkle_roots
+level_up zero [ a, b ] [ r ] one two each = grind (each 0)
+level_up zero _ _ one two each = absurd grind
+level_up (suc d) cs rs half full each =
+    let p = 2 ^ d in let step = pow-suc 2 d in let step2 = pow-suc 2 (suc d) in
+    let pos : 0 < p = pow-pos d in
+    let lr = length-take_of_le p rs omega in let lc = length-take_of_le (2 ^ suc d) cs omega in
+    let dr = length-drop p rs in let dc = length-drop (2 ^ suc d) cs in
+    let left = level_up d (take (2 ^ suc d) cs) (take p rs) lr lc (λ i lt.
+        grind (each i, get_or-take p rs i [], get_or-take (2 ^ suc d) cs (2 * i) [], get_or-take (2 ^ suc d) cs (2 * i + 1) [])) in
+    let right = level_up d (drop (2 ^ suc d) cs) (drop p rs) (omega only (dr, half, step)) (omega only (dc, full, step2)) (λ i lt.
+        grind (each (p + i), get_or-drop p rs i [], get_or-drop (2 ^ suc d) cs (2 * i) [], get_or-drop (2 ^ suc d) cs (2 * i + 1) [])) in
+    grind (left, right)
+  where
+    pow-pos : (n : ℕ) → 0 < 2 ^ n
+    pow-pos n = pow-le-pow_right {n = 2} omega {i = 0} {j = n} omega
+
+pub halves_tree : (d : ℕ) (b : List ℕ) (rs : List (List ℕ)) → length b ≡ 32 * 2 ^ suc d → Halves b rs →
+    merkle_roots (suc d) (chunk_list b (2 ^ suc d)) ≡ merkle_roots d rs
+halves_tree d b rs size (count, each) =
+    let n = 2 ^ suc d in let step = pow-suc 2 d in
+    let half : length rs ≡ 2 ^ d = omega only (size, count, step) in
+    let item : (i : ℕ) → i < n → get_or (chunk_list b n) i [] ≡ take 32 (drop (32 * i) b) = λ i lt.
+        chunk_list_at b n i lt ∙ chunk_whole b i (omega only (lt, size)) in
+    level_up d (chunk_list b n) rs half (chunk_list_length b n) (λ i lt.
+      let a : 32 * (2 * i) ≡ 64 * i = omega in let c : 32 * (2 * i + 1) ≡ 64 * i + 32 = omega in
+      each i lt ∙ sym (ap₂ pair (item (2 * i) (omega only (lt, half, step)) ∙ ap (λ k. take 32 (drop k b)) a)
+        (item (2 * i + 1) (omega only (lt, half, step)) ∙ ap (λ k. take 32 (drop k b)) c)))
+
+-- A level's roots, back to back, are its chunks.
+pub joined_chunks : (rs : List (List ℕ)) → ((i : ℕ) (y : List ℕ) → get_elem? rs i ≡ some y → length y ≡ 32) →
+    (length (joined rs) ≡ 32 * length rs) × (chunk_list (joined rs) (length rs) ≡ rs)
+unfolding chunk_list
+joined_chunks [] each = (refl, refl)
+joined_chunks (x ∷ rs) each =
+    let n = length rs in let wide : length x ≡ 32 = each 0 x refl in
+    let (size, same) = joined_chunks rs (λ i y hit. each (suc i) y hit) in
+    let all = x ++ joined rs in
+    let total : length all ≡ 32 * suc n = grind (length-append x (joined rs)) in
+    let head : chunk_at all 0 ≡ x = chunk_whole all 0 (omega only total) ∙ ap (λ k. take k all) (sym wide) ∙ take_left x (joined rs) in
+    let tail : drop 32 all ≡ joined rs = ap (λ k. drop k all) (sym wide) ∙ drop_left x (joined rs) in
+    let list : chunk_list all (suc n) ≡ chunk_at all 0 ∷ chunk_list (drop 32 all) n =
+        sym (chunk_list_roots all (suc n)) ∙ ap (map root) (chunks_cons all n) ∙ ap (λ r. chunk_at all 0 ∷ r) (chunk_list_roots (drop 32 all) n) in
+    (total, list ∙ ap₂ (λ a r. a ∷ r) head (ap (λ b. chunk_list b n) tail ∙ same))
+
+-- The chunks of the first `32 * m` bytes and of the rest.
+pub chunks_split : (b : List ℕ) (m n : ℕ) → chunks b (m + n) ≡ chunks b m ++ chunks (drop (32 * m) b) n
+unfolding chunks
+chunks_split b m zero = let e : m + 0 ≡ m = omega in rw (e) (sym (append-nil (chunks b m)))
+chunks_split b m (suc n) =
+    let one : chunk_at b (m + n) ≡ chunk_at (drop (32 * m) b) n =
+        let at : 32 * (m + n) ≡ 32 * m + 32 * n = omega in
+        let move : drop (32 * (m + n)) b ≡ drop (32 * n) (drop (32 * m) b) = ap (λ k. drop k b) at ∙ sym (drop-drop (32 * n) (32 * m) b) in
+        ap (λ r. take 32 r ++ replicate (32 - length (take 32 r)) 0) move in
+    let e : m + suc n ≡ suc (m + n) = omega in
+    rw (e, one, chunks_split b m n) (append_assoc (chunks b m) (chunks (drop (32 * m) b) n) [ tip (chunk_at (drop (32 * m) b) n) 0 ])
+
+pub chunks_front : (b : List ℕ) (k n : ℕ) → n ≤ k → chunks (take (32 * k) b) n ≡ chunks b n
+unfolding chunks
+chunks_front b k zero le = refl
+chunks_front b k (suc n) le =
+    let one : take 32 (drop (32 * n) (take (32 * k) b)) ≡ take 32 (drop (32 * n) b) =
+        ap (take 32) (drop-take (32 * n) (32 * k) b) ∙ take-take 32 (32 * k - 32 * n) (drop (32 * n) b)
+          ∙ ap (λ j. take j (drop (32 * n) b)) (min-eq_left omega) in
+    let same : chunk_at (take (32 * k) b) n ≡ chunk_at b n = ap (λ r. r ++ replicate (32 - length r) 0) one in
+    rw (chunks_front b k n omega, same) refl
+
+-- A run of chunks cut after its first `2 ^ h`, which are whole.
+pub run_cut : (b : List ℕ) (h : ℕ) → 32 * 2 ^ h ≤ length b →
+    let ts = chunk_roots b in let front = take (32 * 2 ^ h) b in let rest = drop (32 * 2 ^ h) b in
+    (take (2 ^ h) ts ≡ chunk_roots front) × (drop (2 ^ h) ts ≡ chunk_roots rest) × (length ts ≡ 2 ^ h + chunk_count (length rest)) ×
+    (length front ≡ 32 * 2 ^ h) × (root (tree_root h (chunk_roots front)) ≡ merkle_roots h (chunk_list front (2 ^ h)))
+run_cut b h room =
+    let p = 2 ^ h in let front = take (32 * p) b in let rest = drop (32 * p) b in
+    let size : length front ≡ 32 * p = length-take_of_le (32 * p) b room in
+    let left = length-drop (32 * p) b in
+    let n = chunk_count (length rest) in
+    let count : chunk_count (length b) ≡ p + n = omega only (left, room) in
+    let whole : chunk_count (length front) ≡ p = omega only size in
+    let cut : chunk_roots b ≡ chunks b p ++ chunk_roots rest = ap (chunks b) count ∙ chunks_split b p n in
+    let mine : chunk_roots front ≡ chunks b p = ap (chunks front) whole ∙ chunks_front b p p omega in
+    let len = chunks_length b p in
+    (ap (take p) cut ∙ ap (λ k. take k (chunks b p ++ chunk_roots rest)) (sym len) ∙ take_left (chunks b p) (chunk_roots rest) ∙ sym mine,
+     ap (drop p) cut ∙ ap (λ k. drop k (chunks b p ++ chunk_roots rest)) (sym len) ∙ drop_left (chunks b p) (chunk_roots rest),
+     chunks_length b (chunk_count (length b)) ∙ count, size,
+     chunk_roots_tree h front ∙ ap (λ k. merkle_roots h (chunk_list front k)) whole)
+
+pub piece : (b : List ℕ) (k c : ℕ) → c + 32 ≤ 1024 → take 32 (drop c (take 1024 (drop k b))) ≡ take 32 (drop (k + c) b)
+piece b k c le =
+    ap (take 32) (drop-take c 1024 (drop k b)) ∙ take-take 32 (1024 - c) (drop c (drop k b))
+      ∙ ap (λ j. take j (drop c (drop k b))) (min-eq_left omega) ∙ ap (take 32) (drop-drop c k b)
+
+pub piece_at : (b : List ℕ) (c t : ℕ) → t < 32 → get_or b (c + t) 0 ≡ get_or (take 32 (drop c b)) t 0
+piece_at b c t lt = grind (get_or-take 32 (drop c b) t 0 lt, get_or-drop c b t 0)
+
+-- Powers of two from 32 on.
+pub five_up : (d : ℕ) → 5 ≤ d → 32 * 2 ^ (d - 5) ≡ 2 ^ d
+five_up d le = sym (pow-add 2 5 (d - 5)) ∙ ap (λ k. 2 ^ k) omega
+
+-- The tree over the sixteen nodes that a front of `2 ^ h` chunks leaves is the front's tree.
+pub front_tree : (front : List ℕ) (h : ℕ) (rs : List (List ℕ)) → length front ≡ 32 * 2 ^ h →
+    ((i : ℕ) (y : List ℕ) → get_elem? rs i ≡ some y → length y ≡ 32) → length rs ≡ 16 →
+    merkle_roots 4 rs ≡ merkle_roots h (chunk_list front (2 ^ h)) →
+    (length (chunk_roots (joined rs)) ≡ 16) × (root (tree_root 4 (chunk_roots (joined rs))) ≡ root (tree_root h (chunk_roots front)))
+front_tree front h rs size each sixteen same =
+    let (total, list) = joined_chunks rs each in
+    let count : chunk_count (length (joined rs)) ≡ 16 = omega only (total, sixteen) in
+    let whole : chunk_count (length front) ≡ 2 ^ h = omega only size in
+    (chunks_length (joined rs) (chunk_count (length (joined rs))) ∙ count,
+     chunk_roots_tree 4 (joined rs) ∙ ap (λ k. merkle_roots 4 (chunk_list (joined rs) k)) (count ∙ sym sixteen) ∙ ap (merkle_roots 4) list ∙ same
+       ∙ ap (λ k. merkle_roots h (chunk_list front k)) (sym whole) ∙ sym (chunk_roots_tree h front))
+
+-- A list of 32-byte roots has them for its nodes, which are its bytes' chunks.
+pub root_nodes : (rs : List (List ℕ)) → ((i : ℕ) (y : List ℕ) → get_elem? rs i ≡ some y → length y ≡ 32) →
+    map root (uniform_trees (byte_vector 32) (map octets rs)) ≡ map root (chunk_roots (joined rs))
+root_nodes rs each =
+    let (total, list) = joined_chunks rs each in
+    let count : chunk_count (length (joined rs)) ≡ length rs = omega only total in
+    tips rs each ∙ sym (chunk_list_roots (joined rs) (chunk_count (length (joined rs))) ∙ ap (chunk_list (joined rs)) count ∙ list)
+  where
+    tips : (xs : List (List ℕ)) → ((i : ℕ) (y : List ℕ) → get_elem? xs i ≡ some y → length y ≡ 32) →
+        map root (uniform_trees (byte_vector 32) (map octets xs)) ≡ xs
+    tips [] each = refl
+    tips (x ∷ xs) each = ap₂ (λ a r. a ∷ r) (bytes32_root x (each 0 x refl)) (tips xs (λ i y hit. each (suc i) y hit))
+
+pub root_nodes_tree : (rs : List (List ℕ)) (m : ℕ) → ((i : ℕ) (y : List ℕ) → get_elem? rs i ≡ some y → length y ≡ 32) →
+    root (reduce_nodes (uniform_trees (byte_vector 32) (map octets rs)) m) ≡ root (reduce_nodes (chunk_roots (joined rs)) m)
+root_nodes_tree rs m each =
+    let ts = uniform_trees (byte_vector 32) (map octets rs) in let us = chunk_roots (joined rs) in
+    let same = root_nodes rs each in
+    let len : length ts ≡ length us = sym (length-map ts root) ∙ ap length same ∙ length-map us root in
+    let d = depth (capacity m us) in
+    let deep : depth (capacity m ts) ≡ d = ap depth (ap (λ n. cond (ltb m n) n m) len) in
+    ap (λ k. root (tree_root k ts)) deep ∙ tree_roots d ts ∙ ap (merkle_roots d) same ∙ sym (tree_roots d us)

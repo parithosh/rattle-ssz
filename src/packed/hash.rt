@@ -6,6 +6,8 @@ ghost { use Rattle.ssz.specs.Progressive };
 ghost { from Prim.Native.Nat use log2 };
 ghost { from native.List use take };
 ghost { use Rattle.ssz.specs.Wide };
+ghost { use Rattle.ssz.specs.Structs };
+ghost { use Rattle.ssz.specs.StructsList };
 
 use super::Packed;
 use crate::{
@@ -79,6 +81,9 @@ const PART: usize = 1 << 16;
 
 // How many records of a list a part takes.
 const ROWS: usize = 4096;
+
+// From how many bytes on a run of chunks hashes on its own. Its pairs fill the sixteen lanes at least once.
+const RUN: usize = 1024;
 
 // The plan of a schema that `unpack` reads, at a position: each node's fixed width, from `Schema::plan`.
 type Tab<'t> = Option<(&'t [(usize, usize, usize)], usize)>;
@@ -395,8 +400,36 @@ impl Plan {
                 return self.uniform(chunk(block), count as u64, depth).1;
             }
         }
+        if crate::lanes::WIDE && data.len() >= RUN {
+            let capacity = limit.max(count);
+            let depth = 64 - (capacity as u64 - 1).leading_zeros();
+            // Cache the zeros first, as `reduce` does.
+            self.zero_at(depth as usize);
+            return self.stretch(data, depth);
+        }
         let nodes = self.leaves(data);
         self.reduce(&nodes, limit)
+    }
+
+    // A long run of chunks. Its longest front of a power of two of them hashes level by level, sixteen pairs at a
+    // time, with no row or job to a node, until sixteen nodes are left.
+    fn stretch(&mut self, data: &[u8], depth: u32) -> Ref
+        total_if { ⊤ }
+        panics_only_if { specs.Sound self.old → length (specs.chunk_roots «data».now) ≤ 2 ^ depth → depth ≤ 64 → ⊥ }
+        ensures { specs.Sound self.old → length (specs.chunk_roots «data».now) ≤ 2 ^ depth → depth ≤ 64 → specs.Builds self.old self.new result (specs.root (specs.tree_root depth (specs.chunk_roots «data».now))) }
+    {
+        if data.len() < RUN {
+            let nodes = self.leaves(data);
+            return self.balanced(&nodes, depth);
+        }
+        let high = 63 - (data.len() as u64 / 32).leading_zeros();
+        let (front, rest) = data.split_at((32u64 << high) as usize);
+        let nodes = self.leaves(front_nodes(front).as_flattened());
+        let left = self.balanced(&nodes, 4);
+        if rest.is_empty() { return self.chain(left, high, depth); }
+        let right = self.stretch(rest, high);
+        let top = self.join(left, right);
+        self.chain(top, high + 1, depth)
     }
 
     pub(crate) fn leaves(&mut self, data: &[u8]) -> Vec<Ref>
@@ -978,14 +1011,52 @@ fn fill(rows: &[Root], ready: &[bool], jobs: &[Job], batch: &[u32], messages: &m
     true
 }
 
+// The nodes one level above a run of chunks that fills the lanes each time.
+#[total]
+fn level(data: &[u8]) -> Vec<Root>
+    requires { length data.now % 1024 ≡ 0 }
+    ensures { StructsList.Halves data.now result }
+{
+    let mut nodes = Vec::with_capacity(data.len() / 64);
+    let mut sched = [0; 1024];
+    let mut digests = [0; 512];
+    let mut messages = [0; 1024];
+    let mut rest = data;
+    while !rest.is_empty() {
+        let (some, more) = rest.split_at(1024);
+        messages.copy_from_slice(some);
+        sha256::hash16(&messages, &mut sched, &mut digests);
+        let mut j = 0;
+        while j < 16 {
+            nodes.push(sha256::slot_root(&digests, j));
+            j += 1;
+        }
+        rest = more;
+    }
+    nodes
+}
+
+// The sixteen nodes above a power of two of chunks.
+#[total]
+fn front_nodes(data: &[u8]) -> Vec<Root>
+    requires { (d : ℕ) × (5 ≤ d) × (length data.now ≡ 32 * 2 ^ d) }
+    ensures { (d : ℕ) → 5 ≤ d → length data.now ≡ 32 * 2 ^ d → (length result ≡ 16) × (Structs.merkle_roots 4 result ≡ Structs.merkle_roots d (StructsList.chunk_list data.now (2 ^ d))) }
+{
+    let mut nodes = level(data);
+    while nodes.len() > 16 {
+        nodes = level(nodes.as_flattened());
+    }
+    nodes
+}
+
 // Up to sixteen jobs, through the wide kernel.
 #[total]
-fn hash_wide(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32], start: &[u32; 128], pad: &[u32; 1024], tail: &[u32; 144], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512])
-    requires { (length batch.now ≤ 16) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane pad.now j 64 ≡ specs.expand specs.pad_block 48) × Wide.Tail specs.constants pad.now tail.now }
+fn hash_wide(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512])
+    requires { length batch.now ≤ 16 }
     ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
     if !fill(rows, ready, jobs, batch, messages) { return; }
-    sha256::digests16(messages, sched, start, pad, tail, digests);
+    sha256::hash16(messages, sched, digests);
     let mut j = 0;
     while j < batch.len() {
         settle(rows, ready, jobs, batch[j] as usize, sha256::slot_root(digests, j));
@@ -996,15 +1067,15 @@ fn hash_wide(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32],
 // A batch of up to sixteen jobs, through the kernel that suits its size.
 #[inline(always)]
 #[total]
-fn hash_batch(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32], wide: bool, lanes: &[core::simd::u32x8; 64], start: &[u32; 128], pad: &[u32; 1024], tail: &[u32; 144], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512])
-    requires { (length batch.now ≤ 16) × ((j : ℕ) → j < 8 → specs.column lanes.now j ≡ specs.expand specs.pad_block 48) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane pad.now j 64 ≡ specs.expand specs.pad_block 48) × Wide.Tail specs.constants pad.now tail.now }
+fn hash_batch(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32], wide: bool, lanes: &[core::simd::u32x8; 64], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512])
+    requires { (length batch.now ≤ 16) × ((j : ℕ) → j < 8 → specs.column lanes.now j ≡ specs.expand specs.pad_block 48) }
     ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
     if batch.len() == 1 {
         hash_one(rows, ready, jobs, batch[0] as usize);
     } else if wide {
         // Even for two jobs: one wide batch takes less time than eight lanes do, or two single hashes.
-        hash_wide(rows, ready, jobs, batch, start, pad, tail, messages, sched, digests);
+        hash_wide(rows, ready, jobs, batch, messages, sched, digests);
     } else if batch.len() <= 8 {
         hash_lanes(rows, ready, jobs, batch, lanes);
     } else {
@@ -1050,9 +1121,6 @@ fn run(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], order: Order, wide: 
     ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
     let lanes = sha256::padding();
-    let start = sha256::start16();
-    let pad = sha256::padding16();
-    let tail = sha256::tail16(&pad);
     let mut messages = [0; 1024];
     let mut sched = [0; 1024];
     let mut digests = [0; 512];
@@ -1064,7 +1132,7 @@ fn run(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], order: Order, wide: 
             if t < slots.len() && t < taken.len() {
                 let n = if taken[t] < 16 { taken[t] as usize } else { 16 };
                 let batch = slots[t].split_at(n).0;
-                hash_batch(rows, ready, jobs, batch, wide, &lanes, &start, &pad, &tail, &mut messages, &mut sched, &mut digests);
+                hash_batch(rows, ready, jobs, batch, wide, &lanes, &mut messages, &mut sched, &mut digests);
             }
             i += 1;
         }
@@ -1078,7 +1146,7 @@ fn run(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], order: Order, wide: 
             while t < taken.len() && t < slots.len() {
                 let n = if taken[t] < 16 { taken[t] as usize } else { 16 };
                 let batch = slots[t].split_at(n).0;
-                hash_batch(rows, ready, jobs, batch, wide, &lanes, &start, &pad, &tail, &mut messages, &mut sched, &mut digests);
+                hash_batch(rows, ready, jobs, batch, wide, &lanes, &mut messages, &mut sched, &mut digests);
                 t += 1;
             }
             from += size;

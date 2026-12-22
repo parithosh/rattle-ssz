@@ -114,6 +114,14 @@ pub trait Fixed: Sized {
         ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree schema (value self.now) false [])) }
     ;
 
+    /// The bytes whose chunks are the items' nodes, if they lie in memory so: a run of chunks hashes faster.
+    #[total]
+    fn chunks(_items: &[Self]) -> Option<&[u8]>
+        ensures { elim result [ None ↦ ⊤ | Some b ↦ (n : ℕ) → specs.root (specs.reduce_nodes (StructsList.uniform_trees schema (map value _items.now)) n) ≡ specs.root (specs.reduce_nodes (specs.chunk_roots b.now) n) ] }
+    {
+        None
+    }
+
     /// Nothing at run time: every value writes, at the width.
     fn valid(&self)
         ensures { let w = specs.write_value schema (value self.now) in w.0 × (length w.1 ≡ width) × specs.NativeValue (value self.now) }
@@ -272,6 +280,12 @@ impl Fixed for [u8; 32] {
     #[total]
     fn plan(&self, plan: &mut Plan) -> Ref {
         plan.leaf(self.root())
+    }
+
+    #[total]
+    fn chunks(items: &[[u8; 32]]) -> Option<&[u8]> {
+        if items.len() >= 1 << 26 { return None; }
+        Some(items.as_flattened())
     }
 
     #[total]
@@ -715,6 +729,10 @@ pub(crate) fn plan_list<T: Fixed>(items: &[T], limit: usize, plan: &mut Plan) ->
     requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
     ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
 {
+    if let Some(bytes) = T::chunks(items) {
+        let node = plan.bytes(bytes, limit);
+        return plan.mix(node, items.len());
+    }
     let refs = plan_items(items, plan);
     let node = plan.reduce(&refs, limit);
     plan.mix(node, items.len())
@@ -726,6 +744,7 @@ pub(crate) fn plan_vector<T: Fixed>(items: &[T], count: usize, plan: &mut Plan) 
     requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≡ count) }
     ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
 {
+    if let Some(bytes) = T::chunks(items) { return plan.bytes(bytes, count); }
     let refs = plan_items(items, plan);
     plan.reduce(&refs, count)
 }
