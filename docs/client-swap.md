@@ -1,9 +1,9 @@
 # Lighthouse on rattle-ssz
 
 Lighthouse v8.3.3 now keeps its beacon state in our proved cached lists, and every Lighthouse test I ran passes. **The
-root after a real mainnet block takes 12 ms, against 31 ms on Lighthouse's own lists and 6.5 s in my first run.** The
-whole block, signatures included, takes 57 ms against 82, and a slot with an epoch's processing 0.78 s against 1.15.
-Nothing is copied per block.
+root after a real mainnet block takes 10 ms, against 32 ms on Lighthouse's own lists and 6.5 s in my first run.** The
+whole block, signatures included, takes 54 ms against 84, and 32 empty slots with an epoch's processing 0.82 s against
+1.15. Nothing is copied per block.
 
 The state root no longer blocks adoption. Stable Rust and hashing that finds the CPU at run time come next.
 
@@ -41,7 +41,7 @@ comparison, or ours. For a state, `shadow` compares the cached lists with our pl
 | [ethereum_ssz.patch](../client-swap/ethereum_ssz.patch), [tree_hash.patch](../client-swap/tree_hash.patch) | +70 −51, +33 −10 |
 
 `client-swap/setup.sh DIR` fetches the pinned sources, applies the patches and packages our crate. The crate, packaged
-by `tools/package-crate.sh` from 811553e, passes all 555 of our tests.
+by `tools/package-crate.sh` from site-draft 77a6b1f, passes all 561 of our tests.
 
 ### Why not our `BeaconState` itself
 
@@ -69,8 +69,8 @@ run: same commit, vectors and machine.
 **No wrong result turned up.** Minimal Deneb blocks, wrong in the first run, now go through us and match.
 
 Side by side, the mainnet run compared 74,202 decodes, 14,633 encodings and 235,554 roots. Among the roots, 6,836 are of
-states, our cached lists against our plain struct. The minimal run compared 98,534 of each. 428,828 mutated
-vectors were accepted or refused alike, and 4,557,304 more at b775c05, before the lists' last change.
+states, our cached lists against our plain struct. The minimal run compared 98,534 of each. 2,201,000 mutated
+vectors were accepted or refused alike.
 
 The state after a real mainnet block, and the state 32 slots and an epoch later, are byte for byte the unmodified
 client's. I did not run a node, the `beacon_chain`, `store` or `network` tests, the other five compliance groups, or the
@@ -79,9 +79,9 @@ minimal preset with real signatures.
 ## Times: a real block is now faster than on milhouse
 
 One orb: 2 vCPUs of an Intel Xeon at 2.60 GHz with SHA-NI and AVX-512, 4 GB of RAM, nothing else running. **All our
-numbers are the portable code that `rustc` builds from 811553e, not the proved AVX-512 machine code.** That affects
+numbers are the portable code that `rustc` builds from 77a6b1f, not the proved AVX-512 machine code.** That affects
 every root here, and no decode, encode or write. In the proved build,
-[a real block's writes and the new root](cached-lists.md) take 9.3 ms together, outside a client. Lighthouse finds
+[a real block's writes and the new root](cached-lists.md) take 6.9 ms together, outside a client. Lighthouse finds
 SHA-NI at run time in every build.
 
 `lcli transition-blocks` on mainnet's Fulu state at slot 15,922,912 (2.4 million validators) and the real block after
@@ -89,13 +89,13 @@ it, median of seven runs:
 
 | | Lighthouse | Swapped | First run |
 |---|---|---|---|
-| Process the block, writes included | 24.8 ms | **20.0 ms** | 23.5 ms |
-| State root after it | 30.9 ms | **12.2 ms** | 6,520 ms |
-| Whole block, with signatures | 81.6 ms | **57.4 ms** | 6,580 ms |
-| Whole block, on one core | 89.4 ms | **59.8 ms** | not measured |
-| State root, both built with `target-cpu=native`, on one core | 39.9 ms | **8.1 ms** | not measured |
-| Decode the state | 989 ms | 416 ms | 1,142 ms |
-| Peak memory of the run | 2.99 GB | 2.59 GB | 3.04 GB |
+| Process the block, writes included | 25.5 ms | **19.0 ms** | 23.5 ms |
+| State root after it | 31.6 ms | **10.1 ms** | 6,520 ms |
+| Whole block, with signatures | 83.6 ms | **54.4 ms** | 6,580 ms |
+| Whole block, on one core | 95.8 ms | **59.5 ms** | not measured |
+| State root, both built with `target-cpu=native`, on one core | 42.3 ms | **6.8 ms** | not measured |
+| Decode the state | 1,021 ms | 455 ms | 1,142 ms |
+| Peak memory of the run | 2.97 GB | 2.72 GB | 3.04 GB |
 
 The block changes 21,011 participation flags, 529 balances and 2 validators, and Lighthouse calls `get_mut` up to three
 times for each flag. Our writes reach the tree at once, while milhouse collects them in a map and applies them as part
@@ -105,33 +105,33 @@ of the root.
 
 | | Lighthouse | Swapped |
 |---|---|---|
-| 31 empty slots | 15.3 ms | 14.5 ms |
-| 32 empty slots, the last with an epoch's processing | 1.15 s | **0.78 s** |
+| 31 empty slots | 15.4 ms | 14.6 ms |
+| 32 empty slots, the last with an epoch's processing | 1.15 s | **0.82 s** |
 
 Lighthouse's own `types` bench on a Fulu state with 16,384 validators, on one core:
 
 | | Lighthouse | Swapped | First run |
 |---|---|---|---|
-| encode | 15.1 ms | 6.7 ms | 14.4 ms |
-| decode | 25.2 ms | 4.5 ms | 29.2 ms |
-| root, nothing changed | 0.35 ms | 0.48 ms | 79.3 ms |
-| root, 16 validators added | 0.74 ms | 0.55 ms | 85.2 ms |
+| encode | 11.2 ms | 5.4 ms | 14.4 ms |
+| decode | 23.7 ms | 4.7 ms | 29.2 ms |
+| root, nothing changed | 0.37 ms | 0.49 ms | 79.3 ms |
+| root, 16 validators added | 0.74 ms | 0.60 ms | 85.2 ms |
 
-Of the 0.48 ms with nothing changed, 0.41 ms goes to the two sync committees, which aren't in our lists: the derived
+Of the 0.49 ms with nothing changed, 0.41 ms goes to the two sync committees, which aren't in our lists: the derived
 code hashes them again at each root. `Kept` would avoid that.
 
 Blocks go through our plain structs as before, so their times didn't move. Medians over ten mainnet blocks:
 
 | | Lighthouse | Swapped | Our struct alone |
 |---|---|---|---|
-| Decode | 174 µs | 178 µs | 10.5 µs |
-| Encode | 255 µs | 70 µs | 5.6 µs |
-| Root, default build | 3.97 ms | 2.14 ms | 2.11 ms |
-| Root, `native` | 3.89 ms | 1.00 ms | 0.95 ms |
+| Decode | 180 µs | 182 µs | 10.6 µs |
+| Encode | 264 µs | 71 µs | 5.6 µs |
+| Root, default build | 4.06 ms | 2.23 ms | 2.15 ms |
+| Root, `native` | 3.85 ms | 0.98 ms | 0.94 ms |
 
-The raw output is in [evidence/client-swap](evidence/client-swap). For the block and the empty slots, Lighthouse's
-times are from a run an hour earlier on the same machine; the `types` bench ran both together. The first run used
-f80370a, and the table of blocks b775c05, whose plain structs are the same.
+The raw output is in [evidence/client-swap](evidence/client-swap). Both clients ran in the same session. The first run
+used f80370a. site-draft has since gained 21ebe42, a prefetch for encoding plain structs, which packages and passes our
+561 tests but isn't in these numbers.
 
 ## Lighthouse's `Validator` in our list
 
@@ -153,38 +153,37 @@ with no struct of ours in the list. It gives the right roots in every test below
 - **Items must have one width.** Phase0's pending attestations don't.
 
 To test the promises, `compare lists` makes the same random edits to our lists and to milhouse's own, with Lighthouse's
-item types, and compares length, items, bytes and both roots on every clone after each step. Two seeds, 22,072 runs and
-138,095 operations agree. A `same` that is always true, put in on purpose, fails on its first `assign`.
+item types, and compares length, items, bytes and both roots on every clone after each step. Three seeds, 91,192 runs
+and 568,205 operations agree. A `same` that is always true, put in on purpose, fails on its first `assign`.
 
 ## What blocks adoption now
 
-Solved since the first run: cached, shared lists; a wrong minimal preset for Deneb; Gloas containers at v1.7.0; and
-`Send + Sync` for the state, whose lists use `Arc`.
+Solved since the first run: cached, shared lists; a wrong minimal preset for Deneb; Gloas containers at v1.7.0;
+`Send + Sync` for the state, whose lists use `Arc`; and checked borrowed views, which this swap doesn't use yet.
 
 What remains, most important first. The size is my estimate of the work in the library.
 
 | | What a client needs | What I saw | Size |
 |---|---|---|---|
-| 1 | **Stable Rust** | `portable_simd` still needs `RUSTC_BOOTSTRAP`. The code uses one type of it. A 50-line stand-in in plain Rust builds on stable and passes all 555 tests, but the compiler vectorizes it poorly: a first root took 230 ms instead of 93 in a default build, and 65 instead of 57 with `native`, both at b775c05 | Medium, best done with item 2 |
-| 2 | **Hashing that finds the CPU at run time**, with SHA-NI for single pairs | One pair costs us 540 to 570 ns against Lighthouse's 135. Batches take 208 ns a node in a default build and 97 with `native`, and clients ship the default. The proved AVX-512 kernel is out of reach of `rustc` | Medium: a proved SHA-NI pair, a dispatcher, and the kernels as a linkable object |
-| 3 | **Cheaper scattered writes to records, and an iterator** | Writes spread over the validators make our root 2.7 times as slow as milhouse's. See the requests below | Small to medium |
-| 4 | **Traits and a derive macro for the client's own types** | The adapter still copies every block both ways, and 330 of its lines say how. `Item` shows the way for records; containers, bit lists and variable-size types have nothing like it. Three method signatures remain | Large |
+| 1 | **Stable Rust** | `portable_simd` still needs `RUSTC_BOOTSTRAP`. The code uses one type of it. A 50-line stand-in in plain Rust builds on stable and passes all 561 tests, but the compiler vectorizes it poorly: a first root took 230 ms instead of 93 in a default build, and 65 instead of 57 with `native`, both at b775c05 | Medium, best done with item 2 |
+| 2 | **Hashing that finds the CPU at run time**, with SHA-NI for single pairs | One pair costs us 540 to 570 ns against Lighthouse's 135. Batches take 212 ns a node in a default build and 104 with `native`, and clients ship the default. The proved AVX-512 kernel is out of reach of `rustc` | Medium: a proved SHA-NI pair, a dispatcher, and the kernels as a linkable object |
+| 3 | **Cheaper scattered writes to records** | Writes spread over the validators make our root 2.5 times as slow as milhouse's. See the requests below | Small to medium |
+| 4 | **Traits and a derive macro for the client's own types** | The adapter still copies every block both ways, and 330 of its lines say how. `Item` shows the way for records; containers, bit lists and variable-size types have nothing like it. A borrowed view might save the copy on decode, which I haven't tried. Three method signatures remain | Large |
 | 5 | **The missing containers** | 26 of Fulu's 60 and 29 of Gloas's 73 types with vectors: aggregates, sync messages, light client, columns, signing data. Also blinded blocks, phase0 to Capella, and Gnosis, which a `bool` preset can't say | Medium: generated, once the schemas are there. Item 4 makes most of it unnecessary |
-| 6 | **Encoding into the caller's buffer, and checked borrowed views** | Every list and container returns a new `Vec` that Lighthouse copies again | Small for the first, large for the second |
+| 6 | **Encoding into the caller's buffer** | Every list and container returns a new `Vec` that Lighthouse copies again | Small |
 | 7 | **Error types** | Unchanged: six kinds, no position, no `Display`, `std::error::Error` or `Clone` | Small |
 | 8 | **`Packed: Send`** | Unchanged: it holds an `Rc`. Lighthouse doesn't need `Packed` | Small |
 
 ### Requests for the lists
 
 1. **Don't hash 16 records again because one changed.** After writes to 75,000 validators spread over the list, our root
-   takes 1.54 s and milhouse's 0.58 s (0.89 and 0.53 s with `native`). A leaf keeps one hash for its 16 records. The
-   real block changed 2 validators, but a slot with many deposits or balance updates would show it.
-2. **An iterator, or a call that lends each leaf's items as a slice.** Reading the flags by `get` costs 12.5 ns each,
-   where milhouse's iterator takes 7.5. Balances and validators are already faster than milhouse's, at 15 and 35 ns
-   against 24 and 69.
-3. **`pop_front`, and an `assign` that shares when the length changed.** Lighthouse shortens the pending lists each epoch
-   and rebases every state it loads. Today both build the list again if the length differs.
-4. **A public root for `Kept`**, and `Kept` over any type, so that a client's state can keep the sync committees' roots.
-5. **`from_vec`**, which takes the items instead of copying them.
-6. **Look at `fa94e7a`.** Since that commit the plain struct's root of a 16,384-validator state takes 48.6 ms instead of
+   takes 1.54 s and milhouse's 0.61 s (0.81 and 0.53 s with `native`). A leaf keeps one hash for its 16 records, where a
+   page of numbers now keeps all of its inner hashes. The real block changed 2 validators, but a slot with many deposits
+   or balance updates would show it. For balances and flags our root is already faster, at 78 and 17 ms against 145 and
+   47.
+2. **`pop_front`, and an `assign` that shares when the length changed.** Lighthouse shortens the pending lists each
+   epoch and rebases every state it loads. Today both build the list again if the length differs.
+3. **A public root for `Kept`**, and `Kept` over any type, so that a client's state can keep the sync committees' roots.
+4. **`from_vec`**, which takes the items instead of copying them.
+5. **Look at `fa94e7a`.** Since that commit the plain struct's root of a 16,384-validator state takes 48.6 ms instead of
    36 under `rustc` with `native`, measured side by side. Mainnet's state got faster, 4.07 to 3.68 s.
