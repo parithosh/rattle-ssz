@@ -257,7 +257,7 @@ fn same_run<T: Item>(mut a: &[T], mut b: &[T]) -> bool
 /// Nothing at run time: every item writes, at the width.
 #[total]
 fn valid_run<T: Item>(items: &[T])
-    ensures { Cached.Sized T-Item.schema T-Item.width (map T-Item.value items.now) × specs.NativeValue (specs.values (map T-Item.value items.now)) }
+    ensures { Cached.Sized T-Item.schema T-Item.width (map T-Item.value items.now) }
 {
     let mut rest = items;
     while !rest.is_empty() {
@@ -271,14 +271,12 @@ fn valid_run<T: Item>(items: &[T])
 #[total]
 fn run_roots<T: Item>(items: &[T], plan: &mut Plan) -> Vec<Ref>
     requires { specs.Sound plan.old }
-    ensures grown { Structs.Grown plan.old plan.new result (StructsList.uniform_trees T-Item.schema (map T-Item.value items.now)) }
-    ensures sized { Cached.Sized T-Item.schema T-Item.width (map T-Item.value items.now) }
+    ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees T-Item.schema (map T-Item.value items.now)) }
 {
     let mut refs = Vec::with_capacity(items.len());
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        x.valid();
         let r = plan.leaf(x.root());
         refs.push(r);
         rest = more;
@@ -293,6 +291,7 @@ fn plan_run<T: Item>(items: &[T], depth: u32, plan: &mut Plan) -> Ref
     ensures built { specs.Builds plan.old plan.new result (specs.root (Cached.tree T-Item.schema T-Item.value (Cached.run depth items.now None))) }
     ensures sized { Cached.Sized T-Item.schema T-Item.width (map T-Item.value items.now) }
 {
+    valid_run(items);
     if items.is_empty() {
         return plan.leaf(padding(depth));
     }
@@ -303,7 +302,6 @@ fn plan_run<T: Item>(items: &[T], depth: u32, plan: &mut Plan) -> Ref
         return plan.bytes(&raw, 1usize << depth);
     }
     if let Some(parts) = T::parts() {
-        valid_run(items);
         let mut raw = Vec::with_capacity(items.len().saturating_mul(w));
         write_run(items, &mut raw);
         let refs = plan.row_roots(&parts, &raw, w);
@@ -499,6 +497,8 @@ impl<T: Item> Node<T> {
     fn valid(&self)
         ensures { Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.now)) }
     {
+        // A node that keeps its hash has no need of the walk.
+        if self.hash.is_some() { return; }
         match &self.kids {
             None => valid_run(&self.items),
             Some((l, r)) => { l.valid(); r.valid(); }
@@ -593,6 +593,7 @@ impl<T: Item> Node<T> {
         requires { Cached.Good T-Item.schema T-Item.width self.now }
         ensures { (result ≡ specs.root (Cached.tree T-Item.schema T-Item.value self.now)) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.now)) }
     {
+        if let Some(h) = self.hash { return h; }
         let mut plan = start(self.stale().saturating_mul(32));
         let mut refs = Vec::new();
         let node = self.plan(&mut plan, &mut refs);
@@ -798,6 +799,14 @@ impl<T: Item> List<T> {
         pair(root, uint64_root(self.node.len as u64))
     }
 
+    /// Finds and keeps every hash.
+    #[total]
+    pub(crate) fn settle(&mut self)
+        ensures { self.new ≡ self.old }
+    {
+        self.node.root();
+    }
+
     /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
     /// `hash_tree_root` before cloning or sharing.
     #[total]
@@ -928,6 +937,14 @@ impl<T: Item> Vector<T> {
     {
         T::width();
         self.node.root()
+    }
+
+    /// Finds and keeps every hash.
+    #[total]
+    pub(crate) fn settle(&mut self)
+        ensures { self.new ≡ self.old }
+    {
+        self.node.root();
     }
 
     /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
@@ -1276,6 +1293,238 @@ impl<T: Item> ProgressiveList<T> {
     {
         T::width();
         pair(look_all(&self.trees), uint64_root(self.len as u64))
+    }
+}
+
+// ---- fields of a state that keeps its hashes: what src/structs.rt does for a `Vec`, with the same contracts
+
+/// The size of a list, if it writes.
+#[total]
+pub(crate) fn list_size<T: Item>(list: &List<T>, limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.list_of T-Item.schema limit) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now)))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if list.node.len > limit { return Err(Error::Length); }
+    list.node.valid();
+    match crate::vector_size(T::width(), list.node.len) {
+        Ok(n) => return Ok(n),
+        Err(e) => return Err(e),
+    }
+}
+
+#[total]
+pub(crate) fn write_list<T: Item>(list: &List<T>, limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.list_of T-Item.schema limit) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now))))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of T-Item.schema limit) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now))))).1 }
+{
+    T::width();
+    list.node.write(out);
+}
+
+#[total]
+pub(crate) fn read_list<T: Item>(bytes: &[u8], limit: usize) -> Result<List<T>, Error>
+    ensures { let r = specs.read_value (specs.list_of T-Item.schema limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    List::ssz_decode(bytes, limit)
+}
+
+/// A list's root as a node in a plan of hashes. A list made for another limit is hashed anew.
+#[total]
+pub(crate) fn plan_list<T: Item>(list: &List<T>, limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (length (Cached.entries list.now) ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of T-Item.schema limit) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now)))) false [])) }
+{
+    let root = if list.limit == limit { list.root() } else { List::from_slice(&list.to_vec(), limit).unwrap().root() };
+    plan.leaf(root)
+}
+
+#[total]
+pub(crate) fn vector_size<T: Item>(vector: &Vector<T>, count: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.vector_of T-Item.schema count) (specs.sequence (specs.values (map T-Item.value vector.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if vector.node.len != count { return Err(Error::Length); }
+    vector.node.valid();
+    match crate::vector_size(T::width(), vector.node.len) {
+        Ok(n) => return Ok(n),
+        Err(e) => return Err(e),
+    }
+}
+
+#[total]
+pub(crate) fn write_vector<T: Item>(vector: &Vector<T>, count: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.vector_of T-Item.schema count) (specs.sequence (specs.values (map T-Item.value vector.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.vector_of T-Item.schema count) (specs.sequence (specs.values (map T-Item.value vector.now)))).1 }
+{
+    T::width();
+    vector.node.write(out);
+}
+
+#[total]
+pub(crate) fn read_vector<T: Item>(bytes: &[u8], count: usize) -> Result<Vector<T>, Error>
+    ensures { let r = specs.read_value (specs.vector_of T-Item.schema count) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value it)) ≡ r.1) × (length it ≡ count) | Err e ↦ (r.0 → ⊥) ] }
+{
+    Vector::ssz_decode(bytes, count)
+}
+
+#[total]
+pub(crate) fn plan_vector<T: Item>(vector: &Vector<T>, count: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (length vector.now ≡ count) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of T-Item.schema count) (specs.sequence (specs.values (map T-Item.value vector.now))) false [])) }
+{
+    plan.leaf(vector.root())
+}
+
+/// The size of a byte list held as a list of uint8, if it writes.
+#[total]
+pub(crate) fn bytes_size(list: &List<u8>, limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.byte_list limit) (specs.octets (Cached.entries list.now)) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if list.node.len > limit || list.node.len > u32::MAX as usize { return Err(Error::Length); }
+    Ok(list.node.len)
+}
+
+#[total]
+pub(crate) fn write_bytes(list: &List<u8>, limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.byte_list limit) (specs.octets (Cached.entries list.now))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.byte_list limit) (specs.octets (Cached.entries list.now))).1 }
+{
+    list.node.valid();
+    list.node.write(out);
+}
+
+#[total]
+pub(crate) fn read_bytes(bytes: &[u8], limit: usize) -> Result<List<u8>, Error>
+    ensures { let r = specs.read_value (specs.byte_list limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.octets (Cached.entries it) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    if bytes.len() > limit || bytes.len() > u32::MAX as usize { return Err(Error::Length); }
+    match List::from_slice(bytes, limit) {
+        Ok(list) => return Ok(list),
+        Err(e) => return Err(e),
+    }
+}
+
+#[total]
+pub(crate) fn plan_bytes(list: &List<u8>, limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (length (Cached.entries list.now) ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.byte_list limit) (specs.octets (Cached.entries list.now)) false [])) }
+{
+    list.node.valid();
+    plan_list(list, limit, plan)
+}
+
+/// A type of this crate that a `Kept` can hold: any with a codec and a root for each preset.
+pub trait Keep: Sized {
+    ghost schema: { Bool → specs.Schema };
+    ghost value: { Self → specs.Value };
+
+    fn size(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (schema minimal) (value self.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    ;
+
+    fn write(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (schema minimal) (value self.now)).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (schema minimal) (value self.now)).1 }
+    ;
+
+    fn read(bytes: &[u8], minimal: bool) -> Result<Self, Error>
+        ensures { let r = specs.read_value (schema minimal) bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ;
+
+    fn root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (schema minimal) (value self.now)).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (schema minimal) (value self.now) false [])) | Err e ↦ (writes → ⊥) ] }
+    ;
+}
+
+/// A value that keeps its root until it is replaced, and shares both with its clones: for what a state seldom changes.
+#[keyed_by(Keep)]
+pub struct Kept<T: Keep> {
+    value: Arc<T>,
+    /// Its root in the minimal preset or in mainnet's.
+    hash: Option<(bool, Root)>,
+    ghost fresh: { Cached.Rooted T-Keep.schema T-Keep.value value hash },
+}
+
+impl<T: Keep> core::marker::Model for Kept<T> {
+    ghost Value = { T };
+    ghost Kept = { λ value hash. value };
+}
+
+impl<T: Keep> Clone for Kept<T> {
+    ghost is_clone = { λ old copy. copy ≡ old };
+
+    #[total]
+    fn clone(&self) -> Kept<T> {
+        Kept { value: self.value.clone(), hash: self.hash }
+    }
+}
+
+impl<T: Keep> Kept<T> {
+    #[total]
+    pub fn new(value: T) -> Kept<T>
+        ensures { result ≡ value }
+    {
+        Kept { value: Arc::new(value), hash: None }
+    }
+
+    #[total]
+    pub fn get(&self) -> &T
+        ensures { result.now ≡ self.now }
+    {
+        &self.value
+    }
+
+    /// Replaces the value, and forgets its root.
+    #[total]
+    pub fn set(&mut self, value: T)
+        ensures { self.new ≡ value }
+    {
+        self.value = Arc::new(value);
+        self.hash = None;
+    }
+
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (T-Keep.schema minimal) (T-Keep.value self.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        self.value.size(minimal)
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (T-Keep.schema minimal) (T-Keep.value self.now)).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (T-Keep.schema minimal) (T-Keep.value self.now)).1 }
+    {
+        self.value.write(minimal, out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<Kept<T>, Error>
+        ensures { let r = specs.read_value (T-Keep.schema minimal) bytes.now in elim result [ Ok v ↦ r.0 × (T-Keep.value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match T::read(bytes, minimal) { Ok(v) => Ok(Kept::new(v)), Err(e) => Err(e) }
+    }
+
+    /// The value's node in a plan of hashes: a leaf, if it keeps its root.
+    #[total]
+    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (T-Keep.schema minimal) (T-Keep.value self.now)).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (T-Keep.schema minimal) (T-Keep.value self.now) false [])) }
+    {
+        if let Some((m, h)) = self.hash {
+            if m == minimal { return plan.leaf(h); }
+        }
+        let root = self.value.root(minimal).unwrap();
+        plan.leaf(root)
+    }
+
+    /// Finds the root and keeps it, if there is one and it isn't kept already.
+    #[total]
+    pub(crate) fn settle(&mut self, minimal: bool)
+        ensures { self.new ≡ self.old }
+    {
+        if let Some((m, _)) = self.hash {
+            if m == minimal { return; }
+        }
+        if let Ok(h) = self.value.root(minimal) { self.hash = Some((minimal, h)); }
     }
 }
 
