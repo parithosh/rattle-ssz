@@ -41,7 +41,7 @@ def silver_section():
         f"""<p>Silver is a client, not a library. It never decodes a block. It checks the offsets in the bytes it received and reads fields where they lie. So a fair race starts at received bytes and ends at a root: we decode and hash, Silver hashes in place, and we still finish first.</p>
 <div class="fig">{panels(items, 280)}</div>
 <h3>Checking bytes without decoding them</h3>
-<p>This is a different job from decoding, so it gets its own chart and never counts as a decode win. Silver’s accept of a live block takes under half a microsecond because it builds nothing. It does check the SSZ structure; it doesn’t give you values. We now have the same thing, proved for every Deneb to Gloas container. The chart shows it with a faster loop that is proved but not merged yet.</p>
+<p>This is a different job from decoding, so it gets its own chart and never counts as a decode win. Silver’s accept of a live block takes under half a microsecond because it builds nothing. It does check the SSZ structure; it doesn’t give you values. We now have the same thing, proved for every Deneb to Gloas container.</p>
 <div class="fig">{check}<div class="cap">Real mainnet Fulu blocks. Silver’s times include one more offset compare, for the signature around the block.</div></div>""")
 
 def cached_section():
