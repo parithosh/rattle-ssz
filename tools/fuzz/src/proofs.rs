@@ -25,22 +25,22 @@ fn wide(tape: &mut Tape) -> u64 {
 fn arithmetic(g: u64, inner: u64) {
     let narrow = |n: u128| u64::try_from(n).map_err(|_| Error::Overflow);
     let depth = |g: u64| (127 - (g as u128).leading_zeros()) as u32;
-    check!("GINDEX-DEPTH", ssz::gindex_depth(g).ok() == (g > 0).then(|| depth(g)), "{:?}", ssz::gindex_depth(g));
-    check!("GINDEX-SIBLING", ssz::gindex_sibling(g) == g ^ 1, "{}", ssz::gindex_sibling(g));
-    check!("GINDEX-PARENT", ssz::gindex_parent(g) == g / 2, "{}", ssz::gindex_parent(g));
+    check!(GINDEX_DEPTH, ssz::gindex_depth(g).ok() == (g > 0).then(|| depth(g)), "{:?}", ssz::gindex_depth(g));
+    check!(GINDEX_SIBLING, ssz::gindex_sibling(g) == g ^ 1, "{}", ssz::gindex_sibling(g));
+    check!(GINDEX_PARENT, ssz::gindex_parent(g) == g / 2, "{}", ssz::gindex_parent(g));
     for right in [false, true] {
-        check!("GINDEX-CHILD", ssz::gindex_child(g, right) == narrow(2 * g as u128 + right as u128), "{:?}", ssz::gindex_child(g, right));
+        check!(GINDEX_CHILD, ssz::gindex_child(g, right) == narrow(2 * g as u128 + right as u128), "{:?}", ssz::gindex_child(g, right));
     }
     // concat_generalized_indices: the inner index's bits after its first, behind the outer's.
     let concat = if g == 0 || inner == 0 { Err(Error::Length) } else {
         let d = depth(inner);
         narrow((g as u128) << d | (inner as u128 - (1 << d)))
     };
-    check!("GINDEX-CONCAT", ssz::gindex_concat(g, inner) == concat, "{:?} not {concat:?}", ssz::gindex_concat(g, inner));
+    check!(GINDEX_CONCAT, ssz::gindex_concat(g, inner) == concat, "{:?} not {concat:?}", ssz::gindex_concat(g, inner));
     let path: Option<Vec<u64>> = (g > 1).then(|| (0..depth(g)).map(|i| g >> i).collect());
-    check!("GINDEX-PATH", ssz::get_path_indices(g).ok() == path, "path of {g}");
+    check!(GINDEX_PATH, ssz::get_path_indices(g).ok() == path, "path of {g}");
     let branch = path.map(|p| p.iter().map(|g| g ^ 1).collect());
-    check!("GINDEX-BRANCH", ssz::get_branch_indices(g).ok() == branch, "branch of {g}");
+    check!(GINDEX_BRANCH, ssz::get_branch_indices(g).ok() == branch, "branch of {g}");
 }
 
 fn node(tape: &mut Tape) -> Root {
@@ -67,9 +67,9 @@ fn single(tape: &mut Tape, g: u64) {
     let slices: Vec<&[u8]> = siblings.iter().map(|s| &s[..]).collect();
     let p = Proof::from_bytes(&leaf, &slices).unwrap();
     describe(|| format!("g={g} leaf={leaf:?} siblings={siblings:?} root={root:?}"));
-    check!("PROOF-VERDICT", p.verify(g, root) == expected, "not {expected}");
-    check!("PROOF-WITH", verify_proof_with(&p, g, root, &Sha256) == expected, "not {expected}");
-    check!("PROOF-BYTES", Proof::from_bytes(&leaf[1..], &slices).is_none() && Proof::from_bytes(&leaf, &[&leaf[..31]]).is_none(), "a short node");
+    check!(PROOF_VERDICT, p.verify(g, root) == expected, "not {expected}");
+    check!(PROOF_WITH, verify_proof_with(&p, g, root, &Sha256) == expected, "not {expected}");
+    check!(PROOF_BYTES, Proof::from_bytes(&leaf[1..], &slices).is_none() && Proof::from_bytes(&leaf, &[&leaf[..31]]).is_none(), "a short node");
 }
 
 /// The specification's `calculate_multi_merkle_root`, refusing what has no helper indices.
@@ -118,7 +118,7 @@ fn many(tape: &mut Tape) {
     let mut helpers: Vec<Root> = helper_indices(&sound).iter().flatten().map(|_| node(tape)).collect();
     describe(|| format!("indices={gs:?}"));
     let ours = ssz::get_helper_indices(&gs);
-    check!("HELPERS", ours.as_ref().ok() == at.as_ref(), "{ours:?} not {at:?}");
+    check!(HELPERS, ours.as_ref().ok() == at.as_ref(), "{ours:?} not {at:?}");
     let kept: Vec<Root> = sound.iter().map(|g| known[g]).collect();
     let mut root = multi_root(&sound, &kept, &helpers).or(leaves.first().copied()).unwrap();
     let mut given = leaves.clone();
@@ -135,7 +135,7 @@ fn many(tape: &mut Tape) {
     describe(|| format!("indices={asked:?} leaves={given:?} helpers={helpers:?} root={root:?}"));
     let expected = multi_root(&asked, &given, &helpers) == Some(root);
     let p = MultiProof { leaves: given, helpers };
-    check!("MULTI-VERDICT", p.verify(&asked, root) == expected, "not {expected}");
-    check!("MULTI-WITH", p.verify_with(&asked, root, &Sha256) == expected, "not {expected}");
-    check!("MULTI-SMALL", p.compress().verify(&asked, root) == expected, "not {expected}");
+    check!(MULTI_VERDICT, p.verify(&asked, root) == expected, "not {expected}");
+    check!(MULTI_WITH, p.verify_with(&asked, root, &Sha256) == expected, "not {expected}");
+    check!(MULTI_SMALL, p.compress().verify(&asked, root) == expected, "not {expected}");
 }

@@ -23,6 +23,7 @@ pub fn run(data: &[u8]) {
 type Table = Vec<(Vec<u8>, u64)>;
 
 /// A second reading of the grammar: tokens first, then precedence by two stacks. Any step outside `u64` is an error.
+/// The library refuses more than 2,000 open parentheses, which no text here is long enough to reach.
 fn evaluate(text: &[u8], table: &Table) -> Option<u64> {
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Token { Number(u64), Op(u8), Open, Close }
@@ -120,13 +121,13 @@ fn expression(tape: &mut Tape) {
     let text = if tape.has(F::RawBytes) && tape.chance(30) { let mut r = tape.rest(); r.truncate(2000); r } else { text(tape) };
     describe(|| format!("{} expression={:?} constants={constants:?}", tape.features(), String::from_utf8_lossy(&text)));
     let expected = evaluate(&text, &constants);
-    check!("EXPR-VALUE", eval(&text, &constants) == expected, "{:?} not {expected:?}", eval(&text, &constants));
+    check!(EXPR_VALUE, eval(&text, &constants) == expected, "{:?} not {expected:?}", eval(&text, &constants));
     let t = tape.ty();
     let whole = shape(tape, &t).resolve(&[(b"TWO".to_vec(), 2)]);
-    check!("EXPR-TYPE", whole.as_ref().map(crate::model_type) == Some(t.clone()), "{t:?} resolves to another type");
+    check!(EXPR_TYPE, whole.as_ref().map(crate::model_type) == Some(t.clone()), "{t:?} resolves to another type");
     for shape in [Shape::ByteList(text.clone()), Shape::List(Box::new(Shape::Exact(Schema::Bool)), text.clone())] {
         let size = match shape.resolve(&constants) { Some(Schema::ByteList(n) | Schema::List(_, n)) => Some(n as u64), _ => None };
-        check!("EXPR-SHAPE", size == expected, "resolves to {size:?} not {expected:?}");
+        check!(EXPR_SHAPE, size == expected, "resolves to {size:?} not {expected:?}");
     }
 }
 
@@ -207,13 +208,13 @@ fn preset(tape: &mut Tape) {
             }
         }
         let skipped = if hexes { load_config(&file, &mut ours) } else { load_preset(&file, &mut ours) };
-        check!("PRESET-TABLE", ours == model, "hex {hexes}: {ours:?} not {model:?}");
-        check!("PRESET-SKIPPED", skipped == bad, "hex {hexes}: {skipped} not {bad}");
+        check!(PRESET_TABLE, ours == model, "hex {hexes}: {ours:?} not {model:?}");
+        check!(PRESET_SKIPPED, skipped == bad, "hex {hexes}: {skipped} not {bad}");
         start = ours;
     }
     for name in NAMES {
         let last = start.iter().rev().find(|e| e.0 == name.as_bytes()).map(|e| e.1);
-        check!("PRESET-LOOKUP", lookup(name.as_bytes(), &start) == last, "{name}");
+        check!(PRESET_LOOKUP, lookup(name.as_bytes(), &start) == last, "{name}");
     }
 }
 
@@ -342,12 +343,12 @@ fn extended(tape: &mut Tape) {
     let s = e.schema();
     let expected = model::decode(&t, &bytes).and_then(|v| e.raise(&v, &h));
     let ours = s.decode(&bytes);
-    check!("EXT-VERDICT", ours.is_ok() == expected.is_some(), "ours {ours:?}, reference accepts: {}", expected.is_some());
+    check!(EXT_VERDICT, ours.is_ok() == expected.is_some(), "ours {ours:?}, reference accepts: {}", expected.is_some());
     let (Ok(ours), Some((x, r))) = (ours, expected) else { return };
-    check!("EXT-VALUE", ours == x, "{ours:?} not {x:?}");
-    check!("EXT-BYTES", s.encode(&x).as_ref() == Ok(&bytes), "re-encoded {:?}", s.encode(&x));
+    check!(EXT_VALUE, ours == x, "{ours:?} not {x:?}");
+    check!(EXT_BYTES, s.encode(&x).as_ref() == Ok(&bytes), "re-encoded {:?}", s.encode(&x));
     let root = h.root(&h.tree(&e.lower(true), &r));
-    check!("EXT-ROOT", s.hash_tree_root(&x) == Ok(root), "{:?} not {root:?}", s.hash_tree_root(&x));
+    check!(EXT_ROOT, s.hash_tree_root(&x) == Ok(root), "{:?} not {root:?}", s.hash_tree_root(&x));
 }
 
 // ---- Views
@@ -469,16 +470,16 @@ fn view(tape: &mut Tape) {
     let seen = decoded.as_ref().and_then(|v| project(&from, v, &to, false));
     if let Some(v) = &decoded {
         let ours: Option<Value> = views::project(&from.names(), &value(v), &sb, &to.names());
-        check!("VIEW-PROJECT", ours == seen.as_ref().map(value), "{ours:?} not {seen:?}");
+        check!(VIEW_PROJECT, ours == seen.as_ref().map(value), "{ours:?} not {seen:?}");
     }
-    check!("VIEW-COVERS", views::covers(&from.names(), &to.names()) == covers(&from, &to), "covers");
+    check!(VIEW_COVERS, views::covers(&from.names(), &to.names()) == covers(&from, &to), "covers");
     let write = |v: Option<&V>| v.filter(|_| model::legal(&b)).and_then(|v| model::encode(&b, v));
     let expected = write(seen.as_ref());
     let ours = views::reencode(&sa, &from.names(), &wire, &sb, &to.names());
-    check!("VIEW-BYTES", ours.as_ref().ok() == expected.as_ref(), "{ours:?} not {expected:?}");
+    check!(VIEW_BYTES, ours.as_ref().ok() == expected.as_ref(), "{ours:?} not {expected:?}");
     let strict = views::reencode_strict(&sa, &from.names(), &wire, &sb, &to.names());
     let expected = if covers(&from, &to) { expected } else { None };
-    check!("VIEW-STRICT", strict.as_ref().ok() == expected.as_ref(), "{strict:?} not {expected:?}");
+    check!(VIEW_STRICT, strict.as_ref().ok() == expected.as_ref(), "{strict:?} not {expected:?}");
 }
 
 // ---- Cases for another process

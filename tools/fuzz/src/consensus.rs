@@ -1,5 +1,6 @@
-//! Deneb, Electra and Fulu blocks and states in both presets, and the generator's example types: the library's schema
-//! paths and native structs against libssz and the model.
+//! Deneb, Electra, Fulu and Gloas blocks and states and Gloas's payload envelopes, in both presets, the generator's
+//! example types, and some shapes of our own: the library's schema paths and native structs against libssz and the
+//! model. A new reading of the same types, such as a borrowed view, belongs in `Case` beside `native`.
 
 use crate::checks;
 use crate::generate::Tape;
@@ -8,7 +9,7 @@ use crate::{check, describe, hex, value};
 use libssz::{SszDecode, SszEncode};
 use libssz_merkle::{HashTreeRoot, Sha2Hasher};
 use spec_tests::types as other;
-use ssz::structs::{deneb, electra, examples, fulu};
+use ssz::structs::{deneb, electra, examples, fulu, gloas};
 use ssz::{Error, Schema, Value, forks};
 use std::sync::LazyLock;
 
@@ -22,8 +23,57 @@ struct Case {
     minimal: bool,
     t: T,
     schema: Schema,
-    native: Native,
+    native: Option<Native>,
     other: Option<Other>,
+    /// The type as libssz has it: a Gloas progressive list has no limit there, and the specification's bound here.
+    unbounded: T,
+}
+
+impl Case {
+    /// A mainnet state takes megabytes.
+    fn heavy(&self) -> bool { self.state() && !self.minimal }
+    fn state(&self) -> bool { self.name.ends_with("state") }
+}
+
+fn unbounded(t: &T) -> T {
+    match t {
+        T::Vector(t, n) => T::Vector(Box::new(unbounded(t)), *n),
+        T::List(t, n) => T::List(Box::new(unbounded(t)), *n),
+        T::Container(ts) => T::Container(ts.iter().map(unbounded).collect()),
+        T::Progressive(t, slots) => {
+            let inner = match unbounded(t) {
+                T::List(t, _) => T::List(t, usize::MAX),
+                T::ByteList(_) => T::ByteList(usize::MAX),
+                T::BitList(_) => T::BitList(usize::MAX),
+                t => t,
+            };
+            T::Progressive(Box::new(inner), slots.clone())
+        }
+        t => t.clone(),
+    }
+}
+
+/// Shapes that no consensus or example type has: unions, bit lists and offsets inside each other.
+fn shapes() -> Vec<T> {
+    let list = |t: T, n| T::List(Box::new(t), n);
+    let open = |t: T| T::Progressive(Box::new(t), vec![]);
+    let slots = |ts: Vec<T>, slots: &[u8]| T::Progressive(Box::new(T::Container(ts)), slots.iter().map(|s| *s == 1).collect());
+    let attestation = T::Container(vec![T::BitList(9), T::Container(vec![T::Uint(8), T::ByteVector(32)]), T::ByteVector(96)]);
+    let options = vec![
+        (1, slots(vec![T::Uint(2), T::BitList(12)], &[1, 0, 1])),
+        (2, slots(vec![T::Uint(2), T::ByteList(5)], &[1, 1])),
+        (127, slots(vec![T::BitList(12)], &[0, 0, 1])),
+    ];
+    vec![
+        list(list(list(T::ByteList(3), 3), 3), 5),
+        T::Container(vec![T::BitList(17), T::Bool, T::Vector(Box::new(T::BitList(8)), 2), T::BitVector(9), T::ByteList(33)]),
+        list(attestation, 6),
+        list(T::Compatible(options.clone()), 4),
+        T::Union(vec![(0, T::None), (1, T::Union(vec![(0, T::Bool), (1, list(T::Uint(16), 3))])), (2, T::Compatible(options))]),
+        slots(vec![open(T::BitList(600)), T::BitVector(3), open(list(open(list(T::Uint(2), usize::MAX)), 7))], &[0, 1, 1, 0, 0, 1]),
+        open(list(T::Container(vec![T::Uint(8), T::Bool]), usize::MAX)),
+        T::Vector(Box::new(T::Container(vec![T::ByteList(40), T::BitList(3)])), 3),
+    ]
 }
 
 fn libssz<X: SszDecode + SszEncode + HashTreeRoot>(bytes: &[u8]) -> Option<(Vec<u8>, Root)> {
@@ -53,15 +103,41 @@ static CASES: LazyLock<Vec<Case>> = LazyLock::new(|| {
     let mut add = |name, schema: fn(bool) -> Schema, native: Native, main: Option<Other>, mini: Option<Other>| {
         for (minimal, other) in [(true, mini), (false, main)] {
             let schema = schema(minimal);
-            out.push(Case { name, minimal, t: crate::model_type(&schema), schema, native, other });
+            let t = crate::model_type(&schema);
+            out.push(Case { name, minimal, unbounded: unbounded(&t), t, schema, native: Some(native), other });
         }
     };
-    // The library's minimal Deneb block holds 32 blob commitments, as its README says; libssz's holds 4096.
-    add("deneb block", ssz::deneb::block, preset!(deneb::SignedBeaconBlock), Some(libssz::<other::deneb::SignedBeaconBlock>), None);
+    add("deneb block", ssz::deneb::block, preset!(deneb::SignedBeaconBlock),
+        Some(libssz::<other::deneb::SignedBeaconBlock>), Some(libssz::<min::DenebSignedBeaconBlock>));
     add("electra block", forks::electra_signed_beacon_block, preset!(electra::SignedBeaconBlock),
         Some(libssz::<other::electra::SignedBeaconBlock>), Some(libssz::<min::ElectraSignedBeaconBlock>));
     add("fulu block", forks::fulu_signed_beacon_block, preset!(fulu::SignedBeaconBlock),
         Some(libssz::<other::electra::SignedBeaconBlock>), Some(libssz::<min::ElectraSignedBeaconBlock>));
+    add("gloas block", forks::gloas_signed_beacon_block, preset!(gloas::SignedBeaconBlock),
+        Some(libssz::<other::gloas::SignedBeaconBlock>), Some(libssz::<min::GloasSignedBeaconBlock>));
+    add("gloas envelope", forks::gloas_signed_execution_payload_envelope, preset!(gloas::SignedExecutionPayloadEnvelope),
+        Some(libssz::<other::gloas::SignedExecutionPayloadEnvelope>), Some(libssz::<min::GloasSignedExecutionPayloadEnvelope>));
+    // Parts of those, small enough for a fuzzer to reach every corner of.
+    add("electra attestation", forks::electra_attestation, preset!(electra::Attestation),
+        Some(libssz::<other::electra::Attestation>), Some(libssz::<min::ElectraAttestation>));
+    add("electra indexed attestation", forks::electra_indexed_attestation, preset!(electra::IndexedAttestation),
+        Some(libssz::<other::electra::IndexedAttestation>), Some(libssz::<min::ElectraIndexedAttestation>));
+    add("fulu requests", forks::fulu_execution_requests, plain!(fulu::ExecutionRequests),
+        Some(libssz::<other::electra::ExecutionRequests>), Some(libssz::<other::electra::ExecutionRequests>));
+    add("fulu payload", forks::fulu_execution_payload, preset!(fulu::ExecutionPayload),
+        Some(libssz::<other::deneb::ExecutionPayload>), Some(libssz::<min::DenebExecutionPayload>));
+    add("gloas attestation", forks::gloas_attestation, preset!(gloas::Attestation),
+        Some(libssz::<other::gloas::Attestation>), Some(libssz::<min::GloasAttestation>));
+    add("gloas slashing", forks::gloas_attester_slashing, preset!(gloas::AttesterSlashing),
+        Some(libssz::<other::gloas::AttesterSlashing>), Some(libssz::<other::gloas::AttesterSlashing>));
+    add("gloas bid", forks::gloas_signed_execution_payload_bid, plain!(gloas::SignedExecutionPayloadBid),
+        Some(libssz::<other::gloas::SignedExecutionPayloadBid>), Some(libssz::<other::gloas::SignedExecutionPayloadBid>));
+    add("gloas requests", forks::gloas_execution_requests, plain!(gloas::ExecutionRequests),
+        Some(libssz::<other::gloas::ExecutionRequests>), Some(libssz::<other::gloas::ExecutionRequests>));
+    add("gloas payload", forks::gloas_execution_payload, preset!(gloas::ExecutionPayload),
+        Some(libssz::<other::gloas::ExecutionPayload>), Some(libssz::<other::gloas::ExecutionPayload>));
+    add("gloas payload attestation", forks::gloas_payload_attestation, preset!(gloas::PayloadAttestation),
+        Some(libssz::<other::gloas::PayloadAttestation>), Some(libssz::<min::GloasPayloadAttestation>));
     add("scene", examples::schema_Scene, preset!(examples::Scene), None, None);
     add("album", examples::schema_Album, preset!(examples::Album), None, None);
     add("tagged", examples::schema_Tagged, preset!(examples::Tagged), None, None);
@@ -80,37 +156,76 @@ static CASES: LazyLock<Vec<Case>> = LazyLock::new(|| {
         Some(libssz::<other::electra::BeaconState>), Some(libssz::<min::ElectraBeaconState>));
     add("fulu state", forks::fulu_beacon_state, preset!(fulu::BeaconState),
         Some(libssz::<other::fulu_beacon::BeaconState>), Some(libssz::<min::FuluBeaconState>));
+    add("gloas state", forks::gloas_beacon_state, preset!(gloas::BeaconState),
+        Some(libssz::<other::gloas::BeaconState>), Some(libssz::<min::GloasBeaconState>));
+    for t in shapes() {
+        assert!(model::legal(&t));
+        out.push(Case { name: "shape", minimal: false, unbounded: t.clone(), schema: crate::schema(&t), t, native: None, other: None });
+    }
     out
 });
 
 static SHA: LazyLock<Hasher> = LazyLock::new(|| Hasher::new(model::sha));
 
+/// Generated values of the types above, changed or not.
 pub fn run(data: &[u8]) {
     let mut tape = Tape::new(data);
-    // The last three odd cases are mainnet states, which take megabytes: about one case in a thousand has one.
+    // About one case in a thousand is a mainnet state.
     let pick = tape.u32() as usize;
-    let i = if pick % 1024 == 7 { CASES.len() - 5 + pick / 1024 % 3 * 2 } else { pick % CASES.len() };
-    let mainnet_state = i + 6 >= CASES.len() && i % 2 == 1;
-    let case = &CASES[if mainnet_state && pick % 1024 != 7 { i - 1 } else { i }];
+    let heavy = pick % 1024 == 7;
+    let cases: Vec<&Case> = CASES.iter().filter(|c| c.heavy() == heavy).collect();
+    let case = cases[pick / 1024 % cases.len()];
     let bytes = checks::consensus_bytes(&mut tape, &case.t);
-    let log = |tape: &Tape| format!("{} {} minimal={} wire={}", tape.features(), case.name, case.minimal, hex(&bytes));
-    describe(|| log(&tape));
-    let v = model::decode(&case.t, &bytes);
-    let root = v.as_ref().map(|v| SHA.root(&SHA.tree(&case.t, v)));
-    if let Some(other) = case.other {
-        let theirs = other(&bytes);
-        check!("REF-VERDICT", theirs.is_some() == v.is_some(), "libssz accepts: {}, model: {}", theirs.is_some(), v.is_some());
-        if let Some((b, r)) = theirs {
-            check!("REF-BYTES", b == bytes, "libssz re-encodes {}", hex(&b));
-            check!("REF-ROOT", Some(r) == root, "libssz's root {}, the model's {root:?}", hex(&r));
+    compare(&mut tape, case, &bytes);
+}
+
+fn light() -> impl Iterator<Item = &'static Case> { CASES.iter().filter(|c| !c.state()) }
+
+/// The input as it is: a byte that picks the type, and the wire. Nothing is random, so a fuzzer that solves for offsets,
+/// selectors and bit list ends sees them where they are. States are left out: the smallest takes 10 KB.
+pub fn wire(data: &[u8]) {
+    let Some((pick, bytes)) = data.split_first() else { return };
+    let case = light().nth(*pick as usize % light().count()).unwrap();
+    compare(&mut Tape::plain(), case, bytes);
+}
+
+/// Inputs for `wire`: some valid values of each type.
+pub fn seeds() -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for (i, case) in light().enumerate() {
+        for k in 0..12u8 {
+            let choices = [0, 0, 0, 0, k, i as u8];
+            let mut tape = Tape::new(&choices);
+            let v = tape.value(&case.t, &mut (3 * k as usize));
+            out.push([vec![i as u8], model::encode(&case.t, &v).unwrap()].concat());
         }
     }
-    let native = (case.native)(&bytes, case.minimal);
-    check!("NATIVE-VERDICT", native.is_ok() == v.is_some(), "native {:?}, reference accepts: {}", native.as_ref().err(), v.is_some());
-    if let Ok((b, r, x)) = &native {
-        check!("NATIVE-BYTES", *b == bytes, "native re-encodes {}", hex(b));
-        check!("NATIVE-ROOT", Some(*r) == root, "native root {} not {root:?}", hex(r));
-        check!("NATIVE-VALUE", x.is_none() || *x == v.as_ref().map(value), "native to_value differs");
+    out
+}
+
+fn compare(tape: &mut Tape, case: &Case, bytes: &[u8]) {
+    describe(|| format!("{} {} {:?} minimal={} wire={}", tape.features(), case.name, if case.name == "shape" { Some(&case.t) } else { None },
+        case.minimal, hex(bytes)));
+    let v = model::decode(&case.t, bytes);
+    let root = v.as_ref().map(|v| SHA.root(&SHA.tree(&case.t, v)));
+    if let Some(other) = case.other {
+        // Past our limit, only the verdict and the bytes are there to compare.
+        let wide = v.is_some() || model::decode(&case.unbounded, bytes).is_some();
+        let theirs = other(bytes);
+        check!(REF_VERDICT, theirs.is_some() == wide, "libssz accepts: {}, model: {wide}", theirs.is_some());
+        if let Some((b, r)) = theirs {
+            check!(REF_BYTES, b == bytes, "libssz re-encodes {}", hex(&b));
+            check!(REF_ROOT, v.is_none() || Some(r) == root, "libssz's root {}, the model's {root:?}", hex(&r));
+        }
     }
-    checks::compare(&mut tape, &case.t, &case.schema, &bytes, v.as_ref().map(value), root);
+    if let Some(native) = case.native {
+        let native = native(bytes, case.minimal);
+        check!(NATIVE_VERDICT, native.is_ok() == v.is_some(), "native {:?}, reference accepts: {}", native.as_ref().err(), v.is_some());
+        if let Ok((b, r, x)) = &native {
+            check!(NATIVE_BYTES, *b == bytes, "native re-encodes {}", hex(b));
+            check!(NATIVE_ROOT, Some(*r) == root, "native root {} not {root:?}", hex(r));
+            check!(NATIVE_VALUE, x.is_none() || *x == v.as_ref().map(value), "native to_value differs");
+        }
+    }
+    checks::compare(tape, &case.t, &case.schema, bytes, v.as_ref().map(value), root);
 }

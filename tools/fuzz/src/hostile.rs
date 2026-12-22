@@ -13,8 +13,25 @@ const CODEC: usize = 200;
 const ROOT: usize = 2000;
 /// And bytes it may ask for in all, which is work done, held or not.
 const ASKED: usize = 10_000;
-/// The stack for one case: the least that a Rust thread or a Go caller usually has to spare.
-const STACK: usize = 512 << 10;
+/// The stack for a case: about the least that a Rust thread or a Go caller has to spare.
+const STACK: u64 = 640 << 10;
+
+/// Leaves the process this much stack from here on. The case runs on the main thread, so that a crash report shows the
+/// calls that led to it and not a thread's start.
+pub fn limit_stack() {
+    const RLIMIT_STACK: i32 = 3;
+    unsafe extern "C" {
+        fn getrlimit(what: i32, limits: *mut [u64; 2]) -> i32;
+        fn setrlimit(what: i32, limits: *const [u64; 2]) -> i32;
+    }
+    let mut limits = [0; 2];
+    let done = unsafe {
+        getrlimit(RLIMIT_STACK, &mut limits);
+        limits[0] = STACK;
+        setrlimit(RLIMIT_STACK, &limits)
+    };
+    assert_eq!(done, 0, "no stack limit");
+}
 
 /// The levels of a type, and the slots of its progressive containers: each slot, active or not, is a node of a root.
 fn depth(t: &T) -> usize {
@@ -61,11 +78,6 @@ fn wire(tape: &mut Tape, t: &T) -> Vec<u8> {
 }
 
 pub fn run(data: &[u8]) {
-    let data = data.to_vec();
-    std::thread::Builder::new().stack_size(STACK).spawn(move || case(&data)).unwrap().join().unwrap();
-}
-
-fn case(data: &[u8]) {
     let mut tape = Tape::new(data);
     let mut t = tape.ty();
     if !matches!(t, T::List(..)) && tape.chance(70) && t != T::None { t = T::List(Box::new(t), 1 << 40); }
@@ -75,8 +87,8 @@ fn case(data: &[u8]) {
     describe(|| format!("{} type={t:?} wire of {}={}", tape.features(), bytes.len(), hex(&bytes[..bytes.len().min(2000)])));
     let room = (bytes.len() + 64 + nodes(&t)) * (1 + depth(&t));
     let bound = |what: &str, most: usize, held: usize, asked: usize| {
-        check!("HEAP-HELD", held <= most * room, "{what} holds {held} bytes for {} of wire", bytes.len());
-        check!("HEAP-ASKED", asked <= ASKED * room, "{what} allocates {asked} bytes in all for {} of wire", bytes.len());
+        check!(HEAP_HELD, held <= most * room, "{what} holds {held} bytes for {} of wire", bytes.len());
+        check!(HEAP_ASKED, asked <= ASKED * room, "{what} allocates {asked} bytes in all for {} of wire", bytes.len());
     };
     let (v, held, asked) = measure(|| s.decode(&bytes));
     bound("decode", CODEC, held, asked);
@@ -84,13 +96,13 @@ fn case(data: &[u8]) {
     bound("unpack and root", ROOT, held, asked);
     let (d, held, asked) = measure(|| { let mut d = s.stream_decoder(); d.feed(&bytes).unwrap(); d.finish() });
     bound("stream", CODEC, held, asked);
-    check!("STREAM-VALUE", d.as_ref().ok() == v.as_ref().ok(), "StreamDecoder differs from decode");
+    check!(STREAM_VALUE, d.as_ref().ok() == v.as_ref().ok(), "StreamDecoder differs from decode");
     let Ok(v) = v else { return };
     let (b, held, asked) = measure(|| s.encode(&v));
     bound("encode", CODEC, held, asked);
-    check!("DEC-CANON", b.as_ref() == Ok(&bytes), "re-encodes differently");
+    check!(DEC_CANON, b.as_ref() == Ok(&bytes), "re-encodes differently");
     let root = tree(&s, &v, &bound);
-    check!("PACK-ROOT", p.is_none_or(|p| p == root), "packed and value roots differ");
+    check!(PACK_ROOT, p.is_none_or(|p| p == root), "packed and value roots differ");
 }
 
 fn tree(s: &Schema, v: &ssz::Value, bound: &impl Fn(&str, usize, usize, usize)) -> model::Root {

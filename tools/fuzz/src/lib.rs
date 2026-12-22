@@ -1,5 +1,8 @@
 //! What the fuzz targets share: the independent model, the swarm generator, and the invariants.
 
+#![feature(core_intrinsics)]
+#![allow(internal_features)]
+
 pub mod checks;
 pub mod consensus;
 pub mod extras;
@@ -27,15 +30,57 @@ pub fn describe(f: impl FnOnce() -> String) {
     CASE.with(|c| *c.borrow_mut() = case);
 }
 
-pub fn violated(id: &str, detail: String) -> ! {
+pub fn report(id: &str, detail: String) {
     let case = CASE.with(|c| c.borrow().clone());
-    panic!("INVARIANT {id} violated: {detail}\ncase: {case}")
+    eprintln!("INVARIANT {} violated: {detail}\ncase: {case}", id.replace('_', "-"));
 }
 
-/// Panics with the invariant's stable ID and the case when the condition does not hold.
+/// Reports the invariant's stable ID and the case when the condition does not hold, and stops in a function named after
+/// the invariant. A panic would stop in the same few frames of the standard library each time, and services that group
+/// crashes by their stack would take all of them for one.
 #[macro_export]
 macro_rules! check {
-    ($id:literal, $ok:expr, $($detail:tt)*) => { if !$ok { $crate::violated($id, format!($($detail)*)) } };
+    ($id:ident, $ok:expr, $($detail:tt)*) => {
+        if !$ok {
+            #[inline(never)]
+            #[allow(non_snake_case)]
+            fn $id(detail: String) -> ! {
+                $crate::report(stringify!($id), detail);
+                // Not in a helper: even an inlined one would be the top frame.
+                std::intrinsics::abort()
+            }
+            $id(format!($($detail)*))
+        }
+    };
+}
+
+macro_rules! panics {
+    ($($file:literal $name:ident)*) => {
+        // Each names its file, or the linker would fold them into one.
+        $(#[inline(never)] fn $name() -> ! { std::hint::black_box($file); std::intrinsics::abort() })*
+        #[inline(never)] fn panic_elsewhere() -> ! { std::intrinsics::abort() }
+
+        /// Makes a panic of the library stop in a function named after the source file, for the same reason. Every
+        /// target calls it once.
+        pub fn name_panics() {
+            std::panic::set_hook(Box::new(|info| {
+                eprintln!("{info}\ncase: {}", CASE.with(|c| c.borrow().clone()));
+                match info.location().and_then(|l| l.file().rsplit("ssz/src/").next()) {
+                    $(Some($file) => $name(),)*
+                    _ => panic_elsewhere(),
+                }
+            }));
+        }
+    };
+}
+
+panics! {
+    "codec.rs" panic_in_codec "packed.rs" panic_in_packed "packed/hash.rs" panic_in_packed_hash "lib.rs" panic_in_lib
+    "merkle.rs" panic_in_merkle "streaming.rs" panic_in_streaming "json.rs" panic_in_json "expr.rs" panic_in_expr
+    "gindex.rs" panic_in_gindex "hashing.rs" panic_in_hashing "typed.rs" panic_in_typed "views.rs" panic_in_views
+    "ext.rs" panic_in_ext "structs.rs" panic_in_structs "sha256.rs" panic_in_sha256
+    "structs/deneb.rs" panic_in_deneb "structs/electra.rs" panic_in_electra "structs/fulu.rs" panic_in_fulu
+    "structs/gloas.rs" panic_in_gloas "structs/examples.rs" panic_in_examples
 }
 
 pub fn hex(bytes: &[u8]) -> String {

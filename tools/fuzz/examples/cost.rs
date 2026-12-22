@@ -175,6 +175,14 @@ const ALL: &[(&str, usize, fn(usize) -> Job)] = &[
         let t = vec![b'('; n];
         Box::new(move || { assert!(eval(&t, &[]).is_none()); })
     }),
+    ("lookup among N constants", 1 << 22, |n| {
+        let c: Vec<(Vec<u8>, u64)> = (0..n).map(|_| (vec![b'B'], 1)).collect();
+        Box::new(move || { assert!(ssz::expr::lookup(b"A", &c).is_none()); forget(c) })
+    }),
+    ("config line of N parentheses", 1 << 22, |n| {
+        let t = [b"A: ".to_vec(), vec![b'('; n]].concat();
+        Box::new(move || { assert_eq!(ssz::expr::load_config(&t, &mut vec![]), 1); })
+    }),
     ("expression of N terms", 1 << 22, |n| {
         let t = b"0+".repeat(n / 2).into_iter().chain(*b"0").collect::<Vec<u8>>();
         Box::new(move || { eval(&t, &[]).unwrap(); })
@@ -190,6 +198,10 @@ const ALL: &[(&str, usize, fn(usize) -> Job)] = &[
     ("JSON hex of N bytes", 1 << 24, |n| {
         let s = Schema::ByteList(1 << 40); let d = Json::Text(format!("0x{}", "ab".repeat(n)).into_bytes());
         Box::new(move || { s.from_json(&d).unwrap(); })
+    }),
+    ("JSON hex of N bytes, wrong at the end", 1 << 24, |n| {
+        let d = Json::Text(format!("0x{}X", "ab".repeat(n)).into_bytes());
+        Box::new(move || { assert!(Schema::ByteList(1 << 40).from_json(&d).is_err()); })
     }),
     ("JSON uint256 of N digits", 1 << 22, |n| {
         let d = Json::Text(vec![b'0'; n]);
@@ -221,7 +233,8 @@ fn main() {
         std::thread::Builder::new().stack_size(stack).spawn(move || {
             let start = Instant::now();
             let ((), peak, _) = measure(run);
-            println!("{} {peak}", start.elapsed().as_micros());
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            println!("{ms:.3} ms, {} KB", peak >> 10);
         }).unwrap().join().unwrap();
         return;
     }
@@ -232,18 +245,18 @@ fn main() {
         loop {
             let out = Command::new("timeout").arg("60").arg(std::env::current_exe().unwrap()).args([name, &n.to_string()[..]]).output().unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
-            let Some((us, heap)) = text.trim().split_once(' ') else {
+            let Some((ms, heap)) = text.trim().strip_suffix(" KB").and_then(|t| t.split_once(" ms, ")) else {
                 let why = String::from_utf8_lossy(&out.stderr);
                 println!("{name:<45} {n:>9} {}", if why.contains("overflowed its stack") { "STACK OVERFLOW (8 MiB)" } else if out.status.code() == Some(124) { "over 60 s" } else { why.lines().next().unwrap_or("killed") });
                 break;
             };
-            let us: f64 = us.parse().unwrap();
-            if n * 4 > *most || us > 1e6 {
-                println!("{name:<45} {n:>9} {:>11.1} {:>12} {:>7}", us / 1e3, heap.parse::<usize>().unwrap() / 1024,
-                    last.map_or("-".into(), |l: f64| format!("n^{:.1}", (us / l).log2() / 2.0)));
+            let ms: f64 = ms.parse().unwrap();
+            if n * 4 > *most || ms > 1e3 {
+                println!("{name:<45} {n:>9} {ms:>11.1} {heap:>12} {:>7}",
+                    last.map_or("-".into(), |l: f64| format!("n^{:.1}", (ms / l).log2() / 2.0)));
             }
             if n >= *most { break; }
-            last = Some(us);
+            last = Some(ms);
             n = (n * 4).min(*most);
         }
     }

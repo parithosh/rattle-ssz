@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Writes the library with its contracts stripped, as a plain rustc crate, to OUT/src.
 #   tools/fuzz/strip.sh OUT
-# With SMALL=1, two size thresholds shrink, so that small inputs reach the code for large ones: the copy that `unpack`
-# makes above 1 MiB, and the hash planner's windows of 4,096 jobs.
+# With SMALL=1, size thresholds shrink, so that small inputs reach the code for large ones: the copy that `unpack`
+# makes above 1 MiB, and the hash planner's windows, parts and order of a large plan's jobs. It also takes the
+# way that a build for AVX-512 takes.
 set -euo pipefail
 mkdir -p "${1:?output directory}/src/structs" "$1/src/packed"
 root=$(realpath "$1"); out=$root/src
@@ -27,9 +28,19 @@ warnings = "allow"
 all = "allow"
 TOML
 if [ "${SMALL:-}" = 1 ]; then
-    sed -i 's/^const SHARED_LIMIT: usize = 1 << 20;$/const SHARED_LIMIT: usize = 64;/' "$out/packed.rs"
-    sed -i 's/^const WINDOW: usize = 4096;$/const WINDOW: usize = 40;/' "$out/packed/hash.rs"
-    grep -q 'SHARED_LIMIT: usize = 64' "$out/packed.rs" && grep -q 'WINDOW: usize = 40' "$out/packed/hash.rs"
+    while read file name old new; do
+        grep -q "^const $name: usize = $old;$" "$out/$file" || { echo "$file: no $name = $old" >&2; exit 1; }
+        sed -i "s/^const $name: usize = $old;$/const $name: usize = $new;/" "$out/$file"
+    done <<'TABLE'
+packed.rs SHARED_LIMIT 1\ <<\ 20 64
+packed/hash.rs WINDOW 4096 40
+packed/hash.rs LARGE 1\ <<\ 16 512
+packed/hash.rs LEVELS 256 9
+packed/hash.rs PART 1\ <<\ 16 64
+packed/hash.rs ROWS 4096 3
+TABLE
+    # And the code for the wide kernels, whose bodies are plain Rust here.
+    sed -i 's/^pub(crate) const WIDE: bool = false;$/pub(crate) const WIDE: bool = true;/' "$out/lanes.rs"
 fi
 # Private code that the harnesses reach: both root kernels, the views' field names and the example schemas.
 sed 's/pub(crate)/pub/' view_names.rs > "$out/names.rs"

@@ -48,6 +48,12 @@ impl<'a> Tape<'a> {
         tape
     }
 
+    /// No choices from the input, and the same ones each time: the packed and streaming paths, and the tree.
+    pub fn plain() -> Tape<'static> {
+        let features = 1 << F::Packed as u32 | 1 << F::Stream as u32 | 1 << F::Proof as u32;
+        Tape { data: &[], rng: 1, unions: 0, features }
+    }
+
     pub fn has(&self, f: F) -> bool {
         self.features >> (f as u32) & 1 == 1
     }

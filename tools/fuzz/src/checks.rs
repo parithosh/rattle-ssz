@@ -81,16 +81,16 @@ fn illegal(tape: &mut Tape, t: &T, s: &Schema) {
     describe(|| format!("{} type={t:?} wire={}", tape.features(), hex(&bytes)));
     if legal {
         let model = model::decode(t, &bytes).is_some();
-        check!("DEC-VERDICT", s.decode(&bytes).is_ok() == model, "model says {model}");
-        if !has_union(t) { check!("PACK-VERDICT", s.unpack(&bytes).is_ok() == model, "model says {model}"); }
+        check!(DEC_VERDICT, s.decode(&bytes).is_ok() == model, "model says {model}");
+        if !has_union(t) { check!(PACK_VERDICT, s.unpack(&bytes).is_ok() == model, "model says {model}"); }
         return;
     }
-    check!("TYPE-DECODE", s.decode(&bytes).is_err(), "an illegal type decodes");
-    check!("TYPE-UNPACK", s.unpack(&bytes).is_err(), "an illegal type unpacks");
-    check!("TYPE-PREPARE", s.prepare().is_err(), "an illegal type prepares");
-    check!("TYPE-DEFAULT", s.default_value().is_err(), "an illegal type has a default");
-    check!("TYPE-ENCODE", s.encode(&Value::Sequence(vec![])).is_err(), "an illegal type encodes");
-    check!("TYPE-TREE", s.tree(&Value::Bytes(vec![])).is_err(), "an illegal type has a root");
+    check!(TYPE_DECODE, s.decode(&bytes).is_err(), "an illegal type decodes");
+    check!(TYPE_UNPACK, s.unpack(&bytes).is_err(), "an illegal type unpacks");
+    check!(TYPE_PREPARE, s.prepare().is_err(), "an illegal type prepares");
+    check!(TYPE_DEFAULT, s.default_value().is_err(), "an illegal type has a default");
+    check!(TYPE_ENCODE, s.encode(&Value::Sequence(vec![])).is_err(), "an illegal type encodes");
+    check!(TYPE_TREE, s.tree(&Value::Bytes(vec![])).is_err(), "an illegal type has a root");
 }
 
 fn valid(tape: &mut Tape, t: &T, s: &Schema, v: &V) -> Vec<u8> {
@@ -98,19 +98,19 @@ fn valid(tape: &mut Tape, t: &T, s: &Schema, v: &V) -> Vec<u8> {
     let ours = value(v);
     describe(|| format!("{} type={t:?} wire={}", tape.features(), hex(&wire)));
     match s.encode(&ours) {
-        Ok(b) => check!("ENC-BYTES", b == wire, "encoded {}", hex(&b)),
-        Err(e) => crate::violated("ENC-VERDICT", format!("{e:?} for a valid value")),
+        Ok(b) => check!(ENC_BYTES, b == wire, "encoded {}", hex(&b)),
+        Err(e) => check!(ENC_VERDICT, false, "{e:?} for a valid value"),
     }
-    check!("ENC-SIZE", s.encoded_size(&ours).as_ref().ok() == Some(&wire.len()), "{:?}", s.encoded_size(&ours));
+    check!(ENC_SIZE, s.encoded_size(&ours).as_ref().ok() == Some(&wire.len()), "{:?}", s.encoded_size(&ours));
     let tree = SHA.tree(t, v);
     let root = SHA.root(&tree);
     match s.tree(&ours) {
         Ok(node) => {
-            check!("ROOT-TREE", node.root() == root, "root {} not {}", hex(&node.root()), hex(&root));
+            check!(ROOT_TREE, node.root() == root, "root {} not {}", hex(&node.root()), hex(&root));
             if tape.has(F::Proof) { proofs(tape, &node, &tree); }
             if tape.has(F::OtherHash) { other_hash(tape, t, s, v, &ours, &node); }
         }
-        Err(e) => crate::violated("ROOT-VERDICT", format!("{e:?} for a valid value")),
+        Err(e) => check!(ROOT_VERDICT, false, "{e:?} for a valid value"),
     }
     wire_bytes(tape, t, s, &wire);
     if tape.has(F::Stream) { encoders(tape, s, &ours, &wire); }
@@ -133,42 +133,44 @@ fn wire_bytes(tape: &mut Tape, t: &T, s: &Schema, bytes: &[u8]) {
 /// The library's decoders against a verdict and root from elsewhere.
 pub fn compare(tape: &mut Tape, t: &T, s: &Schema, bytes: &[u8], expected: Option<Value>, root: Option<Root>) {
     let ours = s.decode(bytes);
-    check!("DEC-VERDICT", ours.is_ok() == expected.is_some(), "ours {:?}, reference accepts: {}", ours.as_ref().err(), expected.is_some());
+    check!(DEC_VERDICT, ours.is_ok() == expected.is_some(), "ours {:?}, reference accepts: {}", ours.as_ref().err(), expected.is_some());
     if let Ok(v) = &ours {
-        check!("DEC-VALUE", Some(v) == expected.as_ref(), "decoded {v:?}");
-        check!("DEC-CANON", s.encode(v).as_deref() == Ok(bytes), "re-encoded {:?}", s.encode(v));
-        check!("ROOT-VALUE", s.hash_tree_root(v).ok() == root, "root {:?} not {root:?}", s.hash_tree_root(v));
+        check!(DEC_VALUE, Some(v) == expected.as_ref(), "decoded {v:?}");
+        check!(DEC_CANON, s.encode(v).as_deref() == Ok(bytes), "re-encoded {:?}", s.encode(v));
+        check!(ROOT_VALUE, s.hash_tree_root(v).ok() == root, "root {:?} not {root:?}", s.hash_tree_root(v));
+        // `hash_tree_root` goes through the packed path; `tree` is the recursive one.
+        if tape.has(F::Proof) { check!(ROOT_TREE, s.tree(v).ok().map(|t| t.root()) == root, "root of the tree"); }
     }
     if tape.has(F::Packed) || !tape.has(F::Stream) { packed(t, s, bytes, &ours, root); }
     if tape.has(F::Stream) {
         let mut whole = Decoder::new();
         let mut parts = s.stream_decoder();
         for chunk in chunks(tape, bytes) {
-            check!("STREAM-FEED", whole.feed(chunk).is_ok() && parts.feed(chunk).is_ok(), "a short chunk is refused");
+            check!(STREAM_FEED, whole.feed(chunk).is_ok() && parts.feed(chunk).is_ok(), "a short chunk is refused");
         }
-        check!("STREAM-BUFFERED", whole.finish(s) == ours, "Decoder differs from decode");
+        check!(STREAM_BUFFERED, whole.finish(s) == ours, "Decoder differs from decode");
         let parts = parts.finish();
-        check!("STREAM-VERDICT", parts.is_ok() == ours.is_ok(), "StreamDecoder {:?}, decode {:?}", parts.err(), ours.err());
-        check!("STREAM-VALUE", parts.ok() == ours.ok(), "StreamDecoder reads another value");
+        check!(STREAM_VERDICT, parts.is_ok() == ours.is_ok(), "StreamDecoder {:?}, decode {:?}", parts.err(), ours.err());
+        check!(STREAM_VALUE, parts.ok() == ours.ok(), "StreamDecoder reads another value");
     }
 }
 
 pub fn packed(t: &T, s: &Schema, bytes: &[u8], ours: &Result<Value, Error>, root: Option<Root>) {
     let record = s.unpack(bytes);
     if has_union(t) {
-        check!("PACK-UNION", record.is_err() || !matches!(t, T::Union(_)), "a legacy union unpacks");
+        check!(PACK_UNION, record.is_err() || !matches!(t, T::Union(_)), "a legacy union unpacks");
         if record.is_err() { return; }
     }
-    check!("PACK-VERDICT", record.is_ok() == ours.is_ok(), "unpack {:?}, decode {:?}", record.as_ref().err(), ours.as_ref().err());
+    check!(PACK_VERDICT, record.is_ok() == ours.is_ok(), "unpack {:?}, decode {:?}", record.as_ref().err(), ours.as_ref().err());
     let again = s.prepare().unwrap().unpack(bytes);
-    check!("PACK-PREPARED", again.as_ref().err() == record.as_ref().err(), "{:?} not {:?}", again.as_ref().err(), record.as_ref().err());
+    check!(PACK_PREPARED, again.as_ref().err() == record.as_ref().err(), "{:?} not {:?}", again.as_ref().err(), record.as_ref().err());
     let (Ok(record), Ok(again)) = (record, again) else {
         let e = s.unpack(bytes).err();
-        check!("PACK-ERROR", e.as_ref() == ours.as_ref().err(), "unpack {e:?}, decode {:?}", ours.as_ref().err());
+        check!(PACK_ERROR, e.as_ref() == ours.as_ref().err(), "unpack {e:?}, decode {:?}", ours.as_ref().err());
         return;
     };
-    check!("PACK-BYTES", record.encode() == bytes && again.encode() == bytes, "re-encoded {}", hex(&record.encode()));
-    check!("PACK-VALUE", Ok(&record.expand()) == ours.as_ref(), "expand gives another value");
+    check!(PACK_BYTES, record.encode() == bytes && again.encode() == bytes, "re-encoded {}", hex(&record.encode()));
+    check!(PACK_VALUE, Ok(&record.expand()) == ours.as_ref(), "expand gives another value");
     // `variable` gives the children at offsets, in order.
     let shape = if let Schema::Progressive(inner, _) = s { inner } else { s };
     if let (Schema::Container(fields), Ok(Value::Sequence(items))) = (shape, ours) {
@@ -176,15 +178,15 @@ pub fn packed(t: &T, s: &Schema, bytes: &[u8], ours: &Result<Value, Error>, root
         let mut n = 0;
         for (i, (f, v)) in at_offsets.enumerate() {
             let child = record.variable(i);
-            check!("PACK-CHILD", child.map(|c| c.encode()) == f.encode(v).ok(), "variable child {i}");
-            check!("PACK-CHILD", child.map(|c| c.hash_tree_root()) == f.hash_tree_root(v).ok(), "root of variable child {i}");
+            check!(PACK_CHILD, child.map(|c| c.encode()) == f.encode(v).ok(), "variable child {i}");
+            check!(PACK_CHILD, child.map(|c| c.hash_tree_root()) == f.hash_tree_root(v).ok(), "root of variable child {i}");
             n = i + 1;
         }
-        check!("PACK-CHILD", record.variable(n).is_none(), "a variable child past the last");
+        check!(PACK_CHILD, record.variable(n).is_none(), "a variable child past the last");
     }
     for (kernel, r) in [("default", record.hash_tree_root()), ("lanes", ssz::root_with_kernel(&record, false)),
                         ("wide", ssz::root_with_kernel(&record, true)), ("prepared", again.hash_tree_root())] {
-        check!("PACK-ROOT", Some(r) == root, "{kernel} root {} not {root:?}", hex(&r));
+        check!(PACK_ROOT, Some(r) == root, "{kernel} root {} not {root:?}", hex(&r));
     }
 }
 
@@ -203,20 +205,21 @@ fn chunks<'b>(tape: &mut Tape, mut bytes: &'b [u8]) -> Vec<&'b [u8]> {
 fn encoders(tape: &mut Tape, s: &Schema, v: &Value, wire: &[u8]) {
     let (mut a, mut b) = (s.encoder(v).unwrap(), s.value_encoder(v).unwrap());
     let (mut x, mut y) = (Vec::new(), Vec::new());
-    let most = if wire.len() > 2000 { 4000 } else { tape.pick(&[1, 3, 40, 4000]) };
+    // `ValueEncoder` holds a window of a 64th of the encoding for writes smaller than that.
+    let most = tape.pick(&[1, 3, 40, 4000]).max(wire.len() / 1000);
     while x.len() < wire.len() || y.len() < wire.len() {
         let n = 1 + tape.below(most);
         let left = wire.len() - x.len();
-        check!("STREAM-WRITE", a.write(&mut x, n) == n.min(left) && b.write(&mut y, n) == n.min(left), "a write of {n} is short");
-        check!("STREAM-LEFT", a.remaining() == wire.len() - x.len() && b.remaining() == wire.len() - y.len(), "wrong remaining");
-        check!("STREAM-BYTES", wire.starts_with(&x) && x == y, "wrote {} and {}", hex(&x), hex(&y));
+        check!(STREAM_WRITE, a.write(&mut x, n) == n.min(left) && b.write(&mut y, n) == n.min(left), "a write of {n} is short");
+        check!(STREAM_LEFT, a.remaining() == wire.len() - x.len() && b.remaining() == wire.len() - y.len(), "wrong remaining");
+        check!(STREAM_BYTES, wire[..x.len()][x.len() - n.min(left)..] == x[x.len() - n.min(left)..] && x[x.len() - n.min(left)..] == y[y.len() - n.min(left)..], "wrote {} and {}", hex(&x), hex(&y));
     }
 }
 
 fn default_value(t: &T, s: &Schema, v: &V) {
     let expected = model::default(t);
-    check!("DEFAULT", s.default_value().ok() == expected.as_ref().map(value), "{:?} not {expected:?}", s.default_value());
-    check!("IS-ZERO", s.is_zero(&value(v)) == (Some(v) == expected.as_ref()), "is_zero of {v:?}");
+    check!(DEFAULT, s.default_value().ok() == expected.as_ref().map(value), "{:?} not {expected:?}", s.default_value());
+    check!(IS_ZERO, s.is_zero(&value(v)) == (Some(v) == expected.as_ref()), "is_zero of {v:?}");
 }
 
 /// The value under a type like its own but for one change.
@@ -226,26 +229,26 @@ fn wrong_type(tape: &mut Tape, t: &T, v: &V) {
     let s = schema(&u);
     let v2 = value(v);
     let expected = if model::legal(&u) { model::encode(&u, v) } else { None };
-    check!("ENC-VERDICT", s.encode(&v2).ok() == expected, "{:?} not {expected:?}", s.encode(&v2));
-    check!("ENC-SIZE", s.encoded_size(&v2).ok() == expected.as_ref().map(Vec::len), "{:?}", s.encoded_size(&v2));
-    check!("ROOT-VERDICT", s.hash_tree_root(&v2).is_ok() == expected.is_some(), "a root without an encoding");
+    check!(ENC_VERDICT, s.encode(&v2).ok() == expected, "{:?} not {expected:?}", s.encode(&v2));
+    check!(ENC_SIZE, s.encoded_size(&v2).ok() == expected.as_ref().map(Vec::len), "{:?}", s.encoded_size(&v2));
+    check!(ROOT_VERDICT, s.hash_tree_root(&v2).is_ok() == expected.is_some(), "a root without an encoding");
 }
 
 fn other_hash(tape: &mut Tape, t: &T, s: &Schema, v: &V, ours: &Value, node: &Node) {
     let sha = node.root();
-    check!("HASH-SHA", node.root_with(&ssz::hashing::Sha256) == sha, "root_with(Sha256) is not the root");
+    check!(HASH_SHA, node.root_with(&ssz::hashing::Sha256) == sha, "root_with(Sha256) is not the root");
     let tree = ODD.tree(t, v);
     let root = ODD.root(&tree);
-    check!("HASH-ROOT", s.hash_tree_root_with(ours, &Odd) == Ok(root), "root under another hash");
+    check!(HASH_ROOT, s.hash_tree_root_with(ours, &Odd) == Ok(root), "root under another hash");
     let g = index(tape, &tree);
     let proof = node.prove_with(g, &Odd);
-    check!("HASH-NODE", node.get_with(g, &Odd) == ODD.node(&tree, g), "node {g} under another hash");
-    check!("HASH-PROVE", proof.is_some() == (g > 1 && ODD.node(&tree, g).is_some()), "proof of {g}");
+    check!(HASH_NODE, node.get_with(g, &Odd) == ODD.node(&tree, g), "node {g} under another hash");
+    check!(HASH_PROVE, proof.is_some() == (g > 1 && ODD.node(&tree, g).is_some()), "proof of {g}");
     if let Some(p) = proof {
-        check!("HASH-VERIFY", ssz::hashing::verify_proof_with(&p, g, root, &Odd), "proof of {g} fails");
+        check!(HASH_VERIFY, ssz::hashing::verify_proof_with(&p, g, root, &Odd), "proof of {g} fails");
         let gs = claims(tape, &tree);
         if let Some(m) = node.prove_many_with(&gs, &Odd) {
-            check!("HASH-MULTI", m.verify_with(&gs, root, &Odd), "multiproof of {gs:?} fails");
+            check!(HASH_MULTI, m.verify_with(&gs, root, &Odd), "multiproof of {gs:?} fails");
         }
     }
 }
@@ -297,15 +300,15 @@ fn proofs(tape: &mut Tape, node: &Node, tree: &Tree) {
     for _ in 0..4 {
         let g = index(tape, tree);
         let expected = SHA.node(tree, g);
-        check!("NODE-GET", node.get(g) == expected, "node {g}: {:?} not {expected:?}", node.get(g));
+        check!(NODE_GET, node.get(g) == expected, "node {g}: {:?} not {expected:?}", node.get(g));
         let proof = node.prove(g);
-        check!("PROOF-SOME", proof.is_some() == (g > 1 && expected.is_some()), "proof of {g}: {}", proof.is_some());
+        check!(PROOF_SOME, proof.is_some() == (g > 1 && expected.is_some()), "proof of {g}: {}", proof.is_some());
         let Some(p) = proof else { continue };
-        check!("PROOF-LEAF", Some(p.leaf) == expected, "leaf of {g}");
+        check!(PROOF_LEAF, Some(p.leaf) == expected, "leaf of {g}");
         let branch: Option<Vec<Root>> = (0..g.ilog2()).map(|i| SHA.node(tree, (g >> i) ^ 1)).collect();
-        check!("PROOF-BRANCH", Some(&p.siblings) == branch.as_ref(), "siblings of {g}");
-        check!("PROOF-VERIFY", p.verify(g, root), "proof of {g} fails");
-        check!("PROOF-INDEX", !p.verify(g ^ 1, root) || p.leaf == p.siblings[0], "proof of {g} passes for its sibling");
+        check!(PROOF_BRANCH, Some(&p.siblings) == branch.as_ref(), "siblings of {g}");
+        check!(PROOF_VERIFY, p.verify(g, root), "proof of {g} fails");
+        check!(PROOF_INDEX, !p.verify(g ^ 1, root) || p.leaf == p.siblings[0], "proof of {g} passes for its sibling");
         let mut bad = Proof { leaf: p.leaf, siblings: p.siblings.clone() };
         match tape.below(4) {
             0 => bad.leaf[tape.below(32)] ^= 1 << tape.below(8),
@@ -313,7 +316,7 @@ fn proofs(tape: &mut Tape, node: &Node, tree: &Tree) {
             2 => { bad.siblings.pop(); }
             _ => bad.siblings.push([0; 32]),
         }
-        check!("PROOF-FORGED", !bad.verify(g, root), "a changed proof of {g} passes");
+        check!(PROOF_FORGED, !bad.verify(g, root), "a changed proof of {g} passes");
     }
     let gs = claims(tape, tree);
     multiproof(tape, node, tree, &gs);
@@ -322,19 +325,19 @@ fn proofs(tape: &mut Tape, node: &Node, tree: &Tree) {
 fn multiproof(tape: &mut Tape, node: &Node, tree: &Tree, gs: &[u64]) {
     let root = SHA.root(tree);
     let helpers = helper_indices(gs);
-    check!("HELPERS", ssz::get_helper_indices(gs).ok() == helpers, "helpers of {gs:?}: {:?} not {helpers:?}", ssz::get_helper_indices(gs));
+    check!(HELPERS, ssz::get_helper_indices(gs).ok() == helpers, "helpers of {gs:?}: {:?} not {helpers:?}", ssz::get_helper_indices(gs));
     let expected = helpers.and_then(|hs| {
         let read = |gs: &[u64]| gs.iter().map(|g| SHA.node(tree, *g)).collect::<Option<Vec<Root>>>();
         Some((read(gs)?, read(&hs)?))
     });
     let proof = node.prove_many(gs);
-    check!("MULTI-SOME", proof.is_some() == expected.is_some(), "multiproof of {gs:?}: {}", proof.is_some());
+    check!(MULTI_SOME, proof.is_some() == expected.is_some(), "multiproof of {gs:?}: {}", proof.is_some());
     let (Some(p), Some((leaves, helpers))) = (proof, expected) else { return };
-    check!("MULTI-NODES", p.leaves == leaves && p.helpers == helpers, "nodes of {gs:?}");
-    check!("MULTI-VERIFY", p.verify(gs, root), "multiproof of {gs:?} fails");
+    check!(MULTI_NODES, p.leaves == leaves && p.helpers == helpers, "nodes of {gs:?}");
+    check!(MULTI_VERIFY, p.verify(gs, root), "multiproof of {gs:?} fails");
     let small = p.compress();
     let back = small.decompress();
-    check!("MULTI-COMPRESS", back.leaves == p.leaves && back.helpers == p.helpers && small.verify(gs, root), "compressed {gs:?}");
+    check!(MULTI_COMPRESS, back.leaves == p.leaves && back.helpers == p.helpers && small.verify(gs, root), "compressed {gs:?}");
     let mut bad = MultiProof { leaves: p.leaves.clone(), helpers: p.helpers.clone() };
     match tape.below(4) {
         0 => { let i = tape.below(bad.leaves.len()); bad.leaves[i][tape.below(32)] ^= 1 }
@@ -342,7 +345,7 @@ fn multiproof(tape: &mut Tape, node: &Node, tree: &Tree, gs: &[u64]) {
         2 => { bad.leaves.pop(); }
         _ => bad.helpers.push([0; 32]),
     }
-    check!("MULTI-FORGED", !bad.verify(gs, root), "a changed multiproof of {gs:?} passes");
+    check!(MULTI_FORGED, !bad.verify(gs, root), "a changed multiproof of {gs:?} passes");
 }
 
 /// The specification's JSON mapping. `None` where it has none: a legacy union's `None`.
@@ -380,13 +383,13 @@ fn decimal(le: &[u8]) -> String {
 fn json(tape: &mut Tape, t: &T, s: &Schema, v: &V, ours: &Value) {
     let expected = document(t, v);
     let doc = s.to_json(ours).ok();
-    check!("JSON-WRITE", doc == expected, "{doc:?} not {expected:?}");
+    check!(JSON_WRITE, doc == expected, "{doc:?} not {expected:?}");
     let Some(mut doc) = doc else { return };
-    check!("JSON-READ", s.from_json(&doc).as_ref() == Ok(ours), "read back {:?}", s.from_json(&doc));
+    check!(JSON_READ, s.from_json(&doc).as_ref() == Ok(ours), "read back {:?}", s.from_json(&doc));
     break_json(tape, &mut doc);
     if let Ok(v) = s.from_json(&doc) {
-        check!("JSON-STRICT", s.to_json(&v).as_ref() == Ok(&doc), "{doc:?} is read as {v:?}");
-        check!("JSON-ENCODES", s.encode(&v).is_ok(), "{doc:?} is read as a value that does not encode");
+        check!(JSON_STRICT, s.to_json(&v).as_ref() == Ok(&doc), "{doc:?} is read as {v:?}");
+        check!(JSON_ENCODES, s.encode(&v).is_ok(), "{doc:?} is read as a value that does not encode");
     }
 }
 
@@ -422,7 +425,7 @@ fn typed(tape: &mut Tape, t: &T, s: &Schema, v: &V) {
             T::Vector(t, _) | T::List(t, _) => !matches!(**t, T::Bool | T::Uint(_)),
             _ => false,
         };
-        check!("TYPED-SOME", !composite, "no typed access to a composite");
+        check!(TYPED_SOME, !composite, "no typed access to a composite");
         return;
     };
     let V::Seq(mut vs) = v.clone() else { return };
@@ -431,15 +434,15 @@ fn typed(tape: &mut Tape, t: &T, s: &Schema, v: &V) {
         let i = tape.below(vs.len());
         let field = match t { T::Container(ts) => &ts[i], T::Vector(t, _) | T::List(t, _) => &**t, _ => return };
         let new = tape.value(field, &mut 40);
-        check!("TYPED-SET", rooted.set(i, value(&new)).is_ok(), "set {i} to {new:?} is refused");
+        check!(TYPED_SET, rooted.set(i, value(&new)).is_ok(), "set {i} to {new:?} is refused");
         vs[i] = new;
-        check!("TYPED-GET", rooted.get(i) == Some(&value(&vs[i])), "get {i}");
+        check!(TYPED_GET, rooted.get(i) == Some(&value(&vs[i])), "get {i}");
     }
     let tree = SHA.tree(t, &V::Seq(vs.clone()));
-    check!("TYPED-ROOT", rooted.root() == SHA.root(&tree), "root after set, value {vs:?}");
+    check!(TYPED_ROOT, rooted.root() == SHA.root(&tree), "root after set, value {vs:?}");
     let g = index(tape, &tree);
-    check!("TYPED-NODE", rooted.tree().get(g) == SHA.node(&tree, g), "node {g} after set");
-    check!("TYPED-PAST", rooted.set(vs.len(), Value::None).is_err(), "set past the end");
+    check!(TYPED_NODE, rooted.tree().get(g) == SHA.node(&tree, g), "node {g} after set");
+    check!(TYPED_PAST, rooted.set(vs.len(), Value::None).is_err(), "set past the end");
 }
 
 /// Bytes for a consensus type: a generated value's, changed or not, or the input itself.
