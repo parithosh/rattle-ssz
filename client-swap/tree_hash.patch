@@ -1,0 +1,68 @@
+diff --git a/tree_hash_derive/src/lib.rs b/tree_hash_derive/src/lib.rs
+index c18d189..11ec5cb 100644
+--- a/tree_hash_derive/src/lib.rs
++++ b/tree_hash_derive/src/lib.rs
+@@ -122,6 +122,22 @@ pub fn tree_hash_derive(input: TokenStream) -> TokenStream {
+     }
+ }
+ 
++/// The module of `#[ssz(hook = "path")]`, whose `root` takes over a container's root, given the derived one as a closure.
++fn ssz_hook(item: &DeriveInput) -> Option<syn::Path> {
++    let mut hook = None;
++    for attr in item.attrs.iter().filter(|a| a.path().is_ident("ssz")) {
++        attr.parse_nested_meta(|meta| {
++            let value: syn::LitStr = meta.value()?.parse()?;
++            if meta.path.is_ident("hook") {
++                hook = Some(value.parse()?);
++            }
++            Ok(())
++        })
++        .expect("ssz attributes are name = \"value\"");
++    }
++    hook
++}
++
+ fn tree_hash_derive_struct(
+     item: &DeriveInput,
+     struct_data: &DataStruct,
+@@ -209,6 +225,22 @@ fn tree_hash_derive_struct(
+         )
+     };
+ 
++    let mut root = quote! {
++        let mut hasher = #hasher_init;
++
++        #(
++            hasher.write(#field_hashes.as_slice())
++                .expect("tree hash derive should not apply too many leaves");
++        )*
++
++        let container_root = hasher.finish().expect("tree hash derive should not have a remaining buffer");
++
++        #mixin_logic
++    };
++    if let Some(hook) = ssz_hook(item) {
++        root = quote! { #hook::root(self, || { #root }) };
++    }
++
+     let output = quote! {
+         impl #impl_generics tree_hash::TreeHash for #name #ty_generics #where_clause {
+             fn tree_hash_type() -> tree_hash::TreeHashType {
+@@ -228,16 +260,7 @@ fn tree_hash_derive_struct(
+             }
+ 
+             fn tree_hash_root(&self) -> tree_hash::Hash256 {
+-                let mut hasher = #hasher_init;
+-
+-                #(
+-                    hasher.write(#field_hashes.as_slice())
+-                        .expect("tree hash derive should not apply too many leaves");
+-                )*
+-
+-                let container_root = hasher.finish().expect("tree hash derive should not have a remaining buffer");
+-
+-                #mixin_logic
++                #root
+             }
+         }
+     };

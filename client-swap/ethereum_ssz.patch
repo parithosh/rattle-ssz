@@ -1,0 +1,160 @@
+diff --git a/ssz_derive/src/lib.rs b/ssz_derive/src/lib.rs
+index e2564b1..a649fbb 100644
+--- a/ssz_derive/src/lib.rs
++++ b/ssz_derive/src/lib.rs
+@@ -207,6 +207,9 @@ struct StructOpts {
+     enum_behaviour: Option<String>,
+     #[darling(default)]
+     struct_behaviour: Option<String>,
++    /// A module whose `append` and `decode` take over a container's codec, given the derived one as a closure.
++    #[darling(default)]
++    hook: Option<syn::Path>,
+ }
+ 
+ /// Field-level configuration.
+@@ -430,6 +433,26 @@ fn ssz_encode_derive_struct(derive_input: &DeriveInput, struct_data: &DataStruct
+         }
+     }
+ 
++    let mut append = quote! {
++        let mut offset: usize = 0;
++        #(
++            offset = offset
++                .checked_add(#field_fixed_len)
++                .expect("encode ssz_append offset overflow");
++        )*
++
++        let mut encoder = ssz::SszEncoder::container(buf, offset);
++
++        #(
++            #field_encoder_append;
++        )*
++
++        encoder.finalize();
++    };
++    if let Some(hook) = StructOpts::from_derive_input(derive_input).unwrap().hook {
++        append = quote! { #hook::append(self, buf, |buf: &mut Vec<u8>| { #append }) };
++    }
++
+     let output = quote! {
+         impl #impl_generics ssz::Encode for #name #ty_generics #where_clause {
+             fn is_ssz_fixed_len() -> bool {
+@@ -478,20 +501,7 @@ fn ssz_encode_derive_struct(derive_input: &DeriveInput, struct_data: &DataStruct
+             }
+ 
+             fn ssz_append(&self, buf: &mut Vec<u8>) {
+-                let mut offset: usize = 0;
+-                #(
+-                    offset = offset
+-                        .checked_add(#field_fixed_len)
+-                        .expect("encode ssz_append offset overflow");
+-                )*
+-
+-                let mut encoder = ssz::SszEncoder::container(buf, offset);
+-
+-                #(
+-                    #field_encoder_append;
+-                )*
+-
+-                encoder.finalize();
++                #append
+             }
+         }
+     };
+@@ -1048,6 +1058,51 @@ fn ssz_decode_derive_struct(item: &DeriveInput, struct_data: &DataStruct) -> Tok
+         fixed_lens.push(ssz_fixed_len);
+     }
+ 
++    let mut decode = quote! {
++        if <Self as ssz::Decode>::is_ssz_fixed_len() {
++            if __bytes.len() != <Self as ssz::Decode>::ssz_fixed_len() {
++                return Err(ssz::DecodeError::InvalidByteLength {
++                    len: __bytes.len(),
++                    expected: <Self as ssz::Decode>::ssz_fixed_len(),
++                });
++            }
++
++            #(
++                #fixed_decodes
++            )*
++
++            Ok(Self {
++                #(
++                    #field_names,
++                )*
++            })
++        } else {
++            let mut builder = ssz::SszDecoderBuilder::new(__bytes);
++
++            #(
++                #register_types
++            )*
++
++            let mut decoder = builder.build()?;
++
++            #(
++                #decodes
++            )*
++
++
++            Ok(Self {
++                #(
++                    #field_names,
++                )*
++            })
++        }
++    };
++    if let Some(hook) = StructOpts::from_derive_input(item).unwrap().hook {
++        decode = quote! {
++            #hook::decode(__bytes, |__bytes: &[u8]| -> std::result::Result<Self, ssz::DecodeError> { #decode })
++        };
++    }
++
+     let output = quote! {
+         impl #impl_generics ssz::Decode for #name #ty_generics #where_clause {
+             fn is_ssz_fixed_len() -> bool {
+@@ -1072,43 +1127,7 @@ fn ssz_decode_derive_struct(item: &DeriveInput, struct_data: &DataStruct) -> Tok
+             }
+ 
+             fn from_ssz_bytes(__bytes: &[u8]) -> std::result::Result<Self, ssz::DecodeError> {
+-                if <Self as ssz::Decode>::is_ssz_fixed_len() {
+-                    if __bytes.len() != <Self as ssz::Decode>::ssz_fixed_len() {
+-                        return Err(ssz::DecodeError::InvalidByteLength {
+-                            len: __bytes.len(),
+-                            expected: <Self as ssz::Decode>::ssz_fixed_len(),
+-                        });
+-                    }
+-
+-                    #(
+-                        #fixed_decodes
+-                    )*
+-
+-                    Ok(Self {
+-                        #(
+-                            #field_names,
+-                        )*
+-                    })
+-                } else {
+-                    let mut builder = ssz::SszDecoderBuilder::new(__bytes);
+-
+-                    #(
+-                        #register_types
+-                    )*
+-
+-                    let mut decoder = builder.build()?;
+-
+-                    #(
+-                        #decodes
+-                    )*
+-
+-
+-                    Ok(Self {
+-                        #(
+-                            #field_names,
+-                        )*
+-                    })
+-                }
++                #decode
+             }
+         }
+     };
