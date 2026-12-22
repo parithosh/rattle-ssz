@@ -880,8 +880,8 @@ impl Order {
     }
 }
 
-// Batches of up to `width` jobs, by their places in a plan where the first is at `from`, and how many each has. Each job in turn joins the first batch with room past the
-// batches of its children.
+// Batches of up to `width` jobs, by their places in a plan where the first is at `from`, and how many each has. Each
+// job in turn joins the first batch with room past the batches of its children.
 #[total]
 fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
     if jobs.is_empty() { return (Vec::new(), Vec::new()); }
@@ -891,8 +891,8 @@ fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>
     let mut after = vec![0; n];
     let mut slots = Vec::with_capacity(jobs.len() / 8);
     let mut taken = Vec::with_capacity(jobs.len() / 8);
-    // A bit for each batch with room.
-    let mut open = [!0u64; 64];
+    // Every batch before this one is full.
+    let mut low = 0;
     // The longest chains first, so that the other jobs fill the lanes beside them.
     let mut length = top;
     let mut k = peek(&first, top);
@@ -905,13 +905,9 @@ fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>
         if k == 0 || k > jobs.len() { return (slots, taken); }
         let q = jobs[k - 1];
         let ready = peek(&after, q.left.wrapping_sub(base)).max(peek(&after, q.right.wrapping_sub(base)));
-        let mut w = ready / 64 % 64;
-        let mut free = open[w] & (!0u64 << (ready % 64));
-        while free == 0 && w < 63 {
-            w += 1;
-            free = open[w];
-        }
-        let mut t = if free == 0 { taken.len() } else { (w % 64) * 64 + free.trailing_zeros() as usize };
+        let mut t = if ready > low { ready } else { low };
+        while t < taken.len() && taken[t] as usize >= width { t += 1; }
+        if ready <= low { low = t; }
         if t >= taken.len() {
             t = taken.len();
             slots.push([0; 16]);
@@ -921,7 +917,6 @@ fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>
         if t < slots.len() && have < 16 { slots[t][have] = short(from.wrapping_add(k - 1)); }
         poke(&mut taken, t, have.wrapping_add(1));
         poke(&mut after, q.out.wrapping_sub(base), t.wrapping_add(1));
-        if have.wrapping_add(1) >= width { open[t / 64 % 64] &= !(1u64 << (t % 64)); }
         k = peek(&next, k - 1);
         left -= 1;
     }
@@ -1084,7 +1079,7 @@ fn hash_wide(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32],
 #[inline(always)]
 #[total]
 fn hash_batch(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32], wide: bool, lanes: &[core::simd::u32x8; 64], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512])
-    requires { (length batch.now ≤ 16) × ((j : ℕ) → j < 8 → specs.column lanes.now j ≡ specs.expand specs.pad_block 48) }
+    requires { (length batch.now ≤ 16) × ((wide ≡ false) → (j : ℕ) → j < 8 → specs.column lanes.now j ≡ specs.expand specs.pad_block 48) }
     ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
     if batch.len() == 1 {
@@ -1136,7 +1131,8 @@ pub(crate) fn start(size: usize) -> Plan
 fn run(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], order: Order, wide: bool)
     ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
-    let lanes = sha256::padding();
+    // Only the narrow kernel reads the padding schedule.
+    let lanes = if wide { [core::simd::u32x8::splat(0); 64] } else { sha256::padding() };
     let mut messages = [0; 1024];
     let mut sched = [0; 1024];
     let mut digests = [0; 512];
