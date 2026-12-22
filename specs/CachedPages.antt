@@ -1,0 +1,688 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌
+from std.List use List, [], ◌∷◌, ◌++◌, map, append-nil, append_assoc
+from std.Bool use Bool, false, true
+from std.Path use ap₂, ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Option use some, none
+from native.List use get_elem?, length-set, get_or-set_same, get_or-set-ne, take-set_of_le, drop-set_of_lt, take-append_of_le, drop-append_of_le, take-take, drop-drop, drop-take, drop-append, length-take_of_le, length-take, length-drop, take-append-drop, set, get_or, length-append, take_of_length-le, drop_of_length-le, length, take, drop, length-map
+from native.Nat use div-eq_of_eq-mul_left, min-eq_left, pow-suc, pow-le-pow_right, div-add-mod', mod-lt, mul-le-mul_left, suc-mul, mul_comm, mul_assoc, mul-add
+from package.Rattle.ssz.specs.StructsList use piece_at, joined, joined_length, uniform_writes, uniform_count
+from package.Rattle.ssz.specs use list_ext, Schema, Value, root, pair, zero_root, tree_root, basic, row, marked, chunk_at, chunk_roots, chunks, chunk_count, at, values
+from package.Rattle.ssz.specs.Cached use run, leaves, pack, Good, Sized, Item, halves_root, sized_halves
+
+-- A page: the items under 128 chunks, and the hashes of the 127 nodes above those in heap order. Node 1 is the top one,
+-- node k has 2k and 2k + 1 below it, and node 64 + j is over the chunks 2j and 2j + 1. `fresh` marks the hashes that
+-- are still those of the items.
+
+-- The hashes above the lowest level: a fresh one pairs the two fresh ones below it.
+abbrev pub Linked : List (List ℕ) → List Bool → Type 0
+Linked hs fs = (k : ℕ) → 1 ≤ k → k < 64 → marked fs k →
+    marked fs (2 * k) × marked fs (2 * k + 1) × (row hs k ≡ pair (row hs (2 * k)) (row hs (2 * k + 1)))
+
+-- The items under two chunks, `p` at a time.
+abbrev pub cell : {A : Type 0} → ℕ → List A → ℕ → List A
+cell p xs j = take p (drop (p * j) xs)
+
+abbrev pub bottom : {A : Type 0} → Schema → (A → Value) → List A → List ℕ
+bottom s v xs = root (tree_root 1 (leaves s (map v xs)))
+
+abbrev pub twice : Schema → ℕ → ℕ
+twice s w = 2 * pack s w
+
+abbrev pub bottoms : {A : Type 0} → Schema → ℕ → (A → Value) → List A → ℕ → List ℕ
+bottoms s w v xs j = bottom s v (cell (twice s w) xs j)
+
+-- The lowest level's hashes, against the items.
+abbrev pub Fits : {A : Type 0} → Schema → ℕ → (A → Value) → List A → List (List ℕ) → List Bool → Type 0
+Fits s w v xs hs fs = (j : ℕ) → j < 64 → marked fs (64 + j) → row hs (64 + j) ≡ bottom s v (cell (twice s w) xs j)
+
+-- The same, against any hashes `f` of two chunks.
+abbrev pub Low : (ℕ → List ℕ) → List (List ℕ) → List Bool → Type 0
+Low f hs fs = (j : ℕ) → j < 64 → marked fs (64 + j) → row hs (64 + j) ≡ f j
+
+-- Pair `q` of a batch's messages.
+abbrev pub Held : List ℕ → ℕ → List ℕ → List ℕ → Type 0
+Held m q a b = (length a ≡ 32) × (length b ≡ 32) × ((t : ℕ) → t < 32 → (at m (64 * q + t) ≡ at a t) × (at m (64 * q + 32 + t) ≡ at b t))
+
+-- What hashing adds: more hashes, none of them changed.
+abbrev pub Grows : List (List ℕ) → List Bool → List (List ℕ) → List Bool → Type 0
+Grows hs fs gs es = (k : ℕ) → marked fs k → marked es k × (row gs k ≡ row hs k)
+
+-- And none on the lowest level.
+abbrev pub Upper : List Bool → List Bool → Type 0
+Upper fs es = (j : ℕ) → marked es (64 + j) → marked fs (64 + j)
+
+sized_part : {A : Type 0} → (s : Schema) (w n m : ℕ) (v : A → Value) (xs : List A) → Sized s w (map v xs) → Sized s w (map v (take n (drop m xs)))
+sized_part s w n m v xs ok =
+    let a = (sized_halves s w v (take m xs) (drop m xs)).1 (subst (λ x. Sized s w (map v x)) (sym (take-append-drop m xs)) ok) in
+    ((sized_halves s w v (take n (drop m xs)) (drop n (drop m xs))).1 (subst (λ x. Sized s w (map v x)) (sym (take-append-drop n (drop m xs))) a.1)).0
+
+-- Twice as many items are two runs, the first one full unless the second is empty.
+take_two : {A : Type 0} → (q i : ℕ) (xs : List A) →
+    let a = take q (drop (q * (2 * i)) xs) in let b = take q (drop (q * (2 * i + 1)) xs) in
+    (take (2 * q) (drop (2 * q * i) xs) ≡ a ++ b) × (length a ≤ q) × (length b ≤ q) × ((b ≡ []) ⊎ (length a ≡ q))
+take_two q i xs =
+    let e0 : 2 * q * i ≡ q * (2 * i) = grind (mul_comm 2 q, mul_assoc q 2 i) in
+    let e1 : q * (2 * i + 1) ≡ q * (2 * i) + q = grind (mul-add q (2 * i) 1) in
+    let r = drop (q * (2 * i)) xs in
+    let dd : drop q r ≡ drop (q * (2 * i + 1)) xs = drop-drop q (q * (2 * i)) xs ∙ ap (λ k. drop k xs) (sym e1) in
+    let t : take (2 * q) r ≡ take q r ++ take q (drop q r) =
+        sym (take-append-drop q (take (2 * q) r))
+          ∙ ap (λ x. x ++ drop q (take (2 * q) r)) (take-take q (2 * q) r ∙ ap (λ k. take k r) (min-eq_left omega))
+          ∙ ap (λ x. take q r ++ x) (drop-take q (2 * q) r ∙ ap (λ k. take k (drop q r)) omega) in
+    let la = length-take q r in let lb = length-take q (drop q r) in
+    let full : (take q (drop q r) ≡ []) ⊎ (length (take q r) ≡ q) =
+        let cases : (q ≤ length r) ⊎ (length r ≤ q) = omega in
+        elim cases [
+            inl le ↦ inr (length-take_of_le q r le)
+          | inr le ↦ inl (ap (take q) (drop_of_length-le r {i = q} le) ∙ take_of_length-le [] {i = q} omega) ] in
+    (ap (λ k. take (2 * q) (drop k xs)) e0 ∙ t ∙ ap (λ x. take q r ++ take q x) dd,
+     grind (la), subst (λ x. length (take q x) ≤ q) dd (grind (lb)),
+     subst (λ x. (take q x ≡ []) ⊎ (length (take q r) ≡ q)) dd full)
+
+-- A fresh hash n levels above the lowest is the root of its items.
+node_root : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs : List A) (hs : List (List ℕ)) (fs : List Bool) →
+    Item s w → Sized s w (map v xs) → Linked hs fs → Fits s w v xs hs fs →
+    (n m i : ℕ) → n + m ≡ 6 → i < 2 ^ m → marked fs (2 ^ m + i) → let q = pack s w * 2 ^ suc n in
+    row hs (2 ^ m + i) ≡ root (tree_root (suc n) (leaves s (map v (take q (drop (q * i) xs)))))
+node_root s w v xs hs fs it ok link fit zero m i sum lt fresh =
+    let six : m ≡ 6 = omega in
+    let e : 2 ^ m ≡ 64 = ap (λ k. 2 ^ k) six in
+    let q : pack s w * 2 ^ 1 ≡ twice s w = mul_comm (pack s w) 2 in
+    rw (e, q) (fit i (omega only (lt, e)) (subst (λ k. marked fs (k + i)) e fresh))
+node_root s w v xs hs fs it ok link fit (suc n) m i sum lt fresh =
+    let k = 2 ^ m + i in let q = pack s w * 2 ^ suc n in
+    let up = pow-suc 2 m in
+    let pos = pow-le-pow_right {n = 2} omega {i = 0} {j = m} omega in
+    let cap = pow-le-pow_right {n = 2} omega {i = m} {j = 5} (omega only (sum)) in
+    let l = link k (omega only (pos)) (omega only (cap, lt)) fresh in
+    let el : 2 * k ≡ 2 ^ suc m + 2 * i = omega only (up) in
+    let er : 2 * k + 1 ≡ 2 ^ suc m + (2 * i + 1) = omega only (up) in
+    let a = node_root s w v xs hs fs it ok link fit n (suc m) (2 * i) omega (omega only (up, lt)) (subst (λ j. marked fs j) el l.0) in
+    let b = node_root s w v xs hs fs it ok link fit n (suc m) (2 * i + 1) omega (omega only (up, lt)) (subst (λ j. marked fs j) er l.1) in
+    let two = take_two q i xs in
+    let xa = take q (drop (q * (2 * i)) xs) in let xb = take q (drop (q * (2 * i + 1)) xs) in
+    let small : suc n < 16 = omega in
+    let ga : Good s w (run (suc n) xa none) = (two.1, omega, inr small) in
+    let gb : Good s w (run (suc n) xb none) = (two.2, omega, inr small) in
+    let whole = halves_root s w v (suc (suc n)) (run (suc n) xa none) (run (suc n) xb none) none it (ga, gb, refl, refl, omega, two.3)
+        (sized_part s w q (q * (2 * i)) v xs ok) in
+    let wide : pack s w * 2 ^ suc (suc n) ≡ 2 * q = grind (pow-suc 2 (suc n), mul_comm (pack s w) 2, mul_assoc (pack s w) 2 (2 ^ suc n), mul_assoc 2 (pack s w) (2 ^ suc n)) in
+    let same : root (tree_root (suc (suc n)) (leaves s (map v (take (2 * q) (drop (2 * q * i) xs))))) ≡ row hs k =
+        ap (λ x. root (tree_root (suc (suc n)) (leaves s (map v x)))) two.0 ∙ whole
+          ∙ ap (λ r. pair r (root (tree_root (suc n) (leaves s (map v xb))))) (sym a ∙ ap (row hs) (sym el))
+          ∙ ap (pair (row hs (2 * k))) (sym b ∙ ap (row hs) (sym er)) ∙ sym l.2 in
+    rw (wide) (sym same)
+
+-- The top hash, if it is fresh, is the root of all the items.
+pub top_root : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs : List A) (hs : List (List ℕ)) (fs : List Bool) →
+    Item s w → Sized s w (map v xs) → length xs ≤ pack s w * 2 ^ 7 → Linked hs fs → Fits s w v xs hs fs → marked fs 1 →
+    row hs 1 ≡ root (tree_root 7 (leaves s (map v xs)))
+top_root s w v xs hs fs it ok small link fit fresh =
+    let h = node_root s w v xs hs fs it ok link fit 6 0 0 refl omega fresh in
+    let all : take (pack s w * 2 ^ 7) (drop (pack s w * 2 ^ 7 * 0) xs) ≡ xs = grind (take_of_length-le xs {i = pack s w * 2 ^ 7} small) in
+    h ∙ ap (λ x. root (tree_root 7 (leaves s (map v x)))) all
+
+-- Two chunks' tree, from their bytes.
+pub two_chunks : (b : List ℕ) → length b ≤ 64 → root (tree_root 1 (chunk_roots b)) ≡ pair (chunk_at b 0) (chunk_at b 1)
+unfolding chunks tree_root zero_root
+two_chunks b small =
+    let cases : (length b ≡ 0) ⊎ (((0 < length b) × (length b ≤ 32)) ⊎ (32 < length b)) = omega in
+    elim cases [
+      inl e ↦ let c : chunk_count (length b) ≡ 0 = omega only (e) in
+          let d0 = drop_of_length-le b {i = 32 * 0} (omega only (e)) in let d1 = drop_of_length-le b {i = 32 * 1} (omega only (e)) in grind (c, d0, d1)
+    | inr (inl e) ↦ let c : chunk_count (length b) ≡ 1 = omega only (e) in
+          let d1 = drop_of_length-le b {i = 32 * 1} (omega only (e)) in grind (c, d1)
+    | inr (inr e) ↦ let c : chunk_count (length b) ≡ 2 = omega only (e, small) in grind (c) ]
+
+-- ---- writes
+
+-- Item i is under two chunks only.
+pub cell_set : {A : Type 0} → (p : ℕ) (xs : List A) (i j : ℕ) (a : A) → 0 < p → j ≢ i / p → cell p (set xs i a) j ≡ cell p xs j
+cell_set {A = A} p xs i j a pos ne =
+    let d = div-add-mod' i p in let r = mod-lt i pos in let q = i / p in
+    let cases : (suc q ≤ j) ⊎ (suc j ≤ q) = omega only (ne) in
+    elim cases [
+      inl after ↦
+        let far : i < p * j = omega only (d, r, mul-le-mul_left p after, mul_comm p q, mul-add p q 1, mul_comm p (suc q), suc-mul q p) in
+        ap (take p) (drop-set_of_lt (p * j) xs i a far)
+    | inr before ↦
+        let near : p * j + p ≤ i = omega only (d, r, mul-le-mul_left p before, mul_comm p q, mul_comm p (suc j), suc-mul j p, mul_comm p j) in
+        let two : (ys : List A) → cell p ys j ≡ drop (p * j) (take (p * j + p) ys) =
+            λ ys. sym (drop-take (p * j) (p * j + p) ys ∙ ap (λ k. take k (drop (p * j) ys)) omega) in
+        two (set xs i a) ∙ ap (drop (p * j)) (take-set_of_le (p * j + p) xs i a near) ∙ sym (two xs) ]
+
+pub cell_snoc : {A : Type 0} → (p : ℕ) (xs : List A) (j : ℕ) (a : A) → 0 < p → j ≢ length xs / p → cell p (xs ++ [ a ]) j ≡ cell p xs j
+cell_snoc {A = A} p xs j a pos ne =
+    let i = length xs in let d = div-add-mod' i p in let r = mod-lt i pos in let q = i / p in
+    let size : length (xs ++ [ a ]) ≡ suc i = omega only (length-append xs [ a ]) in
+    let cases : (suc q ≤ j) ⊎ (suc j ≤ q) = omega only (ne) in
+    elim cases [
+      inl after ↦
+        let far : i < p * j = omega only (d, r, mul-le-mul_left p after, mul_comm p q, mul_comm p (suc q), suc-mul q p) in
+        ap (take p) (drop_of_length-le (xs ++ [ a ]) {i = p * j} (omega only (far, size)) ∙ sym (drop_of_length-le xs {i = p * j} (omega only (far))))
+    | inr before ↦
+        let near : p * j + p ≤ i = omega only (d, r, mul-le-mul_left p before, mul_comm p q, mul_comm p (suc j), suc-mul j p, mul_comm p j) in
+        let two : (ys : List A) → cell p ys j ≡ drop (p * j) (take (p * j + p) ys) =
+            λ ys. sym (drop-take (p * j) (p * j + p) ys ∙ ap (λ k. take k (drop (p * j) ys)) omega) in
+        two (xs ++ [ a ]) ∙ ap (drop (p * j)) (take-append_of_le (p * j + p) xs [ a ] near) ∙ sym (two xs) ]
+
+-- ---- part of a list's pages, found by where their items start
+
+pub part_left : {A : Type 0} → (o n : ℕ) (xs ys : List A) → o + n ≤ length xs → take n (drop o (xs ++ ys)) ≡ take n (drop o xs)
+part_left o n xs ys le = ap (take n) (drop-append_of_le o xs ys omega) ∙ take-append_of_le n (drop o xs) ys (omega only (le, length-drop o xs))
+
+pub part_right : {A : Type 0} → (o n : ℕ) (xs ys : List A) → length xs ≤ o → take n (drop o (xs ++ ys)) ≡ take n (drop (o - length xs) ys)
+part_right o n xs ys le = ap (take n) (drop-append o xs ys ∙ ap (λ z. z ++ drop (o - length xs) ys) (drop_of_length-le xs {i = o} le))
+
+-- ---- one node's hash, forgotten or found
+
+-- Part way up from node 64 + j, about to forget node k: only its own link may be broken.
+abbrev pub Touched : List Bool → ℕ → List Bool → ℕ → Type 0
+Touched old j now k = (length now ≡ 128) × (k < 128) × ((i : ℕ) → marked now i → marked old i) ×
+    ((k ≡ 64 + j) ⊎ (marked now (64 + j) → ⊥)) ×
+    ((i : ℕ) → 1 ≤ i → i < 64 → marked now i → (i ≡ k) ⊎ (marked now (2 * i) × marked now (2 * i + 1)))
+
+unmark : (fs : List Bool) (k i : ℕ) → k < length fs → marked (set fs k false) i → (i ≢ k) × marked fs i
+unmark fs k i lt m =
+    let cases : (i ≡ k) ⊎ (i ≢ k) = omega in
+    elim cases [
+        inl e ↦ absurd (grind (get_or-set_same fs k false false lt, subst (λ x. marked (set fs k false) x) e m))
+      | inr ne ↦ (ne, sym (get_or-set-ne fs k i false false (λ e. ne (sym e))) ∙ m) ]
+
+mark : (fs : List Bool) (k i : ℕ) → k < length fs → marked (set fs k true) i → (i ≡ k) ⊎ ((i ≢ k) × marked fs i)
+mark fs k i lt m =
+    let cases : (i ≡ k) ⊎ (i ≢ k) = omega in
+    elim cases [ inl e ↦ inl e | inr ne ↦ inr (ne, sym (get_or-set-ne fs k i true false (λ e. ne (sym e))) ∙ m) ]
+
+mark_same : (fs : List Bool) (k : ℕ) → k < length fs → marked (set fs k true) k
+mark_same fs k lt = get_or-set_same fs k true false lt
+
+mark_keeps : (fs : List Bool) (k i : ℕ) → k < length fs → marked fs i → marked (set fs k true) i
+mark_keeps fs k i lt m =
+    let cases : (i ≡ k) ⊎ (i ≢ k) = omega in
+    elim cases [ inl e ↦ subst (λ x. marked (set fs k true) x) (sym e) (mark_same fs k lt) | inr ne ↦ get_or-set-ne fs k i true false (λ e. ne (sym e)) ∙ m ]
+
+unmark_keeps : (fs : List Bool) (k i : ℕ) → i ≢ k → marked fs i → marked (set fs k false) i
+unmark_keeps fs k i ne m = get_or-set-ne fs k i false false (λ e. ne (sym e)) ∙ m
+
+pub touched_start : (hs : List (List ℕ)) (fs : List Bool) (j : ℕ) → length fs ≡ 128 → j < 64 → Linked hs fs → Touched fs j fs (64 + j)
+touched_start hs fs j len lt link = (len, omega, (λ i m. m), inl refl, λ i pos small m. let l = link i pos small m in inr (l.0, l.1))
+
+pub touched_step : (old : List Bool) (j : ℕ) (fs : List Bool) (k : ℕ) → 0 < k → Touched old j fs k → Touched old j (set fs k false) (k / 2)
+touched_step old j fs k pos t =
+    let in_range : k < length fs = omega only (t.0, t.1) in
+    (length-set fs k false ∙ t.0, omega only (t.1), (λ i m. t.2 i (unmark fs k i in_range m).1),
+     inr (λ m. let u = unmark fs k (64 + j) in_range m in elim t.3 [ inl e ↦ u.0 (sym e) | inr not ↦ not u.1 ]),
+     λ i one small m. let u = unmark fs k i in_range m in
+       elim (t.4 i one small u.1) [
+         inl e ↦ absurd (u.0 e)
+       | inr two ↦
+           let half : (i ≡ k / 2) ⊎ ((2 * i ≢ k) × (2 * i + 1 ≢ k)) =
+               let c : (i ≡ k / 2) ⊎ (i ≢ k / 2) = omega in
+               elim c [ inl e ↦ inl e | inr ne ↦ inr ((λ e. ne omega), (λ e. ne omega)) ] in
+           elim half [ inl e ↦ inl e | inr ne ↦ inr (unmark_keeps fs k (2 * i) ne.0 two.0, unmark_keeps fs k (2 * i + 1) ne.1 two.1) ] ])
+
+pub touched_linked : (hs : List (List ℕ)) (old : List Bool) (j : ℕ) (fs : List Bool) → Linked hs old → Touched old j fs 0 → Linked hs fs
+touched_linked hs old j fs link t i pos small m =
+    elim (t.4 i pos small m) [ inl e ↦ absurd (omega only (e, pos)) | inr two ↦ (two.0, two.1, (link i pos small (t.2 i m)).2) ]
+
+pub touched_gone : (old : List Bool) (j : ℕ) (fs : List Bool) → Touched old j fs 0 → marked fs (64 + j) → ⊥
+touched_gone old j fs t m = elim t.3 [ inl e ↦ absurd (omega only (e)) | inr not ↦ not m ]
+
+-- A new hash at node k, which had none.
+pub kept_grows : (hs : List (List ℕ)) (fs : List Bool) (k : ℕ) (h : List ℕ) → length hs ≡ 128 → length fs ≡ 128 → k < 128 → (marked fs k → ⊥) →
+    Grows hs fs (set hs k h) (set fs k true)
+kept_grows hs fs k h lh lf lt none_yet i m =
+    let ne : i ≢ k = λ e. none_yet (subst (λ x. marked fs x) e m) in
+    (mark_keeps fs k i (omega only (lf, lt)) m, get_or-set-ne hs k i h [] (λ e. ne (sym e)))
+
+pub kept_row : (hs : List (List ℕ)) (k : ℕ) (h : List ℕ) → length hs ≡ 128 → k < 128 → row (set hs k h) k ≡ h
+kept_row hs k h lh lt = get_or-set_same hs k h [] (omega only (lh, lt))
+
+pub kept_marks : (fs : List Bool) (k i : ℕ) → length fs ≡ 128 → k < 128 → marked (set fs k true) i → marked fs i ⊎ (i ≡ k)
+kept_marks fs k i lf lt m = elim (mark fs k i (omega only (lf, lt)) m) [ inl e ↦ inr e | inr o ↦ inl o.1 ]
+
+pub kept_linked : (hs : List (List ℕ)) (fs : List Bool) (k : ℕ) (h : List ℕ) → length hs ≡ 128 → length fs ≡ 128 → 1 ≤ k → k < 128 → (marked fs k → ⊥) →
+    (k < 64 → marked fs (2 * k) × marked fs (2 * k + 1) × (h ≡ pair (row hs (2 * k)) (row hs (2 * k + 1)))) →
+    Linked hs fs → Linked (set hs k h) (set fs k true)
+kept_linked hs fs k h lh lf one lt none_yet made link i pos small m =
+    let g = kept_grows hs fs k h lh lf lt none_yet in
+    elim (mark fs k i (omega only (lf, lt)) m) [
+      inl e ↦ let w = made (omega only (e, small)) in
+          let a = g (2 * k) w.0 in let b = g (2 * k + 1) w.1 in
+          subst (λ x. marked (set fs k true) (2 * x) × marked (set fs k true) (2 * x + 1) × (row (set hs k h) x ≡ pair (row (set hs k h) (2 * x)) (row (set hs k h) (2 * x + 1)))) (sym e)
+            (a.0, b.0, kept_row hs k h lh lt ∙ w.2 ∙ ap (λ r. pair r (row hs (2 * k + 1))) (sym a.1) ∙ ap (pair (row (set hs k h) (2 * k))) (sym b.1))
+    | inr o ↦ let l = link i pos small o.1 in
+          let a = g (2 * i) l.0 in let b = g (2 * i + 1) l.1 in
+          (a.0, b.0, (g i o.1).1 ∙ l.2 ∙ ap (λ r. pair r (row hs (2 * i + 1))) (sym a.1) ∙ ap (pair (row (set hs k h) (2 * i))) (sym b.1)) ]
+
+pub grows_trans : (hs : List (List ℕ)) (fs : List Bool) (is : List (List ℕ)) (gs : List Bool) (js : List (List ℕ)) (es : List Bool) →
+    Grows hs fs is gs → Grows is gs js es → Grows hs fs js es
+grows_trans hs fs is gs js es a b k m = let x = a k m in let y = b k x.0 in (y.0, y.1 ∙ x.1)
+
+-- ---- a page's items and their hashes
+
+-- As many numbers of width w to two chunks as twice those to one.
+pub per_two : (s : Schema) (w : ℕ) → Item s w → basic s ≡ true → (64 / w ≡ twice s w) × (0 < twice s w)
+per_two s w it b =
+    let whole = div-add-mod' 32 w in let z = it.1 b in
+    let e : 64 ≡ (2 * (32 / w)) * w = omega only (whole, z, mul_assoc 2 (32 / w) w) in
+    let same : twice s w ≡ 2 * (32 / w) = grind (b) in
+    let q = div-eq_of_eq-mul_left {k = 2 * (32 / w)} it.0 e in
+    let pos : 0 < 2 * (32 / w) =
+        let c : (32 / w ≡ 0) ⊎ (0 < 32 / w) = omega in elim c [ inl n ↦ absurd (grind (whole, z, n)) | inr p ↦ omega only (p) ] in
+    (q ∙ sym same, omega only (pos, same))
+
+-- A write under pair j leaves the other pairs' hashes right.
+pub fits_set : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs : List A) (i : ℕ) (a : A) (hs : List (List ℕ)) (fs es : List Bool) →
+    0 < twice s w → Fits s w v xs hs fs → ((k : ℕ) → marked es k → marked fs k) → (marked es (64 + i / twice s w) → ⊥) → Fits s w v (set xs i a) hs es
+fits_set s w v xs i a hs fs es pos fit less gone j lt m =
+    let ne : j ≢ i / twice s w = λ e. gone (subst (λ x. marked es (64 + x)) e m) in
+    fit j lt (less (64 + j) m) ∙ ap (bottom s v) (sym (cell_set (twice s w) xs i j a pos ne))
+
+pub fits_snoc : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs : List A) (a : A) (hs : List (List ℕ)) (fs es : List Bool) →
+    0 < twice s w → Fits s w v xs hs fs → ((k : ℕ) → marked es k → marked fs k) → (marked es (64 + length xs / twice s w) → ⊥) → Fits s w v (xs ++ [ a ]) hs es
+fits_snoc s w v xs a hs fs es pos fit less gone j lt m =
+    let ne : j ≢ length xs / twice s w = λ e. gone (subst (λ x. marked es (64 + x)) e m) in
+    fit j lt (less (64 + j) m) ∙ ap (bottom s v) (sym (cell_snoc (twice s w) xs j a pos ne))
+
+-- The hash of pair j's bytes.
+pub bottom_pair : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs : List A) (b : List ℕ) → Item s w → basic s ≡ true →
+    Sized s w (map v xs) → length xs ≤ twice s w → b ≡ joined (uniform_writes s (values (map v xs))).1 →
+    pair (chunk_at b 0) (chunk_at b 1) ≡ bottom s v xs
+bottom_pair s w v xs b it numbers ok small is =
+    let long = joined_length w (uniform_writes s (values (map v xs))).1 ok.1 in
+    let count = uniform_count s (map v xs) in
+    let len : length b ≡ w * length xs = grind (is, long, count, length-map xs v, mul_comm w (length xs)) in
+    let whole = div-add-mod' 32 w in
+    let e : w * twice s w ≡ 64 = grind (it.1 numbers, whole, numbers, mul_comm w (2 * (32 / w)), mul_assoc 2 (32 / w) w) in
+    let fits : length b ≤ 64 = omega only (len, e, mul-le-mul_left w small) in
+    sym (two_chunks b fits) ∙ grind (is, numbers)
+
+pub root_same : (m a b : List ℕ) (q : ℕ) → length m ≡ 1024 → q < 16 → Held m q a b → (a ≡ take 32 (drop (64 * q) m)) × (b ≡ take 32 (drop (64 * q + 32) m))
+root_same m a b q len lt h =
+    let la : length (take 32 (drop (64 * q) m)) ≡ 32 = length-take_of_le 32 (drop (64 * q) m) (omega only (length-drop (64 * q) m, len, lt)) in
+    let lb : length (take 32 (drop (64 * q + 32) m)) ≡ 32 = length-take_of_le 32 (drop (64 * q + 32) m) (omega only (length-drop (64 * q + 32) m, len, lt)) in
+    (list_ext a (take 32 (drop (64 * q) m)) (h.0 ∙ sym la) (λ t small. sym (h.2 t (omega only (small, h.0))).0 ∙ piece_at m (64 * q) t (omega only (small, h.0))),
+     list_ext b (take 32 (drop (64 * q + 32) m)) (h.1 ∙ sym lb) (λ t small. sym (h.2 t (omega only (small, h.1))).1 ∙ piece_at m (64 * q + 32) t (omega only (small, h.1))))
+
+-- `q` hashes of a batch.
+abbrev pub Hashed : List ℕ → List (List ℕ) → ℕ → Type 0
+Hashed m out n = (length out ≡ 16) × ((q : ℕ) (a b : List ℕ) → q < n → Held m q a b → row out q ≡ pair a b)
+
+pub hashed_step : (m : List ℕ) (out : List (List ℕ)) (n : ℕ) (h : List ℕ) → n < 16 → Hashed m out n → ((a b : List ℕ) → Held m n a b → h ≡ pair a b) → Hashed m (set out n h) (n + 1)
+hashed_step m out n h lt done made =
+    (length-set out n h ∙ done.0, λ q a b small held.
+      let cases : (q ≡ n) ⊎ (q < n) = omega in
+      elim cases [
+        inl e ↦ ap (row (set out n h)) e ∙ get_or-set_same out n h [] (omega only (done.0, lt)) ∙ made a b (subst (λ x. Held m x a b) e held)
+      | inr less ↦ get_or-set-ne out n q h [] (λ e. absurd (omega only (e, less))) ∙ done.1 q a b less held ])
+
+pub low_step : (f : ℕ → List ℕ) (hs : List (List ℕ)) (fs : List Bool) (gs : List (List ℕ)) (es : List Bool) (j : ℕ) (h : List ℕ) → Low f hs fs →
+    Grows hs fs gs es → ((i : ℕ) → marked es (64 + i) → marked fs (64 + i) ⊎ ((i ≡ j) × (row gs (64 + i) ≡ h))) → h ≡ f j → Low f gs es
+low_step f hs fs gs es j h low grow only_one made i lt m =
+    elim (only_one i m) [ inl old ↦ (grow (64 + i) old).1 ∙ low i lt old | inr new ↦ new.1 ∙ made ∙ ap f (sym new.0) ]
+
+-- ---- several pages, hashed side by side
+
+-- What there is to hash on a page's lowest level: j, and the chunks 2j and 2j + 1.
+abbrev pub Todo : Type 0
+Todo = List (ℕ × List ℕ × List ℕ)
+
+-- A page's hashes, which of them are fresh, and what there is to hash.
+abbrev pub Hashes : Type 0
+Hashes = List (List ℕ) × List Bool × Todo
+
+abbrev pub Alike : List (ℕ × ℕ) → List (ℕ × ℕ) → Type 0
+Alike a b = b ≡ a
+
+-- Each page has only more hashes, and none on its lowest level.
+abbrev pub Further : List Hashes → List Hashes → Type 0
+Further [] [] = Unit {0}
+Further (x ∷ xs) (y ∷ ys) = (Grows x.0 x.1 y.0 y.1 × Upper x.1 y.1 × (y.2 ≡ x.2)) × Further xs ys
+Further _ _ = ⊥
+
+-- Those pairs are the ones whose hashes `f` has.
+abbrev pub Done : (ℕ → List ℕ) → Todo → Type 0
+Done f [] = Unit {0}
+Done f (e ∷ es) = (pair e.1 e.2 ≡ f e.0) × Done f es
+
+-- Each page's lowest level is still right, whatever it was the hashes of.
+abbrev pub Better : List Hashes → List Hashes → Type 0
+Better [] [] = Unit {0}
+Better (x ∷ xs) (y ∷ ys) = ((f : ℕ → List ℕ) → Done f x.2 → Low f x.0 x.1 → Low f y.0 y.1 × Done f y.2) × Better xs ys
+Better _ _ = ⊥
+
+-- Pair `q` of a batch is a pair of chunks of page `to q`.0.
+abbrev pub Lows : List Hashes → List ℕ → List (ℕ × ℕ) → ℕ → Type 0
+Lows ps m to n = (q : ℕ) → q < n → let t = get_or to q (0, 0) in let p = get_or ps t.0 ([], [], []) in
+    (t.0 < length ps) × (t.1 < 64) × ((a : List ℕ) × (b : List ℕ) × Held m q a b × ((f : ℕ → List ℕ) → Done f p.2 → pair a b ≡ f t.1))
+
+-- Pair `q` of a batch is what is below node `to q`.1 of page `to q`.0.
+abbrev pub Waits : List Hashes → List ℕ → List (ℕ × ℕ) → ℕ → Type 0
+Waits ps m to n = (q : ℕ) → q < n → let t = get_or to q (0, 0) in let p = get_or ps t.0 ([], [], []) in
+    (t.0 < length ps) × (1 ≤ t.1) × (t.1 < 64) × marked p.1 (2 * t.1) × marked p.1 (2 * t.1 + 1) ×
+    Held m q (row p.0 (2 * t.1)) (row p.0 (2 * t.1 + 1))
+
+pub map_set : {A B : Type 0} → (f : A → B) (xs : List A) (i : ℕ) (a : A) → map f (set xs i a) ≡ set (map f xs) i (f a)
+map_set f [] i a = refl
+map_set f (x ∷ xs) zero a = refl
+map_set f (x ∷ xs) (suc i) a = ap (λ r. f x ∷ r) (map_set f xs i a)
+
+pub set_here : {A : Type 0} → (xs : List A) (i : ℕ) (a d : A) → get_or xs i d ≡ a → i < length xs → set xs i a ≡ xs
+set_here [] i a d e lt = refl
+set_here (x ∷ xs) zero a d e lt = ap (λ y. y ∷ xs) (sym e)
+set_here (x ∷ xs) (suc i) a d e lt = ap (λ r. x ∷ r) (set_here xs i a d e omega)
+
+pub map_at : {A B : Type 0} → (f : A → B) (xs : List A) (i : ℕ) (x : A) (d : B) → get_elem? xs i ≡ some x → get_or (map f xs) i d ≡ f x
+map_at f [] i x d e = absurd (grind (e))
+map_at f (y ∷ ys) zero x d e = grind (e)
+map_at f (y ∷ ys) (suc i) x d e = map_at f ys i x d e
+
+pub at_in : {A : Type 0} → (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → i < length xs
+at_in [] i x e = absurd (grind (e))
+at_in (y ∷ ys) zero x e = omega
+at_in (y ∷ ys) (suc i) x e = omega only (at_in ys i x e)
+
+pub further_same : (xs : List Hashes) → Further xs xs
+further_same [] = tt
+further_same (x ∷ xs) = ((λ k m. (m, refl), (λ j m. m), refl), further_same xs)
+
+pub further_trans : (xs ys zs : List Hashes) → Further xs ys → Further ys zs → Further xs zs
+further_trans [] [] [] a b = tt
+further_trans (x ∷ xs) (y ∷ ys) (z ∷ zs) a b =
+    ((grows_trans x.0 x.1 y.0 y.1 z.0 z.1 a.0.0 b.0.0, (λ j m. a.0.1 j (b.0.1 j m)), b.0.2 ∙ a.0.2), further_trans xs ys zs a.1 b.1)
+further_trans [] (_ ∷ _) _ a b = absurd a
+further_trans (_ ∷ _) [] _ a b = absurd a
+further_trans [] [] (_ ∷ _) a b = absurd b
+further_trans (_ ∷ _) (_ ∷ _) [] a b = absurd b
+
+pub further_set : (xs : List Hashes) (i : ℕ) (y : Hashes) → i < length xs → let x = get_or xs i ([], [], []) in Grows x.0 x.1 y.0 y.1 → Upper x.1 y.1 → y.2 ≡ x.2 → Further xs (set xs i y)
+further_set [] i y lt g u t = absurd omega
+further_set (x ∷ xs) zero y lt g u t = ((g, u, t), further_same xs)
+further_set (x ∷ xs) (suc i) y lt g u t = ((λ k m. (m, refl), (λ j m. m), refl), further_set xs i y omega g u t)
+
+pub further_at : (xs ys : List Hashes) (i : ℕ) → Further xs ys → i < length xs → let x = get_or xs i ([], [], []) in let y = get_or ys i ([], [], []) in
+    (i < length ys) × Grows x.0 x.1 y.0 y.1 × Upper x.1 y.1
+further_at [] ys i f lt = absurd omega
+further_at (x ∷ xs) [] i f lt = absurd f
+further_at (x ∷ xs) (y ∷ ys) zero f lt = (omega, f.0.0, f.0.1)
+further_at (x ∷ xs) (y ∷ ys) (suc i) f lt = let r = further_at xs ys i f.1 omega in (omega only (r.0), r.1, r.2)
+
+pub waits_later : (xs ys : List Hashes) (m : List ℕ) (to : List (ℕ × ℕ)) (n : ℕ) → Further xs ys → Waits xs m to n → Waits ys m to n
+waits_later xs ys m to n f w q lt =
+    let t = get_or to q (0, 0) in let o = w q lt in let r = further_at xs ys t.0 f o.0 in
+    let a = r.1 (2 * t.1) o.3 in let b = r.1 (2 * t.1 + 1) o.4 in
+    (r.0, o.1, o.2, a.0, b.0, subst (λ x. Held m q x (row (get_or ys t.0 ([], [], [])).0 (2 * t.1 + 1))) (sym a.1) (subst (λ x. Held m q (row (get_or xs t.0 ([], [], [])).0 (2 * t.1)) x) (sym b.1) o.5))
+
+pub waits_step : (ps : List Hashes) (m l : List ℕ) (to : List (ℕ × ℕ)) (n i k : ℕ) → n < length to → Waits ps m to n → i < length ps →
+    let p = get_or ps i ([], [], []) in
+    (1 ≤ k) × (k < 64) × marked p.1 (2 * k) × marked p.1 (2 * k + 1) × Held l n (row p.0 (2 * k)) (row p.0 (2 * k + 1)) →
+    ((q : ℕ) (a b : List ℕ) → (q ≡ n → ⊥) → Held m q a b → Held l q a b) → Waits ps l (set to n (i, k)) (n + 1)
+waits_step ps m l to n i k lt old in_range new keeps q small =
+    let cases : (q ≡ n) ⊎ (q < n) = omega in
+    elim cases [
+      inl e ↦
+        let is : get_or (set to n (i, k)) q (0, 0) ≡ (i, k) = ap (λ x. get_or (set to n (i, k)) x (0, 0)) e ∙ get_or-set_same to n (i, k) (0, 0) lt in
+        rw (is) (in_range, new.0, new.1, new.2, new.3, subst (λ x. Held l x (row (get_or ps i ([], [], [])).0 (2 * k)) (row (get_or ps i ([], [], [])).0 (2 * k + 1))) (sym e) new.4)
+    | inr less ↦
+        let ne : q ≢ n = λ e. absurd (omega only (e, less)) in let o = old q less in
+        rw (get_or-set-ne to n q (i, k) (0, 0) (λ e. ne (sym e))) (o.0, o.1, o.2, o.3, o.4, keeps q _ _ ne o.5) ]
+
+pub waits_keeps : (ps : List Hashes) (m l : List ℕ) (to : List (ℕ × ℕ)) (n : ℕ) → Waits ps m to n →
+    ((q : ℕ) (a b : List ℕ) → (q ≡ n → ⊥) → Held m q a b → Held l q a b) → Waits ps l to n
+waits_keeps ps m l to n old keeps q lt = let o = old q lt in (o.0, o.1, o.2, o.3, o.4, keeps q _ _ (λ e. absurd (omega only (e, lt))) o.5)
+
+-- One page of several has more hashes.
+pub one_further : {A : Type 0} → (f : A → ℕ × ℕ) (g : A → Hashes) (xs : List A) (i : ℕ) (x y : A) → get_elem? xs i ≡ some x → f y ≡ f x →
+    Grows (g x).0 (g x).1 (g y).0 (g y).1 → Upper (g x).1 (g y).1 → (g y).2 ≡ (g x).2 → Alike (map f xs) (map f (set xs i y)) × Further (map g xs) (map g (set xs i y))
+one_further f g xs i x y e same grow up todo =
+    let lt = at_in xs i x e in let lf = length-map xs f in let lg = length-map xs g in
+    let at_g = map_at g xs i x ([], [], []) e in
+    (map_set f xs i y ∙ set_here (map f xs) i (f y) (0, 0) (map_at f xs i x (0, 0) e ∙ sym same) (omega only (lt, lf)),
+     subst (λ z. Further (map g xs) z) (sym (map_set g xs i y))
+       (further_set (map g xs) i (g y) (omega only (lt, lg)) (rw (at_g) grow) (rw (at_g) up) (rw (at_g) todo)))
+
+-- ---- pages taken out of a tree and put back
+
+-- Of each page, where its items are and its hashes.
+abbrev pub Every : (ℕ × ℕ → Hashes → Type 0) → List (ℕ × ℕ) → List Hashes → Type 0
+Every q [] [] = Unit {0}
+Every q (a ∷ ats) (h ∷ hs) = q a h × Every q ats hs
+Every q _ _ = ⊥
+
+pub every_snoc : (q : ℕ × ℕ → Hashes → Type 0) (ats : List (ℕ × ℕ)) (hs : List Hashes) (a : ℕ × ℕ) (h : Hashes) → Every q ats hs → q a h → Every q (ats ++ [ a ]) (hs ++ [ h ])
+every_snoc q [] [] a h all one = (one, tt)
+every_snoc q (x ∷ ats) (y ∷ hs) a h all one = (all.0, every_snoc q ats hs a h all.1 one)
+every_snoc q [] (_ ∷ _) a h all one = absurd all
+every_snoc q (_ ∷ _) [] a h all one = absurd all
+
+pub every_last : {A : Type 0} → (f : A → ℕ × ℕ) (g : A → Hashes) (q : ℕ × ℕ → Hashes → Type 0) (xs : List A) (x : A) →
+    Every q (map f (xs ++ [ x ])) (map g (xs ++ [ x ])) → Every q (map f xs) (map g xs) × q (f x) (g x)
+every_last f g q [] x all = (tt, all.0)
+every_last f g q (y ∷ xs) x all = let r = every_last f g q xs x all.1 in ((all.0, r.0), r.1)
+
+pub every_weaker : (q r : ℕ × ℕ → Hashes → Type 0) → ((a : ℕ × ℕ) (h : Hashes) → q a h → r a h) → (ats : List (ℕ × ℕ)) (hs : List Hashes) → Every q ats hs → Every r ats hs
+every_weaker q r less [] [] all = tt
+every_weaker q r less (a ∷ ats) (h ∷ hs) all = (less a h all.0, every_weaker q r less ats hs all.1)
+every_weaker q r less [] (_ ∷ _) all = absurd all
+every_weaker q r less (_ ∷ _) [] all = absurd all
+
+-- What `open` adds at the end.
+abbrev pub Added : (ℕ × ℕ → Hashes → Type 0) → List (ℕ × ℕ) → List Hashes → List (ℕ × ℕ) → List Hashes → Type 0
+Added q ats hs now ks = (b : List (ℕ × ℕ)) × (l : List Hashes) × (now ≡ ats ++ b) × (ks ≡ hs ++ l) × Every q b l
+
+every_append : (q : ℕ × ℕ → Hashes → Type 0) (ats bs : List (ℕ × ℕ)) (hs ls : List Hashes) → Every q ats hs → Every q bs ls → Every q (ats ++ bs) (hs ++ ls)
+every_append q [] bs [] ls a b = b
+every_append q (x ∷ ats) bs (y ∷ hs) ls a b = (a.0, every_append q ats bs hs ls a.1 b)
+every_append q [] bs (_ ∷ _) ls a b = absurd a
+every_append q (_ ∷ _) bs [] ls a b = absurd a
+
+pub added_none : (q : ℕ × ℕ → Hashes → Type 0) (ats : List (ℕ × ℕ)) (hs : List Hashes) → Added q ats hs ats hs
+added_none q ats hs = ([], [], sym (append-nil ats), sym (append-nil hs), tt)
+
+pub added_one : (q : ℕ × ℕ → Hashes → Type 0) (ats : List (ℕ × ℕ)) (hs : List Hashes) (a : ℕ × ℕ) (h : Hashes) → q a h → Added q ats hs (ats ++ [ a ]) (hs ++ [ h ])
+added_one q ats hs a h one = ([ a ], [ h ], refl, refl, (one, tt))
+
+pub added_trans : (q r p : ℕ × ℕ → Hashes → Type 0) → ((a : ℕ × ℕ) (h : Hashes) → q a h → p a h) → ((a : ℕ × ℕ) (h : Hashes) → r a h → p a h) →
+    (a b c : List (ℕ × ℕ)) (h k l : List Hashes) → Added q a h b k → Added r b k c l → Added p a h c l
+added_trans q r p f g a b c h k l one two =
+    (one.0 ++ two.0, one.1 ++ two.1,
+     two.2 ∙ ap (λ x. x ++ two.0) one.2 ∙ append_assoc a one.0 two.0, two.3 ∙ ap (λ x. x ++ two.1) one.3 ∙ append_assoc h one.1 two.1,
+     every_append p one.0 two.0 one.1 two.1 (every_weaker q p f one.0 one.1 one.4) (every_weaker r p g two.0 two.1 two.4))
+
+-- What `put` leaves: the pages from the front on.
+abbrev pub Left : List (ℕ × ℕ) → List Hashes → List (ℕ × ℕ) → List Hashes → Type 0
+Left ats hs now ks = (b : List (ℕ × ℕ)) × (l : List Hashes) × (ats ≡ now ++ b) × (hs ≡ ks ++ l)
+
+pub left_all : (ats : List (ℕ × ℕ)) (hs : List Hashes) → Left ats hs ats hs
+left_all ats hs = ([], [], sym (append-nil ats), sym (append-nil hs))
+
+pub left_trans : (a b c : List (ℕ × ℕ)) (h k l : List Hashes) → Left a h b k → Left b k c l → Left a h c l
+left_trans a b c h k l one two =
+    (two.0 ++ one.0, two.1 ++ one.1, one.2 ∙ ap (λ x. x ++ one.0) two.2 ∙ append_assoc c two.0 one.0, one.3 ∙ ap (λ x. x ++ one.1) two.3 ∙ append_assoc l two.1 one.1)
+
+every_front : (q : ℕ × ℕ → Hashes → Type 0) (ats bs : List (ℕ × ℕ)) (hs ls : List Hashes) → length ats ≡ length hs → Every q (ats ++ bs) (hs ++ ls) → Every q ats hs
+every_front q [] bs [] ls len all = tt
+every_front q (x ∷ ats) bs (y ∷ hs) ls len all = (all.0, every_front q ats bs hs ls omega all.1)
+every_front q [] bs (_ ∷ _) ls len all = absurd omega
+every_front q (_ ∷ _) bs [] ls len all = absurd omega
+
+pub every_left : (q : ℕ × ℕ → Hashes → Type 0) (a b : List (ℕ × ℕ)) (h k : List Hashes) → length b ≡ length k → Left a h b k → Every q a h → Every q b k
+every_left q a b h k len l all = every_front q b l.0 k l.1 len (subst (λ x. Every q x (k ++ l.1)) l.2 (subst (λ x. Every q a x) l.3 all))
+
+pub every_added : (q : ℕ × ℕ → Hashes → Type 0) (ats : List (ℕ × ℕ)) (hs : List Hashes) → Added q [] [] ats hs → Every q ats hs
+every_added q ats hs a = subst (λ x. Every q x hs) (sym a.2) (subst (λ x. Every q a.0 x) (sym a.3) a.4)
+
+-- The hashes of the `a`.1 items that start at `a`.0, where `xs` starts at `at`.
+abbrev pub Hold : {A : Type 0} → Schema → ℕ → (A → Value) → List A → ℕ → ℕ × ℕ → Hashes → Type 0
+Hold s w v xs from a h = (basic s ≡ true) × Fits s w v (take a.1 (drop (a.0 - from) xs)) h.0 h.1
+
+abbrev pub Under : {A : Type 0} → Schema → ℕ → (A → Value) → List A → ℕ → ℕ × ℕ → Hashes → Type 0
+Under s w v xs from a h = (from ≤ a.0) × (a.0 + a.1 ≤ from + length xs) × Hold s w v xs from a h
+
+-- The same of a page that may be elsewhere.
+abbrev pub Maybe : {A : Type 0} → Schema → ℕ → (A → Value) → List A → ℕ → ℕ × ℕ → Hashes → Type 0
+Maybe s w v xs from a h = from ≤ a.0 → a.0 + a.1 ≤ from + length xs → Hold s w v xs from a h
+
+pub under_all : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs : List A) (from : ℕ) (h : Hashes) → basic s ≡ true → Fits s w v xs h.0 h.1 →
+    Under s w v xs from (from, length xs) h
+under_all s w v xs from h b fit =
+    let zero' : from - from ≡ 0 = omega in
+    (omega, omega, (b, subst (λ x. Fits s w v x h.0 h.1) (sym (ap (λ k. take (length xs) (drop k xs)) zero' ∙ take_of_length-le xs {i = length xs} omega)) fit))
+
+pub maybe_all : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs : List A) (from n : ℕ) (h : Hashes) → n ≡ length xs → Maybe s w v xs from (from, n) h →
+    (basic s ≡ true) × Fits s w v xs h.0 h.1
+maybe_all s w v xs from n h is m =
+    let zero' : from - from ≡ 0 = omega in let r = m omega (omega only (is)) in
+    (r.0, subst (λ x. Fits s w v x h.0 h.1) (ap₂ (λ i k. take i (drop k xs)) is zero' ∙ take_of_length-le xs {i = length xs} omega) r.1)
+
+pub under_left : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs ys : List A) (from : ℕ) (a : ℕ × ℕ) (h : Hashes) → Under s w v xs from a h → Under s w v (xs ++ ys) from a h
+under_left s w v xs ys from a h u =
+    (u.0, omega only (u.1, length-append xs ys), (u.2.0, subst (λ x. Fits s w v x h.0 h.1) (sym (part_left (a.0 - from) a.1 xs ys (omega only (u.0, u.1)))) u.2.1))
+
+pub under_right : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs ys : List A) (from : ℕ) (a : ℕ × ℕ) (h : Hashes) → Under s w v ys (from + length xs) a h → Under s w v (xs ++ ys) from a h
+under_right s w v xs ys from a h u =
+    let same : a.0 - from - length xs ≡ a.0 - (from + length xs) = omega in
+    (omega only (u.0), omega only (u.1, length-append xs ys), (u.2.0,
+     subst (λ x. Fits s w v x h.0 h.1) (sym (part_right (a.0 - from) a.1 xs ys (omega only (u.0)) ∙ ap (λ k. take a.1 (drop k ys)) same)) u.2.1))
+
+pub maybe_left : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs ys : List A) (from : ℕ) (a : ℕ × ℕ) (h : Hashes) → Maybe s w v (xs ++ ys) from a h → Maybe s w v xs from a h
+maybe_left s w v xs ys from a h m lo hi =
+    let r = m lo (omega only (hi, length-append xs ys)) in
+    (r.0, subst (λ x. Fits s w v x h.0 h.1) (part_left (a.0 - from) a.1 xs ys (omega only (lo, hi))) r.1)
+
+pub maybe_right : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs ys : List A) (from : ℕ) (a : ℕ × ℕ) (h : Hashes) → Maybe s w v (xs ++ ys) from a h → Maybe s w v ys (from + length xs) a h
+maybe_right s w v xs ys from a h m lo hi =
+    let r = m (omega only (lo)) (omega only (hi, length-append xs ys)) in
+    let same : a.0 - from - length xs ≡ a.0 - (from + length xs) = omega in
+    (r.0, subst (λ x. Fits s w v x h.0 h.1) (part_right (a.0 - from) a.1 xs ys (omega only (lo)) ∙ ap (λ k. take a.1 (drop k ys)) same) r.1)
+
+-- ---- the same page with other items
+
+-- Hashes of `ys` over the first `j` pairs of chunks, and of `xs` over the others.
+abbrev pub Turned : {A : Type 0} → Schema → ℕ → (A → Value) → (xs ys : List A) → ℕ → List (List ℕ) → List Bool → Type 0
+Turned s w v xs ys j hs fs = (i : ℕ) → i < 64 → marked fs (64 + i) →
+    ((i < j) × (row hs (64 + i) ≡ bottom s v (cell (twice s w) ys i))) ⊎ ((j ≤ i) × (row hs (64 + i) ≡ bottom s v (cell (twice s w) xs i)))
+
+pub turned_step : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs ys : List A) (j : ℕ) (hs : List (List ℕ)) (fs es : List Bool) →
+    ((k : ℕ) → marked es k → marked fs k) → (marked es (64 + j) → cell (twice s w) xs j ≡ cell (twice s w) ys j) →
+    Turned s w v xs ys j hs fs → Turned s w v xs ys (j + 1) hs es
+turned_step s w v xs ys j hs fs es less same old i lt m =
+    elim (old i lt (less (64 + i) m)) [
+      inl a ↦ inl (omega only (a.0), a.1)
+    | inr b ↦
+        let cases : (i ≡ j) ⊎ (j + 1 ≤ i) = omega only (b.0) in
+        elim cases [
+          inl e ↦ inl (omega only (e), b.1 ∙ ap (bottom s v) (subst (λ k. cell (twice s w) xs k ≡ cell (twice s w) ys k) (sym e) (same (subst (λ k. marked es (64 + k)) e m))))
+        | inr more ↦ inr (more, b.1) ] ]
+
+-- The next `n` items, where `n` is the count of what is left if that is less than `p`.
+pub next_cell : {A : Type 0} → (p j n : ℕ) (xs rest : List A) → rest ≡ drop (p * j) xs → (n ≡ p) ⊎ ((n ≡ length rest) × (length rest < p)) →
+    (take n rest ≡ cell p xs j) × (drop n rest ≡ drop (p * (j + 1)) xs)
+next_cell p j n xs rest is how =
+    let e : p * j + p ≡ p * (j + 1) = grind (mul-add p j 1) in
+    let next : drop p rest ≡ drop (p * (j + 1)) xs = ap (drop p) is ∙ drop-drop p (p * j) xs ∙ ap (λ k. drop k xs) e in
+    elim how [
+      inl same ↦ (ap (λ k. take k rest) same ∙ ap (take p) is, ap (λ k. drop k rest) same ∙ next)
+    | inr few ↦
+        (take_of_length-le rest {i = n} (omega only (few.0)) ∙ sym (take_of_length-le rest {i = p} (omega only (few.1))) ∙ ap (take p) is,
+         drop_of_length-le rest {i = n} (omega only (few.0)) ∙ sym (drop_of_length-le rest {i = p} (omega only (few.1))) ∙ next) ]
+
+-- ---- the lowest level of several pages
+
+pub better_same : (xs : List Hashes) → Better xs xs
+better_same [] = tt
+better_same (x ∷ xs) = ((λ f d l. (l, d)), better_same xs)
+
+pub better_trans : (xs ys zs : List Hashes) → Better xs ys → Better ys zs → Better xs zs
+better_trans [] [] [] a b = tt
+better_trans (x ∷ xs) (y ∷ ys) (z ∷ zs) a b = ((λ f d l. let r = a.0 f d l in b.0 f r.1 r.0), better_trans xs ys zs a.1 b.1)
+better_trans [] (_ ∷ _) _ a b = absurd a
+better_trans (_ ∷ _) [] _ a b = absurd a
+better_trans [] [] (_ ∷ _) a b = absurd b
+better_trans (_ ∷ _) (_ ∷ _) [] a b = absurd b
+
+pub better_step : (xs ys : List Hashes) (i : ℕ) (y : Hashes) → Better xs ys → i < length ys →
+    let x = get_or xs i ([], [], []) in let o = get_or ys i ([], [], []) in
+    ((f : ℕ → List ℕ) → Done f x.2 → Low f o.0 o.1 → Low f y.0 y.1) → y.2 ≡ o.2 → Better xs (set ys i y)
+better_step [] [] i y b lt more todo = absurd omega
+better_step (x ∷ xs) (o ∷ ys) zero y b lt more todo =
+    ((λ f d l. let r = b.0 f d l in (more f d r.0, subst (λ t. Done f t) (sym todo) r.1)), b.1)
+better_step (x ∷ xs) (o ∷ ys) (suc i) y b lt more todo = (b.0, better_step xs ys i y b.1 omega more todo)
+better_step [] (_ ∷ _) i y b lt more todo = absurd b
+better_step (_ ∷ _) [] i y b lt more todo = absurd b
+
+pub better_length : (xs ys : List Hashes) → Better xs ys → length ys ≡ length xs
+better_length [] [] b = refl
+better_length (x ∷ xs) (y ∷ ys) b = ap suc (better_length xs ys b.1)
+better_length [] (_ ∷ _) b = absurd b
+better_length (_ ∷ _) [] b = absurd b
+
+pub further_better : (xs ys : List Hashes) → Further xs ys → Better xs ys
+further_better [] [] a = tt
+further_better (x ∷ xs) (y ∷ ys) a =
+    ((λ f d l. ((λ j lt m. let old = a.0.1 j m in (a.0.0 (64 + j) old).1 ∙ l j lt old), subst (λ t. Done f t) (sym a.0.2) d)), further_better xs ys a.1)
+further_better [] (_ ∷ _) a = absurd a
+further_better (_ ∷ _) [] a = absurd a
+
+pub done_at : (f : ℕ → List ℕ) (es : Todo) (i j : ℕ) (l r : List ℕ) → Done f es → get_elem? es i ≡ some (j, l, r) → pair l r ≡ f j
+done_at f [] i j l r d e = absurd (grind (e))
+done_at f (x ∷ es) zero j l r d e = grind (d.0, e)
+done_at f (x ∷ es) (suc i) j l r d e = done_at f es i j l r d.1 e
+
+pub done_snoc : (f : ℕ → List ℕ) (es : Todo) (j : ℕ) (l r : List ℕ) → Done f es → pair l r ≡ f j → Done f (es ++ [ (j, l, r) ])
+done_snoc f [] j l r d e = (e, tt)
+done_snoc f (x ∷ es) j l r d e = (d.0, done_snoc f es j l r d.1 e)
+
+pub lows_step : (ps : List Hashes) (m l : List ℕ) (to : List (ℕ × ℕ)) (n i j : ℕ) (a b : List ℕ) → n < length to → Lows ps m to n → i < length ps → j < 64 →
+    Held l n a b → ((f : ℕ → List ℕ) → Done f (get_or ps i ([], [], [])).2 → pair a b ≡ f j) →
+    ((q : ℕ) (a b : List ℕ) → (q ≡ n → ⊥) → Held m q a b → Held l q a b) → Lows ps l (set to n (i, j)) (n + 1)
+lows_step ps m l to n i j a b lt old in_range small held made keeps q less =
+    let cases : (q ≡ n) ⊎ (q < n) = omega in
+    elim cases [
+      inl e ↦
+        let is : get_or (set to n (i, j)) q (0, 0) ≡ (i, j) = ap (λ x. get_or (set to n (i, j)) x (0, 0)) e ∙ get_or-set_same to n (i, j) (0, 0) lt in
+        rw (is) (in_range, small, (a, b, subst (λ x. Held l x a b) (sym e) held, made))
+    | inr before ↦
+        let ne : q ≢ n = λ e. absurd (omega only (e, before)) in let o = old q before in
+        rw (get_or-set-ne to n q (i, j) (0, 0) (λ e. ne (sym e))) (o.0, o.1, (o.2.0, o.2.1, keeps q _ _ ne o.2.2, o.2.3)) ]
+
+-- Of pages with what there is to hash, to pages that have hashed it.
+abbrev pub Pending : {A : Type 0} → Schema → ℕ → (A → Value) → List A → ℕ → ℕ × ℕ → Hashes → Type 0
+Pending s w v xs from a h = Under s w v xs from a h × Done (bottoms s w v (take a.1 (drop (a.0 - from) xs))) h.2
+
+pub every_better : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs : List A) (from : ℕ) (ats : List (ℕ × ℕ)) (hs ks : List Hashes) → Better hs ks →
+    Every (Pending s w v xs from) ats hs → Every (Maybe s w v xs from) ats ks
+every_better s w v xs from [] [] [] b all = tt
+every_better s w v xs from (a ∷ ats) (h ∷ hs) (k ∷ ks) b all =
+    let u = all.0 in
+    ((λ lo hi. (u.0.2.0, (b.0 (bottoms s w v (take a.1 (drop (a.0 - from) xs))) u.1 u.0.2.1).0)), every_better s w v xs from ats hs ks b.1 all.1)
+every_better s w v xs from [] (_ ∷ _) ks b all = absurd all
+every_better s w v xs from (_ ∷ _) [] ks b all = absurd all
+every_better s w v xs from [] [] (_ ∷ _) b all = absurd b
+every_better s w v xs from (_ ∷ _) (_ ∷ _) [] b all = absurd b
+
+pub ready_left : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs ys : List A) (from : ℕ) (a : ℕ × ℕ) (h : Hashes) → Pending s w v xs from a h → Pending s w v (xs ++ ys) from a h
+ready_left s w v xs ys from a h r =
+    (under_left s w v xs ys from a h r.0,
+     subst (λ x. Done (bottoms s w v x) h.2) (sym (part_left (a.0 - from) a.1 xs ys (omega only (r.0.0, r.0.1)))) r.1)
+
+pub ready_right : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs ys : List A) (from : ℕ) (a : ℕ × ℕ) (h : Hashes) → Pending s w v ys (from + length xs) a h → Pending s w v (xs ++ ys) from a h
+ready_right s w v xs ys from a h r =
+    let same : a.0 - from - length xs ≡ a.0 - (from + length xs) = omega in
+    (under_right s w v xs ys from a h r.0,
+     subst (λ x. Done (bottoms s w v x) h.2) (sym (part_right (a.0 - from) a.1 xs ys (omega only (r.0.0)) ∙ ap (λ k. take a.1 (drop k ys)) same)) r.1)
+
+pub ready_all : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs : List A) (from : ℕ) (h : Hashes) → basic s ≡ true → Fits s w v xs h.0 h.1 → Done (bottoms s w v xs) h.2 →
+    Pending s w v xs from (from, length xs) h
+ready_all s w v xs from h b fit done =
+    let zero' : from - from ≡ 0 = omega in
+    (under_all s w v xs from h b fit,
+     subst (λ x. Done (bottoms s w v x) h.2) (sym (ap (λ k. take (length xs) (drop k xs)) zero' ∙ take_of_length-le xs {i = length xs} omega)) done)
+
+pub map_get : {A B : Type 0} → (f : A → B) (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → get_elem? (map f xs) i ≡ some (f x)
+map_get f [] i x e = absurd (grind (e))
+map_get f (y ∷ ys) zero x e = grind (e)
+map_get f (y ∷ ys) (suc i) x e = map_get f ys i x e

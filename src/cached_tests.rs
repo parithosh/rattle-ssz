@@ -254,6 +254,27 @@ fn list_of_roots_matches_a_vec() { list_runs::<[u8; 32]>(16); }
 #[test]
 fn list_of_validators_matches_a_vec() { list_runs::<Validator>(16); }
 
+/// Sizes on both sides of a page, `page` items under 128 chunks.
+fn page_runs<T: Sample>(page: usize) {
+    let mut seed = 1;
+    for limit in [page, 3 * page + 1, 1 << 40] {
+        for start in [page / 2, page - 1, page, 2 * page - 1, 2 * page + 1] {
+            for _ in 0..4 {
+                list_run::<T, List<T>>(seed * 0x9e37_79b9, limit, start, 12);
+                // Its subtree of 256 chunks is the first with two pages.
+                list_run::<T, ProgressiveList<T>>(seed * 0x9e37_79b9, limit, start, 12);
+                seed += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn pages_of_u64_match_a_vec() { page_runs::<u64>(512); }
+
+#[test]
+fn pages_of_u8_match_a_vec() { page_runs::<u8>(4096); }
+
 fn check_vector<T: Sample>(p: &Pair<Vector<T>, T>, at: &str) {
     let schema = Schema::Vector(Box::new(T::schema()), p.plain.len());
     let value = sequence(&p.plain);
@@ -317,6 +338,7 @@ fn vector_runs<T: Sample>(leaf: usize) {
 #[test]
 fn vectors_match_a_vec() {
     vector_runs::<u64>(128);
+    vector_runs::<u64>(512);
     vector_runs::<[u8; 32]>(16);
     vector_runs::<Validator>(16);
 }

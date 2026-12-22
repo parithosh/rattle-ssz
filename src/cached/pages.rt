@@ -1,0 +1,456 @@
+#![dialect(Rust)]
+
+//! Pages: the items under 128 chunks, with the hashes of the 127 nodes above those. A write forgets the seven hashes
+//! above it, so that the next root hashes only what is over a changed chunk.
+
+ghost { use Rattle.ssz.specs.Cached };
+ghost { use Rattle.ssz.specs.CachedPages as Pages };
+ghost { from std.List use map };
+ghost { from native.List use set, get_elem? };
+
+use crate::{Root, sha256};
+use super::{Item, same_run, valid_run, write_run};
+
+/// A page's hashes in heap order: node 1 is the top one, node k has 2k and 2k + 1 below it, and node 64 + j is over the
+/// page's chunks 2j and 2j + 1. Only a fresh one counts.
+pub(crate) struct Inner {
+    hashes: [Root; 128],
+    fresh: [bool; 128],
+    /// Which nodes over two chunks to look at when hashing. A bit too few or too many costs time, and changes no root.
+    dirty: u64,
+    ghost linked: { Pages.Linked hashes fresh },
+}
+
+impl Inner {
+    #[total]
+    fn new() -> Inner
+        ensures { (k : ℕ) → specs.marked result.fresh k → ⊥ }
+    {
+        Inner { hashes: [[0; 32]; 128], fresh: [false; 128], dirty: u64::MAX }
+    }
+
+    #[total]
+    fn copy(&self) -> Inner
+        ensures { (result.hashes ≡ self.now.hashes) × (result.fresh ≡ self.now.fresh) }
+    {
+        Inner { hashes: self.hashes, fresh: self.fresh, dirty: self.dirty }
+    }
+
+    /// Forgets the hashes over the chunks 2j and 2j + 1.
+    #[total]
+    fn touch(&mut self, j: usize)
+        requires { j < 64 }
+        ensures { (self.new.hashes ≡ self.old.hashes) × ((k : ℕ) → specs.marked self.new.fresh k → specs.marked self.old.fresh k) × (specs.marked self.new.fresh (64 + j) → ⊥) }
+    {
+        self.dirty |= 1u64 << j;
+        let mut k = 64 + j;
+        while k > 0 {
+            self.fresh[k] = false;
+            k /= 2;
+        }
+    }
+
+    /// Keeps the hash of a node over two chunks, unless it is there.
+    #[total]
+    fn keep_low(&mut self, j: usize, h: &Root)
+        requires { j < 64 }
+        ensures { Pages.Grows self.old.hashes self.old.fresh self.new.hashes self.new.fresh × ((i : ℕ) → specs.marked self.new.fresh (64 + i) → specs.marked self.old.fresh (64 + i) ⊎ ((i ≡ j) × (specs.row self.new.hashes (64 + i) ≡ h.now))) }
+    {
+        if self.fresh[64 + j] { return; }
+        self.hashes[64 + j] = *h;
+        self.fresh[64 + j] = true;
+    }
+
+    /// Which nodes of the next level to look at.
+    #[total]
+    fn aim(&mut self, dirty: u64)
+        ensures { (self.new.hashes ≡ self.old.hashes) × (self.new.fresh ≡ self.old.fresh) }
+    {
+        self.dirty = dirty;
+    }
+
+    /// Puts the two hashes below node `k` in a batch, unless `k` has its hash or one of them is missing.
+    #[total]
+    fn lay(&self, k: usize, n: usize, batch: &mut Batch) -> bool
+        requires { n < 16 }
+        ensures { let m = batch.new.messages in ((result ≡ true) → (1 ≤ k) × (k < 64) × specs.marked self.now.fresh (2 * k) × specs.marked self.now.fresh (2 * k + 1) × Pages.Held m n (specs.row self.now.hashes (2 * k)) (specs.row self.now.hashes (2 * k + 1))) × ((q : ℕ) (a b : List ℕ) → (q ≡ n → ⊥) → Pages.Held batch.old.messages q a b → Pages.Held m q a b) }
+    {
+        if k == 0 || k >= 64 || self.fresh[k] || !self.fresh[2 * k] || !self.fresh[2 * k + 1] { return false; }
+        batch.put(n, &self.hashes[2 * k], &self.hashes[2 * k + 1]);
+        true
+    }
+
+    /// Keeps the hash of a node over two that are fresh, unless it is there.
+    #[total]
+    fn keep(&mut self, k: usize, h: &Root)
+        requires { (1 ≤ k) × (k < 64) × specs.marked self.old.fresh (2 * k) × specs.marked self.old.fresh (2 * k + 1) × (h.now ≡ specs.pair (specs.row self.old.hashes (2 * k)) (specs.row self.old.hashes (2 * k + 1))) }
+        ensures { Pages.Grows self.old.hashes self.old.fresh self.new.hashes self.new.fresh × Pages.Upper self.old.fresh self.new.fresh }
+    {
+        if self.fresh[k] { return; }
+        self.hashes[k] = *h;
+        self.fresh[k] = true;
+    }
+}
+
+/// Room for sixteen pairs of roots, to hash at once.
+struct Batch {
+    messages: [u8; 1024],
+    sched: [u32; 1024],
+    digests: [u8; 512],
+    kw: [u32; 64],
+}
+
+impl Batch {
+    #[total]
+    fn new() -> Batch {
+        Batch { messages: [0; 1024], sched: [0; 1024], digests: [0; 512], kw: [0; 64] }
+    }
+
+    #[inline(always)]
+    #[total]
+    fn put(&mut self, n: usize, l: &Root, r: &Root)
+        requires { n < 16 }
+        ensures { Pages.Held self.new.messages n l.now r.now × ((q : ℕ) (a b : List ℕ) → (q ≡ n → ⊥) → Pages.Held self.old.messages q a b → Pages.Held self.new.messages q a b) }
+    {
+        sha256::put_root(&mut self.messages, 64 * n, l);
+        sha256::put_root(&mut self.messages, 64 * n + 32, r);
+    }
+
+    /// The hashes of the first `n` pairs.
+    #[total]
+    fn roots(&mut self, n: usize) -> [Root; 16]
+        requires { n ≤ 16 }
+        ensures { (q : ℕ) (a b : List ℕ) → q < n → Pages.Held self.old.messages q a b → specs.row result q ≡ specs.pair a b }
+    {
+        let mut out = [[0; 32]; 16];
+        let mut q = 0;
+        if n <= 2 {
+            // Two single hashes take less time than a wide batch.
+            while q < n {
+                let (mut l, mut r) = ([0; 32], [0; 32]);
+                l.copy_from_slice(self.messages.split_at(64 * q).1.split_at(32).0);
+                r.copy_from_slice(self.messages.split_at(64 * q + 32).1.split_at(32).0);
+                out[q] = sha256::hash1(&l, &r, &mut self.kw);
+                q += 1;
+            }
+            return out;
+        }
+        sha256::hash16(&self.messages, &mut self.sched, &mut self.digests);
+        while q < n {
+            out[q] = sha256::slot_root(&self.digests, q);
+            q += 1;
+        }
+        out
+    }
+}
+
+/// Chunk `c` of some bytes, with zeros past their end.
+#[total]
+fn chunk_of(bytes: &[u8], c: usize) -> Root
+    requires { c < 2 }
+    ensures { result ≡ specs.chunk_at bytes.now c }
+{
+    let mut out = [0; 32];
+    let from = if 32 * c < bytes.len() { 32 * c } else { bytes.len() };
+    let rest = bytes.split_at(from).1;
+    let n = if rest.len() < 32 { rest.len() } else { 32 };
+    out.split_at_mut(n).0.copy_from_slice(rest.split_at(n).0);
+    out
+}
+
+/// The chunks 2j and 2j + 1 of some items, `per` items to the two.
+#[total]
+fn pair_of<T: Item>(items: &[T], j: usize, per: usize, raw: &mut Vec<u8>) -> (Root, Root)
+    requires { (j < 64) × (specs.basic T-Item.schema ≡ true) × (per ≡ 64 / T-Item.width) }
+    ensures { specs.pair result.0 result.1 ≡ Pages.bottom T-Item.schema T-Item.value (Pages.cell (Pages.twice T-Item.schema T-Item.width) items.now j) }
+{
+    T::width();
+    let from = if per * j < items.len() { per * j } else { items.len() };
+    let rest = items.split_at(from).1;
+    let some = rest.split_at(if rest.len() < per { rest.len() } else { per }).0;
+    valid_run(some);
+    raw.clear();
+    write_run(some, raw);
+    (chunk_of(raw, 0), chunk_of(raw, 1))
+}
+
+/// A page's hashes, taken out of a tree to be hashed beside others: those of the `n` items from `at` on.
+pub(crate) struct Work {
+    pub(crate) at: usize,
+    pub(crate) n: usize,
+    pub(crate) inner: Box<Inner>,
+    /// The pairs of chunks to hash: j, chunk 2j and chunk 2j + 1.
+    pub(crate) low: Vec<(usize, Root, Root)>,
+}
+
+/// Each pair of bits as one: set if either is.
+#[total]
+fn fold(m: u64) -> u64 {
+    let x = (m | (m >> 1)) & 0x5555_5555_5555_5555;
+    let x = (x | (x >> 1)) & 0x3333_3333_3333_3333;
+    let x = (x | (x >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
+    let x = (x | (x >> 4)) & 0x00ff_00ff_00ff_00ff;
+    let x = (x | (x >> 8)) & 0x0000_ffff_0000_ffff;
+    (x | (x >> 16)) & 0xffff_ffff
+}
+
+/// Hashes the first `n` pairs of the batch and keeps them: pair `q` over pair `to[q].1` of chunks of page `to[q].0`.
+#[total]
+fn keep_lows(works: &mut Vec<Work>, to: &[(usize, usize); 16], n: usize, batch: &mut Batch)
+    requires { (n ≤ 16) × Pages.Lows (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.old) batch.old.messages (map (λ t. (t.0, t.1)) to.now) n }
+    ensures { Pages.Alike (map (λ w. (w.at, w.n)) works.old) (map (λ w. (w.at, w.n)) works.new) × Pages.Better (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.old) (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.new) }
+{
+    let roots = batch.roots(n);
+    let mut q = 0;
+    while q < n {
+        let (p, j) = to[q];
+        works[p].inner.keep_low(j, &roots[q]);
+        q += 1;
+    }
+}
+
+/// Hashes the pages' pairs of chunks, side by side.
+#[total]
+fn refresh_lows(works: &mut Vec<Work>, batch: &mut Batch)
+    ensures { Pages.Alike (map (λ w. (w.at, w.n)) works.old) (map (λ w. (w.at, w.n)) works.new) × Pages.Better (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.old) (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.new) }
+{
+    let mut to = [(0, 0); 16];
+    let mut n = 0;
+    let mut p = 0;
+    while p < works.len() {
+        let count = works[p].low.len();
+        let mut i = 0;
+        while i < count && i < works[p].low.len() {
+            let (j, l, r) = works[p].low[i];
+            if j < 64 {
+                batch.put(n, &l, &r);
+                to[n] = (p, j);
+                n += 1;
+                if n == 16 {
+                    keep_lows(works, &to, n, batch);
+                    n = 0;
+                }
+            }
+            i += 1;
+        }
+        p += 1;
+    }
+    keep_lows(works, &to, n, batch);
+}
+
+/// Hashes the first `n` pairs of the batch and keeps them: pair `q` at node `to[q].1` of page `to[q].0`.
+#[total]
+fn keep_all(works: &mut Vec<Work>, to: &[(usize, usize); 16], n: usize, batch: &mut Batch)
+    requires { (n ≤ 16) × Pages.Waits (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.old) batch.old.messages (map (λ t. (t.0, t.1)) to.now) n }
+    ensures { Pages.Alike (map (λ w. (w.at, w.n)) works.old) (map (λ w. (w.at, w.n)) works.new) × Pages.Further (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.old) (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.new) }
+{
+    let roots = batch.roots(n);
+    let mut q = 0;
+    while q < n {
+        let (p, k) = to[q];
+        works[p].inner.keep(k, &roots[q]);
+        q += 1;
+    }
+}
+
+/// Hashes the pages' nodes, one level at a time, so that the batches are full.
+#[total]
+pub(crate) fn refresh(works: &mut Vec<Work>)
+    ensures { Pages.Alike (map (λ w. (w.at, w.n)) works.old) (map (λ w. (w.at, w.n)) works.new) × Pages.Better (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.old) (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.new) }
+{
+    let mut batch = Batch::new();
+    refresh_lows(works, &mut batch);
+    refresh_upper(works, &mut batch);
+}
+
+/// Hashes the nodes above the lowest level.
+#[total]
+fn refresh_upper(works: &mut Vec<Work>, batch: &mut Batch)
+    ensures { Pages.Alike (map (λ w. (w.at, w.n)) works.old) (map (λ w. (w.at, w.n)) works.new) × Pages.Further (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.old) (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.new) }
+{
+    let mut from = 32;
+    let mut to = [(0, 0); 16];
+    while from > 0 {
+        let mut n = 0;
+        let mut p = 0;
+        while p < works.len() {
+            let mut m = fold(works[p].inner.dirty);
+            works[p].inner.aim(m);
+            let mut left = m.count_ones();
+            while left > 0 {
+                let k = from + m.trailing_zeros() as usize;
+                m &= m.wrapping_sub(1);
+                left -= 1;
+                if works[p].inner.lay(k, n, batch) {
+                    to[n] = (p, k);
+                    n += 1;
+                    if n == 16 {
+                        keep_all(works, &to, n, batch);
+                        n = 0;
+                    }
+                }
+            }
+            p += 1;
+        }
+        keep_all(works, &to, n, batch);
+        from /= 2;
+    }
+}
+
+/// Turns a page's hashes from those of `old` into those of `new`: forgets what is above a pair of chunks that differs.
+#[total]
+fn forget_changed<T: Item>(inner: &mut Inner, old: &[T], new: &[T])
+    requires { (specs.basic T-Item.schema ≡ true) × (length new.now ≡ length old.now) × Pages.Fits T-Item.schema T-Item.width T-Item.value old.now inner.old.hashes inner.old.fresh }
+    ensures { Pages.Fits T-Item.schema T-Item.width T-Item.value new.now inner.new.hashes inner.new.fresh }
+{
+    let per = 64 / T::width();
+    let (mut a, mut b) = (old, new);
+    let mut j = 0;
+    while j < 64 {
+        let n = if a.len() < per { a.len() } else { per };
+        let (x, more) = a.split_at(n);
+        let (y, rest) = b.split_at(n);
+        if !same_run(x, y) { inner.touch(j); }
+        a = more;
+        b = rest;
+        j += 1;
+    }
+}
+
+/// The items under a leaf of the tree and, for numbers, their page's hashes.
+#[keyed_by(Item)]
+pub(crate) struct Page<T: Item> {
+    items: Vec<T>,
+    inner: Option<Box<Inner>>,
+    ghost fits: { elim inner [ None ↦ ⊤ | Some p ↦ (specs.basic T-Item.schema ≡ true) × Pages.Fits T-Item.schema T-Item.width T-Item.value items p.hashes p.fresh ] },
+}
+
+impl<T: Item> core::marker::Model for Page<T> {
+    ghost Value = { List T };
+    ghost Page = { λ items inner. items };
+}
+
+impl<T: Item> Page<T> {
+    /// `paged`: whether it is a whole page, with hashes to keep.
+    #[total]
+    pub(crate) fn new(items: Vec<T>, paged: bool) -> Page<T>
+        ensures { result ≡ items }
+    {
+        let inner = if paged && T::basic() { Some(Box::new(Inner::new())) } else { None };
+        Page { items, inner }
+    }
+
+    #[total]
+    pub(crate) fn copy(&self) -> Page<T>
+        ensures { result ≡ self.now }
+    {
+        let inner = match &self.inner { Some(p) => Some(Box::new(p.copy())), None => None };
+        Page { items: T::copies(&self.items), inner }
+    }
+
+    #[inline(always)]
+    #[total]
+    pub(crate) fn items(&self) -> &[T]
+        ensures { result.now ≡ self.now }
+    {
+        &self.items
+    }
+
+    /// A page of these items, as many. It keeps the hashes of this one over every pair of chunks that is the same.
+    #[total]
+    pub(crate) fn renew(&self, items: &[T]) -> Page<T>
+        requires { length items.now ≡ length self.now }
+        ensures { result ≡ items.now }
+    {
+        let inner = match &self.inner {
+            None => None,
+            Some(p) => {
+                T::width();
+                let mut p = p.copy();
+                forget_changed(&mut p, &self.items, items);
+                Some(Box::new(p))
+            }
+        };
+        Page { items: T::copies(items), inner }
+    }
+
+    /// Lends one item for writing, and forgets the hashes above it.
+    #[inline(always)]
+    #[total]
+    pub(crate) fn slot(&mut self, i: usize) -> &mut T
+        requires { i < length self.old }
+        ensures item { get_elem? self.old i ≡ Some result.old }
+        ensures items { self.new ≡ set self.old i result.new }
+    {
+        if let Some(p) = &mut self.inner {
+            let j = i / (64 / T::width());
+            if j < 64 { p.touch(j); } else { self.inner = None; }
+        }
+        &mut self.items[i]
+    }
+
+    #[total]
+    pub(crate) fn push(&mut self, x: T)
+        ensures { self.new ≡ self.old ++ [ x ] }
+    {
+        if let Some(p) = &mut self.inner {
+            let j = self.items.len() / (64 / T::width());
+            if j < 64 { p.touch(j); } else { self.inner = None; }
+        }
+        self.items.push(x);
+    }
+
+    /// The pairs of chunks whose hashes are missing.
+    #[total]
+    pub(crate) fn lows(&self) -> Vec<(usize, Root, Root)>
+        ensures { Pages.Done (Pages.bottoms T-Item.schema T-Item.width T-Item.value self.now) (map (λ e. (e.0, e.1, e.2)) result) }
+    {
+        let mut out = Vec::new();
+        if let Some(inner) = &self.inner {
+            let per = 64 / T::width();
+            let mut m = inner.dirty;
+            let mut left = m.count_ones();
+            let mut raw = Vec::with_capacity(64);
+            while left > 0 {
+                let j = m.trailing_zeros() as usize;
+                m &= m.wrapping_sub(1);
+                left -= 1;
+                if j < 64 && !inner.fresh[64 + j] {
+                    let (l, r) = pair_of(&self.items, j, per, &mut raw);
+                    out.push((j, l, r));
+                }
+            }
+        }
+        out
+    }
+
+    /// Takes the page's hashes out. It is as good without them, but slower to hash.
+    #[total]
+    pub(crate) fn take(&mut self) -> Option<Box<Inner>>
+        ensures { (self.new ≡ self.old) × elim result [ None ↦ ⊤ | Some p ↦ (specs.basic T-Item.schema ≡ true) × Pages.Fits T-Item.schema T-Item.width T-Item.value self.old p.hashes p.fresh ] }
+    {
+        std::mem::replace(&mut self.inner, None)
+    }
+
+    #[total]
+    pub(crate) fn give(&mut self, p: Box<Inner>)
+        requires { (specs.basic T-Item.schema ≡ true) × Pages.Fits T-Item.schema T-Item.width T-Item.value self.old p.hashes p.fresh }
+        ensures { self.new ≡ self.old }
+    {
+        self.inner = Some(p);
+    }
+
+    /// The page's root, if it is known.
+    #[total]
+    pub(crate) fn top(&self) -> Option<Root>
+        requires { length self.now ≤ Cached.pack T-Item.schema T-Item.width * 2 ^ 7 }
+        ensures { elim result [ None ↦ ⊤ | Some h ↦ (h ≡ specs.root (specs.tree_root 7 (Cached.leaves T-Item.schema (map T-Item.value self.now)))) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value self.now) ] }
+    {
+        T::width();
+        valid_run(&self.items);
+        match &self.inner {
+            Some(p) => if p.fresh[1] { Some(p.hashes[1]) } else { None },
+            None => None,
+        }
+    }
+}
