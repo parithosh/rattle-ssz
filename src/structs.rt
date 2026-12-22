@@ -10,7 +10,7 @@ ghost { from native.List use replicate };
 ghost { from std.List use map };
 ghost { from std.Bool use cond };
 
-use crate::packed::hash::{Plan, Ref, finish, start, strip_marker};
+use crate::packed::hash::{Plan, Ref, finish, part, start, strip_marker};
 use crate::{Error, Root, Schema, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding};
 use crate::sha256::pair;
 
@@ -1805,11 +1805,33 @@ pub(crate) fn plan_var_items<T: Variable>(items: &[T], minimal: bool, plan: &mut
 {
     let mut refs = Vec::with_capacity(items.len());
     let mut rest = items;
+    let since = plan.size();
     while !rest.is_empty() {
+        if plan.crowded(since) { return plan_var_parts(rest, minimal, plan, refs); }
         let (x, more) = rest.split_first().unwrap();
         let r = x.plan(minimal, plan);
         refs.push(r);
         rest = more;
+    }
+    refs
+}
+
+// The rest of `plan_var_items`: a plan to every few items, for their roots alone.
+#[total]
+fn plan_var_parts<T: Variable>(mut rest: &[T], minimal: bool, plan: &mut Plan, mut refs: Vec<Ref>) -> Vec<Ref>
+    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-Variable.schema minimal) (specs.values (map T-Variable.value rest.now))).0 × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs ts) }
+    ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs ts → Structs.Grown plan.old plan.new result (ts ++ StructsList.uniform_trees (T-Variable.schema minimal) (map T-Variable.value rest.now)) }
+{
+    while !rest.is_empty() {
+        let mut some = part();
+        let mut roots = Vec::new();
+        while !rest.is_empty() && (roots.is_empty() || !some.crowded(0)) {
+            let (x, more) = rest.split_first().unwrap();
+            let r = x.plan(minimal, &mut some);
+            roots.push(r);
+            rest = more;
+        }
+        plan.absorb(some, &roots, &mut refs);
     }
     refs
 }
@@ -1834,11 +1856,33 @@ pub(crate) fn plan_checked_items<T: Checked>(items: &[T], minimal: bool, plan: &
 {
     let mut refs = Vec::with_capacity(items.len());
     let mut rest = items;
+    let since = plan.size();
     while !rest.is_empty() {
+        if plan.crowded(since) { return plan_checked_parts(rest, minimal, plan, refs); }
         let (x, more) = rest.split_first().unwrap();
         let r = x.plan(minimal, plan);
         refs.push(r);
         rest = more;
+    }
+    refs
+}
+
+// The rest of `plan_checked_items`: a plan to every few items, for their roots alone.
+#[total]
+fn plan_checked_parts<T: Checked>(mut rest: &[T], minimal: bool, plan: &mut Plan, mut refs: Vec<Ref>) -> Vec<Ref>
+    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-Checked.schema minimal) (specs.values (map T-Checked.value rest.now))).0 × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs ts) }
+    ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs ts → Structs.Grown plan.old plan.new result (ts ++ StructsList.uniform_trees (T-Checked.schema minimal) (map T-Checked.value rest.now)) }
+{
+    while !rest.is_empty() {
+        let mut some = part();
+        let mut roots = Vec::new();
+        while !rest.is_empty() && (roots.is_empty() || !some.crowded(0)) {
+            let (x, more) = rest.split_first().unwrap();
+            let r = x.plan(minimal, &mut some);
+            roots.push(r);
+            rest = more;
+        }
+        plan.absorb(some, &roots, &mut refs);
     }
     refs
 }

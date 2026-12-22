@@ -5142,6 +5142,13 @@ forest_head vs [] ts ok lt = absurd omega
 forest_head vs (i ∷ ids) [] ok lt = absurd ok
 forest_head vs (i ∷ ids) (t ∷ ts) ok lt = ok.0
 
+pub forest_at : (vs : Table) (ids : List Id) (ts : List Tree) (i : ℕ) → Forest vs ids ts → i < length ids →
+    Holds vs (get_or ids i 0) (root (get_or ts i (padded 0)))
+forest_at vs [] ts i ok lt = absurd omega
+forest_at vs (x ∷ ids) [] i ok lt = absurd ok
+forest_at vs (x ∷ ids) (t ∷ ts) zero ok lt = ok.0
+forest_at vs (x ∷ ids) (t ∷ ts) (suc i) ok lt = forest_at vs ids ts i ok.1 omega
+
 abbrev pub Builds : Schedule → Schedule → Id → List ℕ → Type 0
 Builds p q i h = Sound q × Extends (table p) (table q) × Holds (table q) i h
 
@@ -5572,6 +5579,48 @@ advance_visit p ts start cur after ids bs fs rest more id prev lt walk built =
     let len = length-append ids [ id ] in
     (built.0, (λ j h hit. built.1 j h (prev.1 j h hit)), omega, grind (take-suc ts i (padded 0) lt), grind)
 
+-- A part of a walk, in a plan of its own: the nodes after the first `m`.
+abbrev pub Parting : Schema → List Tree → Schedule → ℕ → List Id → List ℕ → Inserts → Type 0
+Parting p ts cur m ids bs fs = let i = m + length ids in Sound cur ×
+    (i < suc (length ts)) × Forest (table cur) ids (take (length ids) (drop m ts)) × Walk p i bs fs (drop i ts)
+
+pub part_start : (p : Schema) (ts : List Tree) (start cur fresh : Schedule) (ids : List Id) (bs : List ℕ) (fs : Inserts) →
+    Visiting p ts start cur ids bs fs → Sound fresh → Parting p ts fresh (length ids) [] bs fs
+part_start p ts start cur fresh ids bs fs v ok = (ok, grind (v.2), refl, grind (v.4))
+
+pub advance_part : (p : Schema) (ts : List Tree) (cur after : Schedule) (m : ℕ) (ids : List Id) (bs : List ℕ) (fs : Inserts)
+    (rest : List ℕ) (more : Inserts) (id : Id) → let i = m + length ids in Parting p ts cur m ids bs fs → i < length ts →
+    Walk p (suc i) rest more (drop (suc i) ts) → Builds cur after id (root (get_or ts i (padded 0))) →
+    Parting p ts after m (ids ++ [ id ]) rest more
+advance_part p ts cur after m ids bs fs rest more id prev lt walk built =
+    let k = length ids in let i = m + k in let t = get_or ts i (padded 0) in
+    let kept = forest_keep (table cur) (table after) ids (take k (drop m ts)) built.1 prev.2 in
+    let pushed = forest_push (table after) ids (take k (drop m ts)) id t kept built.2 in
+    let len : length (ids ++ [ id ]) ≡ suc k = grind (length-append ids [ id ]) in
+    let next : m + length (ids ++ [ id ]) ≡ suc i = omega in
+    let room : k < length (drop m ts) = grind (length-drop m ts) in
+    let same : get_or (drop m ts) k (padded 0) ≡ t = get_or-drop m ts k (padded 0) in
+    (built.0, omega, grind (take-suc (drop m ts) k (padded 0) room), grind)
+
+pub parted_length : (ts : List Tree) (m k : ℕ) (vs : Table) (ids : List Id) → m + k < suc (length ts) →
+    Forest vs ids (take m ts ++ take k (drop m ts)) → length ids ≡ m + k
+parted_length ts m k vs ids room ok =
+    let whole : take m ts ++ take k (drop m ts) ≡ take (m + k) ts = sym (take-add m k ts) in
+    grind (forest_length vs ids (take (m + k) ts) (rw (← whole) ok), length-take (m + k) ts)
+
+-- The part's nodes, once their roots are in the plan.
+pub join_part : (p : Schema) (ts : List Tree) (start cur after part : Schedule) (ids refs all : List Id)
+    (bs xs : List ℕ) (fs ys : Inserts) → Visiting p ts start cur ids bs fs → Parting p ts part (length ids) refs xs ys →
+    Sound after → Extends (table cur) (table after) →
+    Forest (table after) all (take (length ids) ts ++ take (length refs) (drop (length ids) ts)) →
+    Visiting p ts start after all xs ys
+join_part p ts start cur after part ids refs all bs xs fs ys v part_ok ok ext made =
+    let m = length ids in let k = length refs in
+    let whole : take m ts ++ take k (drop m ts) ≡ take (m + k) ts = sym (take-add m k ts) in
+    let made2 : Forest (table after) all (take (m + k) ts) = rw (← whole) made in
+    let len : length all ≡ m + k = grind (forest_length (table after) all (take (m + k) ts) made2, length-take (m + k) ts, part_ok.1) in
+    (ok, (λ j h hit. ext j h (v.1 j h hit)), rw (len) part_ok.1, rw (len) made2, rw (len) part_ok.3)
+
 pub fixed_walk_at : (p : Schema) (b : List ℕ) (ss : List Schema) (ts : List Tree) (j pos w : ℕ) →
     NativeSchema p → Bytes b → FixedRow ss w → length ts ≡ length ss →
     ((k : ℕ) → child p (j + k) ≡ member_at (members ss) k) → Walk p j (drop pos b) [] ts →
@@ -5771,6 +5820,28 @@ visit_direct s b leaf valid ok =
 abbrev pub row_trees : Schema → ℕ → ℕ → List ℕ → List Tree
 row_trees p w zero b = []
 row_trees p w (suc n) b = wire_tree p (take w b) ∷ row_trees p w n (drop w b)
+
+pub rows_length : (s : Schema) (w n : ℕ) (b : List ℕ) → Rows s w n b → length b ≡ n * w
+rows_length s w zero b rows = grind
+rows_length s w (suc n) b rows =
+    let ih = rows_length s w n (drop w b) rows.2 in omega only (rows.0, ih, length-drop w b, suc-mul n w)
+
+-- The first `m` records and the rest.
+pub rows_cut : (s : Schema) (w m n : ℕ) (b : List ℕ) → Rows s w (m + n) b →
+    let x = take (m * w) b in let y = drop (m * w) b in
+    Rows s w m x × Rows s w n y × (row_trees s w (m + n) b ≡ row_trees s w m x ++ row_trees s w n y)
+rows_cut s w zero n b rows = grind
+rows_cut s w (suc m) n b all =
+    let flat : suc m + n ≡ suc (m + n) = omega in
+    let rows : Rows s w (suc (m + n)) b = subst (λ k. Rows s w k b) flat all in
+    let (front, back, trees) = rows_cut s w m n (drop w b) rows.2 in
+    let step = suc-mul m w in
+    let size = rows_length s w (m + n) (drop w b) rows.2 in
+    let head : take w (take (suc m * w) b) ≡ take w b = take-take w (suc m * w) b ∙ ap (λ k. take k b) (min-eq_left omega) in
+    let tail : drop w (take (suc m * w) b) ≡ take (m * w) (drop w b) = drop-take w (suc m * w) b ∙ ap (λ k. take k (drop w b)) omega in
+    let past : drop (suc m * w) b ≡ drop (m * w) (drop w b) = ap (λ k. drop k b) omega ∙ sym (drop-drop (m * w) w b) in
+    let long : w < suc (length (take (suc m * w) b)) = grind (length-take (suc m * w) b) in
+    rw (flat, head, tail, past) ((long, rows.1, front), back, ap (λ r. wire_tree s (take w b) ∷ r) trees)
 
 pub walk_rows : (p s : Schema) (i w : ℕ) (bs : List ℕ) (fs : Inserts) (ts : List Tree) →
     Repeats p s → fixed s ≡ some w → Walk p i bs fs ts →

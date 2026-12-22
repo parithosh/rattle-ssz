@@ -112,6 +112,11 @@ from Rattle.ssz.specs use repeated_full, repeated_left, repeated_right, repeated
 from Rattle.ssz.specs use chunks_length, chunk_roots, uniform_chunks, forest_push
 from Rattle.ssz.specs use inline_step, fixed_packable
 from Rattle.ssz.specs use Dirty, reuse_pair, sweep_step, Builds, refreshed_root
+from Rattle.ssz.specs use Visiting, Parting, advance_part, join_part, parted_length, forest_at
+from native.List use take-suc
+from Rattle.ssz.specs use rows_cut, rows_length, Rows, Schema
+from native.Nat use mul-le-mul_right, mul-div_cancel, suc-mul
+from std.Path use subst, ap₂
 from Rattle.ssz.specs use next_tree, advance_visit, visit_sequence, visit_inline, wire_children, packed_wire, bytes_cut
 from Rattle.ssz.specs use fixed_wire_count, variable_wire_count, byte32_wire_root, visit_rows, full_depth
 from Rattle.ssz.specs use visit_direct, visit_bit_list, pop_marker, typed_canonical
@@ -133,31 +138,100 @@ packed-hash-impl-Plan-rows-returns known =
     let b = known.reduce.ensures.value (row_trees (container (members a.parts.now)) a.width (length a.«data».now / a.width) a.«data».now) g.0 (grind (g.2, known.deref.ensures.value)) in
     (b.0, (λ j h hit. b.1 j h (g.1 j h hit)), b.2)
 
-pub packed-hash-impl-Plan-row_roots-vec!mul-allowed {𝓁} : needs.packed-hash-impl-Plan-row_roots-vec!mul-allowed-goal {𝓁}
-packed-hash-impl-Plan-row_roots-vec!mul-allowed known = λ bad.
+-- Many records in parts: each part takes the next `m`, and `n` are left.
+records_cut : (k w len size c : ℕ) → 0 < w → len ≡ k * w → ((c * w < len) × (size ≡ c * w)) ⊎ (size ≡ len) →
+    (m : ℕ) × (n : ℕ) × (k ≡ m + n) × (size ≡ m * w)
+records_cut k w len size c pos count (inl part) =
+    let split : (c < k) ⊎ (k ≤ c) = omega in
+    let less : c < k = elim split [ inl lt ↦ lt | inr ge ↦ absurd (omega only (mul-le-mul_right w ge, part.0, count)) ] in
+    (c, k - c, omega, part.1)
+records_cut k w len size c pos count (inr all) = (k, 0, omega, all ∙ count)
+
+no_records : (p : Schema) (w k : ℕ) (b : List ℕ) → 0 < w → length b ≡ 0 → length b ≡ k * w → row_trees p w k b ≡ []
+no_records p w zero b pos empty count = refl
+no_records p w (suc k) b pos empty count = absurd (omega only (pos, empty, count, suc-mul k w))
+
+pub packed-hash-impl-Plan-row_roots-loop-rest-init {𝓁} : needs.packed-hash-impl-Plan-row_roots-loop-rest-init-goal {𝓁}
+packed-hash-impl-Plan-row_roots-loop-rest-init known =
+    let a = known.args in let p = container (members a.parts.now) in let k = length a.«data».now / a.width in
+    (known.requires.0, (λ j h hit. hit), (k, rows_length p a.width k a.«data».now known.requires.6, known.requires.6, ([], grind, grind)))
+
+pub packed-hash-impl-Plan-row_roots-row_run-refs-requires {𝓁} : needs.packed-hash-impl-Plan-row_roots-row_run-refs-requires-goal {𝓁}
+packed-hash-impl-Plan-row_roots-row_run-refs-requires known =
+    let a = known.args in let ss = a.parts.now in let p = container (members ss) in let w = a.width in let l = known.loop-rest in
+    let k = l.invariant.2.0 in let xs = l.rest.now in
+    let c = records_cut k w (length xs) known.if-len-mul.size 4096 known.requires.2 l.invariant.2.1
+        (elim known.if-len-mul.branch [ inl way ↦ inl (grind, grind) | inr way ↦ inr grind ]) in
+    let m = c.0 in let n = c.1 in
+    let cut = rows_cut p w m n xs (subst (λ j. Rows p w j xs) c.2 l.invariant.2.2) in
+    let part = known.split_at-some.result.0.now in let more = known.split_at-some.result.1.now in
+    let front : part ≡ take (m * w) xs = grind (c.3, known.split_at-some.ensures.front) in
+    let back : more ≡ drop (m * w) xs = grind (c.3, known.split_at-some.ensures.rest) in
+    let here : Rows p w m part = rw (front) cut.0 in
+    let count : length part / w ≡ m = rw (rows_length p w m part here) (mul-div_cancel m known.requires.2) in
+    (known.part-part.ensures.value, known.requires.1, known.requires.2, known.requires.3, known.requires.4, known.requires.5,
+     subst (λ j. Rows p w j part) (sym count) here)
+
+pub packed-hash-impl-Plan-row_roots-loop-rest-preserved {𝓁} : needs.packed-hash-impl-Plan-row_roots-loop-rest-preserved-goal {𝓁}
+packed-hash-impl-Plan-row_roots-loop-rest-preserved known =
+    let a = known.args in let ss = a.parts.now in let p = container (members ss) in let w = a.width in let l = known.loop-rest in
+    let k = l.invariant.2.0 in let xs = l.rest.now in
+    let c = records_cut k w (length xs) known.if-len-mul.size 4096 known.requires.2 l.invariant.2.1
+        (elim known.if-len-mul.branch [ inl way ↦ inl (grind, grind) | inr way ↦ inr grind ]) in
+    let m = c.0 in let n = c.1 in
+    let cut = rows_cut p w m n xs (subst (λ j. Rows p w j xs) c.2 l.invariant.2.2) in
+    let part = known.split_at-some.result.0.now in let more = known.split_at-some.result.1.now in
+    let front : part ≡ take (m * w) xs = grind (c.3, known.split_at-some.ensures.front) in
+    let back : more ≡ drop (m * w) xs = grind (c.3, known.split_at-some.ensures.rest) in
+    let here : Rows p w m part = rw (front) cut.0 in
+    let count : length part / w ≡ m = rw (rows_length p w m part here) (mul-div_cancel m known.requires.2) in
+    let done = l.invariant.2.3.0 in let ts = row_trees p w m part in
+    let made = known.row_run-refs.ensures.value in
+    let refs : known.deref.result.now ≡ known.row_run-refs.result = grind (known.deref.ensures.value) in
+    let mine : Forest (table known.borrow-row_run-2.new) known.deref.result.now ts =
+        rw (refs) (subst (λ j. Forest (table known.borrow-row_run-2.new) known.row_run-refs.result (row_trees p w j part)) count made.2) in
+    let kept = known.absorb.ensures.value done ts l.invariant.2.3.1 mine in
+    let left : Rows p w n more = rw (back) cut.1 in
+    let trees : row_trees p w k xs ≡ ts ++ row_trees p w n more =
+        ap (λ j. row_trees p w j xs) c.2 ∙ cut.2 ∙ ap₂ (λ x y. row_trees p w m x ++ row_trees p w n y) (sym front) (sym back) in
+    (kept.0, (λ j h hit. kept.1 j h (l.invariant.1 j h hit)),
+     (n, rows_length p w n more left, left,
+      (done ++ ts, kept.2, l.invariant.2.3.2 ∙ ap (λ x. done ++ x) trees ∙ sym (append_assoc done ts (row_trees p w n more)))))
+
+pub packed-hash-impl-Plan-row_roots-returns {𝓁} : needs.packed-hash-impl-Plan-row_roots-returns-goal {𝓁}
+packed-hash-impl-Plan-row_roots-returns known =
+    let a = known.args in let p = container (members a.parts.now) in let l = known.loop-rest in let done = l.invariant.2.3.0 in
+    let empty : length l.rest.now ≡ 0 = grind (known.is_empty.ensures.value, known.loop-rest-test.is) in
+    let none_left : row_trees p a.width l.invariant.2.0 l.rest.now ≡ [] = no_records p a.width l.invariant.2.0 l.rest.now known.requires.2 empty l.invariant.2.1 in
+    let all : row_trees p a.width (length a.«data».now / a.width) a.«data».now ≡ done =
+        l.invariant.2.3.2 ∙ ap (λ x. done ++ x) none_left ∙ append-nil done in
+    rw (known.end-self, all) (l.invariant.0, l.invariant.1, l.invariant.2.3.1)
+
+pub packed-hash-impl-Plan-row_run-vec!mul-allowed {𝓁} : needs.packed-hash-impl-Plan-row_run-vec!mul-allowed-goal {𝓁}
+packed-hash-impl-Plan-row_run-vec!mul-allowed known = λ bad.
     let a = known.args in let b = a.«data».now in let req = known.requires in
     let h = row_head a.parts.now a.width known.count.result b (byte_range b known.ranges.data-items) grind omega in
     omega (row_width a.parts.now a.width req.1 req.4)
 
-pub packed-hash-impl-Plan-row_roots-loop-count-init {𝓁} : needs.packed-hash-impl-Plan-row_roots-loop-count-init-goal {𝓁}
-packed-hash-impl-Plan-row_roots-loop-count-init known =
+pub packed-hash-impl-Plan-row_run-loop-count-init {𝓁} : needs.packed-hash-impl-Plan-row_run-loop-count-init-goal {𝓁}
+packed-hash-impl-Plan-row_run-loop-count-init known =
     let a = known.args in let ss = a.parts.now in let vs = table a.self.old in
     (known.requires.0, (λ j h hit. hit), omega, omega, byte_range a.«data».now known.ranges.data-items, grind,
       (λ warm. grind), (λ fresh. grind (fields_cold vs known.vec!from_elem-nodes.result known.vec!from_zero-changed.result
         (length ss) (row_nodes ss []) fresh)), ([], grind, grind))
 
-pub packed-hash-impl-Plan-row_roots-loop-i-init {𝓁} : needs.packed-hash-impl-Plan-row_roots-loop-i-init-goal {𝓁}
-packed-hash-impl-Plan-row_roots-loop-i-init known =
+pub packed-hash-impl-Plan-row_run-loop-i-init {𝓁} : needs.packed-hash-impl-Plan-row_run-loop-i-init-goal {𝓁}
+packed-hash-impl-Plan-row_run-loop-i-init known =
     let prev = known.loop-count.invariant in
     (omega, prev.2, prev.3, prev.0, (λ j h hit. hit), prev.7 (row_nodes known.args.parts.now known.split_at-row.result.0.now))
 
-pub packed-hash-impl-Plan-row_roots-check_bound-allowed {𝓁} : needs.packed-hash-impl-Plan-row_roots-check_bound-allowed-goal {𝓁}
-packed-hash-impl-Plan-row_roots-check_bound-allowed known = λ bad.
+pub packed-hash-impl-Plan-row_run-check_bound-allowed {𝓁} : needs.packed-hash-impl-Plan-row_run-check_bound-allowed-goal {𝓁}
+packed-hash-impl-Plan-row_run-check_bound-allowed known = λ bad.
     let a = known.args in let size = (span_bounds a.parts.now 0 a.width known.requires.1).0 in
     grind (length-map {B = ℕ × ℕ} known.row_spans-spans.result (λ x. (x.0, x.1)))
 
-pub packed-hash-impl-Plan-row_roots-row_field-bytes-allowed {𝓁} : needs.packed-hash-impl-Plan-row_roots-row_field-bytes-allowed-goal {𝓁}
-packed-hash-impl-Plan-row_roots-row_field-bytes-allowed known = λ bad.
+pub packed-hash-impl-Plan-row_run-row_field-bytes-allowed {𝓁} : needs.packed-hash-impl-Plan-row_run-row_field-bytes-allowed-goal {𝓁}
+packed-hash-impl-Plan-row_run-row_field-bytes-allowed known = λ bad.
     let a = known.args in let l = known.loop-count in let i = known.loop-i.i in
     let h = row_head a.parts.now a.width l.count l.rest.now l.invariant.4 l.invariant.5 omega in
     let bound = (span_bounds a.parts.now 0 a.width known.requires.1).1 i omega in
@@ -167,8 +241,8 @@ packed-hash-impl-Plan-row_roots-row_field-bytes-allowed known = λ bad.
     let split : (length l.old.now ≡ 0) ⊎ (0 < length l.old.now) = omega in
     absurd (bad grind grind (elim split [ inl nil ↦ inl nil | inr pos ↦ inr (grind (l.invariant.6 grind)) ]))
 
-pub packed-hash-impl-Plan-row_roots-visit-deref_mut-requires {𝓁} : needs.packed-hash-impl-Plan-row_roots-visit-deref_mut-requires-goal {𝓁}
-packed-hash-impl-Plan-row_roots-visit-deref_mut-requires known =
+pub packed-hash-impl-Plan-row_run-visit-deref_mut-requires {𝓁} : needs.packed-hash-impl-Plan-row_run-visit-deref_mut-requires-goal {𝓁}
+packed-hash-impl-Plan-row_run-visit-deref_mut-requires known =
     let a = known.args in let l = known.loop-count in let i = known.loop-i.i in let req = known.requires in
     let h = row_head a.parts.now a.width l.count l.rest.now l.invariant.4 l.invariant.5 omega in
     let field = row_child a.parts.now a.width known.split_at-row.result.0.now i req.1 req.4 req.5 grind req.3 omega in
@@ -178,13 +252,13 @@ packed-hash-impl-Plan-row_roots-visit-deref_mut-requires known =
     (known.loop-i.invariant.3, grind (get_elem?-eq-get_or xs v, get_elem?-eq-get_or a.parts.now Rattle.ssz.specs.boolean),
      grind (get_elem?-eq-get_or xs v, get_elem?-eq-get_or a.parts.now Rattle.ssz.specs.boolean), tt)
 
-pub packed-hash-impl-Plan-row_roots-visit-deref_mut-smaller {𝓁} : needs.packed-hash-impl-Plan-row_roots-visit-deref_mut-smaller-goal {𝓁}
-packed-hash-impl-Plan-row_roots-visit-deref_mut-smaller known = λ total.
+pub packed-hash-impl-Plan-row_run-visit-deref_mut-smaller {𝓁} : needs.packed-hash-impl-Plan-row_run-visit-deref_mut-smaller-goal {𝓁}
+packed-hash-impl-Plan-row_run-visit-deref_mut-smaller known = λ total.
     let ss = known.args.parts.now in let i = known.loop-i.i in
     omega (child_smaller (container (members ss)) i known.element-parts.value (grind (members_at ss i)))
 
-pub packed-hash-impl-Plan-row_roots-loop-i-preserved {𝓁} : needs.packed-hash-impl-Plan-row_roots-loop-i-preserved-goal {𝓁}
-packed-hash-impl-Plan-row_roots-loop-i-preserved known =
+pub packed-hash-impl-Plan-row_run-loop-i-preserved {𝓁} : needs.packed-hash-impl-Plan-row_run-loop-i-preserved-goal {𝓁}
+packed-hash-impl-Plan-row_run-loop-i-preserved known =
     let a = known.args in let ss = a.parts.now in let n = length ss in let req = known.requires in
     let l = known.loop-count in let m = known.loop-i in let i = m.i in let k = n + i in
     let b = known.split_at-row.result.0.now in let old = l.old.now in let warm = ltb 0 (length old) in
@@ -209,8 +283,8 @@ packed-hash-impl-Plan-row_roots-loop-i-preserved known =
           i omega prev.1 prev.2 prev.5 ready grind in
         (omega, grind, grind, grind, grind, grind) ]
 
-pub packed-hash-impl-Plan-row_roots-refresh-allowed {𝓁} : needs.packed-hash-impl-Plan-row_roots-refresh-allowed-goal {𝓁}
-packed-hash-impl-Plan-row_roots-refresh-allowed known = λ bad.
+pub packed-hash-impl-Plan-row_run-refresh-allowed {𝓁} : needs.packed-hash-impl-Plan-row_run-refresh-allowed-goal {𝓁}
+packed-hash-impl-Plan-row_run-refresh-allowed known = λ bad.
     let a = known.args in let ss = a.parts.now in let n = length ss in let full = known.requires.3 in
     let l = known.loop-count in let m = known.loop-i in let old = l.old.now in let warm = ltb 0 (length old) in
     let b = known.split_at-row.result.0.now in let ts = wire_children (container (members ss)) b in
@@ -220,8 +294,8 @@ packed-hash-impl-Plan-row_roots-refresh-allowed known = λ bad.
       (λ ready. (row_shape ss a.width old (l.invariant.6 ready) full).2) shape.1 full grind in
     absurd (bad warm (row_nodes ss old) (row_nodes ss b) omega grind grind grind)
 
-pub packed-hash-impl-Plan-row_roots-loop-count-preserved {𝓁} : needs.packed-hash-impl-Plan-row_roots-loop-count-preserved-goal {𝓁}
-packed-hash-impl-Plan-row_roots-loop-count-preserved known =
+pub packed-hash-impl-Plan-row_run-loop-count-preserved {𝓁} : needs.packed-hash-impl-Plan-row_run-loop-count-preserved-goal {𝓁}
+packed-hash-impl-Plan-row_run-loop-count-preserved known =
     let a = known.args in let ss = a.parts.now in let n = length ss in let full = known.requires.3 in
     let l = known.loop-count in let m = known.loop-i in let old = l.old.now in let warm = ltb 0 (length old) in
     let b = known.split_at-row.result.0.now in let p = container (members ss) in let ts = wire_children p b in
@@ -239,8 +313,8 @@ packed-hash-impl-Plan-row_roots-loop-count-preserved known =
         (row_nodes ss old) (row_nodes ss b) fresh grind)),
       (prefix.0 ++ [ t ], grind, grind (append_assoc {A = Tree})))
 
-pub packed-hash-impl-Plan-row_roots-returns {𝓁} : needs.packed-hash-impl-Plan-row_roots-returns-goal {𝓁}
-packed-hash-impl-Plan-row_roots-returns known =
+pub packed-hash-impl-Plan-row_run-returns {𝓁} : needs.packed-hash-impl-Plan-row_run-returns-goal {𝓁}
+packed-hash-impl-Plan-row_run-returns known =
     let prev = known.loop-count.invariant in let prefix = prev.8 in
     rw (known.end-self) (prev.0, prev.1, grind (prefix.1, prefix.2, append-nil prefix.0))
 
@@ -390,6 +464,156 @@ packed-hash-impl-Plan-nodes-loop-nodes-preserved known =
         (map (λ x. (x.0, x.1)) l.fields.now) r.3.now (map (λ x. (x.0, x.1)) r.4.now) known.visit.result l.invariant.2 omega grind grind in
     let e : known.len-2.result + 1 ≡ length known.borrow-push.new = grind (known.push.ensures.value, known.len-2.ensures.value, length-append l.nodes) in
     (l.invariant.0, tab_step a.tab a.schema.now (known.len-2.result + 1) (length known.borrow-push.new) r.6 (length l.nodes) l.cursor e step.4 l.invariant.1, grind)
+
+pub packed-hash-hashed-returns-then-settled {𝓁} : needs.packed-hash-hashed-returns-then-settled-goal {𝓁}
+packed-hash-hashed-returns-then-settled known =
+    let p = known.args.plan in let ok = known.requires in let same : known.deref-2.result.now ≡ p.jobs = grind in
+    let now : Partial p.rows p.jobs known.borrow-deref_mut.new known.borrow-deref_mut-2.new = grind (same, ok.0,
+        known.run.ensures.value p.rows, partial_start p.rows p.jobs known.known-ready.result, known.known-ready.ensures.value) in
+    let len = runs_length p.rows p.jobs in
+    (grind (now.0, len), λ i lt ready. now.2 (at known.args.refs.now i) (grind (ready, len)) (grind (known.settled.ensures.value grind i lt)))
+
+pub packed-hash-hashed-returns {𝓁} : needs.packed-hash-hashed-returns-goal {𝓁}
+packed-hash-hashed-returns known =
+    let p = known.args.plan in let ok = known.requires in let same : known.deref-2.result.now ≡ p.jobs = grind in
+    let now : Partial p.rows p.jobs known.borrow-deref_mut.new known.borrow-deref_mut-2.new = grind (same, ok.0,
+        known.run.ensures.value p.rows, partial_start p.rows p.jobs known.known-ready.result, known.known-ready.ensures.value) in
+    let made = known.replay.ensures.value grind in let len = runs_length p.rows p.jobs in
+    (grind (now.0, len, made, runs_length known.borrow-deref_mut.new p.jobs),
+     λ i lt ready. let k = at known.args.refs.now i in let low : k < length p.rows = grind (len, ready) in
+       grind (made, partial_done p.rows p.jobs known.borrow-deref_mut.new known.borrow-deref_mut-2.new k ok.0 now low))
+
+-- A list's items in parts: `ts` are all of its trees, and each part has the next few.
+pub packed-hash-impl-Plan-parts-next_field-child-ends {𝓁} : needs.packed-hash-impl-Plan-parts-next_field-child-ends-goal {𝓁}
+packed-hash-impl-Plan-parts-next_field-child-ends known = λ total.
+    let a = known.args in let l = known.loop-nodes-2 in let i = length known.loop-nodes.nodes + length l.refs in
+    let ts = known.requires.2.0 in let part = l.invariant.1 ts known.requires.2.1 known.requires.2.2 in
+    (get_or ts i (padded 0), drop (suc i) ts, grind (next_tree ts i omega, part.3))
+
+pub packed-hash-impl-Plan-parts-next_field-child-allowed {𝓁} : needs.packed-hash-impl-Plan-parts-next_field-child-allowed-goal {𝓁}
+packed-hash-impl-Plan-parts-next_field-child-allowed known = λ bad.
+    let a = known.args in let l = known.loop-nodes-2 in let i = length known.loop-nodes.nodes + length l.refs in
+    let ts = known.requires.2.0 in let part = l.invariant.1 ts known.requires.2.1 known.requires.2.2 in
+    absurd (bad (get_or ts i (padded 0)) (drop (suc i) ts) (grind (next_tree ts i omega, part.3)))
+
+pub packed-hash-impl-Plan-parts-visit-requires {𝓁} : needs.packed-hash-impl-Plan-parts-visit-requires-goal {𝓁}
+packed-hash-impl-Plan-parts-visit-requires known =
+    let a = known.args in let l = known.loop-nodes-2 in let i = length known.loop-nodes.nodes + length l.refs in
+    let ts = known.requires.2.0 in let part = l.invariant.1 ts known.requires.2.1 known.requires.2.2 in
+    let step = known.next_field-child.ensures.value (get_or ts i (padded 0)) (drop (suc i) ts) (grind (next_tree ts i omega, part.3)) in
+    let ready = known.requires.0 i grind known.next_field-child.result.0.now grind in
+    (part.0, step.1 ready, step.2 ready, step.3)
+
+pub packed-hash-impl-Plan-parts-visit-smaller {𝓁} : needs.packed-hash-impl-Plan-parts-visit-smaller-goal {𝓁}
+packed-hash-impl-Plan-parts-visit-smaller known = λ total.
+    let a = known.args in let l = known.loop-nodes-2 in let i = length known.loop-nodes.nodes + length l.refs in
+    let ts = known.requires.2.0 in let part = l.invariant.1 ts known.requires.2.1 known.requires.2.2 in
+    let step = known.next_field-child.ensures.value (get_or ts i (padded 0)) (drop (suc i) ts) (grind (next_tree ts i omega, part.3)) in
+    omega only step.0.1
+
+pub packed-hash-impl-Plan-parts-loop-nodes-2-preserved {𝓁} : needs.packed-hash-impl-Plan-parts-loop-nodes-2-preserved-goal {𝓁}
+packed-hash-impl-Plan-parts-loop-nodes-2-preserved known =
+    let a = known.args in let l = known.loop-nodes-2 in let i = length known.loop-nodes.nodes + length l.refs in
+    let r = known.next_field-child.result in let p = a.schema.now in
+    let ts0 = known.requires.2.0 in let part0 = l.invariant.1 ts0 known.requires.2.1 known.requires.2.2 in
+    let step0 = known.next_field-child.ensures.value (get_or ts0 i (padded 0)) (drop (suc i) ts0) (grind (next_tree ts0 i omega, part0.3)) in
+    let len : length known.borrow-push.new ≡ length l.refs + 1 = grind (known.push.ensures.value, length-append l.refs) in
+    let j : length known.loop-nodes.nodes + length known.borrow-push.new ≡ i + 1 = omega in
+    let e : known.len-then-not-crowded.result + known.len-then-not-crowded-2.result ≡ i = grind in
+    (tab_step a.tab p (known.len-then-not-crowded.result + known.len-then-not-crowded-2.result + 1) (length known.loop-nodes.nodes + length known.borrow-push.new) r.6 i l.cursor (omega only (e, j)) step0.4 l.invariant.0,
+     λ ts size v.
+       let part = l.invariant.1 ts size v in
+       let step = known.next_field-child.ensures.value (get_or ts i (padded 0)) (drop (suc i) ts) (grind (next_tree ts i omega, part.3)) in
+       rw (known.push.ensures.value) (advance_part p ts l.part known.borrow-visit.new (length known.loop-nodes.nodes) l.refs l.bytes.now
+         (map (λ x. (x.0, x.1)) l.fields.now) r.3.now (map (λ x. (x.0, x.1)) r.4.now) known.visit.result part omega grind grind))
+
+pub packed-hash-impl-Plan-parts-loop-nodes-preserved {𝓁} : needs.packed-hash-impl-Plan-parts-loop-nodes-preserved-goal {𝓁}
+packed-hash-impl-Plan-parts-loop-nodes-preserved known =
+    let a = known.args in let l = known.loop-nodes-2 in let i = length known.loop-nodes.nodes + length l.refs in
+    let o = known.loop-nodes in let p = a.schema.now in
+    let refs : known.deref.result.now ≡ l.refs = grind (known.deref.ensures.value) in
+    let next : (ts : List Tree) → length ts ≡ a.count →
+        Visiting p ts a.self.old a.self.old a.nodes a.bytes.now (map (λ x. (x.0, x.1)) a.fields.now) →
+        Visiting p ts a.self.old known.borrow-absorb-2.new known.borrow-absorb.new l.bytes.now (map (λ x. (x.0, x.1)) l.fields.now) =
+      λ ts size v.
+        let have = o.invariant.1 ts size v in let part = l.invariant.1 ts size v in
+        let made = known.absorb.ensures.value (take (length o.nodes) ts) (take (length l.refs) (drop (length o.nodes) ts)) have.3 (rw (refs) part.2) in
+        join_part p ts a.self.old o.self known.borrow-absorb-2.new l.part o.nodes l.refs known.borrow-absorb.new o.bytes.now l.bytes.now
+          (map (λ x. (x.0, x.1)) o.fields.now) (map (λ x. (x.0, x.1)) l.fields.now) have part made.0 made.1 made.2 in
+    let ts0 = known.requires.2.0 in let part0 = l.invariant.1 ts0 known.requires.2.1 known.requires.2.2 in
+    let made0 = known.absorb.ensures.value (take (length o.nodes) ts0) (take (length l.refs) (drop (length o.nodes) ts0))
+        (o.invariant.1 ts0 known.requires.2.1 known.requires.2.2).3 (rw (refs) part0.2) in
+    let len : length known.borrow-absorb.new ≡ length o.nodes + length l.refs = parted_length ts0 (length o.nodes) (length l.refs) (table known.borrow-absorb-2.new) known.borrow-absorb.new part0.1 made0.2 in
+    (rw (len) l.invariant.0, next)
+
+pub packed-hash-impl-Plan-parts-loop-nodes-smaller {𝓁} : needs.packed-hash-impl-Plan-parts-loop-nodes-smaller-goal {𝓁}
+packed-hash-impl-Plan-parts-loop-nodes-smaller known =
+    let a = known.args in let l = known.loop-nodes-2 in let i = length known.loop-nodes.nodes + length l.refs in
+    let ts = known.requires.2.0 in let part = l.invariant.1 ts known.requires.2.1 known.requires.2.2 in
+    let o = known.loop-nodes in
+    let refs : known.deref.result.now ≡ l.refs = grind (known.deref.ensures.value) in
+    let made = known.absorb.ensures.value (take (length o.nodes) ts) (take (length l.refs) (drop (length o.nodes) ts))
+        (o.invariant.1 ts known.requires.2.1 known.requires.2.2).3 (rw (refs) part.2) in
+    let len : length known.borrow-absorb.new ≡ length o.nodes + length l.refs = parted_length ts (length o.nodes) (length l.refs) (table known.borrow-absorb-2.new) known.borrow-absorb.new part.1 made.2 in
+    let some : 0 < length l.refs = grind in
+    grind
+
+pub packed-hash-impl-Plan-parts-returns {𝓁} : needs.packed-hash-impl-Plan-parts-returns-goal {𝓁}
+packed-hash-impl-Plan-parts-returns known = λ ts size v.
+    let have = known.loop-nodes.invariant.1 ts size v in
+    (grind (have.0), (λ j h hit. grind (have.1 j h hit)), grind (have.3, take_of_length-le ts))
+
+pub packed-hash-impl-Plan-absorb-loop-i-init {𝓁} : needs.packed-hash-impl-Plan-absorb-loop-i-init-goal {𝓁}
+packed-hash-impl-Plan-absorb-loop-i-init known =
+    (grind, known.requires.0, (λ j h hit. hit), λ ts us f g. rw (append-nil ts) f)
+
+pub packed-hash-impl-Plan-absorb-check_bound-2-allowed {𝓁} : needs.packed-hash-impl-Plan-absorb-check_bound-2-allowed-goal {𝓁}
+packed-hash-impl-Plan-absorb-check_bound-2-allowed known = λ bad.
+    let us = known.requires.2.0 in let i = known.loop-i.i in
+    let here = forest_at (table known.args.part) known.args.refs.now us i known.requires.2.1 grind in
+    absurd (grind (here.0, known.hashed-rows.ensures.value.0, known.deref.ensures.value, get_elem?-eq-get_or known.args.refs.now 0))
+
+pub packed-hash-impl-Plan-absorb-loop-i-preserved {𝓁} : needs.packed-hash-impl-Plan-absorb-loop-i-preserved-goal {𝓁}
+packed-hash-impl-Plan-absorb-loop-i-preserved known =
+    let a = known.args in let l = known.loop-i in let i = l.i in
+    let ref : at a.refs.now i ≡ known.fields_of-refs.index = grind (get_elem?-eq-get_or a.refs.now 0) in
+    let made = known.leaf.ensures.value l.invariant.1 in
+    let value : row known.hashed-rows.result known.fields_of-refs.index ≡ known.element-value.value =
+        grind (known.deref.ensures.value, get_elem?-eq-get_or known.hashed-rows.result []) in
+    let next : known.i.result ≡ suc i = grind in
+    (grind, made.0, (λ j h hit. made.1 j h (l.invariant.2 j h hit)),
+     λ ts us f g.
+       let here = forest_at (table a.part) a.refs.now us i g grind in
+       let size = forest_length (table a.part) a.refs.now us g in
+       let h : known.element-value.value ≡ root (get_or us i (padded 0)) =
+           grind (here, ref, value, known.hashed-rows.ensures.value.1 i grind) in
+       let kept = forest_keep (table l.self) (table known.borrow-leaf.new) l.nodes (ts ++ take i us) made.1 (l.invariant.3 ts us f g) in
+       let one = forest_push (table known.borrow-leaf.new) l.nodes (ts ++ take i us) known.leaf.result (get_or us i (padded 0)) kept (rw (← h) made.3) in
+       let whole : (ts ++ take i us) ++ [ get_or us i (padded 0) ] ≡ ts ++ take (suc i) us =
+           append_assoc ts (take i us) [ get_or us i (padded 0) ] ∙ ap (λ x. ts ++ x) (sym (take-suc us i (padded 0) omega)) in
+       rw (known.push.ensures.value, next, ← whole) one)
+
+pub packed-hash-impl-Plan-absorb-returns {𝓁} : needs.packed-hash-impl-Plan-absorb-returns-goal {𝓁}
+packed-hash-impl-Plan-absorb-returns known = λ ts us f g.
+    let l = known.loop-i in let size = forest_length (table known.args.part) known.args.refs.now us g in
+    let all : take l.i us ≡ us = take_of_length-le us grind in
+    let have = l.invariant.3 ts us f g in
+    rw (known.end-self, known.end-nodes) (l.invariant.1, l.invariant.2, rw (all) at have)
+
+pub packed-hash-settled-loop-i-preserved {𝓁} : needs.packed-hash-settled-loop-i-preserved-goal {𝓁}
+packed-hash-settled-loop-i-preserved known = λ k lt.
+    let i = known.loop-i.i in
+    let split : (k < i) ⊎ (k ≡ i) = grind in
+    elim split [
+      inl low ↦ known.loop-i.invariant k low
+    | inr same ↦ grind (get_elem?-eq-get_or known.args.refs.now 0, get_elem?-eq-get_or known.args.ready.now false) ]
+
+pub packed-hash-impl-Plan-nodes-returns-then-crowded {𝓁} : needs.packed-hash-impl-Plan-nodes-returns-then-crowded-goal {𝓁}
+packed-hash-impl-Plan-nodes-returns-then-crowded known =
+    let a = known.args in let l = known.loop-nodes in let v = l.invariant.2 in
+    let ts = wire_children a.schema.now (packed_wire a.bytes.now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let made = known.parts.ensures.value ts l.invariant.0 (v.0, (λ j h hit. hit), v.2, v.3, v.4) in
+    (made.0, (λ j h hit. made.1 j h (v.1 j h hit)), made.2)
 
 pub packed-hash-impl-Plan-nodes-returns {𝓁} : needs.packed-hash-impl-Plan-nodes-returns-goal {𝓁}
 packed-hash-impl-Plan-nodes-returns known =

@@ -73,6 +73,13 @@ impl core::marker::Model for Plan {
     ghost Plan = { λ rows jobs zeros order. specs.schedule rows jobs zeros };
 }
 
+// How many rows a list's items may add to a plan. The items after that are hashed in parts, a plan to each, which
+// leave only their roots: a one-byte item of a list with a high limit takes some thirty rows.
+const PART: usize = 1 << 16;
+
+// How many records of a list a part takes.
+const ROWS: usize = 4096;
+
 // The plan of a schema that `unpack` reads, at a position: each node's fixed width, from `Schema::plan`.
 type Tab<'t> = Option<(&'t [(usize, usize, usize)], usize)>;
 
@@ -199,6 +206,31 @@ impl Plan {
         let index = self.rows.len();
         self.rows.push(data);
         Ref { index, level: 0 }
+    }
+
+    #[total]
+    pub(crate) fn size(&self) -> usize {
+        self.rows.len()
+    }
+
+    // Whether the plan has grown by more than a part since it had `since` rows.
+    #[total]
+    pub(crate) fn crowded(&self, since: usize) -> bool {
+        self.rows.len().saturating_sub(since) > PART
+    }
+
+    // Hashes `part`, and adds the roots that it has at `refs`.
+    #[total]
+    pub(crate) fn absorb(&mut self, part: Plan, refs: &[Ref], nodes: &mut Vec<Ref>)
+        requires { specs.Sound self.old × specs.Sound part × ((us : List specs.Tree) × specs.Forest (specs.table part) refs.now us) }
+        ensures { (ts us : List specs.Tree) → specs.Forest (specs.table self.old) nodes.old ts → specs.Forest (specs.table part) refs.now us → specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) nodes.new (ts ++ us) }
+    {
+        let rows = hashed(part, refs);
+        let mut i = 0;
+        while i < refs.len() {
+            nodes.push(self.leaf(rows[refs[i].index]));
+            i += 1;
+        }
     }
 
     // The cached zero one level above `node`, when `node` is a cached zero below the deepest one.
@@ -421,12 +453,37 @@ impl Plan {
         let mut nodes = Vec::with_capacity(count);
         // The cursor over the children's plans: a container's fields' plans follow its node in turn.
         let mut cursor = first_cursor(tab, schema);
+        // A container has few fields, so it takes them in one plan: a long list among them has parts of its own.
+        let listed = !matches!(schema, Schema::Container(_));
+        let since = self.size();
         while nodes.len() < count {
+            if listed && self.crowded(since) { return self.parts(schema, nodes, bytes, fields, count, tab, cursor); }
             let (child, part, nested, rest, more, below, next) = next_field(schema, nodes.len(), bytes, fields, tab, cursor);
             nodes.push(self.visit(child, part, nested, below));
             bytes = rest;
             fields = more;
             cursor = next;
+        }
+        nodes
+    }
+
+    // The rest of `nodes`, from the item after the last of `nodes`: a plan to every few items, for their roots alone.
+    #[total]
+    fn parts<'a, 's>(&mut self, schema: &'a Schema, mut nodes: Vec<Ref>, mut bytes: &'a [u8], mut fields: &'a [(usize, Packed<'s>)], count: usize, tab: Tab, mut cursor: usize) -> Vec<Ref>
+        requires { specs.InlineChildren schema.now count × elim tab [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 schema.now (length nodes) cursor × specs.NativeSchema schema.now ] × ((ts : List specs.Tree) × (length ts ≡ count) × specs.Visiting schema.now ts self.old self.old nodes bytes.now (map (λ x. (x.0, x.1)) fields.now)) }
+        ensures { (ts : List specs.Tree) → length ts ≡ count → specs.Visiting schema.now ts self.old self.old nodes bytes.now (map (λ x. (x.0, x.1)) fields.now) → specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result ts }
+    {
+        while nodes.len() < count {
+            let mut part = part();
+            let mut refs = Vec::new();
+            while nodes.len() + refs.len() < count && (refs.is_empty() || !part.crowded(0)) {
+                let (child, piece, nested, rest, more, below, next) = next_field(schema, nodes.len() + refs.len(), bytes, fields, tab, cursor);
+                refs.push(part.visit(child, piece, nested, below));
+                bytes = rest;
+                fields = more;
+                cursor = next;
+            }
+            self.absorb(part, &refs, &mut nodes);
         }
         nodes
     }
@@ -512,10 +569,31 @@ impl Plan {
         self.reduce(&roots, limit)
     }
 
-    // The records' nodes. Consecutive fixed records often agree on entire groups of fields.
-    // Reuse a subtree only after comparing its complete source bytes in this call.
+    // The records' nodes. A plan for all of a mainnet state's validators outgrows the cache, and the buffers that the
+    // allocator keeps, so many records are hashed in parts.
     #[total]
     pub(crate) fn row_roots(&mut self, parts: &[Schema], data: &[u8], width: usize) -> Vec<Ref>
+        requires { let p = specs.container (specs.members parts.now) in let n = length parts.now in specs.Sound self.old × specs.FixedRow parts.now width × (0 < width) × (2 ^ specs.depth n ≡ n) × specs.NativeSchema p × specs.Packable p × specs.Rows p width (length «data».now / width) «data».now }
+        ensures { let p = specs.container (specs.members parts.now) in specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result (specs.row_trees p width (length «data».now / width) «data».now) }
+    {
+        if data.len() / width <= 4 * ROWS { return self.row_run(parts, data, width); }
+        let mut roots = Vec::with_capacity(data.len() / width);
+        let mut rest = data;
+        while !rest.is_empty() {
+            let size = if rest.len() > ROWS * width { ROWS * width } else { rest.len() };
+            let (some, more) = rest.split_at(size);
+            let mut part = part();
+            let refs = part.row_run(parts, some, width);
+            self.absorb(part, &refs, &mut roots);
+            rest = more;
+        }
+        roots
+    }
+
+    // The nodes of records, in one plan. Consecutive fixed records often agree on entire groups of fields.
+    // Reuse a subtree only after comparing its complete source bytes in this call.
+    #[total]
+    fn row_run(&mut self, parts: &[Schema], data: &[u8], width: usize) -> Vec<Ref>
         requires { let p = specs.container (specs.members parts.now) in let n = length parts.now in specs.Sound self.old × specs.FixedRow parts.now width × (0 < width) × (2 ^ specs.depth n ≡ n) × specs.NativeSchema p × specs.Packable p × specs.Rows p width (length «data».now / width) «data».now }
         ensures { let p = specs.container (specs.members parts.now) in specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result (specs.row_trees p width (length «data».now / width) «data».now) }
     {
@@ -1006,6 +1084,42 @@ fn run(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], order: Order, wide: 
             from += size;
         }
     }
+}
+
+// A plan for some of a list's items.
+#[total]
+pub(crate) fn part() -> Plan
+    ensures { specs.Sound result }
+{
+    start(PART * 16)
+}
+
+// Whether all these rows are final.
+#[total]
+fn settled(ready: &[bool], refs: &[Ref]) -> bool
+    ensures { result ≡ true → (i : ℕ) → i < length refs.now → specs.marked ready.now (specs.at refs.now i) }
+{
+    let mut i = 0;
+    while i < refs.len() {
+        let k = refs[i].index;
+        if k >= ready.len() || !ready[k] { return false; }
+        i += 1;
+    }
+    true
+}
+
+// The rows of a plan once hashed: right at `refs`.
+#[total]
+fn hashed(plan: Plan, refs: &[Ref]) -> Vec<Root>
+    requires { specs.Sound plan }
+    ensures { (length result ≡ length (specs.table plan)) × ((i : ℕ) → i < length refs.now → specs.Ready (specs.table plan) (specs.at refs.now i) → specs.row result (specs.at refs.now i) ≡ specs.fetch (specs.table plan) (specs.at refs.now i)) }
+{
+    let mut rows = plan.rows;
+    let jobs = plan.jobs;
+    let mut ready = known(&jobs, rows.len());
+    run(&mut rows, &mut ready, &jobs, plan.order, crate::lanes::WIDE);
+    if settled(&ready, refs) { return rows; }
+    replay(rows, &jobs)
 }
 
 pub(crate) fn finish(plan: Plan, answer: Ref, wide: bool) -> Root

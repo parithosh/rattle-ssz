@@ -449,3 +449,41 @@ fn unions_with_data_at_selector_zero_match_the_generic_codec() {
         assert!(schema.decode(&bad).is_err(), "{bad:?}");
     }
 }
+
+// tools/check-host.sh runs this once more with little memory: a plan for every item at once does not fit there.
+#[test]
+fn long_lists_of_small_items_hash_in_parts() {
+    // Each one-byte transaction takes 25 hashes, for a list limit of 2^30 bytes.
+    let mut block = busy_block(false);
+    block.message.body.execution_payload.transactions = (0..32768).map(|i| Transaction(vec![i as u8])).collect();
+    let schema = deneb::block(false);
+    let bytes = block.ssz_encode(false).unwrap();
+    let root = block.hash_tree_root(false).unwrap();
+    assert_eq!(schema.unpack(&bytes).unwrap().hash_tree_root(), root);
+    assert_eq!(schema.hash_tree_root(&schema.decode(&bytes).unwrap()).unwrap(), root);
+    // A record of one field in 256 slots, and a list of them within a list: parts within parts.
+    let mut slots = vec![false; 256];
+    slots[255] = true;
+    let record = || Schema::Progressive(Box::new(Schema::Container(vec![Schema::Bool])), slots.clone());
+    let records = Schema::List(Box::new(record()), 1 << 40);
+    let item = |b| Value::Sequence(vec![Value::Bool(b)]);
+    let long = Value::Sequence((0..16384).map(|i| item(i % 3 == 0)).collect());
+    let kinds = [false, true].map(|b| record().hash_tree_root(&item(b)).unwrap());
+    let root = list_root((0..16384).map(|i| kinds[(i % 3 == 0) as usize]).collect(), 40);
+    assert_eq!(records.hash_tree_root(&long).unwrap(), root);
+    let nested = Schema::List(Box::new(records), 4);
+    let both = Value::Sequence(vec![Value::Sequence(vec![item(true)]), long]);
+    assert_eq!(nested.hash_tree_root(&both).unwrap(), list_root(vec![list_root(vec![kinds[1]], 40), root], 2));
+}
+
+/// The root of a list of up to 2^depth items with these roots, a level at a time.
+fn list_root(mut roots: Vec<Root>, depth: u32) -> Root {
+    let mut count = [0; 32];
+    count[..8].copy_from_slice(&(roots.len() as u64).to_le_bytes());
+    let mut zero = [0; 32];
+    for _ in 0..depth {
+        roots = roots.chunks(2).map(|c| sha256::pair(c[0], *c.get(1).unwrap_or(&zero))).collect();
+        zero = sha256::pair(zero, zero);
+    }
+    sha256::pair(roots[0], count)
+}
