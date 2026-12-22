@@ -8,7 +8,7 @@
 //! | Processor has | One pair | Many pairs |
 //! |---|---|---|
 //! | AVX-512 (F and BW) | SHA extensions, or the proved body | `avx512.rs`: the instructions that Rattle proves |
-//! | SHA extensions | those | those, two pairs at a time |
+//! | SHA extensions, on x86-64 or ARM64 | those | those, two pairs at a time |
 //! | AVX2 | the proved body | eight lanes |
 //! | none of these | the proved body | the proved body, a pair at a time |
 
@@ -18,6 +18,12 @@ use std::sync::OnceLock;
 #[cfg(target_arch = "x86_64")]
 #[path = "avx512.rs"]
 mod avx512;
+
+/// The module with a kernel, `sha`, for this architecture's SHA extensions.
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+use arm as native;
+#[cfg(target_arch = "x86_64")]
+use x86 as native;
 
 /// What to use, out of what the processor has.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,7 +42,9 @@ fn detect() -> Cpu {
         avx512: is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw"),
         avx2: is_x86_feature_detected!("avx2"),
     };
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    let cpu = Cpu { sha: std::arch::is_aarch64_feature_detected!("sha2"), avx512: false, avx2: false };
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_endian = "little"))))]
     let cpu = Cpu { sha: false, avx512: false, avx2: false };
     // For tests and benchmarks: RATTLE_SSZ_KERNELS=sha,avx512 leaves out what it doesn't name.
     #[cfg(feature = "pick-kernels")]
@@ -54,6 +62,7 @@ pub(crate) fn wide() -> bool { cpu().avx512 || cpu().sha }
 /// The largest batch that takes less time one pair after another: from the time of each kernel, whose batches cost the
 /// same however few pairs they hold. On an Ice Lake Xeon a pair takes 95 ns with the SHA extensions and 480 with the
 /// proved body, sixteen take 790 with AVX-512 and 1220 with the SHA extensions, and eight take 720 with AVX2.
+/// ARM's limit is the same 12, which is a guess: its kernel hasn't been timed.
 #[inline(always)]
 pub(crate) fn singles() -> usize {
     match cpu() {
@@ -67,10 +76,10 @@ pub(crate) fn singles() -> usize {
 
 #[inline]
 pub(crate) fn pair(left: Root, right: Root) -> Root {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_endian = "little")))]
     if cpu().sha {
         // SAFETY: the processor has these instructions.
-        return unsafe { x86::sha([(&left, &right)]) }[0];
+        return unsafe { native::sha([(&left, &right)]) }[0];
     }
     proved_pair(left, right)
 }
@@ -96,11 +105,13 @@ pub(crate) fn digests16(rows: &[u8; 1024], sched: &mut [u32; 1024], start: &[u32
     if cpu().avx512 {
         // SAFETY: the processor has these instructions, and the arrays have the lengths that they read and write.
         return unsafe { avx512::digests16(rows, sched, start, pad, tail, out) };
-    } else if cpu().sha {
+    }
+    #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_endian = "little")))]
+    if cpu().sha {
         let (roots, _) = rows.as_chunks::<32>();
         for lane in (0..16).step_by(2) {
             // SAFETY: the processor has these instructions.
-            let two = unsafe { x86::sha([0, 2].map(|n| (&roots[2 * lane + n], &roots[2 * lane + n + 1]))) };
+            let two = unsafe { native::sha([0, 2].map(|n| (&roots[2 * lane + n], &roots[2 * lane + n + 1]))) };
             super::put_root(out, 32 * slot(lane), &two[0]);
             super::put_root(out, 32 * slot(lane + 1), &two[1]);
         }
@@ -248,6 +259,72 @@ mod x86 {
     }
 }
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+mod arm {
+    use super::{K, Root};
+    use crate::sha256::{IV, TAIL16};
+    use core::arch::aarch64::*;
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    fn load(words: &[u32], at: usize) -> uint32x4_t {
+        let four: &[u32; 4] = words[at..at + 4].try_into().unwrap();
+        // SAFETY: `four` is sixteen bytes.
+        unsafe { vld1q_u32(four.as_ptr()) }
+    }
+
+    /// Four rounds of every stream, whose state is a to d and e to h, the first of each in the lowest lane.
+    #[inline]
+    #[target_feature(enable = "neon,sha2")]
+    fn four<const N: usize>(s: &mut [(uint32x4_t, uint32x4_t); N], kw: [uint32x4_t; N]) {
+        for n in 0..N {
+            let (abcd, efgh) = s[n];
+            s[n] = (vsha256hq_u32(abcd, efgh, kw[n]), vsha256h2q_u32(efgh, abcd, kw[n]));
+        }
+    }
+
+    /// The hashes of `N` pairs, their rounds side by side.
+    #[target_feature(enable = "neon,sha2")]
+    pub(super) fn sha<const N: usize>(pairs: [(&Root, &Root); N]) -> [Root; N] {
+        // SAFETY: each root is thirty-two bytes.
+        let mut w = pairs.map(|(l, r)| unsafe {
+            [l.as_ptr(), l.as_ptr().add(16), r.as_ptr(), r.as_ptr().add(16)]
+                .map(|p| vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p))))
+        });
+        let start = (load(&IV, 0), load(&IV, 4));
+        let mut s = [start; N];
+        // Written out, sixteen times four rounds, so that every vector stays in a register.
+        macro_rules! groups {
+            ($($i:literal)*) => {$(
+                if $i >= 4 {
+                    for n in 0..N {
+                        let [w0, w1, w2, w3] = [w[n][$i % 4], w[n][($i + 1) % 4], w[n][($i + 2) % 4], w[n][($i + 3) % 4]];
+                        w[n][$i % 4] = vsha256su1q_u32(vsha256su0q_u32(w0, w1), w2, w3);
+                    }
+                }
+                let k = load(&K, 4 * $i);
+                four(&mut s, core::array::from_fn(|n| vaddq_u32(w[n][$i % 4], k)));
+            )*};
+        }
+        groups!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+        let mid = s.map(|(x, y)| (vaddq_u32(x, start.0), vaddq_u32(y, start.1)));
+        s = mid;
+        macro_rules! padding {
+            ($($i:literal)*) => {$( four(&mut s, [load(&TAIL16, 4 * $i); N]); )*};
+        }
+        padding!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+        core::array::from_fn(|n| {
+            let mut out = [0; 32];
+            // SAFETY: `out` is thirty-two bytes.
+            unsafe {
+                vst1q_u8(out.as_mut_ptr(), vrev32q_u8(vreinterpretq_u8_u32(vaddq_u32(s[n].0, mid[n].0))));
+                vst1q_u8(out.as_mut_ptr().add(16), vrev32q_u8(vreinterpretq_u8_u32(vaddq_u32(s[n].1, mid[n].1))));
+            }
+            out
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,18 +378,27 @@ mod tests {
         }
     }
 
-    /// Every kernel that this processor can run, whichever of them the crate has chosen.
+    /// The kernel for the SHA extensions, whichever kernels the crate has chosen.
+    #[test]
+    #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_endian = "little")))]
+    fn the_sha_kernel_agrees_with_the_proved_pair() {
+        #[cfg(target_arch = "x86_64")]
+        let has = is_x86_feature_detected!("sha");
+        #[cfg(target_arch = "aarch64")]
+        let has = std::arch::is_aarch64_feature_detected!("sha2");
+        if !has { return; }
+        for two in cases().chunks_exact(2) {
+            let ((a, b), (c, d)) = (halves(&two[0]), halves(&two[1]));
+            assert_eq!(unsafe { native::sha([(&a, &b), (&c, &d)]) }, [expect(&two[0]), expect(&two[1])]);
+            assert_eq!(unsafe { native::sha([(&a, &b)]) }, [expect(&two[0])]);
+        }
+    }
+
+    /// The other kernels that this processor can run.
     #[test]
     #[cfg(target_arch = "x86_64")]
-    fn every_kernel_agrees_with_the_proved_pair() {
+    fn the_wide_kernels_agree_with_the_proved_pair() {
         let cases = cases();
-        if is_x86_feature_detected!("sha") {
-            for two in cases.chunks_exact(2) {
-                let ((a, b), (c, d)) = (halves(&two[0]), halves(&two[1]));
-                assert_eq!(unsafe { x86::sha([(&a, &b), (&c, &d)]) }, [expect(&two[0]), expect(&two[1])]);
-                assert_eq!(unsafe { x86::sha([(&a, &b)]) }, [expect(&two[0])]);
-            }
-        }
         if is_x86_feature_detected!("avx2") {
             for eight in cases.chunks_exact(8) {
                 let (l, r) = (core::array::from_fn(|j| halves(&eight[j]).0), core::array::from_fn(|j| halves(&eight[j]).1));

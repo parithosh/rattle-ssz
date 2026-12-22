@@ -12,13 +12,14 @@ text that it expects.
 
 | File | What it is |
 |---|---|
-| [kernels.rs](../tools/crate/kernels.rs) | The choice, a kernel for the SHA extensions and one for AVX2 |
+| [kernels.rs](../tools/crate/kernels.rs) | The choice, a kernel for the SHA extensions of x86-64, one for those of ARM64, and one for AVX2 |
 | [avx512.py](../tools/crate/avx512.py) | Turns the machine code of `digests16`, which Rattle proves, into assembly for `rustc`, one instruction for one. The instructions are the proved ones; the translation and LLVM's assembler are trusted |
 | [lane8.rs](../tools/crate/lane8.rs) | Eight lanes of `u32` in plain Rust, in place of `core::simd::u32x8` |
 
 The proved bodies stay in the crate as `proved_…`. They run where a processor has none of these instructions, and the
-tests compare every kernel with them on 4,096 pairs: random ones, and each single bit. All 564 tests pass under each of
-seven choices of kernels, and an instruction changed on purpose in each kernel fails them.
+tests compare every kernel with them on 4,096 pairs: random ones, and each single bit. All the tests pass under each of
+seven choices of kernels on x86-64, and under two on ARM64: the SHA kernel and the proved bodies alone. An instruction
+changed on purpose in each kernel fails them. **The ARM64 tests ran under qemu, not on an ARM processor.**
 
 `cargo test --features pick-kernels` with `RATTLE_SSZ_KERNELS=sha,avx2` leaves out the kernels that it doesn't name.
 
@@ -32,12 +33,17 @@ validators, hashed from its plain struct.
 | AVX-512 (F and BW) and SHA extensions | 95 ns | 50 ns | 31 ms |
 | SHA extensions | 95 ns | 76 ns | 39 ms |
 | AVX2 only | 483 ns | 90 ns | 50 ms |
-| None, or not x86-64 | 483 ns | 483 ns | 184 ms |
+| None of these | 483 ns | 483 ns | 184 ms |
+| ARM64's SHA extensions | not measured | not measured | not measured |
 | Before: `portable_simd`, on any | 564 ns | 212 ns | 83.7 ms |
 
+**The ARM kernel's speed isn't measured**, because I have no ARM machine and qemu's times say nothing about one. It hashes
+two pairs side by side, and batches of up to 12 one pair at a time, as on x86-64; that limit is a guess for ARM. The
+crate finds the extensions at run time. It also compiles for Apple's ARM processors, where I haven't run it.
+
 **A processor with none of these is slower than before**, 184 ms against 84 for the state, because the compiler doesn't
-vectorize the stand-in well and `portable_simd` needs nightly. That is x86-64 without AVX2, and every ARM processor until
-the crate has a kernel for ARM's SHA instructions. I haven't measured ARM.
+vectorize the stand-in well and `portable_simd` needs nightly. That is x86-64 without AVX2, ARM64 without the SHA
+extensions, such as a Raspberry Pi 4, and other architectures.
 
 ## Why `fa94e7a` slowed a state's root
 

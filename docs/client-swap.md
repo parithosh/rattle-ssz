@@ -41,7 +41,7 @@ comparison, or ours. For a state, `shadow` compares the cached lists with our pl
 | [ethereum_ssz.patch](../client-swap/ethereum_ssz.patch), [tree_hash.patch](../client-swap/tree_hash.patch) | +70 −51, +33 −10 |
 
 `client-swap/setup.sh DIR` fetches the pinned sources, applies the patches and packages our crate. The crate, packaged
-by `tools/package-crate.sh`, passes all 564 of its tests on stable Rust.
+by `tools/package-crate.sh`, passes all 565 of its tests on stable Rust.
 
 ### Why not our `BeaconState` itself
 
@@ -159,7 +159,7 @@ What remains, most important first. The size is my estimate of the work in the l
 |---|---|---|---|
 | 1 | **Traits and a derive macro for the client's own types** | The adapter still copies every block both ways, and 330 of its lines say how. `Item` shows the way for records; containers, bit lists and variable-size types have nothing like it. A borrowed view might save the copy on decode, which I haven't tried. Three method signatures remain | Large |
 | 2 | **The missing containers** | 26 of Fulu's 60 and 29 of Gloas's 73 types with vectors: aggregates, sync messages, light client, columns, signing data. Also blinded blocks, phase0 to Capella, and Gnosis, which a `bool` preset can't say | Medium: generated, once the schemas are there. Item 1 makes most of it unnecessary |
-| 3 | **A kernel for ARM's SHA instructions** | On ARM the crate hashes one pair at a time through the proved body, which on x86-64 costs five times the SHA extensions. Not measured on ARM | Small |
+| 3 | **A run on an ARM machine** | The crate has a kernel for ARM's SHA instructions, tested under qemu. Its speed isn't measured | Small |
 | 4 | **Cheaper scattered writes to records** | After writes spread over the validators, our root takes 2.1 times as long as milhouse's. See the requests below | Medium |
 | 5 | **Encoding into the caller's buffer** | Every list and container returns a new `Vec` that Lighthouse copies again | Small |
 | 6 | **Error types** | Unchanged: six kinds, no position, no `Display`, `std::error::Error` or `Clone` | Small |
@@ -170,8 +170,9 @@ What remains, most important first. The size is my estimate of the work in the l
 1. **Don't hash 16 records again because one changed.** After writes to 75,000 validators spread over the list, our root
    takes 777 ms and milhouse's 367. For balances and flags ours is faster, at 53 and 8 ms against 171 and 73. Leaves of
    8 records, a change of one number, cut such a root by 40% but made an epoch's processing 11% slower, 0.92 s against
-   0.82, because it walks every validator. So a leaf should keep its records' roots instead, 32 bytes a validator more.
-   That needs new invariants and proofs.
+   0.82, because it walks every validator. A leaf of 16 that keeps a hash for each two records does better: in an unproved
+   prototype such a root took 305 ms instead of 809 and the epoch no longer, for 30 MB more on mainnet's state. That
+   needs a new invariant and proofs.
 2. **`pop_front`, and an `assign` that shares when the length changed.** Lighthouse shortens the pending lists each
    epoch and rebases every state it loads. Today both build the list again if the length differs.
 3. **A public root for `Kept`**, and `Kept` over any type, so that a client's state can keep the sync committees' roots.
