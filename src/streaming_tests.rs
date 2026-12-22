@@ -286,3 +286,50 @@ fn stream_decoder_refuses_another_schema() {
         assert_eq!(d.feed(&other, &[7]), Err(Error::Type));
     }
 }
+
+/// `n` empty byte strings: a list's or vector's encoding is `n` equal offsets.
+fn empty_items(n: usize) -> Vec<u8> {
+    (4 * n as u32).to_le_bytes().repeat(n)
+}
+
+#[test]
+fn stream_decoder_time_is_linear() {
+    let n = 1 << 16;
+    let bytes = empty_items(n);
+    let item = || Box::new(Schema::ByteList(1));
+    for schema in [Schema::List(item(), n), Schema::Vector(item(), n)] {
+        let start = std::time::Instant::now();
+        let mut reader = schema.stream_decoder();
+        for chunk in bytes.chunks(1000) {
+            reader.feed(chunk).unwrap();
+        }
+        let Ok(Value::Sequence(items)) = reader.finish() else { panic!() };
+        assert_eq!(items.len(), n);
+        // Quadratic time takes over 4 s here even when optimized; linear time takes well under 1 s unoptimized.
+        assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn stream_decoder_waits_for_a_vectors_header() {
+    let vector = |n| Schema::Vector(Box::new(Schema::ByteList(1)), n);
+    // A table of 2^20 widths each time would take 16 GB of writes in all.
+    let schema = Schema::Container(vec![Schema::Uint8, vector(1 << 20)]);
+    let start = std::time::Instant::now();
+    for _ in 0..1000 {
+        let mut reader = schema.stream_decoder();
+        reader.feed(&[1, 5, 0, 0, 0, 0]).unwrap();
+        assert_eq!(reader.finish(), Err(Error::Length));
+        assert_eq!(vector(1 << 20).stream_decoder().finish(), Err(Error::Length));
+    }
+    assert!(start.elapsed().as_secs() < 1, "{:?}", start.elapsed());
+    // The longest legal vector, and lengths that `decode` refuses.
+    for n in [(1 << 30) - 1, 1 << 30, usize::MAX, 0] {
+        let schema = vector(n);
+        for bytes in [&[][..], &[4, 0, 0, 0]] {
+            let mut reader = schema.stream_decoder();
+            reader.feed(bytes).unwrap();
+            assert_eq!(reader.finish(), schema.decode(bytes));
+        }
+    }
+}

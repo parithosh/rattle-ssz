@@ -337,7 +337,8 @@ fn append_window(out: &mut Vec<u8>, bytes: &[u8], from: usize, budget: usize)
 /// - a list or vector of fixed-size items: the values decoded so far, and less than one item's worth of what
 ///   the current item's decoder holds;
 /// - a container or vector with a variable-size field: its header (fixed part and offsets), the values of the
-///   variable parts read so far, and what the current part's decoder holds;
+///   variable parts read so far, and what the current part's decoder holds. A vector holds its bytes until the
+///   whole header is in, so that what it holds grows with the input and not with the schema's length;
 /// - a list of variable-size items: its bytes until the whole header (as many offsets as the first one counts)
 ///   is in, then what the vector of as many items holds;
 /// - a union: its selector, a byte count, and what the selected option's decoder holds;
@@ -442,10 +443,11 @@ impl ValueDecoder {
             })),
             None => match schema {
                 Schema::Progressive(inner, _) => ValueDecoder::Inside(Box::new(ValueDecoder::new(inner))),
-                _ => match FieldsState::open_sequence(schema) {
+                Schema::Container(_) => match FieldsState::open_sequence(schema) {
                     Some(st) => ValueDecoder::Fields(Box::new(st)),
                     None => ValueDecoder::Whole(Vec::new()),
                 },
+                _ => ValueDecoder::Whole(Vec::new()),
             },
         }
     }
@@ -477,8 +479,8 @@ impl ValueDecoder {
         Ok(())
     }
 
-    /// Bytes held whole move to a streaming state once they can: a list of variable-size items once its
-    /// header is in, a union once its selector is.
+    /// Bytes held whole move to a streaming state once they can: a list or vector of variable-size items once
+    /// its header is in, a union once its selector is.
     #[total]
     fn promote(&mut self, schema: &Schema)
         ensures { (bs : List ℕ) → Streaming.Holds schema.now self.old bs → Streaming.Holds schema.now self.new bs }
@@ -490,6 +492,14 @@ impl ValueDecoder {
                 if fields.feed(&vector, bytes).is_err() { return; }
                 let Schema::Vector(_, count) = vector else { return; };
                 ValueDecoder::Listed(Box::new(ListedState { count, fields }))
+            }
+            Schema::Vector(item, n) => {
+                // The field table has an entry for each of the `n` items: build it once their offsets are in.
+                if bytes.len() / 4 < *n { return; }
+                let Ok(None) = item.fixed() else { return; };
+                let Some(mut fields) = FieldsState::open_sequence(schema) else { return; };
+                if fields.feed(schema, bytes).is_err() { return; }
+                ValueDecoder::Fields(Box::new(fields))
             }
             Schema::Union(_) | Schema::CompatibleUnion(_) => match choose(schema, bytes) {
                 Some(st) => st,
@@ -701,22 +711,30 @@ fn pointer_count(mut widths: &[Option<usize>]) -> usize
     count
 }
 
-/// The field of the `j`th variable-size slot.
+/// The first field from `from` on that is of variable size.
 #[total]
-fn var_slot(mut widths: &[Option<usize>], mut j: usize) -> Option<usize>
-    ensures { result ≡ Streaming.var_index widths.now j 0 }
+fn var_slot(widths: &[Option<usize>], from: usize) -> Option<usize>
+    requires { from ≤ length widths.now }
+    ensures { result ≡ Streaming.var_index (drop from widths.now) 0 from }
 {
-    let mut i = 0;
-    while !widths.is_empty() {
-        let (w, rest) = widths.split_first().unwrap();
-        if w.is_none() {
-            if j == 0 { return Some(i); }
-            j -= 1;
-        }
+    let mut rest = widths.split_at(from).1;
+    let mut i = from;
+    while !rest.is_empty() {
+        let (w, more) = rest.split_first().unwrap();
+        if w.is_none() { return Some(i); }
         i += 1;
-        widths = rest;
+        rest = more;
     }
     None
+}
+
+/// The first field after `slot` that is of variable size.
+#[total]
+fn next_slot(widths: &[Option<usize>], slot: usize) -> Option<usize>
+    ensures { result ≡ Streaming.var_index (drop (slot + 1) widths.now) 0 (slot + 1) }
+{
+    if slot >= widths.len() { return None; }
+    var_slot(widths, slot + 1)
 }
 
 /// The offsets in a complete header.
@@ -858,7 +876,7 @@ impl FieldsState {
         self.start = self.table[next];
         self.got = 0;
         if next + 1 < self.table.len() && self.table[next + 1] < self.start { self.stuck = true; }
-        match var_slot(&self.widths, next) {
+        match next_slot(&self.widths, self.slot) {
             Some(k) => {
                 self.slot = k;
                 match schema.child(k) {
@@ -933,7 +951,7 @@ fn merge(schema: &Schema, widths: &[Option<usize>], head: &[u8], vars: Vec<Value
     requires { (length head.now ≡ specs.head_size (specs.widths widths.now)) × (length vars ≡ specs.variable_slots (specs.widths widths.now)) }
     ensures { elim result [ Ok out ↦ Streaming.InlineOk' schema.now 0 widths.now head.now × (out ≡ Streaming.field_values schema.now 0 widths.now head.now vars) | Err e ↦ (specs.Children schema.now (length widths.now) → Streaming.InlineOk' schema.now 0 widths.now head.now → ⊥) ] }
 {
-    let mut vars = vars;
+    let mut vars = vars.into_iter();
     let mut out = Vec::new();
     let mut slots = widths;
     let mut h = head;
@@ -949,8 +967,9 @@ fn merge(schema: &Schema, widths: &[Option<usize>], head: &[u8], vars: Vec<Value
                 h = after;
             }
             None => {
-                if vars.is_empty() || h.len() < 4 { return Err(Error::Offset); }
-                out.push(vars.remove(0));
+                if h.len() < 4 { return Err(Error::Offset); }
+                let Some(v) = vars.next() else { return Err(Error::Offset); };
+                out.push(v);
                 h = h.split_at(4).1;
             }
         }
