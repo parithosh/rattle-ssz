@@ -317,28 +317,29 @@ fn forget_changed<T: Item>(inner: &mut Inner, old: &[T], new: &[T])
     }
 }
 
-/// UNPROVED: docs/record-leaf.md says what is to be proved. The hashes over a full leaf of 16 records, one to each two
-/// records. Only a fresh one counts.
-struct Pairs {
-    hashes: [Root; 8],
-    fresh: [bool; 8],
+/// Forgets the hash over the records 2j and 2j + 1.
+#[inline(always)]
+#[total]
+fn forget(fresh: &mut [bool; 8], j: usize)
+    ensures { ((k : ℕ) → specs.marked fresh.new k → specs.marked fresh.old k) × (specs.marked fresh.new j → ⊥) }
+{
+    if j < 8 { fresh[j] = false; }
 }
 
-impl Pairs {
-    #[total]
-    fn new() -> Pairs {
-        Pairs { hashes: [[0; 32]; 8], fresh: [false; 8] }
-    }
-
-    #[total]
-    fn copy(&self) -> Pairs {
-        Pairs { hashes: self.hashes, fresh: self.fresh }
-    }
-
-    /// Forgets the hash over the records 2j and 2j + 1.
-    #[total]
-    fn touch(&mut self, j: usize) {
-        if j < 8 { self.fresh[j] = false; }
+/// Turns the hashes over each two records from those of `old` into those of `new`: forgets each one over two that differ.
+#[total]
+fn forget_pairs<T: Item>(fresh: &mut [bool; 8], old: &[T], new: &[T])
+    ensures { ((k : ℕ) → specs.marked fresh.new k → specs.marked fresh.old k) × Pages.Passed old.now new.now 8 fresh.new }
+{
+    let (mut a, mut b) = (old, new);
+    let mut j = 0;
+    while j < 8 {
+        let (x, more) = a.split_at(if a.len() < 2 { a.len() } else { 2 });
+        let (y, rest) = b.split_at(if b.len() < 2 { b.len() } else { 2 });
+        if !same_run(x, y) { forget(fresh, j); }
+        a = more;
+        b = rest;
+        j += 1;
     }
 }
 
@@ -346,18 +347,22 @@ impl Pairs {
 /// tree has zeros as tall as a pair, not zero chunks.
 pub(crate) const FULL: usize = 16;
 
-/// The items under a leaf of the tree and, for numbers, their page's hashes. A leaf of records may have `pairs`.
+/// The items under a leaf of the tree and, for numbers, their page's hashes. A full leaf of records keeps the hashes over
+/// each two of them in `pairs`, once it has had a root. Those that `fresh` marks are still right. The marks aren't in the
+/// box, since they would take it over 256 bytes and into the allocator's next size.
 #[keyed_by(Item)]
 pub(crate) struct Page<T: Item> {
     items: Vec<T>,
     inner: Option<Box<Inner>>,
-    pairs: Option<Box<Pairs>>,
+    pairs: Option<Box<[Root; 8]>>,
+    fresh: [bool; 8],
     ghost fits: { elim inner [ None ↦ ⊤ | Some p ↦ (specs.basic T-Item.schema ≡ true) × Pages.Fits T-Item.schema T-Item.width T-Item.value items p.hashes p.fresh ] },
+    ghost paired: { elim pairs [ None ↦ ⊤ | Some p ↦ (specs.basic T-Item.schema ≡ false) × Pages.Paired T-Item.schema T-Item.value items p fresh ] },
 }
 
 impl<T: Item> core::marker::Model for Page<T> {
     ghost Value = { List T };
-    ghost Page = { λ items inner pairs. items };
+    ghost Page = { λ items inner pairs fresh. items };
 }
 
 impl<T: Item> Page<T> {
@@ -367,7 +372,7 @@ impl<T: Item> Page<T> {
         ensures { result ≡ items }
     {
         let inner = if paged && T::basic() { Some(Box::new(Inner::new())) } else { None };
-        Page { items, inner, pairs: None }
+        Page { items, inner, pairs: None, fresh: [false; 8] }
     }
 
     #[total]
@@ -375,8 +380,8 @@ impl<T: Item> Page<T> {
         ensures { result ≡ self.now }
     {
         let inner = match &self.inner { Some(p) => Some(Box::new(p.copy())), None => None };
-        let pairs = match &self.pairs { Some(p) => Some(Box::new(p.copy())), None => None };
-        Page { items: T::copies(&self.items), inner, pairs }
+        let pairs = match &self.pairs { Some(p) => Some(Box::new(**p)), None => None };
+        Page { items: T::copies(&self.items), inner, pairs, fresh: self.fresh }
     }
 
     #[inline(always)]
@@ -402,25 +407,15 @@ impl<T: Item> Page<T> {
                 Some(Box::new(p))
             }
         };
+        let mut fresh = self.fresh;
         let pairs = match &self.pairs {
             None => None,
             Some(p) => {
-                let mut p = p.copy();
-                let (mut a, mut b) = (self.items.as_slice(), items);
-                let mut j = 0;
-                while j < 8 {
-                    let n = if a.len() < 2 { a.len() } else { 2 };
-                    let (x, more) = a.split_at(n);
-                    let (y, rest) = b.split_at(n);
-                    if !same_run(x, y) { p.touch(j); }
-                    a = more;
-                    b = rest;
-                    j += 1;
-                }
-                Some(Box::new(p))
+                forget_pairs(&mut fresh, &self.items, items);
+                Some(Box::new(**p))
             }
         };
-        Page { items: T::copies(items), inner, pairs }
+        Page { items: T::copies(items), inner, pairs, fresh }
     }
 
     /// Lends one item for writing, and forgets the hashes above it.
@@ -435,7 +430,7 @@ impl<T: Item> Page<T> {
             let j = i / (64 / T::width());
             if j < 64 { p.touch(j); } else { self.inner = None; }
         }
-        if let Some(p) = &mut self.pairs { p.touch(i / 2); }
+        forget(&mut self.fresh, i / 2);
         &mut self.items[i]
     }
 
@@ -452,55 +447,75 @@ impl<T: Item> Page<T> {
         self.items.push(x);
     }
 
-    /// UNPROVED. The bytes of a full leaf's stale pairs of records, added to `raw`, first pair first.
+    /// The bytes of a full leaf's pairs of records without a hash, added to `raw`, and in `spots` where in the list each
+    /// pair is. The leaf's records start at `at`.
     #[total]
-    pub(crate) fn gather(&mut self, raw: &mut Vec<u8>) {
+    pub(crate) fn gather(&self, at: usize, spots: &mut Vec<usize>, raw: &mut Vec<u8>)
+        ensures { Pages.Gathered T-Item.schema T-Item.width T-Item.value self.now at spots.old raw.old spots.new raw.new }
+    {
         if self.items.len() != FULL { return; }
-        if self.pairs.is_none() { self.pairs = Some(Box::new(Pairs::new())); }
-        if let Some(p) = &self.pairs {
-            let mut rest = self.items.as_slice();
-            let mut j = 0;
-            while j < 8 && rest.len() >= 2 {
-                let (two, more) = rest.split_at(2);
-                if !p.fresh[j] { write_run(two, raw); }
-                rest = more;
-                j += 1;
-            }
-        }
-    }
-
-    /// UNPROVED. Keeps the roots of the pairs that `gather` wrote, from the front of `roots`, and gives back the rest.
-    #[total]
-    pub(crate) fn scatter<'a>(&mut self, mut roots: &'a [Root]) -> &'a [Root] {
-        if self.items.len() != FULL { return roots; }
-        if let Some(p) = &mut self.pairs {
-            let mut j = 0;
-            while j < 8 {
-                if !p.fresh[j] {
-                    if let Some((h, more)) = roots.split_first() {
-                        p.hashes[j] = *h;
-                        p.fresh[j] = true;
-                        roots = more;
-                    }
+        let mut rest = self.items.as_slice();
+        let mut j = 0;
+        while j < 8 && rest.len() >= 2 {
+            let (two, more) = rest.split_at(2);
+            if self.pairs.is_none() || !self.fresh[j] {
+                if let Some(spot) = at.checked_add(2 * j) {
+                    valid_run(two);
+                    write_run(two, raw);
+                    spots.push(spot);
                 }
-                j += 1;
             }
+            rest = more;
+            j += 1;
         }
-        roots
     }
 
-    /// UNPROVED. The roots of a full leaf's eight pairs of records, if all are known.
+    /// Keeps the roots of this leaf's pairs, from the front of `roots`: each is over the two records at the spot beside
+    /// it. Gives back the rest.
     #[total]
-    pub(crate) fn pair_roots(&self) -> Option<[Root; 8]> {
+    pub(crate) fn scatter<'a>(&mut self, at: usize, spots: &'a [usize], roots: &'a [Root]) -> (&'a [usize], &'a [Root])
+        requires { (specs.basic T-Item.schema ≡ false) × Pages.Hits at (at + length self.old) (Pages.tops T-Item.schema T-Item.value self.old at) spots.now roots.now }
+        ensures { (self.new ≡ self.old) × ((lo hi : ℕ) (f : ℕ → List ℕ) → Pages.Hits lo hi f spots.now roots.now → Pages.Hits lo hi f result.0.now result.1.now) }
+    {
+        if self.items.len() != FULL { return (spots, roots); }
+        let (mut pairs, mut fresh) = match std::mem::replace(&mut self.pairs, None) { Some(p) => (p, self.fresh), None => (Box::new([[0; 32]; 8]), [false; 8]) };
+        let (mut left, mut hashes) = (spots, roots);
+        let mut mine = true;
+        while mine {
+            mine = false;
+            if let (Some((spot, more)), Some((h, rest))) = (left.split_first(), hashes.split_first()) {
+                if *spot >= at && *spot - at < FULL {
+                    let i = *spot - at;
+                    if i % 2 == 0 && i / 2 < 8 {
+                        pairs[i / 2] = *h;
+                        fresh[i / 2] = true;
+                    }
+                    left = more;
+                    hashes = rest;
+                    mine = true;
+                }
+            }
+        }
+        self.pairs = Some(pairs);
+        self.fresh = fresh;
+        (left, hashes)
+    }
+
+    /// The roots of a full leaf's eight pairs of records, if all are known.
+    #[total]
+    pub(crate) fn pair_roots(&self) -> Option<[Root; 8]>
+        ensures { elim result [ None ↦ ⊤ | Some hs ↦ (specs.basic T-Item.schema ≡ false) × (length self.now ≡ 16) × ((j : ℕ) → j < 8 → specs.row hs j ≡ Pages.bottom T-Item.schema T-Item.value (Pages.cell 2 self.now j)) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value self.now) ] }
+    {
         if self.items.len() != FULL { return None; }
+        valid_run(&self.items);
         match &self.pairs {
             Some(p) => {
                 let mut j = 0;
                 while j < 8 {
-                    if !p.fresh[j] { return None; }
+                    if !self.fresh[j] { return None; }
                     j += 1;
                 }
-                Some(p.hashes)
+                Some(**p)
             }
             None => None,
         }
