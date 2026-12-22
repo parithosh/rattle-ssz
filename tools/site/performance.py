@@ -135,8 +135,8 @@ def page(t, libs, s):
     slow = [f'{lab} ({name.lower()}, {med([r for _, r in rs]):.2f})' for name, rows in g for lab, rs, _ in rows if med([r for _, r in rs]) > 1.03]
     best = {(c, o): min((t[(l, c, o)], l) for l in libs if l != US and (l, c, o) in t) for c in CASES for o in OPS}
     n = lambda o: sum(t[(US, c, o)] < best[(c, o)][0] for c in CASES)
-    return f"""<h1>We beat libssz in {f} of {f + tie + sl} comparisons and tie in {tie}</h1>
-<p class="lede">libssz is the fastest rival in nearly everything we measured, so the page starts there. Every dot is one block or state. Left of the gray band we are faster, right of it libssz is. Both sides build or read a full native value, on a CPU with AVX-512.</p>
+    return f"""<h1>We match or beat libssz in {f + tie} of {f + tie + sl} comparisons</h1>
+<p class="lede">libssz is the fastest rival in nearly everything we measured, so the page starts there. Every dot is one block or state. Left of the gray band we are faster, right of it libssz is. That makes {f} faster, {tie} level and {sl} slower. Both sides build or read a full native value, on a CPU with AVX-512.</p>
 <div class="fig">{forest(g)}<div class="cap">Median of 8 to 12 alternating rounds an input, our time over the faster of libssz’s two builds. Blocks and states come from the benchmark’s fixtures, the consensus test vectors and mainnet. Block encode and decode were timed at commit bba4519 or bc903aa, everything else at 0ebda3d.</div></div>
 <p>{'Where we still trail: ' + '; '.join(slow) + '. ' if slow else ''}In these cases both libraries mostly copy bytes, and libssz copies them a little faster.</p>
 <p><strong>One caveat on large states.</strong> These loops repeat one operation, so the CPU’s caches are warm. When we take a root before every call, as a client might, decoding and encoding the mainnet state takes about twice as long for us. We haven’t measured yet whether libssz slows down as much. That run is ordered. Small states barely change.</p>

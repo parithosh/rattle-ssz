@@ -283,11 +283,11 @@ def index_page(t, libs, s):
     app = total - counts['not_applicable']
     def meter(a, v, m, lab): return f'<div>{esc(a)}</div><div style="display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:10px;align-items:center"><div class="b"><i style="width:{100 * v / m:.1f}%"></i></div><div class="num">{lab}</div></div>'
     return f"""<div class="caps" style="margin-top:40px">Status, 22 December 2026</div>
-<h1 style="margin-top:8px">The proofs hold, and we now beat libssz more often than not</h1>
+<h1 style="margin-top:8px">The proofs hold, and we match or beat libssz in {f + tie} of {n} comparisons</h1>
 <p class="lede">rattle-ssz is an SSZ library in Rattle, a dialect of Rust whose compiler checks proofs about the code. Five pieces of work are under way: faster cached states, reading without decoding, the Lighthouse trial, faster small blocks for run-time schemas, and a long fuzzing run. The final benchmark comes after them. <strong>Nothing is waiting for a decision from you.</strong></p>
 <div class="keys">
  <div class="key"><div class="v num">{nnot} rejected</div><div class="d">of {ndecl:,} declarations, when the checker reads the whole proof</div></div>
- <div class="key"><div class="v num">{f} of {n}</div><div class="d">comparisons with libssz won. {tie} are level and {slow} lost</div></div>
+ <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level within 3%, {slow} slower</div></div>
  <div class="key"><div class="v num">{covered} of {app}</div><div class="d">of EthLib’s property groups hold in full for our code</div></div>
  <div class="key"><div class="v num">17,826</div><div class="d">official consensus test cases passed, across four forks</div></div>
 </div>
