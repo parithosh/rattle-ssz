@@ -1,6 +1,7 @@
 //! Times the lists and states that keep their hashes. docs/cached-lists.md says where the inputs come from.
 //!
 //!     cached lists               # writes at random positions in lists of mainnet's size
+//!     cached records             # the same in a list of made-up validators, and the memory that it takes
 //!     cached block DIR [hot]     # DIR/state.ssz, a Fulu state, and DIR/post.ssz, the state after its next block
 //!     cached slots FORK FILE     # a chain of ordinary slots on a fulu or gloas state, as Silver's harness has them
 
@@ -110,6 +111,33 @@ fn lists() {
     let pl = build("build and root, participation", &p);
     round("21,322 flags", &pl, 21_322, 51, Way::Lend, flags);
     round("21,322 flags, by assign", &pl, 21_322, 9, Way::Assign, flags);
+}
+
+fn records() {
+    let mut r = Rng(1);
+    let make = |x: u64| {
+        let mut key = [0u8; 48];
+        let mut to = [0u8; 32];
+        for (i, b) in key.iter_mut().enumerate() { *b = (x.rotate_left(i as u32 * 7) >> (i % 8)) as u8; }
+        for (i, b) in to.iter_mut().enumerate().skip(12) { *b = (x.rotate_right(i as u32 * 5) >> (i % 8)) as u8; }
+        to[0] = 1;
+        ssz::structs::fulu::Validator {
+            pubkey: key, withdrawal_credentials: to, effective_balance: 32_000_000_000 + x % 32 * 1_000_000_000, slashed: false,
+            activation_eligibility_epoch: x % 300_000, activation_epoch: x % 300_000 + 5, exit_epoch: u64::MAX, withdrawable_epoch: u64::MAX,
+        }
+    };
+    let v: Vec<_> = (0..N).map(|_| make(r.next())).collect();
+    let before = resident();
+    let mut l = List::from_slice(&v, LIMIT).unwrap();
+    l.hash_tree_root();
+    println!("the list and its hashes: {:.1} MB resident", (resident() - before) as f64 / 1e3);
+    drop(l);
+    let base = build("build and root, validators", &v);
+    round("1 validator", &base, 1, 301, Way::Lend, make);
+    round("1,000 validators", &base, 1_000, 51, Way::Lend, make);
+    round("75,000 validators", &base, 75_000, 9, Way::Lend, make);
+    round("all validators", &base, N, 5, Way::Lend, make);
+    round("75,000 validators, by assign", &base, 75_000, 5, Way::Assign, make);
 }
 
 // ---- a real block
@@ -320,6 +348,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args[0].as_str() {
         "lists" => lists(),
+        "records" => records(),
         "block" => block(&args[1], args.len() > 2),
         "slots" => if args[1] == "gloas" { slots_gloas(&args[2]) } else { slots_fulu(&args[2]) },
         _ => panic!("lists, block DIR or slots FORK FILE"),

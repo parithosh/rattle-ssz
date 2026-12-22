@@ -310,6 +310,9 @@ fn plan_run<T: Item>(items: &[T], depth: u32, plan: &mut Plan) -> Ref
 /// The levels under a page: 128 chunks.
 const PAGE: u32 = 7;
 
+/// The levels under a leaf of records: 16 of them.
+const RECORDS: u32 = 4;
+
 /// A leaf node of the tree, as a node in a plan of hashes.
 #[total]
 fn plan_page<T: Item>(page: &Page<T>, depth: u32, plan: &mut Plan) -> Ref
@@ -320,6 +323,19 @@ fn plan_page<T: Item>(page: &Page<T>, depth: u32, plan: &mut Plan) -> Ref
     if depth == PAGE {
         if let Some(h) = page.top() { return plan.leaf(h); }
     }
+    // A full leaf of records whose pairs all have their hashes.
+    if depth == RECORDS {
+        if let Some(hs) = page.pair_roots() {
+            T::width();
+            let mut refs = Vec::with_capacity(8);
+            let mut j = 0;
+            while j < 8 {
+                refs.push(plan.leaf(hs[j]));
+                j += 1;
+            }
+            return plan.reduce(&refs, 8);
+        }
+    }
     plan_run(page.items(), depth, plan)
 }
 
@@ -328,7 +344,7 @@ fn plan_page<T: Item>(page: &Page<T>, depth: u32, plan: &mut Plan) -> Ref
 fn leaf_depth<T: Item>() -> u32
     ensures { result < 16 }
 {
-    if T::basic() { PAGE } else { 4 }
+    if T::basic() { PAGE } else { RECORDS }
 }
 
 /// How many of `n` items go under `depth` levels.
@@ -632,6 +648,57 @@ impl<T: Item> Node<T> {
         self.put(0, &mut works);
     }
 
+    /// Hashes the pairs of records without a hash in every full leaf, in one plan, and keeps the hashes.
+    #[total]
+    fn settle_records(&mut self)
+        ensures { self.new ≡ self.old }
+    {
+        if T::basic() { return; }
+        // Items without parts, such as roots, cost nothing to hash again.
+        if let Some(parts) = T::parts() {
+            let mut spots = Vec::new();
+            let mut raw = Vec::new();
+            self.gather(0, &mut spots, &mut raw);
+            if spots.is_empty() { return; }
+            let roots = pair_hashes(&parts, &raw, T::width());
+            self.scatter(0, &spots, &roots);
+        }
+    }
+
+    /// The bytes of the pairs of records without a hash, left to right, and in `spots` where in the list each pair is.
+    /// The node's items start at `at`.
+    #[total]
+    fn gather(&self, at: usize, spots: &mut Vec<usize>, raw: &mut Vec<u8>)
+        ensures { Pages.Gathered T-Item.schema T-Item.width T-Item.value (Cached.items self.now) at spots.old raw.old spots.new raw.new }
+    {
+        if self.hash.is_some() { return; }
+        match &self.kids {
+            None => self.items.gather(at, spots, raw),
+            Some((l, r)) => {
+                let mid = match at.checked_add(l.len) { Some(mid) => mid, None => return };
+                l.gather(at, spots, raw);
+                r.gather(mid, spots, raw);
+            }
+        }
+    }
+
+    /// Hands each stale leaf the roots of its pairs, from the front of `roots`, and gives back the rest.
+    #[total]
+    fn scatter<'a>(&mut self, at: usize, spots: &'a [usize], roots: &'a [Root]) -> (&'a [usize], &'a [Root])
+        requires { (specs.basic T-Item.schema ≡ false) × Pages.Hits at (at + length (Cached.items self.old)) (Pages.tops T-Item.schema T-Item.value (Cached.items self.old) at) spots.now roots.now }
+        ensures { (self.new ≡ self.old) × ((lo hi : ℕ) (f : ℕ → List ℕ) → Pages.Hits lo hi f spots.now roots.now → Pages.Hits lo hi f result.0.now result.1.now) }
+    {
+        if self.hash.is_some() { return (spots, roots); }
+        match &mut self.kids {
+            None => self.items.scatter(at, spots, roots),
+            Some((l, r)) => {
+                let mid = match at.checked_add(l.len) { Some(mid) => mid, None => return (spots, roots) };
+                let (spots, roots) = if l.hash.is_some() { (spots, roots) } else { Arc::make_mut(l).scatter(at, spots, roots) };
+                if r.hash.is_some() { (spots, roots) } else { Arc::make_mut(r).scatter(mid, spots, roots) }
+            }
+        }
+    }
+
     /// About how many chunks a root would have to hash.
     #[total]
     fn stale(&self) -> usize {
@@ -661,7 +728,7 @@ impl<T: Item> Node<T> {
                 if r.hash.is_none() { Arc::make_mut(r).root(); }
             }
         }
-        if T::basic() { self.settle(); }
+        if T::basic() { self.settle(); } else { self.settle_records(); }
         let mut plan = start(size.saturating_mul(32));
         let mut refs = Vec::new();
         self.plan(&mut plan, &mut refs);
@@ -693,6 +760,24 @@ impl<T: Item> Node<T> {
         let node = self.plan(&mut plan, &mut refs);
         finish(plan, node, crate::lanes::WIDE)
     }
+}
+
+/// The roots over each two of some records, from the records' bytes.
+#[total]
+fn pair_hashes(parts: &[Schema], raw: &[u8], width: usize) -> Vec<Root>
+    requires { let p = specs.container (specs.members parts.now) in let n = length parts.now in specs.FixedRow parts.now width × (0 < width) × (2 ^ specs.depth n ≡ n) × specs.NativeSchema p × specs.Packable p × specs.Rows p width (length raw.now / width) raw.now }
+    ensures { let p = specs.container (specs.members parts.now) in result ≡ map specs.root (Pages.twos (specs.row_trees p width (length raw.now / width) raw.now)) }
+{
+    let mut plan = start(raw.len());
+    let rows = plan.row_roots(parts, raw, width);
+    let mut refs = Vec::with_capacity(rows.len() / 2);
+    let mut rest = rows.as_slice();
+    while rest.len() >= 2 {
+        let (two, more) = rest.split_at(2);
+        refs.push(plan.join(two[0], two[1]));
+        rest = more;
+    }
+    finish_rows(plan, &refs)
 }
 
 /// The most chunks that one plan takes.

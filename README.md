@@ -1,566 +1,73 @@
 # rattle-ssz
 
-An experiment to learn what [Anthropic Rattle](https://github.com/anthropics/rattle)
-can prove about Ethereum [Simple Serialize (SSZ)](https://github.com/ethereum/ssz-specs).
-It follows [dynamic-ssz](https://github.com/pk910/dynamic-ssz)'s runtime sizing
-model. Callers build a schema from their preset instead of using Go reflection
-or struct tags. The same value can be checked against different limits.
+Ethereum's [Simple Serialize](https://github.com/ethereum/consensus-specs/blob/master/ssz/simple-serialize.md), with a machine-checked proof that the code is right.
+
+It is written in [Rattle](https://github.com/anthropics/rattle), a dialect of Rust whose compiler checks proofs about the code. The specification is [EthLib](https://github.com/ethereum/EthLib), Ethereum's own SSZ in Lean, translated and checked again here. What encoding, decoding and hashing mean is EthLib's word, not ours.
+
+It is an experiment, not yet a production library. No client ships it. It does run inside one: Lighthouse with rattle-ssz follows live networks beside an unmodified node, and their roots agree.
+
+## Use it
+
+With ordinary stable Rust, as a Cargo crate:
+
+```sh
+tools/package-crate.sh ../rattle-ssz-crate      # then: rattle-ssz = { path = "../rattle-ssz-crate" }
+```
 
 ```rust
-let balances = Schema::List(Box::new(Schema::Uint64), validator_limit);
-let value = Value::Sequence(vec![Value::Uint64(32), Value::Uint64(64)]);
-let bytes = balances.encode(&value).unwrap();
-assert_eq!(balances.decode(&bytes).unwrap(), value);
-let tree = balances.tree(&value).unwrap();
-let length = tree.prove(3).unwrap();
-assert!(length.verify(3, tree.root()));
+use rattle_ssz::structs::fulu::SignedBeaconBlock;
+
+let block = SignedBeaconBlock::ssz_decode(&bytes, false)?;   // false: mainnet, true: minimal
+let root = block.message.hash_tree_root(false)?;
+let again = block.ssz_encode(false)?;
 ```
 
-The codec handles booleans, unsigned integers through 256 bits, byte and bit
-sequences, vectors, lists, containers, progressive layouts and tagged unions.
-`hash_tree_root` uses SHA-256. `prove` and `prove_many` take generalized indices.
-`Schema` carries no field names, so a compatible union's options are checked by
-type and layout alone: the caller checks that fields at one slot share a name.
-This prototype does not implement Go code generation or tag expressions.
+Or check a block and read it where it lies, without decoding it:
 
-For schemas without legacy unions, `schema.unpack(&bytes)`
-returns an owned `Packed` record. It validates offsets, sizes, booleans and bit
-padding, stores fixed fields contiguously, and splits out variable children.
-`record.encode()` rebuilds the offsets in a fresh buffer. `record.expand()`
-materializes the editable `Value`. `record.hash_tree_root()` batches independent
-pairs across subtrees in eight SIMD lanes, or sixteen with AVX-512, without
-retaining a tree between calls.
+```rust
+use rattle_ssz::borrowed::fulu::SignedBeaconBlockView;
 
-## What Rattle proves
+let view = SignedBeaconBlockView::check(&bytes, false)?;
+let slot = view.message().slot();
+```
 
-The [executable contracts](src/lib.rt) refer to [AnTT specifications](specs/Lib.antt).
-The [invariants](proofs/Invariants.antt) and [proofs](proofs/Lib.antt) connect
-the loops to the mathematical recurrences.
+Other ways in: [cached lists and states](docs/cached-lists.md) that rehash only what changed, schemas built at run time (`Schema`, `Packed`), streaming, proofs and multiproofs, JSON, views across forks, and preset files.
 
-- The [recursive codec](src/codec.rt) accepts exactly the schema/value and
-  schema/byte pairs specified by `write_value` and `read_value`. On success
-  it produces the specified bytes or typed value. `typed_round_trip` proves
-  decoding recovers every successfully encoded native value. `typed_canonical`
-  proves encoding recovers every accepted byte string. These cover nested
-  containers, lists, vectors, progressive wrappers and tagged unions. The
-  contracts distinguish rejection from success. A schema is refused when the
-  fixed part of any type in it reaches 2^32 bytes, even where the specification
-  would encode a value of it, such as an empty list of such a type. When `encode` refuses a
-  valid schema, its error is the kind the model's `encode_err` names, which
-  `refuses_or_outside` (refine/Codec.antt) ties to EthLib's refusal. The one
-  exception is written into that statement: an integer variant of the wrong
-  width, or a bit list of 2^32 packed bytes or more. For every schema,
-  `encode` and `decode` refuse with the kind the total models
-  `encode_refusal` and `decode_refusal` name (specs/Refusal.antt), which
-  check the schema itself first (`fixed_err`, in EthLib's `wellFormed`
-  order) and reduce to `encode_err` and `decode_kind` on valid schemas.
-  When `decode` refuses a valid schema, its error is the kind `decode_kind`
-  names, and
-  `refusals_all` ties `decode_kind` to EthLib's refusal for inputs under
-  4 GiB.
-- The [packed codec](src/packed.rt) accepts exactly the same bytes as `decode`
-  for `Packable` schemas (no legacy unions; compatible unions and progressive
-  types included). `unpack` refuses with the kind `pack_refusal` names
-  (specs/Refusal.antt), for every schema; a legacy union is refused as
-  `Error::Schema` where it is reached. A packed compatible union keeps its
-  bytes whole and its option is laid out again at each `hash_tree_root`, so
-  `variable` does not reach inside it. On the covered domain the packed
-  verdict is EthLib's (`covered_packable`, on the covered domain the verdict is EthLib's
-  `unpack_refusals`, `unpack_accepts` in refine/Packed.antt). Every successful
-  `unpack` preserves the schema and input bytes. `encode` rebuilds those bytes,
-  `expand` produces the recursive decoder's value, and `variable` selects the
-  requested variable child in declaration order or returns `None` out of range.
-  Integer and byte-vector runs bypass the field table by `repeated_rows`.
-- Little-endian integers round-trip at any byte width within the unsigned range.
-  Every accepted byte string re-encodes identically. The executable contracts
-  cover `uint8` through `uint128`, exact-length byte arrays (including the
-  `uint256` representation), and the two canonical boolean encodings.
-- The shared helpers check four-byte offsets, field slices, element counts and
-  bitlist lengths. The decoder's `framed` check accepts exactly the end offsets
-  that partition the payload, including empty fields. For nested mixed layouts
-  with resolved counts and serialized leaves, AnTT proves round-trip and
-  canonical re-encoding. `exact_layout` proves that the recursive header and
-  offset checks accept exactly the encodings of well-formed layouts.
-- The executable bit packer and unpacker follow the low-bit-first model.
-  AnTT proves round-trip, recovery of the bitlist length from the delimiter,
-  and canonical re-encoding for valid final bytes, including byte boundaries.
-- For every pair of 32-byte nodes, scalar `pair` computes the local FIPS 180-4
-  model, including big-endian conversion, schedule expansion, 64 rounds per
-  block, feed-forward and the padding block for a 512-bit message. The
-  [eight-lane implementation](src/sha256.rt) proves the same result for each
-  lane of `pairs` with `padding()`, from input bytes through `extract`.
-- The [hash planner](src/packed/hash.rt) lists a tree's nodes as rows, and the
-  pairs to hash as jobs. It batches the jobs so that independent work fills the
-  lanes beside the longest chain. That order is only a hint: `finish` hashes a
-  job once its children's rows are final, and falls back to the plan's own
-  order. `partial_step` and `runs_agree` prove that any such order gives the
-  same rows, so a scheduling mistake can cost time but never change a root.
-- Starting with a sound plan and valid input references, adding leaves, pairs,
-  length mix-ins and cached zero roots preserves earlier results. `reduce`
-  computes the reference root for any sequence of represented subtrees.
-  `bytes` matches reduction of the specification's padded chunks, including
-  the shortcut for repeated chunks with a partially filled final subtree.
-- For a power-of-two field count, `refresh` returns the same root as a full
-  reduction given correct field references, change flags and prior cache.
-  The proof covers the first row with no prior cache and later rows where
-  either, both or neither child changed. `row_spans` computes contiguous,
-  in-bounds ranges for valid fixed rows. `row_field` marks a field unchanged
-  exactly when a previous row exists and the complete byte slices agree.
-- `rows` establishes those cache conditions for every field and row. `visit`
-  connects cached rows, ordinary children and direct byte paths to the same
-  tree model. For every successful `unpack`, `Packed::hash_tree_root` proves
-  that the recursive decoder accepts the original bytes, the decoded value
-  re-encodes identically, and the packed root equals `build_tree`'s root for
-  that value. This also covers empty lists whose item type is never visited.
-  A record of up to 1 MiB keeps the plan of its schema that `unpack` made, and
-  `walk` follows it to the same root in less time.
-- The [tree contracts](src/merkle.rt) show that `tree` and `hash_tree_root`
-  accept exactly what `encode` accepts and match `build_tree`. This covers
-  basic packing, composite children, selector and length mixing, zero padding,
-  progressive reduction and placement of inactive fields. `prove`
-  succeeds exactly for reachable non-root indices. Its leaf matches the tree
-  lookup and its sibling fold reaches the root. `Proof::from_bytes` preserves
-  node order and accepts exactly 32-byte nodes. `verify` checks the fold,
-  requiring a non-root starting index and a final index of 1.
-- `prove_many` succeeds exactly when `Feasible` holds: indices must be reachable
-  non-root nodes and reduce to one root without duplicate or parent collisions.
-  The returned leaves match the requested order, and `Witness` implies the
-  verifier's `Collect` condition for the tree root. `MultiProof::verify` checks
-  leaf counts, the descending sibling fold and exact consumption of helpers.
-- `collect_paths` extracts a branch for every accepted multiproof leaf.
-  `branch_sound` and `multiproof_sound` bind the leaves to genuine tree
-  positions or constructively extract an explicit 64-byte SHA-256 `Collision`
-  (`collision_distinct_64`), with no collision-resistance assumption.
-  `shape_required` shows why a root alone cannot establish the tree shape.
-  Both public verifiers reject index 1, following the stricter v0.2.0 fixtures.
-- `root_binding` proves that two admissible values of one well-formed schema
-  with equal `hash_tree_root` are equal or yield an explicit 64-byte SHA-256
-  `Collision` (every wire length in `write_value` is below 2^32, so all mixed
-  counts fit in the 64-bit length mix-in). `progressive_layout_binding` proves
-  that two valid progressive containers with equal roots have equal active-field
-  masks or yield a `Collision`.
-- AnTT's `get_generalized_index` maps schema paths to mathematical indices.
-  `schema_multiproof_sound` connects the resulting directions to tree lookup.
-  Callers still need to establish actual list membership and the active union
-  selector. An index can identify a packed chunk or a padding position.
-  `deep_list_present` exhibits a valid position at 2^64, outside the current
-  `u64` API. A `u64` proof has at most 63 siblings.
-- The [Deneb constructors](src/deneb.rt) produce the signed block and state
-  schemas for both presets in [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0).
-  [The extractor](tools/deneb.py) reads ordered container fields and preset
-  bounds from that checkout. Its alias translations are trusted. Use a 64-bit
-  target for the validator registry limit. The benchmark's
-  `block-minimal` fixture comes from an older minimal preset, which held 32
-  blob commitments a block instead of 4096. The benchmark builds that schema
-  at run time from constants ([src/expr.rt](src/expr.rt)), and runs only the
-  packed path on it: the native structs hold v1.7.0's bound.
-- The [generalized-index API](src/gindex.rt) computes depth, sibling, parent,
-  child, concatenation, path, branch and multiproof helper indices over `u64`.
-  `refine/Gindex.antt` proves each model function equal to EthLib's
-  `Merkle/Gindex.lean` function at every input, including
-  `getHelperIndices`. The executable returns `Err(Overflow)` exactly when the
-  result is at least 2^64, and `Err(Length)` where EthLib refuses the request
-  (index 0, the root, or an empty, repeated or nested multiproof request).
-- [Typed access](src/typed.rt): `Rooted` keeps a decoded container or composite
-  vector/list with its tree. Getters follow paths of field indices. `set`
-  replaces one field and rehashes only that path, and `updated_root` proves
-  the cached root equals `build_tree`'s root for the updated value.
-- [Streaming](src/stream.rt): `Encoder` writes the encoding to a sink in any
-  chunk sizes, and `Decoder` accepts chunks until `finish`. `encode_chunks`
-  and `decode_chunks` prove the result equals `write_value` and `read_value`
-  on the whole buffer, for every chunking. This is chunked I/O, not
-  constant memory: the decoder buffers the whole input and decodes it in
-  `finish`.
-- Progressive types (EIP-7916, EIP-7495): progressive lists, bit lists and
-  byte lists, and progressive containers. An unbounded progressive type is a
-  limit of `usize::MAX`; `unbounded_list`, `unbounded_bit_list` and
-  `unbounded_byte_list` prove such a limit admits, writes, roots and reads
-  exactly as an unbounded one would. The packed path accepts progressive
-  types, and `Packed::hash_tree_root` equals `build_tree`'s root for them too.
-  Their trees follow the current EIP-7916: each binary subtree is the left
-  child and the rest of the spine the right. consensus-specs v1.6.1's
-  simple-serialize.md still has the two in the other order.
-- Legacy unions hold data at distinct selectors up to 127, or `None` at
-  selector 0 with at least one option after it. Only the first option may have
-  selector 0. The specification numbers options from 0 without gaps; explicit
-  selectors with gaps are our extension. `None` encodes as the selector byte
-  alone and roots as `mix_in_selector(zero_chunk, 0)` (`union_none_wire_root`).
-  `None` stands nowhere else: a list, vector or container that holds it is
-  refused as `Error::Schema`. A bare `Schema::None` is that option's own type,
-  and encodes as no bytes. EthLib has no legacy unions, so these stay proved
-  against the local model only.
-- Compatible unions (EIP-8016) are `Schema::CompatibleUnion`: selectors 1 to
-  127, distinct, no `None` option, options pairwise compatible under the
-  spec's rules for types and layout slots (`Valid`; the rules for field names
-  are the caller's to check), wire = selector byte then the option's bytes,
-  root = `mix_in_selector(option root, selector)`. The codec, tree and default
-  contracts cover them, and the ssz-specs v0.2.0 fixtures pass. They are in
-  `Shared` and map to EthLib's `compatible_union` (`compat_desc_chain`), so
-  every refinement theorem above covers them: the encoder
-  (`step_compatible_union`), decoder (`verdict_compatible_union`), roots
-  (`roots_all`), per-node roots and proofs (`nodes_all`), defaults, JSON and
-  the headline binding. `compatible_refines` shows our compatibility rule
-  implies EthLib's `isCompatible` on valid schemas, given one name per field
-  slot (`Slotted`, which the canonical naming meets); progressive-container
-  fields are named by slot, as EIP-8016 compares them. That is one direction
-  only: `converse_fails` shows a `Shared` union of a bool and a uint16 that
-  EthLib finds compatible with itself and our rule does not (it is not
-  `Valid`); whether the converse holds on valid schemas is not proved. Our
-  rule is symmetric on every schema (`compatible_symmetric`) and reflexive on
-  every valid one (`compatible_reflexive`, both in
-  [specs/CompatLaws.antt](specs/CompatLaws.antt)). A legacy union is
-  compatible only with itself, option for option. Compatible unions have no
-  default.
-- [Electra, Fulu and Gloas constructors](src/forks.rt) produce, for both
-  presets, every container of
-  [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0)
-  that has `ssz_static` fixtures: blocks and states, what validators sign, what
-  the network carries (sidecars, columns, aggregates), and the light client's
-  types. They also produce the blinded blocks and the builder API's types of
-  [builder-specs](https://github.com/ethereum/builder-specs) at 441cb56.
-  [The extractor](tools/forks.py) reads both; its translation is trusted. A
-  progressive list without a limit takes `usize::MAX`.
-  `tools/check-forks.sh` runs all 30,128 fixtures of those 235 containers over
-  both presets, byte for byte and with their expected roots: the native structs
-  of all four forks, the borrowed views, and the packed and recursive paths of
-  every type with a constructor. No fixture holds a builder type. A blinded
-  block has the full block's root, so the script blinds every block fixture and
-  expects the official root. The generic codec is the only reference for the
-  other builder types. `*_messages_covered`
-  ([refine/Messages.antt](refine/Messages.antt)) proves that each of these
-  schemas is valid and in the domain of the theorems about EthLib.
-- [Cached lists](src/cached.rt): `List`, `Vector` and `ProgressiveList` keep
-  their trees' hashes and share them with their clones, so a root after a
-  change hashes only what changed. Their contracts are a plain list's, and
-  `hash_tree_root` also promises that the value is unchanged. No node can hold
-  a hash that isn't its own: that is a type invariant. `cached::fulu` and the
-  other forks have a `BeaconState` made of them. The lists take any type that
-  implements `Item`. [docs/cached-lists.md](docs/cached-lists.md) says what
-  that asks of it.
-- [Defaults](src/defaults.rt): `default_value` returns the schema's default
-  value, whose encoding is `zero_encoding`, and errs exactly when the schema
-  has none. A legacy union defaults to its first option's default. `is_zero`
-  holds exactly when a value is that default.
-  `default_refines` proves the default equals EthLib's `Desc.default` of the
-  embedded schema on every valid schema of the `Shared` domain, and
-  `default_fits` that it fits that type (EthLib's `default_fits`). Fitting is
-  shape only; `default_value` also checks that the default encodes
-  (`IsDefault` includes `write_value`'s acceptance), and errs where it
-  overflows the offset space. Compatible unions have no
-  default on either side: where one is reached, `default_value` errs and
-  EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
-- [JSON](src/json.rt): `to_json` and `from_json` follow simple-serialize.md's
-  mapping, and `read_write` proves a written document reads back. A union of
-  either kind is `{"selector": string, "data": …}`. A legacy union's `None`
-  option is refused in both directions, because the specification does not say
-  what its data is.
-- [Extended types](src/ext.rt), opt-in as in dynamic-ssz's
-  `WithExtendedTypes`: `ExtSchema` adds `int8` to `int64`, `float32`,
-  `float64`, big integers and optional values beside `Schema`, which is
-  unchanged. Each maps onto a standard schema
-  ([specs/Ext.antt](specs/Ext.antt)): a signed integer is the unsigned one
-  of its width holding its two's complement, a float the unsigned one holding
-  its IEEE 754 bits (NaN payloads included), a big integer a byte list of its
-  sign byte and minimal big-endian magnitude, an optional `Union[None, T]`.
-  `encode`, `decode` and `hash_tree_root` are `Schema`'s after the mapping;
-  a big integer's root is dynamic-ssz's (its payload's length, then the
-  payload, as a byte vector). A value that encodes has a root unless a
-  big integer's payload reaches 2^32 bytes (`rootable`) or the schema with 32
-  bytes for each big integer is too large, as `Vector(BigInt(8), 2^27)` is. `ext_round_trip` and `ext_canonical` carry the
-  standard round trip and canonicality through the mapping. These types are
-  not SSZ, so EthLib says nothing of them; the tests check bytes and roots
-  against dynamic-ssz.
-- Storage bounds ([specs/Alloc.antt](specs/Alloc.antt)) bound what `decode`,
-  `unpack`, `tree` and `hash_tree_root` return. `decode_storage`: fewer than
-  `3 + 3 × (schema_size + 1) × n` value constructors. `unpack_storage`: fixed
-  bytes, child slots and child wire lengths total at most n. `tree_storage`:
-  fewer than `(650 + 2 × height) × (3 + 3 × (schema_size + 1) × n) + 4n`
-  materialized nodes, where `height` is the schema's padded depth (at most 65
-  for `u64` limits). `hash_storage`: the root is exactly 32 bytes. Rattle does not model allocator capacity,
-  temporaries or the heap, so these are bounds on returned storage, not on
-  heap bytes or peak memory.
+rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at run time from code that is tested, not proved. [docs/rustc-crate.md](docs/rustc-crate.md) says exactly what you trust there. The proved build uses Rattle's own compiler and runs on x86-64 Linux.
 
-### Against EthLib's spec
+## What is proved
 
-[EthLib](https://github.com/ethereum/EthLib/tree/91199f423de1e2ebb9704e51bc6d4ee575b17f89)'s
-SSZ spec and its deterministic proofs, translated into AnTT by Rattle's Lean
-translator (with [these patches](tools/translator-patches/) for nested
-inductives, including Lean's `Json`), are mounted as `ml`. [refine/](refine/) states theorems over our
-model and EthLib's definitions together. It rests on exactly three axioms,
-those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
-`ml.Base.Choice.eps`.
+- For every beacon block and state from Deneb to Gloas, encoding, decoding and hashing give what EthLib gives on its own type of that name, and refuse what it refuses. [refine/Shipped.antt](refine/Shipped.antt) states it for all 28, one line each.
+- Encoding undoes decoding and decoding undoes encoding. Each value has one encoding.
+- SHA-256 is SHA-256, down to the AVX-512 machine code.
+- Two values with one root are equal, or you hold a SHA-256 collision.
+- Cached states, borrowed views, proofs and multiproofs keep the same promises.
 
-- `hash_is_pair` and `pair_is_hash`: our `pair` is EthLib's
-  `Sha256.hash` on every 64-byte input. `compress_is_compress` relates the
-  compression functions at any state and block, and `lanes_are_sha256` and
-  `results_are_sha256` carry this to each lane, and to every row that a plan
-  hashes.
-- `branch_refines`: a single proof verifies in our model exactly when
-  EthLib's `verifyMerkleProof` returns `ok true` (`valid_branch_refines` for
-  `isValidMerkleBranch`). `prove_verifies` shows every proof our tree
-  produces verifies under EthLib, and `prove_agrees` that its siblings are
-  exactly EthLib's branch nodes at `getBranchIndices`.
-- `multiproof_refines`: a multiproof verifies in our model (`Collect`) exactly
-  when EthLib's `verifyMerkleMultiproof` returns `ok true`, for every request;
-  both sides reject the same malformed ones. `prove_many_agrees`: `prove_many`'s
-  helpers are exactly EthLib's `getHelperIndices` nodes, in EthLib's order,
-  and `prove_many_verifies` shows every multiproof it builds verifies under
-  EthLib.
-- `writes_all`: on every schema in the core domain `Shared` (no legacy
-  unions, no progressive byte lists), our encoder's output equals EthLib's `serialize` of the embedded value, for
-  any field naming. `deneb_shared` and `forks_shared` show every Deneb,
-  Electra, Fulu and Gloas block, signed block and state schema is in that
-  domain, including lists of containers.
-- Progressive byte lists: EthLib types them as a progressive list of `uint8`,
-  so `refine/Progressive.antt` maps each one to that form (`norm_schema`,
-  `norm_value`) and proves our bytes and tree unchanged by the mapping. The
-  shipped domain is `Covered s = Shared (norm_schema s)`, which contains every
-  `Shared` schema and every progressive byte list; `writes_covered`,
-  `default_covered` and `roots_covered` carry the encoder, default and root
-  results to it. `gloas_envelopes_covered` puts Gloas's execution payload
-  envelopes, whose transactions are progressive byte lists, in it.
-- Beacon containers: `deneb_described`, `electra_described`,
-  `fulu_described` and `gloas_described` ([refine/Beacon.antt](refine/Beacon.antt))
-  show that EthLib's description of its own typed container
-  (`SszType.desc (BeaconState mainnet .glamsterdam)` and the like) is the one
-  our schema gives, for the block, signed block and state of every fork, and
-  Gloas's payload envelopes, under both presets. Two things are matched by
-  rule: field names come from EthLib, since our schemas have none, and a
-  progressive list without a limit is our limit of `usize::MAX`.
-  `tools/gen-ethlib.sh` translates EthLib's containers with the codec.
-- `proof_binding` and `multiproof_binding`: two proofs that `Proof::verify`
-  or `MultiProof::verify` accepts for one index set and root carry the same
-  leaves, or yield a SHA-256 collision (EthLib's `MessageCollision`, equivalent
-  to our `Collision`). `overlap_binding` extends this to two different
-  requests: they agree on every index both claim, or yield a collision.
-  `single_claim` shows `Proof::verify` and `MultiProof::verify` accept the
-  same single claims. `helpers_exact`, `helpers_bound` and `helpers_cut`
-  count a multiproof's helpers, from EthLib's helper-index theorems, and
-  `helpers_run` bounds a run of `k` consecutive claims at depth `d` below by
-  `d - log2 k` helpers.
-- `to_le_list`: EthLib's little-endian bytes are ours at every width.
-- Roots: `roots_all` proves that our tree root equals EthLib's
-  `hash_tree_root` of the embedded value for every `Shared` schema that is
-  also `NativeSchema` and has SSZ's integer widths (`Widths`), given
-  `PairIsSha` (discharged by `pair_is_sha`).
-  `beacon_state_root` and the block, signed-block and state corollaries for
-  Deneb, Electra, Fulu and Gloas take their domain premises from the
-  computational checks, both presets.
-- Per-node roots: `node_root_agrees` shows EthLib's `nodeRoot` at every
-  generalized index where our tree has a node, zero-padding subtrees
-  included, is our node's root. `build_proof_refines` and
-  `build_multiproof_refines` show EthLib's `buildProof` and `buildMultiproof`
-  return exactly our proof's siblings and our multiproof's helpers. Conversely,
-  `node_root_answers_iff` shows EthLib's `nodeRoot` refuses at every index
-  where our tree has no node, index 0 included, so it answers exactly where
-  our tree has a node.
-- Decoding: `reads_all` shows that what our decoder accepts, EthLib's
-  `deserialize` accepts with the same value; `accepts_all` shows the
-  converse; `refusals_all` shows that EthLib's refusals map to our model's
-  `decode_kind`. Refusal kinds hold for inputs under 4 GiB: at or above that,
-  we report `Overflow` first, while EthLib's bit lists can still accept.
-  `read_fits` shows every decoded value fits its declared type (EthLib's
-  `fits_of_deserialize`).
-- Byte aliases: `byte_vector_encodes`, `byte_vector_decodes` and
-  `byte_vector_tree` show a byte vector and a vector of `uint8` holding the
-  same bytes encode, decode and build one tree alike, refusal kinds included;
-  `byte_list_*` do the same for byte lists and lists of `uint8` (EthLib's
-  `Codec/Aliases`, through `encodes_alike` and `decodes_alike`). Decoding
-  refusal kinds hold for inputs under 4 GiB, as above.
-- Merkleization cost: `hashes_cost` equates the number of forks in our
-  model's `Tree` with EthLib's `subtree_cost`, giving `merkleize_cost` and
-  `packed_cost` (fewer than 2·chunks + depth hashes) and `hashes_full`. It
-  counts the model tree's hashes, not the `pair` calls the executable makes,
-  which no contract counts. Zero subtrees count
-  as free, as in EthLib's table. `padding` in `src/merkle.rt` reads a
-  precomputed table, proved equal to `zero_root` up to depth 64
-  (`specs/ZeroRoots.antt`), so it hashes nothing there. The packed path's
-  own zero nodes in `src/packed/hash.rt` are still hashed.
-- Encoded size: `encoded_representable`, `uint_size` and `representable_size`
-  tie our output length to EthLib's `Representable`. `representable_size`
-  derives EthLib's `Fits` from well-formedness. `writes_iff_representable`
-  shows our encoder accepts a value of the declared shape exactly when a size
-  within the four-byte offset bounds exists, so such a value is refused only
-  by an offset overflow (EthLib's `representable_iff_serializes`).
-- Well-formedness: `well_formed_ok` shows our descriptors pass EthLib's
-  `Desc.wellFormed` given integer widths in {1,2,4,8,16,32} and distinct
-  field names; `width_needed` and `names_needed` show both premises are
-  necessary. Under the canonical naming, `deneb_formed` and `forks_formed`
-  discharge it for every shipped schema.
-- Headline: `hash_tree_root_binding` (refine/Statement.antt), stated with
-  only our model and EthLib's SHA-256: two encodable values with one root are
-  equal or yield two different 64-byte messages with one digest. Its premises
-  are our own (`Shared`, `Valid`, `NativeSchema`, `Widths`); the proof goes
-  through EthLib's `hash_tree_root_binding` under the canonical naming, and
-  the Deneb, Electra, Fulu and Gloas state instances have no premise; an independent proof from
-  our own `root_binding` is kept as `hash_tree_root_binding_native`.
-- Round trip and canonicality through EthLib: `read_canonical` (EthLib's
-  `deserialize_injective`), `read_is_written` (`serialize_of_deserialize`),
-  `round_trip_ethlib` (`round_trip_of_encoding`) and `encoding_injective`
-  (`serialize_injective_of_encoding`). `embed_inj` shows by induction on the
-  schema that `embed` is injective on encodable values, without our own
-  round trip.
-- Type paths: `path_gindex` (refine/Paths.antt) shows that wherever our
-  `get_generalized_index` gives a schema path an index, EthLib's
-  `getGeneralizedIndex` gives the same path the same index. It covers
-  container fields (named by the naming, by slot in a progressive
-  container), packed basic elements (their chunk), vectors and lists of
-  composites, byte and bit arrays, the length, layout and selector mix-ins,
-  progressive lists and containers, and compatible-union options. Its
-  premises are `Shared`, `Valid`, SSZ integer widths, distinct field names
-  and progressive limits of at most 2^64. `path_gindex_back` is the
-  converse under the canonical naming: every path EthLib indexes on one of
-  our types is one of our paths with the same index, or it names a
-  progressive list's position at or past its limit. EthLib ignores that
-  limit, so it indexes positions our model refuses (`progressive_absent`).
-  On schemas without progressive lists the two agree exactly
-  (`path_gindex_iff`); `deneb_paths_exact` and `forks_paths_exact` give this
-  for every shipped block and state up to Fulu, and `path_gindex_exact`'s two
-  directions for Gloas's, which have progressive lists. Our progressive tree ends after 2^64
-  chunks while EthLib's spine continues (`spine_cap`), hence the limit
-  premise. `path_selects` carries EthLib's `PathSelects.reads` over: the node
-  EthLib selects along one of our paths is our tree's node at our index.
-  `progressive_element_index` and `progressive_element_depth` give the
-  progressive case in EthLib's level arithmetic: the elements of spine level
-  `l` sit at depth `3l + 2`. `progressive_field_address` and
-  `union_option_address` show fields at one layout slot share an index and
-  every union option hangs at node 2.
-- Summaries: `list_summary` and `container_summary` (EthLib's
-  `hash_tree_root-list_summary` and `-container_roots`) show EthLib's root
-  of the summary value is our root of the full value, as do
-  `vector_summary`, `progressive_list_summary`,
-  `progressive_container_summary` and `field_summary` (one field replaced by
-  its root), each with an instance at a shipped type. `union_summary` does the
-  same for a compatible union's payload (EthLib's `hashTreeRoot_union_congr`).
-- JSON: `Schema::to_json` in [src/json.rt](src/json.rt) produces the model's
-  document; `maps` ties that document to EthLib's `jsonOf`, and
-  `round_trip` reads it back with EthLib's `valueOf`, for types EthLib's
-  `Desc.wellFormed` accepts. `Schema::from_json`
-  accepts exactly the model reader's documents; `read_sound` shows each is
-  what `to_json` writes for the value read, `read_write` that every written
-  document reads back, and `reads` that EthLib's `valueOf` reads each
-  accepted document as our value, again for well-formed types. The reader is stricter than EthLib: it
-  refuses uppercase hex.
+[docs/what-is-proved.md](docs/what-is-proved.md) has every theorem by name, with its premises. [docs/ethlib-coverage.csv](docs/ethlib-coverage.csv) compares us with EthLib's own list, row by row.
 
-Excluded from the translation, by name: EthLib's random-oracle proofs and
-its typed layer. The collision-extraction theorems above return an explicit
-SHA-256 collision instead; they do not carry EthLib's random-oracle
-probability bounds. Its JSON codec is translated.
-[docs/ethlib-coverage.csv](docs/ethlib-coverage.csv) maps each of EthLib's
-proven-property groups to the theorems here that cover it.
+**What you still trust.** Rattle: its checker with native arithmetic, its front end, and its models of x86 and Linux. The Lean translator, with [our patches](tools/translator-patches). Three axioms of classical mathematics. And EthLib itself, as the reading of the English specification. No proof covers speed, stack depth or memory use.
 
-These proofs establish functional correctness against the local model.
-They do not verify its transcription from Ethereum's specifications, the
-compiler or cryptographic security. [Rattle's totality checks](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL_DETAILS.md#L21-L27)
-allow resource exhaustion and do not bound physical memory or stack use.
+## Check it yourself
 
-Two cases to know about, measured with `rustc` on x86-64. A schema nested
-tens of thousands deep overflows an 8 MiB stack in `decode` (near 45,000
-levels; near 2,700 on 512 KiB), so don't build schemas from untrusted
-input without a depth limit. A size expression with 2,000 open
-parentheses, the most `eval` accepts, needs about 0.7 MB of stack, so
-don't load configuration on a thread with less.
-
-`decoded_size_not_wire_only` proves why a decoded-size bound must account for
-the schema: arbitrarily many nested singleton containers still encode one
-boolean in one byte. For every successful `decode`, `decoded_node_bound`
-bounds the number of value constructors and sequence cells by
-`2 + 3 × (schema_size + 1) × input_bytes`. This counts each byte or bit
-buffer as one value. It does not measure buffer contents, temporary storage,
-allocator capacity or peak heap bytes.
-
-## Independent checks
-
-AnTT checks literal bytes and roots for a high-bit uint64, a one-bit bitlist,
-a tagged uint64, a progressive container and a container with equal offsets.
-It also checks the SHA-256 digest of 64 zero bytes by reduction.
-
-Extract Ethereum’s [SSZ v0.2.0 reference vectors](https://github.com/ethereum/ssz-specs/releases/tag/v0.2.0)
-and run `tools/check-host.sh /path/to/fixtures/ssz` with Python 3.11+ and
-nightly Rust (`nightly-2026-08-15`, for `portable_simd`).
-It checks the 384 serialization cases, 37 single proofs and 10 multiproofs.
-The host check uses `rustc` on the Rust-dialect code without the Rattle annotations.
-It tests behavior only. It does not check the contracts or run the Rattle compiler.
-
-The `uint64` cases include 0-, 7- and 9-byte invalid inputs.
-The vector for `1` expects `0x0100000000000000`, catching a pair of big-endian
-functions that would still round-trip.
-
-For a mixed-byte example, the archived [Ethereum consensus vectors](https://github.com/ethereum/consensus-spec-tests/tree/bc5c1a7fb2a8871aaffd4b16ee4dd9c72bb81908/tests/general/phase0/ssz_generic/uints/valid/uint_64_random_0)
-pair `14354624986284130233` with `0xb97f69f75edf35c7` after Snappy decompression.
-
-## Rattle build
-
-Use [Rattle revision 3237c14](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)
-and follow the [bootstrap guide](https://github.com/anthropics/rattle/blob/main/rattle/README.md#building-from-source)
-(4–6 hours on 12 cores with 32 GiB RAM). With Bazelisk installed as `bazel`,
-run the local Rattle tests from this repository:
+You need a built [Rattle at 3237c14](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56) (its bootstrap takes a few hours), and EthLib translated by `tools/gen-ethlib.sh`.
 
 ```sh
-tools/gen-ethlib.sh "$HOME/rattle" /tmp/ethlib   # about 10 minutes; needs elan
-tools/check-spec.sh "$HOME/rattle/rattle" /tmp/ethlib/tree
-bazel test --override_module=rattle="$HOME/rattle/rattle" //:ssz_test //bench:deneb
+tools/check-spec.sh RATTLE ETHLIB_TREE       # the mathematics: must say 0 not admitted, and name the same three axioms
+bazel test --jobs=2 --override_module=rattle=RATTLE --define=processor=avx512 //:ssz_test //bench:deneb
+                                             # the code: Rattle proves every contract. About 20 minutes and 25 GB
+tools/check-forks.sh VECTORS                 # Ethereum's official test vectors, v1.7.0
+python3 tools/theorems.py OLD_TREE NEW_TREE  # whether a change altered any public promise
+python3 tools/evidence/tamper.py HEAD OUT    # plants bugs and shows that the checks catch them
 ```
 
-## Platforms
+## Where things are
 
-A proved binary runs on x86-64 Linux only, which is Rattle's one target. The
-default build needs x86-64-v3 (Haswell or Zen and later). Add
-`--define=processor=avx512` for the 16-lane SHA-256 kernel, on a processor with
-AVX-512 VBMI2, VNNI and VPOPCNTDQ.
-
-The source isn't tied to x86. Each machine-code kernel has a body in plain
-Rattle, proved against the same contract, and the contracts hold for 32-bit and
-64-bit `usize`. With its annotations stripped, the crate builds with `rustc`
-elsewhere, and passes the same tests on ARM64 and RISC-V 64 under qemu:
-
-```sh
-tools/check-host.sh /path/to/fixtures/ssz aarch64   # or riscv64
-```
-
-There, `rustc` and LLVM are trusted in place of Rattle's verified compiler.
-
-## What a change may not touch
-
-`tools/theorems.py BASE CANDIDATE` compares two trees' public contracts, models,
-`refine/` theorems and every definition that those rest on, word for word. The
-proof checkers show that a tree proves what it states. This shows that it still
-states the same.
-
-## Compare the four Deneb fixtures
-
-Use the [SSZ benchmark suite](https://github.com/pk910/ssz-benchmark/tree/fbd020269a39962ce196a31262a2f8ab1efeac23)
-with `jq` and `taskset`. The standalone Rattle executable checks every byte and
-the metadata root before timing. Signed blocks commit to the message only.
-Each sample runs for at least one second, then checks the final result.
-
-```sh
-git clone https://github.com/pk910/ssz-benchmark "$HOME/ssz-benchmark"
-git -C "$HOME/ssz-benchmark" checkout fbd020269a39962ce196a31262a2f8ab1efeac23
-suite="$HOME/ssz-benchmark"
-GOTOOLCHAIN=go1.25.0 CGO_ENABLED=1 BENCH_CPUS=1 BENCH_COUNT=10 "$suite/scripts/run-benchmarks.sh"
-CPU=1 COUNT=10 tools/bench.sh "$suite/res" > "$suite/rattle.txt"
-python3 tools/bench-results.py "$suite" "$suite/rattle.txt" > "$suite/comparison.csv"
-```
-
-The [Orb 1 baseline](bench/orb1.csv) records ten samples per supported case,
-sorted by mean ns/op within each case (lower is better). The reference orb
-has 16 logical CPUs, 32 GiB RAM and an Intel Xeon at 2.60 GHz with SHA-NI and
-AVX2. All eight entries ran sequentially on logical CPU 1. Use the same orb
-for comparisons. If the machine changes, rerun the entire suite before
-comparing. The script above writes a new comparison outside this repository.
-
-The seven Go entries use the suite's pinned stable dependencies. Only FastSSZ
-v2 and both DynamicSSZ modes include minimal fixtures. Reader and writer
-operations have separate rows and no Rattle equivalent. Missing rows mean
-unsupported cases, never zero time.
-
-Compare mean ns/op on the same core, as the suite does. Unmarshal produces a packed record,
-not an expanded `Value` or Go struct. Marshal allocates a fresh output. Hashing
-starts from the decoded record and recomputes the root on every call. Encoding a
-full mainnet state (16.8 MB) right after hashing it takes about twice as long as
-encoding it alone, and so does a plain copy of its bytes: the root pushes them out
-of the CPU's cache. The
-[published charts](https://pk910.github.io/ssz-benchmark/) run Go benchmarks
-on separate hardware. Their parser requires `B/op` and `allocs/op`, which the
-Rattle runner does not measure. This runner neither uploads nor ranks results there.
+| | |
+|---|---|
+| `src/` | the code, with its contracts |
+| `specs/` | our model of SSZ |
+| `refine/` | the proofs that the model is EthLib's |
+| `proofs/` | the lemmas that tie the code to its contracts |
+| `tools/` | generators for the beacon types, the checks, the crate |
+| `docs/` | what is proved, cached states, the Lighthouse trial, statement changes |
+| `site/` | the write-up, with every chart |

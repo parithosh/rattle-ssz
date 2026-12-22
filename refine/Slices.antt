@@ -1,0 +1,254 @@
+-- How `deserialize` cuts its input, with each function's parts laid open. `list_slices` and `vector_slices` read the
+-- element type only for its fixed size, and `list_slices` and `unpack_delimited` read a limit in one check. The
+-- functions here are EthLib's own bodies (Ssz/Codec/Deserialize.lean) with those parts as arguments, so that
+-- Refine.Described can change a part and keep the rest. Each `..._framed` holds by computation.
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, true, false
+from ml.Base.Data use ℕ_coded
+from ml.Base.Explicit use Eqᵖ
+from ml.Base.Nat use Nat-add, Nat-beq, Nat-div, Nat-mul, Nat-sub
+from ml.Base.Notation use ◌>ᵖ◌, ◌≥ᵖ◌
+from ml.EthLib.Serialization.Ssz.Error use Err-empty_encoding-con, Err-first_offset-con, Err-no_delimiter-con, Err-offset_below_table-con, Err-offset_overflow-con, Err-offset_past_scope-con, Err-offset_unaligned-con, Err-over_limit-con, Err-scope-con, Err-scope_too_small-con, Err-scope_undivided-con, Err-scope_widthless-con, Err-trailing_zeros-con, EthLib-Serialization-Ssz-Err, closed-7647ab550c20
+from ml.EthLib.Serialization.Ssz.Type'.Desc use bytes_per_offset, closed-f8339d16923d
+from ml.Init.Control.Except use Except-bind, Except-pure, inst_monad_except_of_except
+from ml.Init.Core use bne
+from ml.Init.Data.Array.Basic use Array-all
+from ml.Init.Data.ByteArray.Basic use ByteArray-extract, ByteArray-inst_get_elem_nat_u_int8_lt_size
+from ml.Init.Data.List.Basic use List-head_d, List-range, List-zip_with
+from ml.Init.GetElem use decidable_get_elem?
+from ml.Init.Prelude use Array, Array-size, ByteArray, ByteArray-coded, ByteArray-size, Except, List, List-map, List-nil-con, Nat-dec_le, Nat-dec_lt, Nat-mod, Option-get_d, Option-none-con, Option-some-con, PUnit, PUnit-coded, Option, UInt8, UInt8-coded, UInt8-of_nat, closed-1b866a419d70, inst_decidable_eq_bool, inst_decidable_eq_u_int8, inst_le_nat, inst_lt_nat, ite, throw_the
+from ml.EthLib.Serialization.Ssz.Codec.Deserialize use highest_bit, list_slices-sparse_cases_on_1, offset_spans, read_offsets, read_uint, unpack_bits
+from ml.EthLib.Serialization.Ssz.Codec.Deserialize use list_slices, vector_slices, unpack_delimited
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, Desc-fixed_size
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+
+from ml.EthLib.Serialization.Ssz.Error use Err-truncated-con, closed-afdedb28c659
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-fields_fixed_size, Desc-leading_width
+from ml.Init.Prelude use Except-error-con, Except-ok-con, List-cons-con, Unit-unit
+from ml.EthLib.Serialization.Ssz.Codec.Deserialize use read_slots, struct_budget, struct_slots, closed-0437d8023631, FixedPartSlot-offset-con, FixedPartSlot-inline-con
+
+abbrev pub Slices : Type 0
+Slices = closed-7647ab550c20
+
+abbrev pub Bits : Type 0
+Bits = Except {0, 0} EthLib-Serialization-Ssz-Err (Array {0} Bool)
+
+-- A count checked against the limit that its type declares, where it declares one.
+abbrev pub capped : {A : Type 0} → Option {0} ℕ → ℕ → Except {0, 0} EthLib-Serialization-Ssz-Err A → Except {0, 0} EthLib-Serialization-Ssz-Err A
+capped {A} limit n rest = list_slices-sparse_cases_on_1 {0, 0} {α = ℕ} {motive = λ _. Except {0, 0} EthLib-Serialization-Ssz-Err A}
+  limit (λ cap'. ite {0} {α = Except {0, 0} EthLib-Serialization-Ssz-Err A} (◌>ᵖ◌ {0} {α = ℕ} ⦃i = inst_lt_nat⦄ n cap') ⦃h = Nat-dec_lt cap' n⦄
+    (Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = A} (throw_the {0, 0, 0}
+      EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err α.carrier} ⦃i1 = inst_monad_except_of_except {0, 0} EthLib-Serialization-Ssz-Err⦄
+      {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-over_limit-con cap' n)) (λ _. rest)) rest) (λ _. rest)
+
+-- The bodies behind an offset table of `count` entries.
+abbrev pub offset_parts : ByteArray → ℕ → Slices
+offset_parts data' count =
+  Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = List {0} ℕ} {β = List {0} ByteArray}
+    (offset_spans (read_offsets data' count) (ByteArray-size data')) (λ spans. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = List {0} ByteArray}
+      (List-zip_with {0, 0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄ {γ = ByteArray} ⦃cγ = ByteArray-coded⦄
+        (λ cap' span. ByteArray-extract data' cap' (Nat-add cap' span)) (read_offsets data' count) spans))
+
+-- `count` elements of `width` bytes.
+abbrev pub width_parts : ByteArray → ℕ → ℕ → Slices
+width_parts data' val count =
+  Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = List {0} ByteArray} (List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = ByteArray-coded⦄
+    (λ cap'. ByteArray-extract data' (Nat-mul cap' val) (Nat-mul (Nat-add cap' 1) val)) (List-range count))
+
+abbrev pub list_frame : Slices → (ℕ → Slices) → Option {0} ℕ → ByteArray → Slices
+list_frame y x size data' =
+  let s1 : ℕ = ByteArray-size data' in
+  let s2 = List {0} ByteArray in
+  let s3 = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = s2} in
+  let s4 = inst_monad_except_of_except {0, 0} EthLib-Serialization-Ssz-Err in
+  let s5 : Bool = Nat-beq s1 0 in
+  let s6 = Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = s2} in
+  let s7 : ℕ = read_uint data' 0 bytes_per_offset in
+  let s8 = bne {0} {α = ℕ} ⦃i1 = closed-1b866a419d70⦄ in
+  let s9 : Bool = s8 (Nat-mod s7 bytes_per_offset) 0 in
+  let s10 = ◌>ᵖ◌ {0} {α = ℕ} ⦃i = inst_lt_nat⦄ in
+  let s11 : ℕ = Nat-div s7 bytes_per_offset in
+  let s12 : List {0} ℕ = read_offsets data' s11 in
+  let s13 : closed-7647ab550c20 = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = List {0} ℕ}
+  {β = s2} (offset_spans s12 s1) (λ spans. s6 (List-zip_with {0, 0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄
+  {γ = ByteArray} ⦃cγ = ByteArray-coded⦄ (λ cap' span. ByteArray-extract data' cap' (Nat-add cap' span))
+  s12 spans)) in
+  let s14 : closed-7647ab550c20 = y in
+  let s15 : closed-7647ab550c20 = ite {0} {α = closed-7647ab550c20} (s10 s7 s1) ⦃h = Nat-dec_lt s1 s7⦄ (s3
+  (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err α.carrier}
+  ⦃i1 = s4⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-offset_past_scope-con s7 s1)) (λ _. s14)) s14 in
+  let s16 : closed-7647ab550c20 = ite {0} {α = closed-7647ab550c20} (Eqᵖ {0} Bool s9 true) ⦃h = inst_decidable_eq_bool
+  s9 true⦄ (s3 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err
+  α.carrier} ⦃i1 = s4⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-offset_unaligned-con s7)) (λ _. s15))
+  s15 in
+  let s17 : closed-7647ab550c20 = ite {0} {α = closed-7647ab550c20} ((inst_lt_nat).lt s7 bytes_per_offset) ⦃h = Nat-dec_lt
+  s7 bytes_per_offset⦄ (s3 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err
+  α.carrier} ⦃i1 = s4⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-offset_below_table-con s7)) (λ _. s16))
+  s16 in
+  let s18 : closed-7647ab550c20 = ite {0} {α = closed-7647ab550c20} (Eqᵖ {0} Bool s5 true) ⦃h = inst_decidable_eq_bool
+  s5 true⦄ (s6 List-nil-con) (elim (size) as (λ _. closed-7647ab550c20) [ Option-none-con ↦ ite {0}
+  {α = closed-7647ab550c20} ((inst_lt_nat).lt s1 bytes_per_offset) ⦃h = Nat-dec_lt s1 bytes_per_offset⦄ (s3
+  (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err α.carrier}
+  ⦃i1 = s4⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-scope_too_small-con bytes_per_offset s1)) (λ _. s17))
+  s17 | Option-some-con val ↦
+  let s19 : Bool = s8 (Nat-mod s1 val) 0 in
+  let s20 : ℕ = Nat-div s1 val in
+  let s21 : closed-7647ab550c20 = s6 (List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = ByteArray-coded⦄ (λ cap'. ByteArray-extract
+  data' (Nat-mul cap' val) (Nat-mul (Nat-add cap' 1) val)) (List-range s20)) in
+  let s22 : closed-7647ab550c20 = x val in
+  let s23 : closed-7647ab550c20 = ite {0} {α = closed-7647ab550c20} (Eqᵖ {0} Bool s19 true) ⦃h = inst_decidable_eq_bool
+  s19 true⦄ (s3 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err
+  α.carrier} ⦃i1 = s4⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-scope_undivided-con s1 val)) (λ _. s22))
+  s22 in
+  ite {0} {α = closed-7647ab550c20} (Eqᵖ {0} Bool (Nat-beq val 0) true) ⦃h = inst_decidable_eq_bool (Nat-beq
+  val 0) true⦄ (s3 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err
+  α.carrier} ⦃i1 = s4⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ Err-scope_widthless-con) (λ _. s23)) s23 ]) in
+  ite {0} {α = closed-7647ab550c20} (◌≥ᵖ◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄ s1 closed-f8339d16923d)
+  ⦃h = Nat-dec_le closed-f8339d16923d s1⦄ (s3 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0}
+  EthLib-Serialization-Ssz-Err α.carrier} ⦃i1 = s4⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-offset_overflow-con
+  s1)) (λ _. s18)) s18
+
+pub list_framed : (element : EthLib-Serialization-Ssz-Desc) (limit : Option {0} ℕ) (data' : ByteArray) → list_slices element limit data' ≡
+    list_frame (capped limit (Nat-div (read_uint data' 0 bytes_per_offset) bytes_per_offset) (offset_parts data' (Nat-div (read_uint data' 0 bytes_per_offset) bytes_per_offset)))
+      (λ val. capped limit (Nat-div (ByteArray-size data') val) (width_parts data' val (Nat-div (ByteArray-size data') val))) (Desc-fixed_size element) data'
+list_framed element limit data' = refl
+
+abbrev pub vector_frame : Option {0} ℕ → ℕ → ByteArray → Slices
+vector_frame size length data' =
+  let s1 : ℕ = ByteArray-size data' in
+  let s2 = List {0} ByteArray in
+  let s3 = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = s2} in
+  let s4 = inst_monad_except_of_except {0, 0} EthLib-Serialization-Ssz-Err in
+  let s5 : ℕ = Nat-mul length bytes_per_offset in
+  let s6 = Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = s2} in
+  let s7 = bne {0} {α = ℕ} ⦃i1 = closed-1b866a419d70⦄ in
+  let s8 : List {0} ℕ = read_offsets data' length in
+  let s9 : ℕ = List-head_d {0} {α = ℕ} s8 0 in
+  let s10 : Bool = s7 s9 s5 in
+  let s11 : closed-7647ab550c20 = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = List {0} ℕ}
+  {β = s2} (offset_spans s8 s1) (λ spans. s6 (List-zip_with {0, 0, 0} {α = ℕ} {β = ℕ} ⦃cβ = ℕ_coded⦄
+  {γ = ByteArray} ⦃cγ = ByteArray-coded⦄ (λ start span. ByteArray-extract data' start (Nat-add start span))
+  s8 spans)) in
+  let s12 : closed-7647ab550c20 = ite {0} {α = closed-7647ab550c20} (Eqᵖ {0} Bool (Nat-beq length 0) true) ⦃h = inst_decidable_eq_bool
+  (Nat-beq length 0) true⦄ (s6 List-nil-con) (ite {0} {α = closed-7647ab550c20} (Eqᵖ {0} Bool s10 true) ⦃h = inst_decidable_eq_bool
+  s10 true⦄ (s3 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err
+  α.carrier} ⦃i1 = s4⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-first_offset-con s5 s9)) (λ _. s11))
+  s11) in
+  let s13 : closed-7647ab550c20 = elim (size) as (λ _. closed-7647ab550c20) [ Option-none-con ↦ ite {0}
+  {α = closed-7647ab550c20} ((inst_lt_nat).lt s1 s5) ⦃h = Nat-dec_lt s1 s5⦄ (s3 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err
+  {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err α.carrier} ⦃i1 = s4⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄
+  (Err-scope_too_small-con s5 s1)) (λ _. s12)) s12 | Option-some-con val ↦
+  let s14 : Bool = s7 s1 (Nat-mul val length) in
+  let s15 : closed-7647ab550c20 = s6 (List-map {0, 0} {α = ℕ} {β = ByteArray} ⦃cβ = ByteArray-coded⦄ (λ i. ByteArray-extract
+  data' (Nat-mul i val) (Nat-mul (Nat-add i 1) val)) (List-range length)) in
+  ite {0} {α = closed-7647ab550c20} (Eqᵖ {0} Bool s14 true) ⦃h = inst_decidable_eq_bool s14 true⦄ (s3 (throw_the {0, 0, 0}
+  EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err α.carrier} ⦃i1 = s4⦄
+  {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-scope-con (Nat-mul val length) s1)) (λ _. s15)) s15 ] in
+  ite {0} {α = closed-7647ab550c20} (◌≥ᵖ◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄ s1 closed-f8339d16923d)
+  ⦃h = Nat-dec_le closed-f8339d16923d s1⦄ (s3 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0}
+  EthLib-Serialization-Ssz-Err α.carrier} ⦃i1 = s4⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-offset_overflow-con
+  s1)) (λ _. s13)) s13
+
+pub vector_framed : (element : EthLib-Serialization-Ssz-Desc) (length : ℕ) (data' : ByteArray) →
+    vector_slices element length data' ≡ vector_frame (Desc-fixed_size element) length data'
+vector_framed element length data' = refl
+
+-- How many bits a delimited encoding holds.
+abbrev pub bits_in : ByteArray → ℕ
+bits_in data' = Nat-add (Nat-mul 8 (Nat-sub (ByteArray-size data') 1)) (highest_bit (Option-get_d {0} {α = UInt8}
+  (decidable_get_elem? {0, 0, 0} {coll = ByteArray} {idx = ℕ} {elem = UInt8} {valid = λ xs i. (inst_lt_nat).lt i (ByteArray-size xs)}
+    ⦃i1 = ByteArray-inst_get_elem_nat_u_int8_lt_size⦄ data' (Nat-sub (ByteArray-size data') 1) ⦃i2 = Nat-dec_lt (Nat-sub (ByteArray-size data') 1) (ByteArray-size data')⦄) (UInt8-of_nat 0)))
+
+abbrev pub bits_frame : Bits → ByteArray → Bits
+bits_frame y data' =
+  let s1 = Array {0} Bool in
+  let s2 = Except {0, 0} EthLib-Serialization-Ssz-Err s1 in
+  let s3 : ℕ = ByteArray-size data' in
+  let s4 : Bool = Nat-beq s3 0 in
+  let s5 = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = s1} in
+  let s6 = inst_monad_except_of_except {0, 0} EthLib-Serialization-Ssz-Err in
+  let s7 : ℕ = Nat-sub s3 1 in
+  let s8 : UInt8 = UInt8-of_nat 0 in
+  let s9 : UInt8 = Option-get_d {0} {α = UInt8} (decidable_get_elem? {0, 0, 0} {coll = ByteArray} {idx = ℕ} {elem = UInt8}
+  {valid = λ xs i. (inst_lt_nat).lt i (ByteArray-size xs)} ⦃i1 = ByteArray-inst_get_elem_nat_u_int8_lt_size⦄
+  data' s7 ⦃i2 = Nat-dec_lt s7 s3⦄) s8 in
+  let s10 : Bool = (inst_decidable_eq_u_int8 s9 s8).decide in
+  let s11 : Bool = Array-all {0} {α = UInt8} ⦃cα = UInt8-coded⦄ data'.data' (λ x. (inst_decidable_eq_u_int8
+  x s8).decide) 0 (Array-size {0} {α = UInt8} data'.data') in
+  let s12 : ℕ = Nat-add (Nat-mul 8 s7) (highest_bit s9) in
+  let s13 : s2 = Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = s1} (unpack_bits data' s12) in
+  let s14 : s2 = y in
+  let s15 : PUnit {0} → s2 = λ _. s14 in
+  let s16 : s2 = ite {0} {α = s2} (Eqᵖ {0} Bool s10 true) ⦃h = inst_decidable_eq_bool s10 true⦄ (ite {0}
+  {α = s2} (Eqᵖ {0} Bool s11 true) ⦃h = inst_decidable_eq_bool s11 true⦄ (s5 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err
+  {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err α.carrier} ⦃i1 = s6⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄
+  Err-no_delimiter-con) s15) (s5 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err
+  α.carrier} ⦃i1 = s6⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ Err-trailing_zeros-con) s15)) s14 in
+  ite {0} {α = s2} (Eqᵖ {0} Bool s4 true) ⦃h = inst_decidable_eq_bool s4 true⦄ (s5 (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err
+  {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err α.carrier} ⦃i1 = s6⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄
+  Err-empty_encoding-con) (λ _. s16)) s16
+
+pub bits_framed : (limit : Option {0} ℕ) (data' : ByteArray) → unpack_delimited limit data' ≡
+    bits_frame (capped limit (bits_in data') (Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = Array {0} Bool} (unpack_bits data' (bits_in data')))) data'
+bits_framed limit data' = refl
+
+abbrev pub Slots : Type 0
+Slots = Except {0, 0} EthLib-Serialization-Ssz-Err closed-0437d8023631
+
+-- One field of a struct's fixed part: its bytes in place, or its offset, and then the rest of the part.
+abbrev pub slot_frame : Option {0} ℕ → (ℕ → Slots) → ByteArray → ℕ → Slots
+slot_frame size next x x1 =
+  let s1 = Except {0, 0} EthLib-Serialization-Ssz-Err closed-0437d8023631 in
+  let s4 = ◌>ᵖ◌ {0} {α = ℕ} ⦃i = inst_lt_nat⦄ in
+  let s5 = inst_monad_except_of_except {0, 0} EthLib-Serialization-Ssz-Err in
+  let s6 : ℕ = ByteArray-size x in
+  let s7 : ℕ = Nat-add x1 bytes_per_offset in
+  let s8 : s1 = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = closed-0437d8023631} {β = closed-0437d8023631}
+  (next s7) (λ x2. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = closed-0437d8023631} (record {
+  0 = List-cons-con (FixedPartSlot-offset-con (read_uint x x1 bytes_per_offset)) x2.0; 1 = x2.1 })) in
+  elim (size) as (λ _. s1) [ Option-none-con ↦ ite {0} {α = s1} (s4 s7 s6) ⦃h = Nat-dec_lt
+  s6 s7⦄ (Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = closed-0437d8023631}
+  (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err α.carrier}
+  ⦃i1 = s5⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-truncated-con s7 s6)) (λ _. s8)) s8 | Option-some-con x2 ↦
+  let s9 : ℕ = Nat-add x1 x2 in
+  let s10 : s1 = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = closed-0437d8023631} {β = closed-0437d8023631}
+  (next s9) (λ x3. Except-pure {0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = closed-0437d8023631} (record {
+  0 = List-cons-con (FixedPartSlot-inline-con (ByteArray-extract x x1 s9)) x3.0; 1 = x3.1 })) in
+  ite {0} {α = s1} (s4 s9 s6) ⦃h = Nat-dec_lt s6 s9⦄ (Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err}
+  {α = PUnit {0}} {β = closed-0437d8023631} (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0}
+  EthLib-Serialization-Ssz-Err α.carrier} ⦃i1 = s5⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄ (Err-truncated-con
+  s9 s6)) (λ _. s10)) s10 ]
+
+pub slot_framed : (field : EthLib-Serialization-Ssz-Desc) (fields : List {0} EthLib-Serialization-Ssz-Desc) (data' : ByteArray) (p : ℕ) →
+    read_slots (List-cons-con field fields) data' p ≡ slot_frame (Desc-fixed_size field) (read_slots fields data') data' p
+slot_framed field fields data' p = refl
+
+abbrev pub budget_frame : ℕ → Option {0} ℕ → ℕ → closed-afdedb28c659
+budget_frame front size scope =
+  let s1 : ℕ = front in
+  elim (size) as (λ _. closed-afdedb28c659) [ Option-none-con ↦ ite {0} {α = closed-afdedb28c659}
+  ((inst_lt_nat).lt scope s1) ⦃h = Nat-dec_lt scope s1⦄ (Except-error-con (Err-scope_too_small-con s1 scope))
+  (Except-ok-con Unit-unit) | Option-some-con a ↦
+  let s2 : Bool = bne {0} {α = ℕ} ⦃i1 = closed-1b866a419d70⦄ scope a in
+  ite {0} {α = closed-afdedb28c659} (Eqᵖ {0} Bool s2 true) ⦃h = inst_decidable_eq_bool s2 true⦄ (Except-error-con
+  (Err-scope-con a scope)) (Except-ok-con Unit-unit) ]
+
+pub budget_framed : (fields : List {0} EthLib-Serialization-Ssz-Desc) (scope : ℕ) →
+    struct_budget fields scope ≡ budget_frame (Desc-leading_width fields) (Desc-fields_fixed_size fields) scope
+budget_framed fields scope = refl
+
+abbrev pub slots_frame : closed-afdedb28c659 → Slots → ByteArray → Slots
+slots_frame budget slots data' =
+  let s1 = Except {0, 0} EthLib-Serialization-Ssz-Err closed-0437d8023631 in
+  let s2 : ℕ = ByteArray-size data' in
+  let s3 : s1 = Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = closed-0437d8023631}
+  budget (λ _. slots) in
+  ite {0} {α = s1} (◌≥ᵖ◌ {0} {α = ℕ} ⦃i = inst_le_nat⦄ s2 closed-f8339d16923d) ⦃h = Nat-dec_le
+  closed-f8339d16923d s2⦄ (Except-bind {0, 0, 0} {ε = EthLib-Serialization-Ssz-Err} {α = PUnit {0}} {β = closed-0437d8023631}
+  (throw_the {0, 0, 0} EthLib-Serialization-Ssz-Err {m = λ α. Except {0, 0} EthLib-Serialization-Ssz-Err α.carrier}
+  ⦃i1 = inst_monad_except_of_except {0, 0} EthLib-Serialization-Ssz-Err⦄ {α = PUnit {0}} ⦃cα = PUnit-coded {0}⦄
+  (Err-offset_overflow-con s2)) (λ _. s3)) s3
+
+pub slots_framed : (fields : List {0} EthLib-Serialization-Ssz-Desc) (data' : ByteArray) →
+    struct_slots fields data' ≡ slots_frame (struct_budget fields (ByteArray-size data')) (read_slots fields data' 0) data'
+slots_framed fields data' = refl
