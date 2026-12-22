@@ -158,3 +158,36 @@ fn views_reencode_strict() {
     let forward = reencode(&deneb, &deneb_beacon_state(), &bytes, &electra, &electra_beacon_state()).unwrap();
     assert_eq!(reencode_strict(&electra, &electra_beacon_state(), &forward, &deneb, &deneb_beacon_state()), Ok(bytes));
 }
+
+#[test]
+fn views_of_progressive_containers() {
+    use crate::views::{project_view, reencode_strict, reencode_view};
+    let leaves = |list: &[&str]| -> Vec<(Vec<u8>, Names)> { list.iter().map(|n| (n.as_bytes().to_vec(), Names::Leaf)).collect() };
+    let progressive = |fields: Vec<Schema>, mask: Vec<bool>| Schema::Progressive(Box::new(Schema::Container(fields)), mask);
+    let list = |item: Schema| Schema::Progressive(Box::new(Schema::List(Box::new(item), usize::MAX)), vec![]);
+    // A later fork's item keeps slots 0 and 2, in a progressive list inside a progressive container.
+    let old = progressive(vec![Schema::Uint8, Schema::Uint16, Schema::Uint32], vec![true, true, true]);
+    let new = progressive(vec![Schema::Uint8, Schema::Uint32], vec![true, false, true]);
+    let from = progressive(vec![Schema::Uint64, list(old)], vec![true, true]);
+    let to = progressive(vec![list(new), Schema::Uint64], vec![false, true, false, true]);
+    let item = |names: &[&str]| Names::Items(Box::new(Names::Fields(leaves(names))));
+    let from_names = Names::Fields(vec![(b"slot".to_vec(), Names::Leaf), (b"items".to_vec(), item(&["a", "b", "c"]))]);
+    let to_names = Names::Fields(vec![(b"items".to_vec(), item(&["a", "c"])), (b"slot".to_vec(), Names::Leaf)]);
+    let value = Value::Sequence(vec![
+        Value::Uint64(9),
+        Value::Sequence(vec![Value::Sequence(vec![Value::Uint8(1), Value::Uint16(2), Value::Uint32(3)])]),
+    ]);
+    let want = Value::Sequence(vec![
+        Value::Sequence(vec![Value::Sequence(vec![Value::Uint8(1), Value::Uint32(3)])]),
+        Value::Uint64(9),
+    ]);
+    assert_eq!(project_view(&from_names, &value, &to, &to_names), Some(want));
+    let bytes = from.encode(&value).unwrap();
+    // offset 12, slot 9, then the one item.
+    let out = vec![12, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0];
+    assert_eq!(reencode_view(&from, &from_names, &bytes, &to, &to_names), Ok(out));
+    // The strict view of plain containers alone does not reach it, and a missing field is still refused.
+    assert_eq!(reencode_strict(&from, &from_names, &bytes, &to, &to_names), Err(Error::Type));
+    let extra = Names::Fields(vec![(b"items".to_vec(), item(&["a", "z"])), (b"slot".to_vec(), Names::Leaf)]);
+    assert_eq!(reencode_view(&from, &from_names, &bytes, &to, &extra), Err(Error::Type));
+}
