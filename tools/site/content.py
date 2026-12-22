@@ -344,7 +344,7 @@ def appendix_page(t, libs, data):
 tools/check-spec.sh RATTLE ETHLIB_TREE                                  # the proof check, under a minute
 bazel test --override_module=rattle=RATTLE --define=processor=avx512 \\
     //:ssz_test //bench:deneb                                           # every contract, and the tests
-tools/check-forks.sh FIXTURES                                           # 17,457 consensus fixtures
+tools/check-forks.sh FIXTURES                                           # 17,826 consensus fixtures
 REPO=$PWD RATTLE=RATTLE ETHLIB=ETHLIB_TREE CLIMB=WORKDIR \\
     python3 tools/evidence/tamper.py HEAD OUT                           # the planted bugs
 # The benchmark: build our bench binaries (AVX-512 and portable) and the Rust harness from the

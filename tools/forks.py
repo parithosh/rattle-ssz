@@ -3,7 +3,6 @@
 Usage:
     python3 tools/forks.py /path/to/consensus-specs --spec > specs/Forks.antt
     python3 tools/forks.py /path/to/consensus-specs --rust > src/forks.rt
-    python3 tools/forks.py /path/to/consensus-specs --deneb   # the Deneb schemas, to compare with specs/Lib.antt
 
 The checkout is consensus-specs v1.7.0, whose beacon-chain.md files give every type as a class: a container and its
 fields, or a list, vector or bitfield and its LIMIT or LENGTH. A progressive list without a limit takes the largest
@@ -262,12 +261,9 @@ fn progressive(inner: Schema, active: Vec<bool>) -> Schema
 
 def main():
     mode = sys.argv[2] if len(sys.argv) > 2 else ''
-    if mode not in ('--spec', '--rust', '--deneb'):
-        sys.exit('usage: tools/forks.py CONSENSUS_SPECS --spec|--rust|--deneb')
+    if mode not in ('--spec', '--rust'):
+        sys.exit('usage: tools/forks.py CONSENSUS_SPECS --spec|--rust')
     source = Path(sys.argv[1])
-    if mode == '--deneb':
-        print('\n'.join(emit_fork(source, 'deneb')[0]))
-        return
     parts = [emit_fork(source, 'electra'), emit_fork(source, 'fulu'), emit_fork(source, 'gloas', GLOAS_ROOTS)]
     print(SPEC_HEAD.replace('@COMMIT@', COMMIT) if mode == '--spec' else RUST_HEAD)
     for spec, rust in parts:

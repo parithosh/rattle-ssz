@@ -144,11 +144,14 @@ the loops to the mathematical recurrences.
   `deep_list_present` exhibits a valid position at 2^64, outside the current
   `u64` API. A `u64` proof has at most 63 siblings.
 - The [Deneb constructors](src/deneb.rt) produce the signed block and state
-  schemas for both presets in [consensus-specs v1.5.0](https://github.com/ethereum/consensus-specs/tree/b5c3b619887c7850a8c1d3540b471092be73ad84).
+  schemas for both presets in [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0).
   [The extractor](tools/deneb.py) reads ordered container fields and preset
   bounds from that checkout. Its alias translations are trusted. Use a 64-bit
-  target for the validator registry limit. The benchmark's minimal preset
-  uses 32 blob commitments, which differs from v1.4.0, v1.6.0 and v1.7.0.
+  target for the validator registry limit. The benchmark's
+  `block-minimal` fixture comes from an older minimal preset, which held 32
+  blob commitments a block instead of 4096. The benchmark builds that schema
+  at run time from constants ([src/expr.rt](src/expr.rt)), and runs only the
+  packed path on it: the native structs hold v1.7.0's bound.
 - The [generalized-index API](src/gindex.rt) computes depth, sibling, parent,
   child, concatenation, path, branch and multiproof helper indices over `u64`.
   `refine/Gindex.antt` proves each model function equal to EthLib's
@@ -212,10 +215,9 @@ the loops to the mathematical recurrences.
   [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0)
   by [the extractor](tools/forks.py). A progressive list without a limit takes
   `usize::MAX`. `tools/check-forks.sh` runs v1.7.0's `ssz_static` fixtures of
-  every container we generate, 17,457 cases of 139 types over both presets,
+  every container we generate, 17,826 cases of 139 types over both presets,
   byte for byte and with their expected roots: the native structs of all four
-  forks, and the packed and recursive paths of the later three. It leaves out
-  the three Deneb minimal block types, whose blob limit v1.7.0 has at 4096.
+  forks, and the packed and recursive paths of every type with a constructor.
 - [Defaults](src/defaults.rt): `default_value` returns the schema's default
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
   has none. A legacy union defaults to its first option's default. `is_zero`

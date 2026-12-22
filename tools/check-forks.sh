@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Behavior only: check the consensus-spec-tests ssz_static fixtures (v1.7.0) of every container we generate for
-# Deneb, Electra, Fulu and Gloas, both presets, through its native struct, and for the later three forks also through
-# its schema: the packed record and the generic codec.
+# Deneb, Electra, Fulu and Gloas, both presets, through its native struct, and also through its schema where a
+# constructor builds one (Deneb's blocks and state, everything later): the packed record and the generic codec.
 #   tools/check-forks.sh /path/to/consensus-spec-tests
 set -euo pipefail
 root=$(realpath "${1:?pass the consensus-spec-tests checkout or tests directory}")
@@ -73,13 +73,13 @@ for fork in FORKS:
         structs[fork, name] = (preset, fallible)
 schemas = {(f, n): fn for fn, f, n in re.findall(
     r'^pub fn (\w+)\(minimal: bool\) -> Schema\n    ensures \{ result ≡ Forks\.([a-z]+)_(\w+) minimal \}', (here / 'src/forks.rt').read_text(), re.M)}
-# v1.7.0's minimal preset holds 4096 blob commitments in a Deneb block; ours keeps the 32 of the earlier releases.
-SKIP = {('minimal', 'deneb', t) for t in ('BeaconBlockBody', 'BeaconBlock', 'SignedBeaconBlock')}
+schemas = {k: f'forks::{fn}' for k, fn in schemas.items()}
+schemas |= {('deneb', 'SignedBeaconBlock'): 'deneb::block', ('deneb', 'BeaconBlock'): 'deneb::message', ('deneb', 'BeaconState'): 'deneb::state'}
 lines, seen = [], set()
 for roots in sorted(tests.glob('*/*/ssz_static/*/*/*/roots.yaml')):
     rel = roots.relative_to(tests).parts
     preset, fork, typ = rel[0], rel[1], rel[3]
-    if (fork, typ) not in structs or (preset, fork, typ) in SKIP:
+    if (fork, typ) not in structs:
         continue
     seen.add((fork, typ))
     raw = snappy_raw((roots.parent / 'serialized.ssz_snappy').read_bytes())
@@ -102,7 +102,7 @@ for fork, name in sorted(seen):
         }}''')
 (out / 'structs_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(arms) + '\n        _ => panic!("unknown {fork} {typ}"),\n}\n')
 (out / 'schema_arms.rs').write_text('match (fork, typ) {\n' + ''.join(
-    f'    ("{f}", "{n}") => Some(forks::{schemas[f, n]}(minimal)),\n' for f, n in sorted(seen) if f != 'deneb') + '    _ => None,\n}\n')
+    f'    ("{f}", "{n}") => Some({schemas[f, n]}(minimal)),\n' for f, n in sorted(seen) if (f, n) in schemas) + '    _ => None,\n}\n')
 PY
 
 cd "$here/src"

@@ -1,4 +1,5 @@
 use ssz::{Packed, Root, Schema, Value, deneb, forks};
+use ssz::expr::{deneb_block, deneb_constants};
 use ssz::structs::deneb::{BeaconState, SignedBeaconBlock};
 use std::hint::black_box;
 use std::time::Instant;
@@ -116,6 +117,23 @@ fn fork_state(fork: &str, deneb_bytes: &[u8]) -> (Schema, Vec<u8>) {
     (schema, bytes)
 }
 
+/// The minimal Deneb block of consensus-specs before v1.6.0, which held 32 blob commitments: the schema of the
+/// block-minimal fixture, built from that preset's constants. `deneb::block(true)` holds v1.7.0's 4096.
+fn old_minimal_block() -> Schema {
+    let mut constants = deneb_constants();
+    let sizes: [(&str, u64); 14] = [
+        ("MAX_VALIDATORS_PER_COMMITTEE", 2048), ("BYTES_PER_LOGS_BLOOM", 256), ("MAX_EXTRA_DATA_BYTES", 32),
+        ("MAX_BYTES_PER_TRANSACTION", 1 << 30), ("MAX_TRANSACTIONS_PER_PAYLOAD", 1 << 20),
+        ("MAX_WITHDRAWALS_PER_PAYLOAD", 4), ("SYNC_COMMITTEE_SIZE", 32), ("MAX_PROPOSER_SLASHINGS", 16),
+        ("MAX_ATTESTER_SLASHINGS", 2), ("MAX_ATTESTATIONS", 128), ("MAX_DEPOSITS", 16), ("MAX_VOLUNTARY_EXITS", 16),
+        ("MAX_BLS_TO_EXECUTION_CHANGES", 16), ("MAX_BLOB_COMMITMENTS_PER_BLOCK", 32),
+    ];
+    for (name, value) in sizes {
+        constants.push((name.as_bytes().to_vec(), value));
+    }
+    deneb_block().resolve(&constants).unwrap()
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().unwrap();
@@ -131,7 +149,7 @@ fn main() {
             let input = std::fs::read(format!("{}/{}.ssz", dir, case)).unwrap();
             let (schema, block) = match case.as_str() {
                 "block-mainnet" => (deneb::block(false), true),
-                "block-minimal" => (deneb::block(true), true),
+                "block-minimal" => (old_minimal_block(), true),
                 "state-mainnet" => (deneb::state(false), false),
                 _ => (deneb::state(true), false),
             };
@@ -209,6 +227,11 @@ fn main() {
     let fork = case.split('-').next().unwrap();
     let kind = if case.starts_with("block-") || case.starts_with("state-") { "deneb" } else { fork };
     match (kind, case.contains("block-")) {
+        // The native struct is v1.7.0's block, whose tree is deeper: this fixture runs on its run-time schema only.
+        ("deneb", true) if minimal => assert!(
+            !operation.as_deref().is_some_and(|o| o.starts_with("Struct")),
+            "block-minimal has the blob limit of an older preset, which the native structs don't hold"
+        ),
         ("deneb", true) => structs_case!(SignedBeaconBlock, |b: &SignedBeaconBlock| b.message.hash_tree_root(minimal).unwrap()),
         ("deneb", false) => structs_case!(BeaconState, |s: &BeaconState| s.hash_tree_root(minimal).unwrap()),
         ("electra", true) => structs_case!(electra::BeaconBlock, |b: &electra::BeaconBlock| b.hash_tree_root(minimal).unwrap()),

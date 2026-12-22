@@ -10,6 +10,19 @@ The Gloas types changed in the specification, so our Gloas schemas did, and ever
 
 New statements: the contracts of the new Gloas structs, `gloas_envelopes_covered` (refine/Progressive.antt), and the contracts of the progressive list codecs in src/structs.rt. The domain, well-formedness, root, path-agreement and state-binding theorems of Gloas keep their words.
 
+## Deneb at consensus-specs v1.7.0 (branch gloas-1.7)
+
+This corrects a schema definition. `deneb_BeaconBlockBody true`, the minimal preset's block body, held at most 32 blob commitments, as consensus-specs v1.5.0 had it. From v1.6.0-beta.0 on the bound is 4096, as on mainnet. The old schema gave every minimal Deneb block a root that today's specification does not, and it refused bodies with 33 or more commitments.
+
+```
+old: list_of (byte_vector 48) (cond minimal 32 4096)
+new: list_of (byte_vector 48) 4096
+```
+
+Every theorem and contract about Deneb blocks keeps its words and now speaks of the corrected schema. No other Deneb bound differs between the v1.5.0 and v1.7.0 presets, and tools/forks.py gives Electra and Fulu the same schemas from v1.7.0 as before.
+
+`deneb_block_resolves` and `deneb_state_resolves` (specs/ExprDeneb.antt) are back, since a cleanup had removed them while the docs still cited them. The first now asks for 4096 commitments in both presets.
+
 ## Audit fixes (branch statement-fixes, approved and merged)
 
 Each one follows from an audit finding on branch `statement-fixes` (base ba3ebed). Four of them change what the library accepts or returns. The rest only make contracts say more.

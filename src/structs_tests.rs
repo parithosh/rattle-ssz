@@ -92,6 +92,24 @@ fn a_block_matches_the_generic_codec_in_both_presets() {
     }
 }
 
+/// consensus-specs v1.7.0 holds 4096 blob commitments a block in both presets; v1.5.0's minimal preset held 32.
+#[test]
+fn a_minimal_block_holds_4096_blob_commitments() {
+    let schema = deneb::block(true);
+    let empty = schema.encode(&schema.default_value().unwrap()).unwrap();
+    let mut b = SignedBeaconBlock::ssz_decode(&empty, true).unwrap();
+    // The root of the all-default minimal body, as consensus-specs v1.7.0 has it.
+    assert_eq!(b.message.body.hash_tree_root(true).unwrap(), [
+        0x9a, 0x93, 0xf4, 0x8c, 0x8b, 0x8c, 0x44, 0x4c, 0xc7, 0x4b, 0x5c, 0xe8, 0x2e, 0xa6, 0x35, 0x4d,
+        0x15, 0xf4, 0xe9, 0xa4, 0xc2, 0x54, 0xc5, 0x47, 0x8c, 0xfd, 0xe6, 0xac, 0x19, 0xed, 0xab, 0xa9,
+    ]);
+    for (count, fits) in [(33, true), (4096, true), (4097, false)] {
+        b.message.body.blob_kzg_commitments = vec![[0xc0; 48]; count];
+        assert_eq!(b.ssz_encode(true).is_ok(), fits);
+        assert_eq!(b.hash_tree_root(true).is_ok(), fits);
+    }
+}
+
 #[test]
 fn a_block_refuses_what_the_generic_codec_refuses() {
     let bytes = busy_block(false).ssz_encode(false).unwrap();
