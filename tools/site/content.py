@@ -146,6 +146,21 @@ THEOREMS = [
      'Our pair hash follows FIPS 180-4 and is proved equal to EthLib\u2019s SHA-256. The AVX-512 kernel below hashes sixteen pairs at once. Rattle checks its machine code against its x86 model instruction by instruction, and specs/Wide.antt proves that every lane of its result is the pair hash. The portable build runs the same function\u2019s Rattle body, which meets the same contract.'),
 ]
 
+def wheel():
+    """The proof wheel: site/assets/wheel.js holds the graph (tools/site/wheel.py)."""
+    d = json.loads(open(os.path.join(ROOT, 'site/assets/wheel.js')).read()[len('window.WHEEL='):-1])
+    import sys; sys.path.insert(0, os.path.join(ROOT, 'tools')); import glob, theorems
+    lemmas = sum(1 for f in glob.glob(os.path.join(ROOT, 'proofs/*.antt')) for _ in theorems.declarations(open(f).read()))
+    n, links = len(d['names']), sum(map(len, d['edges']))
+    dot = lambda c, t: f'<span><b style="background:{c}"></b>{t}</span>'
+    return f"""<h2 id="wheel-title">The whole proof in one picture</h2>
+<p>Every dot is something the checker accepted: {n:,} declarations around the contracts of {len(d['fns']):,} functions, joined by {links:,} links. The code sits in the middle. Within a slice, the further out a dot is, the more steps it is from the code. Bigger dots carry more of the others.</p>
+<div class="legend">{dot('var(--signal)', 'our code’s contracts')}{dot('var(--accent)', 'our model of SSZ')}{dot('var(--highlight)', 'proofs that it is EthLib’s')}{dot('var(--info)', 'EthLib')}{dot('var(--line-strong)', 'base libraries')}<span><b style="background:#b98a2f;border-radius:0;transform:rotate(45deg)"></b>main theorems</span></div>
+<div class="fig"><div class="wheel"><canvas id="wheel" role="img" aria-label="Wheel of {n:,} checked declarations around the code"></canvas><div id="wheel-tip" hidden></div></div>
+<div id="wheel-heads" role="group" aria-label="Show what a theorem rests on"></div><p id="wheel-say" class="muted" aria-live="polite"></p>
+<div class="cap">Drawn from the checker’s own listing of what each declaration uses. Our {lemmas:,} lemmas that tie the code to its contracts aren’t drawn: Rattle checks those when it builds the code.</div></div>
+<script src="assets/wheel.js"></script><script src="assets/wheel-view.js"></script>"""
+
 def proofs_page():
     libs, (nlibs, nmods, ndecl, nnot), axioms, results = evidence()
     chart, covered, counts, total = coverage_chart(coverage(None))
@@ -172,6 +187,8 @@ def proofs_page():
  <div class="key"><div class="v num">{caught} of {len(breaks)}</div><div class="d">planted bugs caught by the checks</div></div>
  <div class="key"><div class="v num">{len(axioms)}</div><div class="d">axioms, the standard base of classical math, and nothing else</div></div>
 </div>
+
+{wheel()}
 
 <h2>Three layers, each checked against the one above</h2>
 <p>A proof is only as good as what it proves things about. Ours runs from Ethereum\u2019s specification down to the code that ships, and the checker reads every step of it, including EthLib\u2019s SSZ library itself (all of it except two modules we don\u2019t use: its random-oracle bounds and its Lean typed-value classes). We don\u2019t take EthLib\u2019s Lean proofs on trust: they are translated and checked again alongside ours.</p>

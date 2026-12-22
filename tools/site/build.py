@@ -7,7 +7,7 @@ and env.txt of branch bench-final (docs/bench-final and its second-machine/), an
 old-history.csv, old-samples.csv and old-typed.csv: the clean run of 21 December, for the comparison
 with then. Pages are static HTML in the Stone theme.
 """
-import csv, html, json, math, os, re, statistics, sys
+import csv, html, json, math, os, re, shutil, statistics, sys
 from collections import defaultdict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -89,6 +89,13 @@ svg text{font-family:inherit}
 .d-f{background:var(--accent)}.d-t{background:var(--fg-muted)}.d-s{background:var(--highlight)}
 .c-f{color:var(--accent)}.c-t{color:var(--fg-muted)}.c-s{color:var(--highlight)}
 .legend b{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+/* proof wheel */
+.wheel{position:relative;max-width:1000px;margin:0 auto}.wheel canvas{display:block;cursor:crosshair}
+#wheel-tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--radius-md,6px);padding:8px 10px;font-size:13px;line-height:1.35;max-width:250px;overflow-wrap:anywhere}
+#wheel-tip b{display:block;font-weight:600}#wheel-tip span{color:var(--fg-muted)}
+#wheel-heads{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}#wheel-heads button{font:inherit;font-size:13px;color:var(--fg);background:transparent;border:1px solid var(--line-strong);border-radius:var(--radius-sm,3px);padding:5px 11px;cursor:pointer}
+#wheel-heads button:hover{border-color:var(--accent)}#wheel-heads button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+#wheel-heads button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}#wheel-say{min-height:1.6em}
 /* status board */
 .board{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:28px 32px;margin:20px 0}
 .board h3{margin:0 0 4px;padding-bottom:8px;border-bottom:2px solid var(--line-strong);font-size:16px}
@@ -359,6 +366,7 @@ def main():
     os.makedirs(SITE, exist_ok=True)
     pages = content.pages(t, libs, s)
     pages['performance.html'] = ('Performance', performance.page(t, libs, s))
+    shutil.copy(os.path.join(ROOT, 'tools/site/js/wheel-view.js'), os.path.join(SITE, 'assets'))
     for f, (title, body) in pages.items():
         open(os.path.join(SITE, f), 'w').write(page(f, title, body))
         print('wrote', f)
