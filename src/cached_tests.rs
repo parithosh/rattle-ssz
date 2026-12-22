@@ -337,3 +337,127 @@ fn cached_decoding_refuses_what_the_codec_does() {
         assert_eq!(Vector::<u64>::ssz_decode(&bytes, 0).is_ok(), vector(Schema::Uint64, 0), "no items {n}");
     }
 }
+
+/// A Fulu state beside the plain struct: the same random edits to both, and to clones of both.
+mod fulu {
+    use super::*;
+    use cached::fulu::BeaconState as Cached;
+    use structs::fulu::{BeaconState as Plain, Eth1Data, PendingDeposit, SyncCommittee, Validator};
+
+    const OPS: [&str; 11] = ["slot", "balance", "validator", "roots", "flags", "votes", "committee", "deposit", "root", "fork", "recode"];
+
+    fn validator(r: &mut Rng) -> Validator {
+        Validator {
+            pubkey: std::array::from_fn(|_| r.next() as u8),
+            withdrawal_credentials: [r.below(2) as u8; 32],
+            effective_balance: 32_000_000_000,
+            slashed: false,
+            activation_eligibility_epoch: 0,
+            activation_epoch: r.next(),
+            exit_epoch: u64::MAX,
+            withdrawable_epoch: u64::MAX,
+        }
+    }
+
+    fn check(c: &Cached, p: &Plain, at: &str) {
+        let wire = p.ssz_encode(true);
+        assert_eq!(c.ssz_encode(true), wire, "STATE-WIRE {at}");
+        let root = p.hash_tree_root(true);
+        assert_eq!(c.root(true), root, "STATE-LOOK {at}");
+        assert_eq!(c.clone().hash_tree_root(true), root, "STATE-ROOT {at}");
+    }
+
+    fn run(seed: u64, steps: usize) {
+        let mut r = Rng(seed);
+        let ops: Vec<&str> = OPS.iter().copied().filter(|_| r.below(2) == 0).collect();
+        let schema = forks::fulu_beacon_state(true);
+        let empty = schema.encode(&schema.default_value().unwrap()).unwrap();
+        let mut live = vec![(Cached::ssz_decode(&empty, true).unwrap_or_else(|e| panic!("{e:?}")), Plain::ssz_decode(&empty, true).unwrap())];
+        for step in 0..steps {
+            let k = r.below(live.len());
+            let op = if ops.is_empty() { "none" } else { ops[r.below(ops.len())] };
+            let at = format!("seed {seed} ops {ops:?} step {step} {op} on {k}");
+            let count = live.len();
+            let (c, p) = &mut live[k];
+            match op {
+                "slot" => { let x = r.next(); c.slot = x; p.slot = x; }
+                "balance" if !p.balances.is_empty() => {
+                    let (i, x) = (r.below(p.balances.len()), r.next());
+                    c.balances.set(i, x).unwrap();
+                    p.balances[i] = x;
+                }
+                "validator" => for _ in 0..1 + r.below(40) {
+                    let v = validator(&mut r);
+                    c.validators.push(v).unwrap();
+                    p.validators.push(v);
+                    c.balances.push(7).unwrap();
+                    p.balances.push(7);
+                    c.current_epoch_participation.push(3).unwrap();
+                    p.current_epoch_participation.push(3);
+                },
+                "roots" => {
+                    let (i, x) = (r.below(64), <[u8; 32] as Sample>::random(&mut r));
+                    *c.block_roots.get_mut(i).unwrap() = x;
+                    p.block_roots[i] = x;
+                    c.randao_mixes.set(i, x).unwrap();
+                    p.randao_mixes[i] = x;
+                }
+                "flags" => {
+                    // An epoch's turn: the current flags become the previous ones.
+                    c.previous_epoch_participation = c.current_epoch_participation.clone();
+                    p.previous_epoch_participation = p.current_epoch_participation.clone();
+                    let zeros = vec![0; p.current_epoch_participation.len()];
+                    c.current_epoch_participation.assign(&zeros).unwrap();
+                    p.current_epoch_participation = zeros;
+                }
+                "votes" => {
+                    let x = Eth1Data { deposit_root: [r.next() as u8; 32], deposit_count: r.next(), block_hash: [1; 32] };
+                    if p.eth1_data_votes.len() < 32 { c.eth1_data_votes.push(x).unwrap(); p.eth1_data_votes.push(x); }
+                    c.eth1_data = x;
+                    p.eth1_data = x;
+                }
+                "committee" => {
+                    let x = SyncCommittee { pubkeys: vec![[r.next() as u8; 48]; 32], aggregate_pubkey: [r.next() as u8; 48] };
+                    c.current_sync_committee = c.next_sync_committee.clone();
+                    p.current_sync_committee = p.next_sync_committee.clone();
+                    c.next_sync_committee.set(x.clone());
+                    p.next_sync_committee = x;
+                }
+                "deposit" => {
+                    let x = PendingDeposit { pubkey: [3; 48], withdrawal_credentials: [4; 32], amount: r.next(), signature: [5; 96], slot: r.next() };
+                    c.pending_deposits.push(x).unwrap();
+                    p.pending_deposits.push(x);
+                }
+                "root" => { assert_eq!(c.hash_tree_root(true), p.hash_tree_root(true), "STATE-ROOT {at}"); }
+                "fork" => {
+                    let copy = (c.clone(), p.clone());
+                    if count < 3 { live.push(copy); } else { live[(k + 1) % count] = copy; }
+                }
+                "recode" => {
+                    let wire = c.ssz_encode(true).unwrap();
+                    *c = Cached::ssz_decode(&wire, true).unwrap_or_else(|e| panic!("STATE-DECODE {at}: {e:?}"));
+                    assert!(Cached::ssz_decode(&wire[1..], true).is_err(), "STATE-REFUSE {at}");
+                }
+                _ => {}
+            }
+            for (c, p) in &live { check(c, p, &at); }
+        }
+    }
+
+    #[test]
+    fn fulu_state_matches_the_plain_struct() {
+        for seed in 1..40 { run(seed * 0x9e37_79b9, 24); }
+    }
+
+    /// A state that breaks a limit has no encoding and no root, as the plain one.
+    #[test]
+    fn fulu_state_refuses_what_the_plain_struct_does() {
+        let schema = forks::fulu_beacon_state(true);
+        let empty = schema.encode(&schema.default_value().unwrap()).unwrap();
+        let mut c = Cached::ssz_decode(&empty, true).unwrap_or_else(|e| panic!("{e:?}"));
+        c.proposer_lookahead = Vector::from_slice(&[0u64; 15]).unwrap_or_else(|_| panic!("empty"));
+        assert_eq!(c.hash_tree_root(true), Err(Error::Length));
+        assert_eq!(c.ssz_encode(true), Err(Error::Length));
+        assert!(Cached::ssz_decode(&empty, false).is_err());
+    }
+}

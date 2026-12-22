@@ -595,6 +595,18 @@ def progressive(call):
     return (code.replace(f'{callee}(', f'progressive_{callee}(', 1), f'progressive_{callee}', *call[2:])
 
 
+# Whether `checked_type` writes a state whose lists keep their hashes, for src/cached/: `cached_state` sets it.
+CACHED = False
+
+LISTS = ('list_basic', 'list_fixed')
+VECTORS = ('vector_basic', 'vector_fixed')
+
+
+def held(s, v):
+    """The items of field `v`, a list or a byte list: a cached list's model has its limit beside them."""
+    return f'(Cached.entries {v})' if CACHED and kind(s) in LISTS + ('bytes',) else v
+
+
 def kind(s):
     k = s[0]
     if k == 'prog':
@@ -644,6 +656,10 @@ def rtype(s):
         return 'Bitvector'
     if k == 'bitlist':
         return 'Bitlist'
+    if CACHED and k in LISTS + VECTORS:
+        return f'{"List" if k in LISTS else "Vector"}<{rust_type(s[1])}>'
+    if CACHED and k in ('bytes', 'checked'):
+        return 'List<u8>' if k == 'bytes' else f'Kept<{s[1]}>'
     if k == 'bytes':
         return 'Vec<u8>'
     if k == 'txs':
@@ -668,9 +684,9 @@ def cmodel(s, v):
     if k == 'bitvector':
         return v
     if k == 'bytes':
-        return f'specs.octets {v}'
-    if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
-        return f'specs.sequence (specs.values (map (λ x. {model(s[1], "x")}) {v}))'
+        return f'specs.octets {held(s, v)}'
+    if k in LISTS + VECTORS:
+        return f'specs.sequence (specs.values (map (λ x. {model(s[1], "x")}) {held(s, v)}))'
     if k in ('txs', 'ptxs', 'list_var', 'list_checked', 'vector_checked'):
         return f'specs.sequence (specs.values (map (λ x. x) {v}))'
     return v
@@ -699,6 +715,10 @@ class Names:
         return f'in-Ok-{callee}{sfx}', f'in-Err-{callee}{sfx}'
 
 
+def cached_name(k):
+    return 'list' if k in LISTS else 'vector' if k in VECTORS else 'bytes'
+
+
 def size_call(s, f, N):
     """The call that sizes field `f`: (code, callee base) or None for a fixed field."""
     if s[0] == 'prog':
@@ -707,6 +727,9 @@ def size_call(s, f, N):
     if k == 'fixed':
         return None
     lim = lambda n: num_rt(n)
+    if CACHED and k in LISTS + VECTORS + ('bytes',):
+        fn = f'{cached_name(k)}_size'
+        return f'{fn}(&self.{f}, {lim(s[-1])})', fn, False
     if k == 'bitvector':
         return f'self.{f}.size({lim(s[1])})', 'size', False
     if k == 'bitlist':
@@ -734,6 +757,9 @@ def write_call(s, f):
     lim = num_rt
     if k == 'fixed':
         return f'self.{f}.write(out)', 'write', False, True
+    if CACHED and k in LISTS + VECTORS + ('bytes',):
+        fn = f'write_{cached_name(k)}'
+        return f'{fn}(&self.{f}, {lim(s[-1])}, out)', fn, False, False
     if k == 'bitvector':
         return f'self.{f}.write({lim(s[1])}, out)', 'write', False, False
     if k == 'bitlist':
@@ -766,6 +792,11 @@ def read_call(s, x):
     lim = num_rt
     if k == 'fixed':
         return f'<{rust_type(s)} as Fixed>::read({x})', 'read'
+    if CACHED and k in LISTS + VECTORS + ('bytes',):
+        fn = f'read_{cached_name(k)}'
+        return f'{fn}({x}, {lim(s[-1])})', fn
+    if CACHED and k == 'checked':
+        return f'Kept::<{s[1]}>::read_at({x}, minimal)', 'read_at'
     if k == 'bitvector':
         return f'Bitvector::read({x}, {lim(s[1])})', 'read'
     if k == 'bitlist':
@@ -840,6 +871,9 @@ def plan_call(s, f):
     lim = num_rt
     if k == 'fixed':
         return f'self.{f}.plan(plan)', 'plan'
+    if CACHED and k in LISTS + VECTORS + ('bytes',):
+        fn = f'plan_{cached_name(k)}'
+        return f'{fn}(&self.{f}, {lim(s[-1])}, plan)', fn
     if k == 'bitvector':
         return f'self.{f}.plan({lim(s[1])}, plan)', 'plan'
     if k == 'bitlist':
@@ -884,7 +918,10 @@ def checked_type(name, variable_item, fixed_item=False):
     rt, sp, pf = [], [], []
 
     # ---- the type
-    rt.append(f'#[derive(Clone, Debug, PartialEq)]\npub struct {name} {{')
+    if CACHED:
+        rt.append(f'/// A {F.capitalize()} state that keeps its hashes. A clone shares all that the state holds in trees.\npub struct {name} {{')
+    else:
+        rt.append(f'#[derive(Clone, Debug, PartialEq)]\npub struct {name} {{')
     for f, s in zip(names, fields):
         rt.append(f'    pub {f}: {rtype(s)},')
     rt.append('}\n')
@@ -892,6 +929,12 @@ def checked_type(name, variable_item, fixed_item=False):
     models = ', '.join(cmodel(s, an(f)) for f, s in zip(names, fields))
     rt.append(f'impl core::marker::Model for {name} {{\n    ghost Value = {{ specs.Value }};\n'
               f'    ghost {name} = {{ λ {lam}. specs.sequence (specs.values [ {models} ]) }};\n}}\n')
+    if CACHED:
+        rt.append(f'impl Clone for {name} {{\n    ghost is_clone = {{ λ old copy. copy ≡ old }};\n\n    #[total]\n    fn clone(&self) -> {name} {{\n        {name} {{')
+        for f, s in zip(names, fields):
+            copy = '' if kind(s) == 'fixed' else '.copy()' if kind(s) == 'bitvector' else '.clone()'
+            rt.append(f'            {f}: self.{f}{copy},')
+        rt.append('        }\n    }\n}\n')
     rt.append(f'impl {name} {{')
 
     # size
@@ -1049,7 +1092,7 @@ def checked_type(name, variable_item, fixed_item=False):
     # root
     rn = Names()
     codec_end = len(rt)
-    hashed = [] if direct else list(zip(names, fields))
+    hashed = [] if direct or CACHED else list(zip(names, fields))
     rt.append(f'    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
               f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ ((specs.write_value ({S}) self.now).0 → ⊥) ] }}\n    {{')
     rfacts = []
@@ -1094,7 +1137,7 @@ def checked_type(name, variable_item, fixed_item=False):
         c = plan_call(s_, f)
         code_ = c[0]
         picks = [pn.call('pick') for _ in range(code_.count('pick('))]
-        derefs = [] if code_.startswith('self.') else [pn.call('deref')]
+        derefs = [] if CACHED or code_.startswith('self.') else [pn.call('deref')]
         cn = pn.call(c[1] + f'-r{i}')
         pfacts.append((cn, picks, derefs, c[1]))
         rt.append(f'        let r{i} = {code_};')
@@ -1106,8 +1149,12 @@ def checked_type(name, variable_item, fixed_item=False):
     else:
         rt.append(f'        plan.reduce(&[{refs_}], {n})\n    }}\n')
 
-    if direct:
+    if direct or CACHED:
         del rt[codec_end:codec_plan]
+    if CACHED:
+        rt.append(cached_public(name, names, fields, S))
+    # nativeness: cached states drop it
+    native_start = len(rt)
     # nativeness: the value reads back as itself
     rt.append(f'    /// Nothing at run time: the value reads back as itself.\n    #[total]\n    pub(crate) fn native_at(&self)\n'
               f'        ensures {{ specs.NativeValue self.now }}\n    {{')
@@ -1161,6 +1208,9 @@ def checked_type(name, variable_item, fixed_item=False):
                   f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
                   f'    #[total]\n    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {{\n        self.plan_at(minimal, plan)\n    }}\n\n'
                   f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
+
+    if CACHED:
+        del rt[native_start:]
 
     if fixed_item:
         wrt = num_rt(head)
@@ -1286,7 +1336,7 @@ def checked_type(name, variable_item, fixed_item=False):
     fm = lambda i: '(' + cmodel(fields[i], f's.{an(names[i])}').replace('specs.', '') + ')'
     mv = ' '.join(fm(i) for i in range(n))
     wp = lambda i: f'(write_value ({sch[i]}) {fm(i)})'
-    p = f'structs-{F}-impl-{name}'
+    p = f'{"cached" if CACHED else "structs"}-{F}-impl-{name}'
     nu = len(concl)
     upos, k = {}, 0
     for i in range(n):
@@ -1494,7 +1544,7 @@ def checked_type(name, variable_item, fixed_item=False):
     for i, (f, s_) in enumerate(zip(names, fields)):
         c = plan_call(s_, f)
         picks = [bn_.call('pick') for _ in range(c[0].count('pick('))]
-        derefs = [] if c[0].startswith('self.') else [bn_.call('deref')]
+        derefs = [] if CACHED or c[0].startswith('self.') else [bn_.call('deref')]
         bor_ = bn_.call('borrow-' + c[1])
         pcalls.append((f'{c[1]}-r{i}', bor_, derefs, picks, c[1]))
     ts_ = [f'build_tree ({sch[i]}) {fm(i)} false []' for i in range(n)]
@@ -1520,11 +1570,11 @@ def checked_type(name, variable_item, fixed_item=False):
         res, bor_, derefs, picks, callee = pcalls[i]
         prog, field = fields[i][0] == 'prog', inside(fields[i])
         k = kind(field)
-        if k in ('fixed', 'bitvector', 'bytes'):
+        if k in ('fixed', 'bitvector') or k == 'bytes' and not CACHED:
             continue
         ex = ''.join(f', known.{x}.ensures.value' for x in derefs + picks)
         ok = f'u.{upos[i]}'
-        sf = f's.{an(names[i])}'
+        sf = held(field, f's.{an(names[i])}')
         if prog and k in ('list_basic', 'list_fixed'):
             ok = f'((progressive_write ({spec(field, "m")}) [] {fm(i)}).1 {ok})'
         if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
@@ -1540,7 +1590,7 @@ def checked_type(name, variable_item, fixed_item=False):
                 cnt = f'(write_vector_count ({isch}) {ilim} (map {lam} {sf}) {ok}).0'
                 bound = f'grind only ({cnt}, {facts_})'
             flags = 'refl, grind, ' if k.endswith('basic') else 'refl, '
-            if 'list_u8' in callee:
+            if 'list_u8' in callee or CACHED:
                 flags = ''
             tail = f'(g{i}.0, {flags}{bound})'
         else:
@@ -1577,6 +1627,8 @@ def checked_type(name, variable_item, fixed_item=False):
         own = lambda ls: [re.sub(rf'({p_}-(?:size|write|read))_at-', r'\1_fields-', l) for l in ls]
         rt = [re.sub(r'fn (size|write|read)_at\(', r'fn \1_fields(', l) for l in rt]
         return '\n'.join(rt), '\n'.join(sp), '\n'.join(own(pf))
+    if CACHED:
+        return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
     lines = [f'pub {p}-root_at-returns {{𝓁}} : needs.{p}-root_at-returns-goal {{𝓁}}\n{p}-root_at-returns known =',
              '    let s = known.fields_of-self in let m = known.args.minimal in',
              f'    let t = {T}_root m {mv} in']
@@ -1594,6 +1646,168 @@ def checked_type(name, variable_item, fixed_item=False):
     pf.append('\n'.join(lines) + '\n')
     return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
 
+
+
+# ---- states whose lists keep their hashes, for src/cached/
+
+def cached_public(name, names, fields, S):
+    """The operations of a cached state."""
+    keep = {'checked': 'settle(minimal)'}
+    settles = '\n'.join(f'        self.{f}.{keep.get(kind(s), "settle()")};' for f, s in zip(names, fields) if kind(s) not in ('fixed', 'bitvector'))
+    writes = f'(specs.write_value ({S}) self.NOW).0'
+    root = f'(specs.root (specs.build_tree ({S}) self.NOW false []))'
+    return f"""    /// The SSZ bytes of the state, if it has them.
+    #[total]
+    pub fn ssz_encode(&self, minimal: bool) -> Result<Vec<u8>, Error>
+        ensures {{ let w = specs.write_value ({S}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}
+    {{
+        let n = match self.size_at(minimal) {{ Ok(n) => n, Err(e) => return Err(e) }};
+        let mut out = Vec::with_capacity(n);
+        self.write_at(minimal, &mut out);
+        Ok(out)
+    }}
+
+    /// The state whose SSZ bytes these are, if they are one.
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<{name}, Error>
+        ensures {{ let r = specs.read_value ({S}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}
+    {{
+        {name}::read_at(bytes, minimal)
+    }}
+
+    /// Finds and keeps every hash of the lists and of what seldom changes.
+    #[total]
+    fn settle(&mut self, minimal: bool)
+        ensures {{ self.new ≡ self.old }}
+    {{
+{settles}
+    }}
+
+    /// The hash tree root of the state, if it has one. The state keeps its hashes, so the next root costs only what
+    /// changed.
+    #[total]
+    pub fn hash_tree_root(&mut self, minimal: bool) -> Result<Root, Error>
+        ensures {{ (elim result [ Ok r ↦ {writes.replace("NOW", "old")} × (r ≡ {root.replace("NOW", "old")}) | Err e ↦ ({writes.replace("NOW", "old")} → ⊥) ]) × (self.new ≡ self.old) }}
+    {{
+        self.settle(minimal);
+        self.root(minimal)
+    }}
+
+    /// The same root through a shared reference. It uses the hashes that the state keeps but can't keep more, so prefer
+    /// `hash_tree_root` before cloning or sharing.
+    #[total]
+    pub fn root(&self, minimal: bool) -> Result<Root, Error>
+        ensures {{ elim result [ Ok r ↦ {writes.replace("NOW", "now")} × (r ≡ {root.replace("NOW", "now")}) | Err e ↦ ({writes.replace("NOW", "now")} → ⊥) ] }}
+    {{
+        match self.size_at(minimal) {{ Ok(_) => {{}}, Err(e) => return Err(e) }};
+        let mut plan = start(4096);
+        let r = self.plan_at(minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
+    }}
+}}
+"""
+
+
+CACHED_HEAD = '''#![dialect(Rust)]
+
+//! Generated by tools/structs.py from the {Fork} schemas of specs/{schema_file}. Do not edit.
+
+ghost {{ from std.List use map }};
+ghost {{ from std.Bool use cond }};
+{forks_use}ghost {{ use Rattle.ssz.specs.Cached }};
+ghost {{ use Rattle.ssz.specs.StructsList }};
+
+use crate::{{Error, Root, Schema}};
+use crate::packed::hash::{{Plan, Ref, start, finish}};
+use crate::structs::{{Fixed, Rowed, Bitvector, pick}};
+use crate::structs::{fork}::{{{types}}};
+use super::{{Kept, List, Vector}};
+use super::{{list_size, write_list, read_list, plan_list, vector_size, write_vector, read_vector, plan_vector}};
+use super::{{bytes_size, write_bytes, read_bytes, plan_bytes}};
+'''
+
+
+def cached_item(name):
+    """A record as an item of a cached list."""
+    ty = ('struct', name)
+    parts_ = '\n    #[total]\n    fn parts() -> Option<Vec<Schema>> { Some(<Self as Rowed>::parts()) }\n' if rowed(ty) else ''
+    methods = """    #[total]
+    fn width() -> usize { <Self as Fixed>::width() }
+
+    #[total]
+    fn basic() -> bool { false }
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<Self, Error> { <Self as Fixed>::read(bytes) }
+
+    #[total]
+    fn put(&self, out: &mut [u8]) { <Self as Fixed>::put(self, out) }
+
+    #[total]
+    fn root(&self) -> Root { <Self as Fixed>::root(self) }
+""" + parts_ + """
+    #[total]
+    fn copies(items: &[Self]) -> Vec<Self> { items.to_vec() }
+
+    #[total]
+    fn valid(&self) { <Self as Fixed>::valid(self) }
+}
+"""
+    return (f'impl super::Item for {name} {{\n    ghost schema = {{ {SM}{F}_{name} false }};\n    ghost value = {{ λ it. it }};\n'
+            f'    ghost width = {{ {fixed_size(ty)} }};\n\n' + methods)
+
+
+def cached_keep(name):
+    """A container as the value of a `Kept`."""
+    pre = any(preset(f) for f in SCHEMAS[name][1])
+    m = ', minimal' if pre else ''
+    unused = '' if pre else '_'
+    return f"""impl super::Keep for {name} {{
+    ghost schema = {{ λ m. {SM}{F}_{name} m }};
+    ghost value = {{ λ it. it }};
+
+    #[total]
+    fn size(&self, minimal: bool) -> Result<usize, Error> {{ self.size_at(minimal) }}
+
+    #[total]
+    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{ self.write_at(minimal, out); }}
+
+    #[total]
+    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{ {name}::read_at(bytes, minimal) }}
+
+    #[total]
+    fn root(&self, {unused}minimal: bool) -> Result<Root, Error> {{ self.hash_tree_root({m[2:]}) }}
+}}
+"""
+
+
+def cached_state(fork):
+    """src/cached/FORK.rt and proofs/Cached{Fork}.antt: the fork's state, with lists that keep their hashes. Its schema
+    lemmas are the plain state's."""
+    global CACHED
+    configure(fork)
+    fields = SCHEMAS['BeaconState'][1]
+    CACHED = True
+    rt, _, pf = checked_type('BeaconState', False)
+    CACHED = False
+    items, kept = [], []
+    for s in map(inside, fields):
+        if s[0] in ('list_of', 'vector_of') and s[1][0] == 'struct' and s[1][1] not in items:
+            items.append(s[1][1])
+        if kind(s) == 'checked' and s[1] not in kept:
+            kept.append(s[1])
+    types = [t for t in SCHEMAS if ('struct', t) in fields or t in items]
+    Fork = fork.capitalize()
+    schema_file = 'Lib.antt' if fork == 'deneb' else 'Forks.antt'
+    head = CACHED_HEAD.format(Fork=Fork, schema_file=schema_file, fork=fork, types=', '.join(types),
+                              forks_use='' if fork == 'deneb' else 'ghost { use Rattle.ssz.specs.Forks };\n')
+    (ROOT / 'src/cached').mkdir(exist_ok=True)
+    (ROOT / f'src/cached/{fork}.rt').write_text(head + '\n' + '\n'.join([cached_item(t) for t in items] + [cached_keep(t) for t in kept] + [rt]))
+    lemmas = ', '.join(f'{F}_BeaconState_{k}' for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count') if f'{F}_BeaconState_{k}' in pf)
+    names = ', '.join(f'{F}_{t}' for t in types + ['BeaconState'])
+    proof = PROOF_HEAD.format(Fork=Fork, spec_module='specs' if fork == 'deneb' else 'specs.Forks', imports=names, lemmas=lemmas)
+    proof = proof.replace(f'mod Structs{Fork} ', f'mod Cached{Fork} ') + 'use Rattle.ssz.specs.Cached as Cached\n'
+    (ROOT / f'proofs/Cached{Fork}.antt').write_text(proof + '\n' + pf)
 
 
 # ---- unions and progressive types, from a description
@@ -2357,11 +2571,17 @@ def byte_widths():
     path.write_text(re.sub(r'^byte_vectors!\([0-9 ]*\);$', f'byte_vectors!({" ".join(map(str, sorted(widths)))});', text, flags=re.M))
 
 
+# The forks whose states also come with lists that keep their hashes.
+STATES = ('fulu',)
+
+
 def main():
     byte_widths()
     described = sorted(f.stem for f in (ROOT / 'tools/structs').glob('*.ssz'))
     for fork in sys.argv[1:] or ['deneb', 'electra', 'fulu', 'gloas'] + described:
         generate(fork)
+        if fork in STATES:
+            cached_state(fork)
 
 
 if __name__ == '__main__':
