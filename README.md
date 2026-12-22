@@ -148,7 +148,7 @@ the loops to the mathematical recurrences.
   [The extractor](tools/deneb.py) reads ordered container fields and preset
   bounds from that checkout. Its alias translations are trusted. Use a 64-bit
   target for the validator registry limit. The benchmark's minimal preset
-  uses 32 blob commitments, which differs from both v1.4.0 and v1.6.0.
+  uses 32 blob commitments, which differs from v1.4.0, v1.6.0 and v1.7.0.
 - The [generalized-index API](src/gindex.rt) computes depth, sibling, parent,
   child, concatenation, path, branch and multiproof helper indices over `u64`.
   `refine/Gindex.antt` proves each model function equal to EthLib's
@@ -208,10 +208,14 @@ the loops to the mathematical recurrences.
   default.
 - [Electra, Fulu and Gloas constructors](src/forks.rt) produce every container
   reachable from `BeaconBlock`, `SignedBeaconBlock` and `BeaconState` for both
-  presets, from [consensus-specs v1.6.0-beta.0](https://github.com/ethereum/consensus-specs/tree/34ed95a58164d22b200df7ef4fb6dc1301599474)
-  by [the extractor](tools/forks.py). `tools/check-forks.sh` validates the 768
-  `ssz_static` block and state fixtures of those forks byte for byte, with
-  their expected roots, on both the packed and the recursive paths.
+  presets, and Gloas's execution payload envelopes, from
+  [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0)
+  by [the extractor](tools/forks.py). A progressive list without a limit takes
+  `usize::MAX`. `tools/check-forks.sh` runs v1.7.0's `ssz_static` fixtures of
+  every container we generate, 17,457 cases of 139 types over both presets,
+  byte for byte and with their expected roots: the native structs of all four
+  forks, and the packed and recursive paths of the later three. It leaves out
+  the three Deneb minimal block types, whose blob limit v1.7.0 has at 4096.
 - [Defaults](src/defaults.rt): `default_value` returns the schema's default
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
   has none. A legacy union defaults to its first option's default. `is_zero`
@@ -292,7 +296,8 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   shipped domain is `Covered s = Shared (norm_schema s)`, which contains every
   `Shared` schema and every progressive byte list; `writes_covered`,
   `default_covered` and `roots_covered` carry the encoder, default and root
-  results to it.
+  results to it. `gloas_envelopes_covered` puts Gloas's execution payload
+  envelopes, whose transactions are progressive byte lists, in it.
 - `proof_binding` and `multiproof_binding`: two proofs that `Proof::verify`
   or `MultiProof::verify` accepts for one index set and root carry the same
   leaves, or yield a SHA-256 collision (EthLib's `MessageCollision`, equivalent
@@ -380,7 +385,8 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   limit, so it indexes positions our model refuses (`progressive_absent`).
   On schemas without progressive lists the two agree exactly
   (`path_gindex_iff`); `deneb_paths_exact` and `forks_paths_exact` give this
-  for every shipped block and state. Our progressive tree ends after 2^64
+  for every shipped block and state up to Fulu, and `path_gindex_exact`'s two
+  directions for Gloas's, which have progressive lists. Our progressive tree ends after 2^64
   chunks while EthLib's spine continues (`spine_cap`), hence the limit
   premise. `path_selects` carries EthLib's `PathSelects.reads` over: the node
   EthLib selects along one of our paths is our tree's node at our index.

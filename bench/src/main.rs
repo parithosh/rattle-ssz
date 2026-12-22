@@ -37,7 +37,7 @@ fn measure<T, F: FnMut() -> T>(name: &str, mut run: F) -> T {
     }
 }
 
-// BeaconState field names, in order, from consensus-specs v1.6.1, the Gloas
+// BeaconState field names, in order, from consensus-specs v1.7.0, the Gloas
 // layout src/forks.rt was generated from. Electra and Fulu extend Deneb.
 const DENEB_STATE: [&str; 28] = [
     "genesis_time", "genesis_validators_root", "slot", "fork", "latest_block_header", "block_roots",
@@ -53,9 +53,9 @@ const ELECTRA_ADDED: [&str; 9] = [
     "earliest_exit_epoch", "consolidation_balance_to_consume", "earliest_consolidation_epoch",
     "pending_deposits", "pending_partial_withdrawals", "pending_consolidations",
 ];
-const GLOAS_ADDED: [&str; 5] = [
-    "execution_payload_availability", "builder_pending_payments", "builder_pending_withdrawals",
-    "latest_block_hash", "latest_withdrawals_root",
+const GLOAS_ADDED: [&str; 8] = [
+    "builders", "next_withdrawal_builder_index", "execution_payload_availability", "builder_pending_payments",
+    "builder_pending_withdrawals", "latest_execution_payload_bid", "payload_expected_withdrawals", "ptc_window",
 ];
 
 fn state_names(fork: &str) -> Vec<&'static str> {
@@ -71,8 +71,8 @@ fn state_names(fork: &str) -> Vec<&'static str> {
     if fork == "fulu" {
         return names;
     }
-    // Gloas replaces the payload header with the payload bid.
-    names[24] = "latest_execution_payload_bid";
+    // Gloas replaces the payload header with the last payload's block hash.
+    names[24] = "latest_block_hash";
     names.extend_from_slice(&GLOAS_ADDED);
     names
 }
@@ -89,14 +89,22 @@ fn fork_state(fork: &str, deneb_bytes: &[u8]) -> (Schema, Vec<u8>) {
     };
     let mut value = deneb::state(false).decode(deneb_bytes).unwrap();
     let Value::Sequence(old) = &mut value else { panic!("state shape") };
-    let Schema::Container(fields) = &schema else { panic!("state schema") };
+    // Gloas's state is a progressive container.
+    let container = if let Schema::Progressive(inner, _) = &schema { &**inner } else { &schema };
+    let Schema::Container(fields) = container else { panic!("state schema") };
     let names = state_names(fork);
     assert_eq!(names.len(), fields.len());
     let mut items = Vec::new();
     let mut defaulted = Vec::new();
     for (name, field) in names.iter().zip(fields.iter()) {
         match DENEB_STATE.iter().position(|n| n == name) {
-            Some(i) => items.push(std::mem::replace(&mut old[i], Value::None)),
+            Some(i) => items.push(match (std::mem::replace(&mut old[i], Value::None), field) {
+                // Gloas's participation flags are a list of uint8, not of bytes.
+                (Value::Bytes(b), Schema::Progressive(inner, _)) if matches!(&**inner, Schema::List(..)) => {
+                    Value::Sequence(b.into_iter().map(Value::Uint8).collect())
+                }
+                (v, _) => v,
+            }),
             None => {
                 items.push(field.default_value().unwrap());
                 defaulted.push(*name);

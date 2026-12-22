@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Behavior only: check consensus-spec-tests ssz_static BeaconBlock/BeaconState
-# fixtures for Electra, Fulu and Gloas through the generated forks constructors.
+# Behavior only: check the consensus-spec-tests ssz_static fixtures (v1.7.0) of every container we generate for
+# Deneb, Electra, Fulu and Gloas, both presets, through its native struct, and for the later three forks also through
+# its schema: the packed record and the generic codec.
 #   tools/check-forks.sh /path/to/consensus-spec-tests
 set -euo pipefail
 root=$(realpath "${1:?pass the consensus-spec-tests checkout or tests directory}")
@@ -10,7 +11,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/fixtures"
 
-python3 - "$tests" "$work" <<'PY'
+python3 - "$tests" "$work" "$here" <<'PY'
 import pathlib, re, sys
 
 def snappy_raw(data):
@@ -60,12 +61,27 @@ def snappy_raw(data):
 
 tests = pathlib.Path(sys.argv[1])
 out = pathlib.Path(sys.argv[2])
-lines = []
+here = pathlib.Path(sys.argv[3])
+FORKS = ('deneb', 'electra', 'fulu', 'gloas')
+# Each struct's codec, from its signatures: whether it takes the preset, and whether its root can fail.
+cases, structs = [], {}
+for fork in FORKS:
+    text = (here / f'src/structs/{fork}.rt').read_text()
+    for name, body in re.findall(r'^pub struct (\w+)\b(.*?)(?=^pub struct |\Z)', text, re.M | re.S):
+        preset = 'pub fn ssz_decode(bytes: &[u8], minimal: bool)' in body
+        fallible = re.search(r'pub fn ssz_encode\(&self[^)]*\) -> Result', body) is not None
+        structs[fork, name] = (preset, fallible)
+schemas = {(f, n): fn for fn, f, n in re.findall(
+    r'^pub fn (\w+)\(minimal: bool\) -> Schema\n    ensures \{ result ≡ Forks\.([a-z]+)_(\w+) minimal \}', (here / 'src/forks.rt').read_text(), re.M)}
+# v1.7.0's minimal preset holds 4096 blob commitments in a Deneb block; ours keeps the 32 of the earlier releases.
+SKIP = {('minimal', 'deneb', t) for t in ('BeaconBlockBody', 'BeaconBlock', 'SignedBeaconBlock')}
+lines, seen = [], set()
 for roots in sorted(tests.glob('*/*/ssz_static/*/*/*/roots.yaml')):
     rel = roots.relative_to(tests).parts
     preset, fork, typ = rel[0], rel[1], rel[3]
-    if fork not in ('electra', 'fulu', 'gloas') or typ not in ('BeaconBlock', 'BeaconState'):
+    if (fork, typ) not in structs or (preset, fork, typ) in SKIP:
         continue
+    seen.add((fork, typ))
     raw = snappy_raw((roots.parent / 'serialized.ssz_snappy').read_bytes())
     root = re.search(r"root:\s*'?(0x[0-9a-fA-F]+)'?", roots.read_text()).group(1)[2:].lower()
     dest = out / f'fixtures/{len(lines)}.ssz'
@@ -74,7 +90,19 @@ for roots in sorted(tests.glob('*/*/ssz_static/*/*/*/roots.yaml')):
 if not lines:
     sys.exit('no fork fixtures found')
 (out / 'manifest.txt').write_text('\n'.join(lines) + '\n')
-print(len(lines))
+print(len(lines), 'fixtures of', len(seen), 'types')
+arms = []
+for fork, name in sorted(seen):
+    p, fallible = structs[fork, name]
+    m, u = ('minimal' if p else ''), ('.unwrap()' if fallible else '')
+    arms.append(f'''        ("{fork}", "{name}") => {{
+            let v = structs::{fork}::{name}::ssz_decode(input{", " + m if p else ""}).unwrap_or_else(|e| panic!("struct decode {{line}}: {{e:?}}"));
+            assert_eq!(v.ssz_encode({m}){u}, input, "struct encode {{line}}");
+            assert_eq!(v.hash_tree_root({m}){u}, expected, "struct root {{line}}");
+        }}''')
+(out / 'structs_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(arms) + '\n        _ => panic!("unknown {fork} {typ}"),\n}\n')
+(out / 'schema_arms.rs').write_text('match (fork, typ) {\n' + ''.join(
+    f'    ("{f}", "{n}") => Some(forks::{schemas[f, n]}(minimal)),\n' for f, n in sorted(seen) if f != 'deneb') + '    _ => None,\n}\n')
 PY
 
 cd "$here/src"
@@ -106,16 +134,12 @@ cat > "$work/fixtures.rs" <<EOF
 use super::*;
 use std::fs;
 
-fn schema(preset: bool, fork: &str, typ: &str) -> Schema {
-    match (fork, typ) {
-        ("electra", "BeaconBlock") => forks::electra_beacon_block(preset),
-        ("electra", "BeaconState") => forks::electra_beacon_state(preset),
-        ("fulu", "BeaconBlock") => forks::fulu_beacon_block(preset),
-        ("fulu", "BeaconState") => forks::fulu_beacon_state(preset),
-        ("gloas", "BeaconBlock") => forks::gloas_beacon_block(preset),
-        ("gloas", "BeaconState") => forks::gloas_beacon_state(preset),
-        _ => panic!("unknown {fork} {typ}"),
-    }
+fn schema(minimal: bool, fork: &str, typ: &str) -> Option<Schema> {
+    include!("$work/schema_arms.rs")
+}
+
+fn check_struct(minimal: bool, fork: &str, typ: &str, input: &[u8], expected: [u8; 32], line: &str) {
+    include!("$work/structs_arms.rs")
 }
 
 #[test]
@@ -129,19 +153,21 @@ fn fork_fixtures() {
         let typ = it.next().unwrap();
         let path = it.next().unwrap();
         let root_hex = it.next().unwrap();
-        let schema = schema(preset == "minimal", fork, typ);
         let input = fs::read(path).unwrap();
         let mut expected = [0u8; 32];
         for i in 0..32 {
             expected[i] = u8::from_str_radix(&root_hex[2 * i..2 * i + 2], 16).unwrap();
         }
+        let minimal = preset == "minimal";
+        check_struct(minimal, fork, typ, &input, expected, line);
+        count += 1;
+        let Some(schema) = schema(minimal, fork, typ) else { continue };
         let packed = schema.unpack(&input).unwrap_or_else(|e| panic!("unpack {line}: {e:?}"));
         assert_eq!(packed.encode(), input, "encode {line}");
         assert_eq!(packed.hash_tree_root(), expected, "root {line}");
         let value = schema.decode(&input).unwrap_or_else(|e| panic!("decode {line}: {e:?}"));
         assert_eq!(schema.encode(&value).unwrap(), input, "reencode {line}");
         assert_eq!(schema.hash_tree_root(&value).unwrap(), expected, "value root {line}");
-        count += 1;
     }
     println!("validated {count} fork fixtures");
 }
