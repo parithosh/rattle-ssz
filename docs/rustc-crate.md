@@ -19,7 +19,7 @@ text that it expects.
 The proved bodies stay in the crate as `proved_…`. They run where a processor has none of these instructions, and the
 tests compare every kernel with them on 4,096 pairs: random ones, and each single bit. All the tests pass under each of
 seven choices of kernels on x86-64, and under two on ARM64: the SHA kernel and the proved bodies alone. An instruction
-changed on purpose in each kernel fails them. **The ARM64 tests ran under qemu, not on an ARM processor.**
+changed on purpose in each kernel fails them. The ARM64 tests ran on an Apple M6 and under qemu.
 
 `cargo test --features pick-kernels` with `RATTLE_SSZ_KERNELS=sha,avx2` leaves out the kernels that it doesn't name.
 
@@ -34,12 +34,19 @@ validators, hashed from its plain struct.
 | SHA extensions | 95 ns | 76 ns | 39 ms |
 | AVX2 only | 483 ns | 90 ns | 50 ms |
 | None of these | 483 ns | 483 ns | 184 ms |
-| ARM64's SHA extensions | not measured | not measured | not measured |
 | Before: `portable_simd`, on any | 564 ns | 212 ns | 83.7 ms |
 
-**The ARM kernel's speed isn't measured**, because I have no ARM machine and qemu's times say nothing about one. It hashes
-two pairs side by side, and batches of up to 12 one pair at a time, as on x86-64; that limit is a guess for ARM. The
-crate finds the extensions at run time. It also compiles for Apple's ARM processors, where I haven't run it.
+On one core of an Apple M6, in a virtual machine with macOS 27.3:
+
+| Apple M6 | One pair | A pair in a full batch | State root |
+|---|---|---|---|
+| SHA extensions | 43 ns | 28 ns | 11.1 ms |
+| Proved body alone | 246 ns | 246 ns | 72.4 ms |
+
+**These are Apple's numbers. No server ARM processor has been measured**, such as Graviton, Ampere or Neoverse. The M6
+runs independent pairs side by side by itself, so on ARM a batch of up to 15 goes one pair at a time, and only a full 16
+goes two pairs at a time. The state's root is the same with a limit of 12. A processor that overlaps less may want a
+lower limit.
 
 **A processor with none of these is slower than before**, 184 ms against 84 for the state, because the compiler doesn't
 vectorize the stand-in well and `portable_simd` needs nightly. That is x86-64 without AVX2, ARM64 without the SHA

@@ -62,13 +62,14 @@ pub(crate) fn wide() -> bool { cpu().avx512 || cpu().sha }
 /// The largest batch that takes less time one pair after another: from the time of each kernel, whose batches cost the
 /// same however few pairs they hold. On an Ice Lake Xeon a pair takes 95 ns with the SHA extensions and 480 with the
 /// proved body, sixteen take 790 with AVX-512 and 1220 with the SHA extensions, and eight take 720 with AVX2.
-/// ARM's limit is the same 12, which is a guess: its kernel hasn't been timed.
+/// An Apple M6 runs independent pairs side by side by itself: 14 take 382 ns one after another and 454 as a batch, and a
+/// full 16 take the same either way. No server ARM has been timed.
 #[inline(always)]
 pub(crate) fn singles() -> usize {
     match cpu() {
         Cpu { avx512: true, sha: true, .. } => 8,
         Cpu { avx512: true, .. } => 1,
-        Cpu { sha: true, .. } => 12,
+        Cpu { sha: true, .. } => if cfg!(target_arch = "aarch64") { 15 } else { 12 },
         Cpu { avx2: true, .. } => 1,
         _ => 16,
     }

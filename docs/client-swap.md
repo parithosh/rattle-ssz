@@ -159,7 +159,7 @@ What remains, most important first. The size is my estimate of the work in the l
 |---|---|---|---|
 | 1 | **Traits and a derive macro for the client's own types** | The adapter still copies every block both ways, and 330 of its lines say how. `Item` shows the way for records; containers, bit lists and variable-size types have nothing like it. A borrowed view might save the copy on decode, which I haven't tried. Three method signatures remain | Large |
 | 2 | **The missing containers** | 26 of Fulu's 60 and 29 of Gloas's 73 types with vectors: aggregates, sync messages, light client, columns, signing data. Also blinded blocks, phase0 to Capella, and Gnosis, which a `bool` preset can't say | Medium: generated, once the schemas are there. Item 1 makes most of it unnecessary |
-| 3 | **A run on an ARM machine** | The crate has a kernel for ARM's SHA instructions, tested under qemu. Its speed isn't measured | Small |
+| 3 | **A run on a server ARM processor** | The crate's kernel for ARM's SHA instructions is measured on an Apple M6 only | Small |
 | 4 | **Cheaper scattered writes to records** | After writes spread over the validators, our root takes 2.1 times as long as milhouse's. See the requests below | Medium |
 | 5 | **Encoding into the caller's buffer** | Every list and container returns a new `Vec` that Lighthouse copies again | Small |
 | 6 | **Error types** | Unchanged: six kinds, no position, no `Display`, `std::error::Error` or `Clone` | Small |
