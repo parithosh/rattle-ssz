@@ -19,6 +19,7 @@ features! {
     Mutate RawBytes
     Packed Stream Proof Json Default Typed OtherHash WrongType
     Records
+    Offsets
 }
 
 /// How much room a value takes.
@@ -29,6 +30,33 @@ fn weight(v: &V) -> usize {
         V::Bytes(b) => b.len() / 32,
         V::Bits(b) => b.len() / 256,
         _ => 0,
+    }
+}
+
+/// Where the offsets of each sequence in a valid encoding lie, and where its parts at offsets start and end.
+fn offsets(t: &T, bytes: &[u8], base: usize, out: &mut Vec<(Vec<usize>, usize, usize)>) {
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let parts: Vec<&T> = match t {
+        T::Progressive(t, _) => return offsets(t, bytes, base, out),
+        T::Union(ts) | T::Compatible(ts) => {
+            if let Some((_, t)) = ts.iter().find(|o| o.0 == bytes[0]) { offsets(t, &bytes[1..], base + 1, out); }
+            return;
+        }
+        T::Vector(t, n) if model::is_variable(t) => vec![&**t; *n],
+        T::List(t, _) if model::is_variable(t) && !bytes.is_empty() => vec![&**t; word(0) / 4],
+        T::Container(ts) if model::is_variable(t) => ts.iter().collect(),
+        _ => return,
+    };
+    let (mut at, mut table) = (0, vec![]);
+    for t in parts {
+        let var = model::is_variable(t);
+        if var { table.push((at, t)); }
+        at += if var { 4 } else { model::size(t) as usize };
+    }
+    out.push((table.iter().map(|(at, _)| base + at).collect(), base + at, base + bytes.len()));
+    for (i, (at, t)) in table.iter().enumerate() {
+        let end = table.get(i + 1).map_or(bytes.len(), |next| word(next.0));
+        offsets(t, &bytes[word(*at)..end], base + word(*at), out);
     }
 }
 
@@ -403,6 +431,34 @@ impl<'a> Tape<'a> {
     }
 
     /// A few edits of valid wire bytes, aimed at offsets, lengths, booleans, padding and selectors.
+    /// Moves offsets of one sequence in a valid encoding, often beside a bad item of it: which of two faults a decoder
+    /// reports depends on its order.
+    pub fn move_offsets(&mut self, t: &T, bytes: &mut Vec<u8>) {
+        let mut tables = Vec::new();
+        offsets(t, bytes, 0, &mut tables);
+        if tables.is_empty() { return; }
+        // The longer of two, since a table of one offset has no order.
+        let (a, b) = (self.pick(&tables), self.pick(&tables));
+        let (table, start, end) = if a.0.len() > b.0.len() { a } else { b };
+        let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        if self.chance(60) && start < end {
+            let i = start + self.below(end - start);
+            bytes[i] = self.pick(&[0, 1, 2, 0xff]);
+        }
+        for _ in 0..1 + self.below(3) {
+            let (at, other) = (self.pick(&table), self.pick(&table));
+            let (old, new) = (word(bytes, at), word(bytes, other));
+            let to = match self.below(5) {
+                0 => old.wrapping_add(self.pick(&[1, 4, u32::MAX, u32::MAX - 3])),
+                1 => new,
+                2 => new.wrapping_sub(1),
+                3 => { bytes[other..other + 4].copy_from_slice(&old.to_le_bytes()); new }
+                _ => bytes.len() as u32 + self.pick(&[0, 1]),
+            };
+            bytes[at..at + 4].copy_from_slice(&to.to_le_bytes());
+        }
+    }
+
     pub fn mutate(&mut self, bytes: &mut Vec<u8>) {
         for _ in 0..1 + self.below(3) {
             let n = bytes.len();

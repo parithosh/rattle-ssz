@@ -55,7 +55,7 @@ view-field|consensus|BORROW-VALUE|borrowed/fulu.rs|pub fn excess_blob_gas(&self)
 view-offset|consensus|BORROW-(VERDICT\|ERROR)\|PANIC|borrowed.rs|if first == 0 \|\| bytes.len() < first \|\| first % 4 != 0 { return Err(Error::Offset); }|if first == 0 \|\| bytes.len() < first { return Err(Error::Offset); }
 view-error|consensus|BORROW-ERROR|borrowed.rs|if next < prev \|\| next > size {|if next > size {
 view-item|consensus|BORROW-(VALUE\|STRUCT)\|PANIC|borrowed.rs|let start = offset_at(self.bytes, 4 * i);|let start = offset_at(self.bytes, if i == 2 { 0 } else { 4 * i });
-walk-mask|schema|PACK-(ROOT\|CHILD)\|ROOT-VALUE|packed/hash.rs|if !*active { return false; }|if !*active && mask.len() < 9 { return false; }
+walk-mask|schema|PACK-(ROOT\|CHILD)\|ROOT-VALUE\|PANIC|packed/hash.rs|if !*active { return false; }\n        rest = more;\n    }\n    mask.len() == n|rest = more;\n    }\n    mask.len() >= n
 walk-limit|schema|PACK-(ROOT\|CHILD)\|ROOT-VALUE|packed/hash.rs|let node = self.run_of(&bytes, ceil(*max, 256), false, stack);|let node = self.run_of(&bytes, ceil(*max, 255), false, stack);
 small-cached|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|if l.hash.is_none() { Arc::make_mut(l).root(); }|if l.hash.is_none() { Arc::make_mut(l).root(); Arc::make_mut(l).hash = Some([1; 32]); }
 TABLE

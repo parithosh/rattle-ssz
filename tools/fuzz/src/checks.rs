@@ -65,6 +65,8 @@ pub fn random_schema(data: &[u8]) {
     if tape.has(F::RawBytes) && tape.chance(30) {
         bytes = tape.rest();
         bytes.truncate(1 << 14);
+    } else if tape.has(F::Offsets) && tape.chance(40) {
+        tape.move_offsets(&t, &mut bytes);
     } else if tape.has(F::Mutate) {
         tape.mutate(&mut bytes);
     }
@@ -451,6 +453,7 @@ pub fn consensus_bytes(tape: &mut Tape, t: &T) -> Vec<u8> {
     let mut room = if tape.has(F::Long) { 600 } else { 60 };
     let v = tape.value(t, &mut room);
     let mut bytes = model::encode(t, &v).unwrap();
+    if tape.has(F::Offsets) && tape.chance(50) { tape.move_offsets(t, &mut bytes); }
     if tape.has(F::Mutate) { tape.mutate(&mut bytes); }
     bytes
 }
