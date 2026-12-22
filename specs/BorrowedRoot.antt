@@ -1,0 +1,421 @@
+-- The roots of borrowed views: a value's tree, planned from its bytes where they lie, is the tree of the value
+-- `read_value` reads from them. The walks are those of `Borrowed`; here they gather trees instead of refusals.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use ltb, eqb
+from native.List use length, take, drop, get_elem?, replicate, length-append, take_of_length-le
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc
+from std.Path use ◌≡◌, refl, ap, ap₂, ◌∙◌, subst, sym
+from std.Bool use Bool, true, false, cond
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from package.Rattle.ssz.specs use Schema, Value, container, members, sequence, values, more_values, empty_values, none_value,
+    read_value, fixed, Valid, head_size, parse_fields, accept_fields_ok_iff, AcceptFields, list_of, vector_of, progressive_of, basic, Bytes, typed_canonical,
+    write_value, list_count, count_bound, Countable, child, widths, field_widths, homogeneous, pointers, length_chunk
+from package.Rattle.ssz.specs use Tree, build_tree, root, reduce_nodes, progressive, positions, chunk_at, pack_bits, chunk_roots, mix_node,
+    Schedule, Id, Builds, Adds, Forest, table, fetch, pair
+from package.Rattle.ssz.specs.Structs use field_reads, field_trees, Grown, grown_struct, grown_progressive, read_struct_at, grown_step
+from package.Rattle.ssz.specs.StructsList use uniform_reads, uniform_trees, rows, rows_length, list_node, basic_list_node, vector_node,
+    basic_vector_node, progressive_list_node, progressive_basic_node, read_list_fixed, read_list_var, read_vector_fixed
+from package.Rattle.ssz.specs.Borrowed use Walk, walk_nil, walk_inline, walk_pointer, walk_top, at4, list_next, member_slots,
+    member_slots_struct, InlineReads, PartsRead, Ordered, table_ordered, table_relax, accept_table, list_table, item_value, item_count,
+    nth_value, value_count, uniform_count, unwrap, unwrap_read, unwrap_back, parse_pointers_count
+from package.Rattle.ssz.specs.Structs use mixed
+from package.Rattle.ssz.specs use bit_vector, bit_list, Progressive, boolean, unsigned, byte_vector, byte_list, union_of, compatible_union, no_fields, field, none_option, Ready
+from package.Rattle.ssz.specs.StructsBits use BitvectorBytes, BitlistBytes
+from package.Rattle.ssz.specs.StructsList use uniform_parts_read
+
+-- ---- a container's fields, as trees
+
+abbrev pub tree_of : Schema → List ℕ → Tree
+tree_of s x = build_tree s (read_value s x).1 false []
+
+-- The trees of the members' parts, walking from `h`.
+abbrev pub list_trees : List Schema → List ℕ → ℕ → List Tree
+list_trees [] b h = []
+list_trees (s ∷ ss) b h = elim (fixed s) [
+    some n ↦ tree_of s (take n (drop h b)) ∷ list_trees ss b (h + n)
+  | none ↦ let o = at4 b h in let e = list_next ss b (h + 4) in tree_of s (take (e - o) (drop o b)) ∷ list_trees ss b (h + 4) ]
+
+pub walk_trees : (d : List Schema) (b : List ℕ) (h t : ℕ) (ys : List (List ℕ)) → Walk d b h t ys →
+    list_trees d b h ≡ field_trees (values (field_reads ys d).1) d
+walk_trees [] b h t ys w = grind (w.0)
+walk_trees (s ∷ d) b h t [] w = absurd (walk_nil s d b h t w)
+walk_trees (s ∷ d) b h t (y ∷ ys) w =
+    elim (fixed s) as (λ o. fixed s ≡ o → list_trees (s ∷ d) b h ≡ field_trees (values (field_reads (y ∷ ys) (s ∷ d)).1) (s ∷ d)) [
+      some n ↦ λ e. let st = walk_inline s d b h t n y ys e w in
+        grind (e, st.0, walk_trees d b (h + n) t ys st.1)
+    | none ↦ λ e. let st = walk_pointer s d b h t y ys e w in
+        grind (e, st.0, st.3, walk_trees d b (h + 4) (list_next d b (h + 4)) ys st.4) ] refl
+
+pub walk_length : (d : List Schema) (b : List ℕ) (h t : ℕ) (ys : List (List ℕ)) → Walk d b h t ys → length ys ≡ length d
+walk_length [] b h t ys w = grind (w.0)
+walk_length (s ∷ d) b h t [] w = absurd (walk_nil s d b h t w)
+walk_length (s ∷ d) b h t (y ∷ ys) w =
+    elim (fixed s) as (λ o. fixed s ≡ o → length (y ∷ ys) ≡ length (s ∷ d)) [
+      some n ↦ λ e. ap suc (walk_length d b (h + n) t ys (walk_inline s d b h t n y ys e w).1)
+    | none ↦ λ e. ap suc (walk_length d b (h + 4) (list_next d b (h + 4)) ys (walk_pointer s d b h t y ys e w).4) ] refl
+
+-- Each part the walk finds reads, where the fields read.
+pub walk_back : (d : List Schema) (b : List ℕ) (h t : ℕ) (ys : List (List ℕ)) → Walk d b h t ys → (field_reads ys d).0 →
+    InlineReads d b h × PartsRead d b h
+walk_back [] b h t ys w ok = (tt, tt)
+walk_back (s ∷ d) b h t [] w ok = absurd (walk_nil s d b h t w)
+walk_back (s ∷ d) b h t (y ∷ ys) w ok =
+    elim (fixed s) as (λ o. fixed s ≡ o → InlineReads (s ∷ d) b h × PartsRead (s ∷ d) b h) [
+      some n ↦ λ e. let st = walk_inline s d b h t n y ys e w in
+        let ih = walk_back d b (h + n) t ys st.1 ok.1 in
+        (grind (e, st.0, ok.0, ih.0), grind (e, ih.1))
+    | none ↦ λ e. let st = walk_pointer s d b h t y ys e w in
+        let ih = walk_back d b (h + 4) (list_next d b (h + 4)) ys st.4 ok.1 in
+        (grind (e, ih.0), grind (e, st.0, st.3, ok.0, ih.1)) ] refl
+
+pub field_reads_length : (ys : List (List ℕ)) (d : List Schema) → (field_reads ys d).0 → length (field_reads ys d).1 ≡ length ys
+field_reads_length [] d ok = refl
+field_reads_length (y ∷ ys) [] ok = absurd ok
+field_reads_length (y ∷ ys) (s ∷ d) ok = ap suc (field_reads_length ys d ok.1)
+
+-- A container that reads: its walk from the start, what its walk needs, and its value.
+pub read_walk : (d : List Schema) (b : List ℕ) → (read_value (container (members d)) b).0 →
+    let sl = member_slots d in let ys = parse_fields sl b in
+    (head_size sl < suc (length b)) × Ordered d b 0 × InlineReads d b 0 × PartsRead d b 0 ×
+    (list_trees d b 0 ≡ field_trees (values (field_reads ys d).1) d) × (length (field_reads ys d).1 ≡ length d) ×
+    ((read_value (container (members d)) b).1 ≡ sequence (values (field_reads ys d).1))
+read_walk d b ok =
+    let sl = member_slots d in let hp = head_size sl in let ys = parse_fields sl b in
+    let at = read_struct_at d b ys (grind (member_slots_struct d)) in
+    let parts = at.0.0 ok in
+    let acc : AcceptFields sl b = grind (parts.3.2, member_slots_struct d) in
+    let room : hp < suc (length b) = acc.0 in
+    let tbl : list_table d b 0 hp true ≡ true = grind (accept_table d b room, (accept_fields_ok_iff sl b).1 acc) in
+    let w = walk_top d b acc in
+    let back = walk_back d b 0 hp ys w parts.3.3 in
+    (room, table_ordered d b 0 hp room (table_relax d b 0 hp room tbl), back.0, back.1, walk_trees d b 0 hp ys w,
+     field_reads_length ys d parts.3.3 ∙ walk_length d b 0 hp ys w, at.1)
+
+field_trees_length : (vs : List Value) (d : List Schema) → length vs ≡ length d → length (field_trees (values vs) d) ≡ length d
+field_trees_length [] [] e = refl
+field_trees_length [] (s ∷ d) e = absurd (grind (e))
+field_trees_length (v ∷ vs) [] e = absurd (grind (e))
+field_trees_length (v ∷ vs) (s ∷ d) e = ap suc (field_trees_length vs d (grind (e)))
+
+-- A container of the members `d`: the trees of its parts, reduced, are its root.
+pub plain_built : (d : List Schema) (b : List ℕ) (p q r : Schedule) (ids : List Id) (i : Id) →
+    (read_value (container (members d)) b).0 → Grown p q ids (list_trees d b 0) →
+    Builds q r i (root (reduce_nodes (list_trees d b 0) (length d))) →
+    Builds p r i (root (build_tree (container (members d)) (read_value (container (members d)) b).1 false []))
+plain_built d b p q r ids i ok g bt =
+    let rw' = read_walk d b ok in
+    let vs = (field_reads (parse_fields (member_slots d) b) d).1 in
+    let g' : Grown p q ids (field_trees (values vs) d) = subst (λ x. Grown p q ids x) rw'.4 g in
+    let bt' : Builds q r i (root (reduce_nodes (field_trees (values vs) d) (length vs))) =
+        subst (λ x. Builds q r i (root (reduce_nodes x (length vs)))) rw'.4 (subst (λ n. Builds q r i (root (reduce_nodes (list_trees d b 0) n))) (sym rw'.5) bt) in
+    subst (λ v. Builds p r i (root (build_tree (container (members d)) v false []))) (sym rw'.6) (grown_struct d vs p q r ids i g' bt')
+
+positions_all : (ts : List Tree) → positions (replicate (length ts) true) ts ≡ ts
+unfolding replicate
+positions_all [] = refl
+positions_all (t ∷ ts) = ap (λ xs. t ∷ xs) (positions_all ts)
+
+-- A progressive container of the members `d`, all active: the spine of its parts' trees, beside the word.
+pub progressive_built : (d : List Schema) (b : List ℕ) (word : List ℕ) (p q r t u : Schedule) (ids : List Id) (i j k : Id) →
+    0 < length d → chunk_at (pack_bits (replicate (length d) true) false) 0 ≡ word →
+    (read_value (container (members d)) b).0 → Grown p q ids (list_trees d b 0) →
+    Builds q r i (root (progressive 0 (list_trees d b 0))) → Adds r t j word →
+    Adds t u k (pair (fetch (table t) i) (fetch (table t) j)) →
+    Builds p u k (root (build_tree (progressive_of (container (members d)) (replicate (length d) true)) (read_value (container (members d)) b).1 false []))
+progressive_built d b word p q r t u ids i j k pos bits ok g bt a c =
+    let rw' = read_walk d b ok in
+    let vs = (field_reads (parse_fields (member_slots d) b) d).1 in
+    let ts = field_trees (values vs) d in
+    let g' : Grown p q ids ts = subst (λ x. Grown p q ids x) rw'.4 g in
+    let bt' : Builds q r i (root (progressive 0 ts)) = subst (λ x. Builds q r i (root (progressive 0 x))) rw'.4 bt in
+    let len : length ts ≡ length d = field_trees_length vs d rw'.5 in
+    let every : positions (replicate (length d) true) ts ≡ ts = subst (λ n. positions (replicate n true) ts ≡ ts) len (positions_all ts) in
+    let filled : eqb (length (replicate (length d) true)) 0 ≡ false = grind (pos) in
+    subst (λ v. Builds p u k (root (build_tree (progressive_of (container (members d)) (replicate (length d) true)) v false []))) (sym rw'.6)
+        (grown_progressive d vs (replicate (length d) true) word p q r t u ids i j k filled every bits g' bt' a c)
+
+-- ---- items of a list or a vector, as trees
+
+abbrev pub unvalues : Value → List Value
+unvalues (more_values v vs) = v ∷ unvalues vs
+unvalues _ = []
+
+abbrev pub seq_items : Value → List Value
+seq_items (sequence vs) = unvalues vs
+seq_items _ = []
+
+pub unvalues_values : (vs : List Value) → unvalues (values vs) ≡ vs
+unvalues_values [] = refl
+unvalues_values (v ∷ vs) = ap (λ xs. v ∷ xs) (unvalues_values vs)
+
+value_count_values : (vs : List Value) → value_count (values vs) ≡ length vs
+value_count_values [] = refl
+value_count_values (v ∷ vs) = ap suc (value_count_values vs)
+
+uniform_length : (s : Schema) (xs : List (List ℕ)) → length (uniform_reads s xs).1 ≡ length xs
+uniform_length s [] = refl
+uniform_length s (x ∷ xs) = ap suc (uniform_length s xs)
+
+-- A sequence's value: its items, and their count.
+pub seq_of : (vs : List Value) → let v = sequence (values vs) in
+    (seq_items v ≡ vs) × (v ≡ sequence (values (seq_items v))) × (item_count v ≡ length vs)
+seq_of vs = (unvalues_values vs, grind (unvalues_values vs), value_count_values vs)
+
+-- A list that reads is the sequence of its items, no more than its limit.
+pub list_seq : (s : Schema) (m : ℕ) (b : List ℕ) → (read_value (list_of s m) b).0 →
+    let v = (read_value (list_of s m) b).1 in
+    (v ≡ sequence (values (seq_items v))) × (item_count v ≡ length (seq_items v)) × (length (seq_items v) < suc m)
+list_seq s m b ok =
+    let valid : Valid (list_of s m) = grind (ok) in
+    elim (fixed s) as (λ o. fixed s ≡ o → let v = (read_value (list_of s m) b).1 in
+        (v ≡ sequence (values (seq_items v))) × (item_count v ≡ length (seq_items v)) × (length (seq_items v) < suc m)) [
+      some w ↦ λ hit.
+        let pos : 0 < w = grind (valid, hit, ok) in
+        let r = read_list_fixed s m w b valid.0 hit pos in
+        let got = r.0.0 ok in
+        let xs = (uniform_reads s (rows w (length b / w) b)).1 in
+        let eq = r.1 got.0 in let so = seq_of xs in
+        let len : length xs < suc m = grind (uniform_length s (rows w (length b / w) b), rows_length w (length b / w) b, got.0) in
+        (grind (eq, so.1), grind (eq, so.0, so.2), grind (eq, so.0, len))
+    | none ↦ λ hit.
+        let r = read_list_var s m b valid hit in
+        let got = r.0.0 ok in
+        let xs = (uniform_reads s (parse_fields (pointers (list_count none b)) b)).1 in
+        let eq = r.1 got.0 in let so = seq_of xs in
+        let len : length xs < suc m =
+            grind (uniform_length s (parse_fields (pointers (list_count none b)) b), parse_pointers_count (list_count none b) b, count_bound none m b got.0) in
+        (grind (eq, so.1), grind (eq, so.0, so.2), grind (eq, so.0, len)) ] refl
+
+-- A vector that reads is the sequence of its `k` items.
+pub vector_seq : (s : Schema) (k : ℕ) (b : List ℕ) → (read_value (vector_of s k) b).0 →
+    let v = (read_value (vector_of s k) b).1 in
+    (v ≡ sequence (values (seq_items v))) × (item_count v ≡ length (seq_items v)) × (length (seq_items v) ≡ k)
+vector_seq s k b ok =
+    let valid : Valid (vector_of s k) = grind (ok) in
+    elim (fixed s) as (λ o. fixed s ≡ o → let v = (read_value (vector_of s k) b).1 in
+        (v ≡ sequence (values (seq_items v))) × (item_count v ≡ length (seq_items v)) × (length (seq_items v) ≡ k)) [
+      some w ↦ λ hit.
+        let pos : 0 < w = grind (valid, hit, ok) in
+        let r = read_vector_fixed s k w b valid hit pos in
+        let got = r.0.0 ok in
+        let xs = (uniform_reads s (rows w k b)).1 in
+        let eq = r.1 got.0 in let so = seq_of xs in
+        let len : length xs ≡ k = grind (uniform_length s (rows w k b), rows_length w k b) in
+        (grind (eq, so.1), grind (eq, so.0, so.2), grind (eq, so.0, len))
+    | none ↦ λ hit.
+        let p = vector_of s k in
+        let all : (j : ℕ) → j < k → child p j ≡ some s = λ j lt. grind in
+        let same : widths (field_widths p k) ≡ pointers k = grind (homogeneous p s k all, hit) in
+        let ys = parse_fields (pointers k) b in
+        let count = parse_pointers_count k b in
+        let reads = uniform_parts_read p s 0 ys (λ j lt. grind (all j (omega only (lt, count)))) in
+        let xs = (uniform_reads s ys).1 in
+        let eq : (read_value p b).1 ≡ sequence (values xs) = rw (same, reads) refl in
+        let so = seq_of xs in
+        let len : length xs ≡ k = grind (uniform_length s ys, count) in
+        (grind (eq, so.1), grind (eq, so.0, so.2), grind (eq, so.0, len)) ] refl
+
+-- One more item's tree.
+trees_next : (s : Schema) (xs : List Value) (i : ℕ) → i < length xs →
+    uniform_trees s (take (suc i) xs) ≡ uniform_trees s (take i xs) ++ [ build_tree s (nth_value (values xs) i) false [] ]
+trees_next s [] i lt = absurd (omega only lt)
+trees_next s (x ∷ xs) zero lt = refl
+trees_next s (x ∷ xs) (suc i) lt = ap (λ ts. build_tree s x false [] ∷ ts) (trees_next s xs i (omega only lt))
+
+pub items_next : (s : Schema) (v : Value) (i : ℕ) → v ≡ sequence (values (seq_items v)) → i < length (seq_items v) →
+    uniform_trees s (take (suc i) (seq_items v)) ≡ uniform_trees s (take i (seq_items v)) ++ [ build_tree s (item_value v i) false [] ]
+items_next s v i shape lt =
+    let at : item_value v i ≡ nth_value (values (seq_items v)) i = subst (λ u. item_value u i ≡ nth_value (values (seq_items v)) i) (sym shape) refl in
+    rw (at) (trees_next s (seq_items v) i lt)
+
+pub items_all : (xs : List Value) → take (length xs) xs ≡ xs
+items_all xs = take_of_length-le xs {i = length xs} omega
+
+-- Grown, then built on: built from the start.
+pub grown_built : (p q r : Schedule) (ids : List Id) (ts : List Tree) (i : Id) (h : List ℕ) → Grown p q ids ts → Builds q r i h → Builds p r i h
+grown_built p q r ids ts i h g bt = (bt.0, (λ j x hit. bt.1 j x (g.1 j x hit)), bt.2)
+
+-- ---- lists and vectors, from the nodes of their items or the chunks of their bytes
+
+pub list_items_built : (s : Schema) (m : ℕ) (b : List ℕ) (p q r t : Schedule) (refs : List Id) (i j : Id) → basic s ≡ false →
+    (read_value (list_of s m) b).0 → let v = (read_value (list_of s m) b).1 in
+    Grown p q refs (uniform_trees s (seq_items v)) → Builds q r i (root (reduce_nodes (uniform_trees s (seq_items v)) m)) →
+    Adds r t j (pair (fetch (table r) i) (length_chunk (item_count v))) → Builds p t j (root (tree_of (list_of s m) b))
+list_items_built s m b p q r t refs i j plain ok g bt a =
+    let v = (read_value (list_of s m) b).1 in let xs = seq_items v in
+    let sh = list_seq s m b ok in
+    let whole = grown_built p q r refs (uniform_trees s xs) i (root (reduce_nodes (uniform_trees s xs) m)) g bt in
+    let mx = mixed p r t i j (reduce_nodes (uniform_trees s xs) m) (item_count v) whole a in
+    let node = list_node s m xs plain sh.2 in
+    let tree : tree_of (list_of s m) b ≡ mix_node (reduce_nodes (uniform_trees s xs) m) (item_count v) = rw (sh.1) (grind (sh.0, node)) in
+    subst (λ x. Builds p t j (root x)) (sym tree) mx
+
+pub list_basic_built : (s : Schema) (m w : ℕ) (b : List ℕ) (p q r : Schedule) (i j : Id) → basic s ≡ true → fixed s ≡ some w → Bytes b →
+    (read_value (list_of s m) b).0 → let v = (read_value (list_of s m) b).1 in
+    Builds p q i (root (reduce_nodes (chunk_roots b) ((m + (32 / w - 1)) / (32 / w)))) →
+    Adds q r j (pair (fetch (table q) i) (length_chunk (item_count v))) → Builds p r j (root (tree_of (list_of s m) b))
+list_basic_built s m w b p q r i j plain hit bytes ok bt a =
+    let v = (read_value (list_of s m) b).1 in let xs = seq_items v in
+    let sh = list_seq s m b ok in
+    let canon = typed_canonical (list_of s m) b bytes ok in
+    let mx = mixed p q r i j (reduce_nodes (chunk_roots b) ((m + (32 / w - 1)) / (32 / w))) (item_count v) bt a in
+    let node = basic_list_node s m w xs plain hit in
+    let wire : (write_value (list_of s m) (sequence (values xs))).1 ≡ b = subst (λ u. (write_value (list_of s m) u).1 ≡ b) sh.0 canon.1 in
+    let tree : tree_of (list_of s m) b ≡ mix_node (reduce_nodes (chunk_roots b) ((m + (32 / w - 1)) / (32 / w))) (item_count v) =
+        rw (sh.1) (grind (sh.0, node, wire)) in
+    subst (λ x. Builds p r j (root x)) (sym tree) mx
+
+pub vector_items_built : (s : Schema) (k : ℕ) (b : List ℕ) (p q r : Schedule) (refs : List Id) (i : Id) → basic s ≡ false →
+    (read_value (vector_of s k) b).0 → let v = (read_value (vector_of s k) b).1 in
+    Grown p q refs (uniform_trees s (seq_items v)) → Builds q r i (root (reduce_nodes (uniform_trees s (seq_items v)) k)) →
+    Builds p r i (root (tree_of (vector_of s k) b))
+vector_items_built s k b p q r refs i plain ok g bt =
+    let v = (read_value (vector_of s k) b).1 in let xs = seq_items v in
+    let sh = vector_seq s k b ok in
+    let whole = grown_built p q r refs (uniform_trees s xs) i (root (reduce_nodes (uniform_trees s xs) k)) g bt in
+    let node = vector_node s k xs plain sh.2 in
+    let tree : tree_of (vector_of s k) b ≡ reduce_nodes (uniform_trees s xs) k = grind (sh.0, node) in
+    subst (λ x. Builds p r i (root x)) (sym tree) whole
+
+pub vector_basic_built : (s : Schema) (k w : ℕ) (b : List ℕ) (p q : Schedule) (i : Id) → basic s ≡ true → fixed s ≡ some w → Bytes b →
+    (read_value (vector_of s k) b).0 →
+    Builds p q i (root (reduce_nodes (chunk_roots b) ((k + (32 / w - 1)) / (32 / w)))) → Builds p q i (root (tree_of (vector_of s k) b))
+vector_basic_built s k w b p q i plain hit bytes ok bt =
+    let sh = vector_seq s k b ok in let xs = seq_items (read_value (vector_of s k) b).1 in
+    let canon = typed_canonical (vector_of s k) b bytes ok in
+    let node = basic_vector_node s k w xs plain hit in
+    let wire : (write_value (vector_of s k) (sequence (values xs))).1 ≡ b = subst (λ u. (write_value (vector_of s k) u).1 ≡ b) sh.0 canon.1 in
+    let tree : tree_of (vector_of s k) b ≡ reduce_nodes (chunk_roots b) ((k + (32 / w - 1)) / (32 / w)) = grind (sh.0, node, wire) in
+    subst (λ x. Builds p q i (root x)) (sym tree) bt
+
+pub prog_items_built : (s : Schema) (m : ℕ) (b : List ℕ) (p q r t : Schedule) (refs : List Id) (i j : Id) → basic s ≡ false →
+    (read_value (list_of s m) b).0 → let v = (read_value (list_of s m) b).1 in
+    Grown p q refs (uniform_trees s (seq_items v)) → Builds q r i (root (progressive 0 (uniform_trees s (seq_items v)))) →
+    Adds r t j (pair (fetch (table r) i) (length_chunk (item_count v))) →
+    Builds p t j (root (build_tree (progressive_of (list_of s m) []) v false []))
+prog_items_built s m b p q r t refs i j plain ok g bt a =
+    let v = (read_value (list_of s m) b).1 in let xs = seq_items v in
+    let sh = list_seq s m b ok in
+    let whole = grown_built p q r refs (uniform_trees s xs) i (root (progressive 0 (uniform_trees s xs))) g bt in
+    let mx = mixed p r t i j (progressive 0 (uniform_trees s xs)) (item_count v) whole a in
+    let node = progressive_list_node s m xs plain sh.2 in
+    let tree : build_tree (progressive_of (list_of s m) []) v false [] ≡ mix_node (progressive 0 (uniform_trees s xs)) (item_count v) =
+        rw (sh.1) (grind (sh.0, node)) in
+    subst (λ x. Builds p t j (root x)) (sym tree) mx
+
+pub prog_basic_built : (s : Schema) (m w : ℕ) (b : List ℕ) (p q r t : Schedule) (refs : List Id) (i j : Id) → basic s ≡ true → fixed s ≡ some w →
+    Bytes b → (read_value (list_of s m) b).0 → let v = (read_value (list_of s m) b).1 in
+    Grown p q refs (chunk_roots b) → Builds q r i (root (progressive 0 (chunk_roots b))) →
+    Adds r t j (pair (fetch (table r) i) (length_chunk (item_count v))) →
+    Builds p t j (root (build_tree (progressive_of (list_of s m) []) v false []))
+prog_basic_built s m w b p q r t refs i j plain hit bytes ok g bt a =
+    let v = (read_value (list_of s m) b).1 in let xs = seq_items v in
+    let sh = list_seq s m b ok in
+    let canon = typed_canonical (list_of s m) b bytes ok in
+    let whole = grown_built p q r refs (chunk_roots b) i (root (progressive 0 (chunk_roots b))) g bt in
+    let mx = mixed p r t i j (progressive 0 (chunk_roots b)) (item_count v) whole a in
+    let node = progressive_basic_node s m w xs plain hit in
+    let wire : (write_value (list_of s m) (sequence (values xs))).1 ≡ b = subst (λ u. (write_value (list_of s m) u).1 ≡ b) sh.0 canon.1 in
+    let tree : build_tree (progressive_of (list_of s m) []) v false [] ≡ mix_node (progressive 0 (chunk_roots b)) (item_count v) =
+        rw (sh.1) (grind (sh.0, node, wire)) in
+    subst (λ x. Builds p t j (root x)) (sym tree) mx
+
+-- ---- bit leaves read as the native bit types hold them
+
+pub bitvector_bytes : (b : List ℕ) (n : ℕ) → Bytes b → (read_value (bit_vector n) b).0 → BitvectorBytes b n
+bitvector_bytes b n bytes ok = grind (ok, bytes)
+
+pub bitlist_bytes : (b : List ℕ) (n : ℕ) → Bytes b → (read_value (bit_list n) b).0 → BitlistBytes b
+bitlist_bytes b n bytes ok = grind (ok, bytes)
+
+-- What a list, byte list or bit list reads, the progressive type around it writes.
+pub prog_write : (s : Schema) (b : List ℕ) → Bytes b → Progressive s [] → (read_value s b).0 →
+    (write_value (progressive_of s []) (read_value s b).1).0
+prog_write s b bytes pg ok =
+    let valid : Valid (progressive_of s []) = (pg, grind (ok)) in
+    let u = unwrap_read (progressive_of s []) b valid ok in
+    let canon = typed_canonical (progressive_of s []) b bytes u.0 in
+    subst (λ v. (write_value (progressive_of s []) v).0) u.1 canon.0
+
+-- A basic schema's width.
+abbrev pub basic_width : Schema → ℕ
+basic_width boolean = 1
+basic_width (unsigned n) = n
+basic_width _ = 0
+
+pub basic_fixed : (s : Schema) → basic s ≡ true → fixed s ≡ some (basic_width s)
+basic_fixed boolean e = refl
+basic_fixed (unsigned n) e = refl
+basic_fixed (byte_vector _) e = absurd (grind (e))
+basic_fixed (byte_list _) e = absurd (grind (e))
+basic_fixed (bit_vector _) e = absurd (grind (e))
+basic_fixed (bit_list _) e = absurd (grind (e))
+basic_fixed (vector_of _ _) e = absurd (grind (e))
+basic_fixed (list_of _ _) e = absurd (grind (e))
+basic_fixed (container _) e = absurd (grind (e))
+basic_fixed (progressive_of _ _) e = absurd (grind (e))
+basic_fixed (union_of _) e = absurd (grind (e))
+basic_fixed (compatible_union _) e = absurd (grind (e))
+basic_fixed no_fields e = absurd (grind (e))
+basic_fixed (field _ _ _) e = absurd (grind (e))
+basic_fixed none_option e = absurd (grind (e))
+
+-- A node built: it is in the plan's table.
+pub built_ready : (p q : Schedule) (i : Id) (h : List ℕ) → Builds p q i h → Ready (table q) i
+built_ready p q i h bt = bt.2.0
+
+-- One field's node, then the rest's: the trees of all of them.
+pub fields_step : (s : Schema) (d : List Schema) (b : List ℕ) (h : ℕ) (x : List ℕ) (adv : ℕ) (p q r u : Schedule)
+    (refs refs' : List Id) (i : Id) (ts : List Tree) →
+    x ≡ elim (fixed s) [ some n ↦ take n (drop h b) | none ↦ take (list_next d b (h + 4) - at4 b h) (drop (at4 b h) b) ] →
+    adv ≡ elim (fixed s) [ some n ↦ h + n | none ↦ h + 4 ] →
+    Grown p q refs ts → Builds q r i (root (tree_of s x)) →
+    ((ts' : List Tree) → Grown p r (refs ++ [ i ]) ts' → Grown p u refs' (ts' ++ list_trees d b adv)) →
+    Grown p u refs' (ts ++ list_trees (s ∷ d) b h)
+fields_step s d b h x adv p q r u refs refs' i ts xe ae g bt k =
+    let g' = grown_step p q r refs ts i (tree_of s x) g bt in
+    let rest = k (ts ++ [ tree_of s x ]) g' in
+    let tl : list_trees (s ∷ d) b h ≡ tree_of s x ∷ list_trees d b adv =
+        elim (fixed s) as (λ o. fixed s ≡ o → list_trees (s ∷ d) b h ≡ tree_of s x ∷ list_trees d b adv) [
+          some n ↦ λ e. grind (e, xe, ae)
+        | none ↦ λ e. grind (e, xe, ae) ] refl in
+    let shape : (ts ++ [ tree_of s x ]) ++ list_trees d b adv ≡ ts ++ list_trees (s ∷ d) b h =
+        append_assoc ts [ tree_of s x ] (list_trees d b adv) ∙ ap (λ l. ts ++ l) (sym tl) in
+    subst (λ l. Grown p u refs' l) shape rest
+
+-- ---- a named view: a container, or a progressive container of all its fields
+
+pub view_walk : (s : Schema) (d : List Schema) (b : List ℕ) → unwrap s ≡ container (members d) → (read_value s b).0 →
+    let c = container (members d) in
+    (read_value c b).0 × ((read_value s b).1 ≡ (read_value c b).1) × Valid (members d) ×
+    (head_size (member_slots d) < suc (length b)) × Ordered d b 0 × InlineReads d b 0 × PartsRead d b 0 × (length (list_trees d b 0) ≡ length d)
+view_walk s d b shape ok =
+    let c = container (members d) in
+    let back = unwrap_back s b ok in
+    let rc : (read_value c b).0 = subst (λ x. (read_value x b).0) shape back in
+    let valid : Valid s = grind (ok) in
+    let same : (read_value s b).1 ≡ (read_value c b).1 = (unwrap_read s b valid back).1 ∙ ap (λ x. (read_value x b).1) shape in
+    let vc : Valid c = grind (rc) in
+    let w = read_walk d b rc in
+    let len : length (list_trees d b 0) ≡ length d = ap length w.4 ∙ field_trees_length (field_reads (parse_fields (member_slots d) b) d).1 d w.5 in
+    (rc, same, vc.1, w.0, w.1, w.2, w.3, len)
+
+pub view_plain : (s : Schema) (d : List Schema) (b : List ℕ) (p q r : Schedule) (ids : List Id) (i : Id) →
+    s ≡ container (members d) → (read_value s b).0 → Grown p q ids (list_trees d b 0) →
+    Builds q r i (root (reduce_nodes (list_trees d b 0) (length d))) → Builds p r i (root (tree_of s b))
+view_plain s d b p q r ids i sh ok g bt =
+    let rc : (read_value (container (members d)) b).0 = subst (λ x. (read_value x b).0) sh ok in
+    subst (λ x. Builds p r i (root (tree_of x b))) (sym sh) (plain_built d b p q r ids i rc g bt)
+
+pub view_progressive : (s : Schema) (d : List Schema) (b : List ℕ) (word : List ℕ) (p q r t u : Schedule) (ids : List Id) (i j k : Id) →
+    s ≡ progressive_of (container (members d)) (replicate (length d) true) → 0 < length d →
+    chunk_at (pack_bits (replicate (length d) true) false) 0 ≡ word → (read_value s b).0 →
+    Grown p q ids (list_trees d b 0) → Builds q r i (root (progressive 0 (list_trees d b 0))) → Adds r t j word →
+    Adds t u k (pair (fetch (table t) i) (fetch (table t) j)) → Builds p u k (root (tree_of s b))
+view_progressive s d b word p q r t u ids i j k sh pos bits ok g bt a c =
+    let vw = view_walk s d b (ap unwrap sh) ok in
+    let built = progressive_built d b word p q r t u ids i j k pos bits vw.0 g bt a c in
+    let tree : tree_of s b ≡ build_tree (progressive_of (container (members d)) (replicate (length d) true)) (read_value (container (members d)) b).1 false [] =
+        ap (λ v. build_tree s v false []) vw.1 ∙ ap (λ x. build_tree x (read_value (container (members d)) b).1 false []) sh in
+    subst (λ x. Builds p u k (root x)) (sym tree) built

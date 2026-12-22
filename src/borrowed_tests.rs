@@ -82,6 +82,7 @@ macro_rules! agree {
                 if let (Ok(v), Ok(s)) = (&v, &s) {
                     accepted += 1;
                     assert!(v.as_bytes() == &b[..] && v.to_struct() == *s, "{at}: the view reads as the struct");
+                    assert_eq!(Ok(v.hash_tree_root()), schema.hash_tree_root(&d.as_ref().unwrap()), "{at}: the view's root is the value's");
                     assert!(fields(v, s), "{at}: the view's fields are the struct's");
                 } else {
                     refused += 1;
@@ -184,6 +185,7 @@ fn a_million_empty_transactions_check_in_one_pass() {
         let txs = v.body().execution_payload().transactions();
         assert_eq!(txs.len(), 1 << 20);
         assert!(txs.get((1 << 20) - 1).unwrap().as_bytes().is_empty() && txs.get(1 << 20).is_none());
+        assert_eq!(Ok(v.hash_tree_root()), b.hash_tree_root(false));
         txs.as_bytes().as_ptr() as usize - bytes.as_ptr() as usize
     };
     let at = table + 4 * 777_777;
