@@ -62,6 +62,7 @@ def history_section(s):
         if r['op'] == 'HashTreeRoot': old[(r['commit'], r['case'], r['variant'])].append(float(r['sample_ns']))
     then = load_samples(os.path.join(DATA, 'old-samples.csv'))
     lib = lambda src, c: min(med(v) for (l, _, cc, o), v in src.items() if l == 'libssz' and cc == c and o == 'HashTreeRoot')
+    first = load_samples(os.path.join(DATA, 'rattle-f80370a.csv'))
     lean, ver, close = raw('lean-roots'), raw('versions'), raw('close')
     fin = raw('final')
     def packed(sha, c):
@@ -71,12 +72,12 @@ def history_section(s):
         if sha == '0ebda3d': return ratio(lean[(c, 'HashTreeRoot')], sha)
         if c == 'state-mainnet': return ratio(ver[(c, 'HashTreeRoot')], sha)
         if sha == 'bba4519': return ratio(close[(c, 'HashTreeRoot')], 'ours')
-        return med(s[('rattle-ssz-packed', 'avx512', c, 'HashTreeRoot')]) / lib(s, c)
+        return med(first[('rattle-ssz-packed', 'avx512', c, 'HashTreeRoot')]) / lib(s, c)
     def structs(sha, c):
         if sha == '33277dc': return ratio(fin[(c, 'HashTreeRoot')], sha + '-structs')
         if sha == '0ebda3d': return ratio(lean[(c, 'HashTreeRoot')], sha + '-structs')
         if sha == 'bba4519': return ratio(close[(c, 'HashTreeRoot')], 'ours-structs') if c.startswith('block') else ratio(ver[(c, 'HashTreeRoot')], sha + '-structs')
-        if sha == 'f80370a': return med(s[(US, 'avx512', c, 'HashTreeRoot')]) / lib(s, c)
+        if sha == 'f80370a': return med(first[(US, 'avx512', c, 'HashTreeRoot')]) / lib(s, c)
     shas = HISTORY
     series = [('Mainnet state, packed record', [packed(h, 'state-mainnet') for h in shas], 'var(--fg-muted)'),
               ('Mainnet block, packed record', [packed(h, 'block-mainnet') for h in shas], 'var(--line-strong)'),
@@ -117,7 +118,7 @@ def portable_section(s):
     r = [t[('portable', c, 'HashTreeRoot')] / lib[(c, 'HashTreeRoot')] for c in ('state-mainnet', 'state-minimal')]
     return section('builds', 'Without AVX-512, libssz hashes faster',
         f"""<p>This is the weak spot. libssz uses the CPU’s SHA instructions. Rattle’s verified assembly has none, so we hash many blocks side by side instead, and that needs wide registers. On a CPU without AVX-512 a mainnet block’s root takes {b['portable']:.1f} times libssz’s time, and a state’s {min(r):.1f} to {max(r):.1f} times. Decoding and encoding don’t change. You decided we don’t modify Rattle, so this stays.</p>
-<div class="fig">{st}<div class="cap">Both of our builds at commit f80370a. Proved builds run on x86-64 Linux only, the one target Rattle has. The same source passes its tests on ARM64 and RISC-V when ordinary rustc compiles it, but then rustc is trusted.</div></div>""")
+<div class="fig">{st}<div class="cap">Proved builds run on x86-64 Linux only, the one target Rattle has. The same source passes its tests on ARM64 and RISC-V when ordinary rustc compiles it, but then rustc is trusted.</div></div>""")
 
 def page(t, libs, s):
     fin = raw('final')
@@ -140,7 +141,7 @@ def page(t, libs, s):
 <p>Each cell is a library’s time over the best time in its column. 1.00 marks the winner, and darker is better.</p><div class="fig">{heat(t, libs)}</div>
 <h3>The same numbers as times</h3><p>Bars past six times ours are cut and marked with an arrow.</p><div class="fig">{small_multiples(t, libs)}</div>
 <h3>Decode, hash, encode</h3><p>What it costs to take a value in, root it and write it out again. Hashing dominates.</p><div class="fig">{stacked(t, libs)}</div>
-<div class="cap">Every Rust library was built twice, with and without AVX, and the faster build counts: on this cloud machine, SHA code built with AVX ran over 100 times slower. The benchmark’s fourth fixture, a minimal-preset block, follows an older limit that our types no longer have, so it is left out. dynamic-ssz appears twice, as generated code and as reflection.</div>''')}
+<div class="cap">Each library ran on its own here, so differences under 10% mean little; the paired runs above settle the close ones. Every Rust library was built twice, with and without AVX, and the faster build counts: on this cloud machine, SHA code built with AVX ran over 100 times slower. The benchmark’s fourth fixture, a minimal-preset block, follows an older limit that our types no longer have, so it is left out. dynamic-ssz appears twice, as generated code and as reflection.</div>''')}
 {gloas_section()}
 {forks_section()}
 {cached_section()}
