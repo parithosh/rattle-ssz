@@ -7,14 +7,20 @@ use crate::{Error, Schema, Value, add, append_bytes, encode_uint32, header_size}
 use crate::expr::copy_schema;
 
 /// Streams the encoding of a borrowed value in chunks, without building it.
-/// Besides the borrows it holds two counters. Each `write` walks down to its window and back: it keeps one
-/// frame per schema level, the field widths of the sequences on that path, and at most one leaf's bytes.
+/// It walks down to a window of the encoding and back, which takes time for each item on the way. So a small `write`
+/// takes its bytes from a window of a 64th of the encoding, which the encoder holds: the whole encoding takes some
+/// hundred walks, whatever the budget. A walk keeps one frame per schema level, the field widths of the sequences on
+/// its path, and at most one leaf's bytes.
 pub struct ValueEncoder<'a> {
     schema: &'a Schema,
     value: &'a Value,
     pos: usize,
     len: usize,
+    // The bytes from `pos` on that are written already: `ahead` past its first `used`.
+    ahead: Vec<u8>,
+    used: usize,
     ghost valid: { (specs.write_value schema.now value.now).0 × (len ≡ length (specs.write_value schema.now value.now).1) × (pos ≤ len) },
+    ghost ready: { (used ≤ length ahead) × (drop used ahead ≡ take (length ahead - used) (drop pos (specs.write_value schema.now value.now).1)) },
 }
 
 impl ValueEncoder<'_> {
@@ -32,7 +38,22 @@ impl ValueEncoder<'_> {
     {
         let left = self.len - self.pos;
         let n = if budget < left { budget } else { left };
-        self.schema.emit(self.value, self.pos, n, out);
+        let window = self.len / 64;
+        if n >= window {
+            self.schema.emit(self.value, self.pos, n, out);
+            self.ahead = Vec::new();
+            self.used = 0;
+            self.pos += n;
+            return n;
+        }
+        if self.ahead.len() - self.used < n {
+            let mut next = Vec::with_capacity(window);
+            self.schema.emit(self.value, self.pos, window, &mut next);
+            self.ahead = next;
+            self.used = 0;
+        }
+        append_window(out, &self.ahead, self.used, n);
+        self.used += n;
         self.pos += n;
         n
     }
@@ -45,7 +66,7 @@ impl Schema {
         ensures { let r = specs.write_value self.now value.now in elim result [ Ok w ↦ r.0 × (w.schema.now ≡ self.now) × (w.value.now ≡ value.now) × (w.pos ≡ 0) × (w.len ≡ length r.1) | Err e ↦ (r.0 → ⊥) ] }
     {
         match self.encoded_size(value) {
-            Ok(len) => Ok(ValueEncoder { schema: self, value, pos: 0, len }),
+            Ok(len) => Ok(ValueEncoder { schema: self, value, pos: 0, len, ahead: Vec::new(), used: 0 }),
             Err(e) => Err(e),
         }
     }

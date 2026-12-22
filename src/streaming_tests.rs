@@ -333,3 +333,18 @@ fn stream_decoder_waits_for_a_vectors_header() {
         }
     }
 }
+
+#[test]
+fn value_encoder_small_budgets_do_not_walk_each_time() {
+    // A walk over the items before each window would be about 10^9 steps.
+    let schema = Schema::List(Box::new(Schema::ByteList(2)), 1 << 16);
+    let value = Value::Sequence((0..1u32 << 16).map(|i| Value::Bytes(vec![i as u8; (i % 3) as usize])).collect());
+    let expected = schema.encode(&value).unwrap();
+    let start = std::time::Instant::now();
+    let mut writer = schema.value_encoder(&value).unwrap();
+    let mut out = Vec::new();
+    while writer.write(&mut out, 7) > 0 {}
+    assert_eq!(writer.remaining(), 0);
+    assert!(out == expected);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
