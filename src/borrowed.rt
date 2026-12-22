@@ -1,0 +1,985 @@
+#![dialect(Rust)]
+
+//! Borrowed views: SSZ bytes checked once, then read where they lie, with no copy and no struct.
+//!
+//! A kind (`Kind`) is a type of SSZ value that checks bytes in place: refused exactly as `decode_kind` refuses them,
+//! or accepted exactly where `read_value` reads them. A container's fields are a type-level list, `Cons<A, Cons<B,
+//! Nil>>`, checked by one generic walk in `decode_kind`'s order: the fields in place, the offset table, then the
+//! parts at offsets. `tools/borrowed.py` writes the named containers of each fork in the submodules: each names its
+//! fields with a marker type of its own, so a container's field list holds the views of the containers inside it
+//! by name.
+
+use crate::Error;
+use core::marker::PhantomData;
+
+pub mod deneb;
+pub mod electra;
+pub mod fulu;
+pub mod gloas;
+
+ghost { use Rattle.ssz.specs };
+ghost { from std.Bool use cond };
+ghost { use Rattle.ssz.specs.Borrowed };
+ghost { from Rattle.ssz.types use Error };
+ghost { use Rattle.ssz.specs.StructsList };
+ghost { from native.List use get_or, get_elem? };
+
+/// A kind of SSZ value, checked where its bytes lie.
+pub trait Kind: Sized {
+    ghost schema: { Bool → specs.Schema };
+    ghost model: { Self → specs.Value };
+    ghost positive: { (m : Bool) → specs.Valid (schema m) → specs.Positive (specs.fixed (schema m)) };
+
+    /// Whether the schema is valid.
+    fn valid(minimal: bool) -> bool
+        ensures { (result ≡ true) ↔ (specs.Valid (schema minimal) × (specs.is_none_option (schema minimal) ≡ false)) };
+
+    /// The width every value has, if they all have one.
+    fn width(minimal: bool) -> Option<usize>
+        requires { specs.Valid (schema minimal) }
+        ensures { result ≡ specs.fixed (schema minimal) };
+
+    /// Refuses the bytes as `decode_kind` does, or accepts them as `read_value` does.
+    fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error>
+        requires { specs.Valid (schema minimal) }
+        requires { length bytes.now < 2 ^ 32 }
+        ensures { elim result [ Ok _ ↦ (specs.read_value (schema minimal) bytes.now).0 | Err e ↦ specs.decode_kind (schema minimal) bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ]) ] };
+}
+
+/// A view made from checked bytes.
+pub trait At<'a>: Kind {
+    fn at(bytes: &'a [u8], minimal: bool) -> Self
+        requires { (specs.read_value (Self-Kind.schema minimal) bytes.now).0 }
+        ensures { Self-Kind.model result ≡ (specs.read_value (Self-Kind.schema minimal) bytes.now).1 };
+}
+
+/// The offset written at `at`.
+#[inline(always)]
+#[total]
+fn offset_at(bytes: &[u8], at: usize) -> usize
+    requires { at + 4 ≤ length bytes.now }
+    ensures { result ≡ Borrowed.at4 bytes.now at }
+{
+    let w = bytes.split_at(at).1.split_at(4).0;
+    u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as usize
+}
+
+impl Kind for u64 {
+    ghost schema = { λ m. specs.unsigned 8 };
+    ghost model = { λ x. specs.number 8 x };
+    ghost positive = { λ m v. Borrowed.width_positive 7 };
+
+    #[inline(always)]
+    #[total]
+    fn valid(_minimal: bool) -> bool { true }
+
+    #[inline(always)]
+    #[total]
+    fn width(_minimal: bool) -> Option<usize> { Some(8) }
+
+    #[inline(always)]
+    #[total]
+    fn check_at(bytes: &[u8], _minimal: bool) -> Result<(), Error> {
+        if bytes.len() != 8 { return Err(Error::Length); }
+        Ok(())
+    }
+}
+
+impl<'a> At<'a> for u64 {
+    #[inline(always)]
+    #[total]
+    fn at(bytes: &'a [u8], _minimal: bool) -> u64 {
+        u64::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])
+    }
+}
+
+impl Kind for u8 {
+    ghost schema = { λ m. specs.unsigned 1 };
+    ghost model = { λ x. specs.number 1 x };
+    ghost positive = { λ m v. Borrowed.width_positive 0 };
+
+    #[inline(always)]
+    #[total]
+    fn valid(_minimal: bool) -> bool { true }
+
+    #[inline(always)]
+    #[total]
+    fn width(_minimal: bool) -> Option<usize> { Some(1) }
+
+    #[inline(always)]
+    #[total]
+    fn check_at(bytes: &[u8], _minimal: bool) -> Result<(), Error> {
+        if bytes.len() != 1 { return Err(Error::Length); }
+        Ok(())
+    }
+}
+
+impl<'a> At<'a> for u8 {
+    #[inline(always)]
+    #[total]
+    fn at(bytes: &'a [u8], _minimal: bool) -> u8 { bytes[0] }
+}
+
+impl Kind for bool {
+    ghost schema = { λ m. specs.boolean };
+    ghost model = { λ x. specs.truth x };
+    ghost positive = { λ m v. Borrowed.width_positive 0 };
+
+    #[inline(always)]
+    #[total]
+    fn valid(_minimal: bool) -> bool { true }
+
+    #[inline(always)]
+    #[total]
+    fn width(_minimal: bool) -> Option<usize> { Some(1) }
+
+    #[inline(always)]
+    #[total]
+    fn check_at(bytes: &[u8], _minimal: bool) -> Result<(), Error> {
+        if bytes.len() != 1 { return Err(Error::Length); }
+        if bytes[0] > 1 { return Err(Error::Boolean); }
+        Ok(())
+    }
+}
+
+impl<'a> At<'a> for bool {
+    #[inline(always)]
+    #[total]
+    fn at(bytes: &'a [u8], _minimal: bool) -> bool { bytes[0] == 1 }
+}
+
+impl<const N: usize> Kind for [u8; N] {
+    ghost schema = { λ m. specs.byte_vector N };
+    ghost model = { λ x. specs.octets x };
+    ghost positive = { λ m v. v.0 };
+
+    #[inline(always)]
+    #[total]
+    fn valid(_minimal: bool) -> bool { N > 0 && N <= 4294967295 }
+
+    #[inline(always)]
+    #[total]
+    fn width(_minimal: bool) -> Option<usize> { Some(N) }
+
+    #[inline(always)]
+    #[total]
+    fn check_at(bytes: &[u8], _minimal: bool) -> Result<(), Error> {
+        if bytes.len() != N { return Err(Error::Length); }
+        Ok(())
+    }
+}
+
+impl<'a, const N: usize> At<'a> for [u8; N] {
+    #[inline(always)]
+    #[total]
+    fn at(bytes: &'a [u8], _minimal: bool) -> [u8; N] {
+        match crate::decode_fixed::<N>(bytes) { Ok(a) => a, Err(_) => [0u8; N] }
+    }
+}
+
+/// A checked 256-bit number, as its 32 little-endian bytes.
+#[derive(Clone, Copy)]
+pub struct U256<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> U256<'a> {
+    #[inline]
+    #[total]
+    pub fn as_bytes(&self) -> &'a [u8] { self.bytes }
+}
+
+impl<'a> Kind for U256<'a> {
+    ghost schema = { λ m. specs.unsigned 32 };
+    ghost model = { λ x. specs.wide x.bytes.now };
+    ghost positive = { λ m v. Borrowed.width_positive 31 };
+
+    #[inline(always)]
+    #[total]
+    fn valid(_minimal: bool) -> bool { true }
+
+    #[inline(always)]
+    #[total]
+    fn width(_minimal: bool) -> Option<usize> { Some(32) }
+
+    #[inline(always)]
+    #[total]
+    fn check_at(bytes: &[u8], _minimal: bool) -> Result<(), Error> {
+        if bytes.len() != 32 { return Err(Error::Length); }
+        Ok(())
+    }
+}
+
+impl<'a> At<'a> for U256<'a> {
+    #[inline(always)]
+    #[total]
+    fn at(bytes: &'a [u8], _minimal: bool) -> U256<'a> { U256 { bytes } }
+}
+
+/// Bytes of an SSZ leaf whose size the preset may set (`S` in the minimal preset, `L` in mainnet), checked.
+macro_rules! leaf_view {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Clone, Copy)]
+        pub struct $name<'a, const S: usize, const L: usize> {
+            bytes: &'a [u8],
+            minimal: bool,
+        }
+
+        impl<'a, const S: usize, const L: usize> $name<'a, S, L> {
+            /// The bytes, as checked.
+            #[inline]
+            #[total]
+            pub fn as_bytes(&self) -> &'a [u8] { self.bytes }
+        }
+
+        impl<'a, const S: usize, const L: usize> At<'a> for $name<'a, S, L> {
+            #[inline(always)]
+            #[total]
+            fn at(bytes: &'a [u8], minimal: bool) -> $name<'a, S, L> { $name { bytes, minimal } }
+        }
+    };
+}
+
+leaf_view!(Bytes, "A byte vector.");
+leaf_view!(ByteList, "A byte list.");
+leaf_view!(BitVector, "A bit vector.");
+leaf_view!(BitList, "A bit list.");
+
+impl<'a, const S: usize, const L: usize> Kind for Bytes<'a, S, L> {
+    ghost schema = { λ m. specs.byte_vector (cond m S L) };
+    ghost model = { λ x. specs.octets x.bytes.now };
+    ghost positive = { λ m v. v.0 };
+
+    #[inline(always)]
+    #[total]
+    fn valid(minimal: bool) -> bool {
+        let n = if minimal { S } else { L };
+        n > 0 && n <= 4294967295
+    }
+
+    #[inline(always)]
+    #[total]
+    fn width(minimal: bool) -> Option<usize> { Some(if minimal { S } else { L }) }
+
+    #[inline(always)]
+    #[total]
+    fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> {
+        if bytes.len() != if minimal { S } else { L } { return Err(Error::Length); }
+        Ok(())
+    }
+}
+
+impl<'a, const S: usize, const L: usize> Kind for ByteList<'a, S, L> {
+    ghost schema = { λ m. specs.byte_list (cond m S L) };
+    ghost model = { λ x. specs.octets x.bytes.now };
+    ghost positive = { λ m v. tt };
+
+    #[inline(always)]
+    #[total]
+    fn valid(_minimal: bool) -> bool { true }
+
+    #[inline(always)]
+    #[total]
+    fn width(_minimal: bool) -> Option<usize> { None }
+
+    #[inline(always)]
+    #[total]
+    fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> {
+        if bytes.len() > if minimal { S } else { L } { return Err(Error::Length); }
+        Ok(())
+    }
+}
+
+impl<'a, const S: usize, const L: usize> Kind for BitVector<'a, S, L> {
+    ghost schema = { λ m. specs.bit_vector (cond m S L) };
+    ghost model = { λ x. specs.leaf_value (specs.bit_vector (cond x.minimal S L)) x.bytes.now };
+    ghost positive = { λ m v. Borrowed.one_plus_positive ((cond m S L - 1) / 8) };
+
+    #[inline(always)]
+    #[total]
+    fn valid(minimal: bool) -> bool {
+        let n = if minimal { S } else { L };
+        n > 0 && (n - 1) / 8 < 4294967295
+    }
+
+    #[inline(always)]
+    #[total]
+    fn width(minimal: bool) -> Option<usize> {
+        let n = if minimal { S } else { L };
+        Some(1 + n.saturating_sub(1) / 8)
+    }
+
+    #[inline(always)]
+    #[total]
+    fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> {
+        let n = if minimal { S } else { L };
+        if bytes.len() != 1 + n.saturating_sub(1) / 8 { return Err(Error::Length); }
+        if !crate::bitvector_padding(bytes[bytes.len() - 1], n) { return Err(Error::Length); }
+        Ok(())
+    }
+}
+
+impl<'a, const S: usize, const L: usize> Kind for BitList<'a, S, L> {
+    ghost schema = { λ m. specs.bit_list (cond m S L) };
+    ghost model = { λ x. specs.leaf_value (specs.bit_list (cond x.minimal S L)) x.bytes.now };
+    ghost positive = { λ m v. tt };
+
+    #[inline(always)]
+    #[total]
+    fn valid(_minimal: bool) -> bool { true }
+
+    #[inline(always)]
+    #[total]
+    fn width(_minimal: bool) -> Option<usize> { None }
+
+    #[inline(always)]
+    #[total]
+    fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> {
+        if bytes.is_empty() { return Err(Error::Length); }
+        if let Err(e) = crate::bitlist_length(bytes.len(), bytes[bytes.len() - 1], if minimal { S } else { L }) { return Err(e); }
+        Ok(())
+    }
+}
+
+/// Items of `T`, `w` bytes each, one after another: each checked in turn.
+#[inline]
+#[total]
+fn check_rows<T: Kind>(bytes: &[u8], w: usize, minimal: bool) -> Result<(), Error>
+    requires { specs.Valid (T-Kind.schema minimal) }
+    requires { specs.fixed (T-Kind.schema minimal) ≡ Some w }
+    requires { 0 < w }
+    requires { length bytes.now % w ≡ 0 }
+    requires { length bytes.now < 2 ^ 32 }
+    ensures { let rs = StructsList.rows w (length bytes.now / w) bytes.now in elim result [ Ok _ ↦ (StructsList.uniform_reads (T-Kind.schema minimal) rs).0 | Err e ↦ Borrowed.uniform_err (T-Kind.schema minimal) rs ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ]) ] }
+{
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (item, more) = rest.split_at(w);
+        if let Err(e) = T::check_at(item, minimal) { return Err(e); }
+        rest = more;
+    }
+    Ok(())
+}
+
+/// `count` items of `T` at offsets, the first ending the header: every offset in order, then each item in turn.
+#[inline]
+#[total]
+fn check_items<T: Kind>(bytes: &[u8], count: usize, minimal: bool) -> Result<(), Error>
+    requires { specs.Valid (T-Kind.schema minimal) }
+    requires { specs.fixed (T-Kind.schema minimal) ≡ None }
+    requires { 0 < count }
+    requires { 4 * count ≤ length bytes.now }
+    requires { get_or (specs.item_ends count bytes.now) 0 0 ≡ 4 * count }
+    requires { length bytes.now < 2 ^ 32 }
+    ensures { let xs = specs.parse_fields (specs.pointers count) bytes.now in elim result [ Ok _ ↦ specs.AcceptFields (specs.pointers count) bytes.now × (StructsList.uniform_reads (T-Kind.schema minimal) xs).0 | Err e ↦ cond (specs.accept_fields_ok (specs.pointers count) bytes.now) (Borrowed.uniform_err (T-Kind.schema minimal) xs) (Some specs.err_offset) ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ]) ] }
+{
+    let size = bytes.len();
+    let mut prev = 4 * count;
+    let mut k: usize = 0;
+    while k + 1 < count {
+        let next = offset_at(bytes, 4 * (k + 1));
+        if next < prev || next > size { return Err(Error::Offset); }
+        prev = next;
+        k += 1;
+    }
+    let mut i: usize = 0;
+    let mut start = 4 * count;
+    while i < count {
+        let end = if i + 1 < count { offset_at(bytes, 4 * (i + 1)) } else { size };
+        if let Err(e) = T::check_at(bytes.split_at(end).0.split_at(start).1, minimal) { return Err(e); }
+        start = end;
+        i += 1;
+    }
+    Ok(())
+}
+
+/// A checked list of at most `L` items of `T` (`S` in the minimal preset).
+#[derive(Clone, Copy)]
+#[keyed_by(Kind)]
+pub struct List<'a, T: Kind, const S: usize, const L: usize> {
+    bytes: &'a [u8],
+    minimal: bool,
+    item: PhantomData<T>,
+    ghost ok: { (specs.read_value (specs.list_of (T-Kind.schema minimal) (cond minimal S L)) bytes.now).0 },
+}
+
+impl<'a, T: At<'a>, const S: usize, const L: usize> List<'a, T, S, L> {
+    /// How many items it holds.
+    #[inline]
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ Borrowed.item_count (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 }
+    {
+        match T::width(self.minimal) {
+            Some(w) => self.bytes.len() / w,
+            None => if self.bytes.is_empty() { 0 } else { offset_at(self.bytes, 0) / 4 },
+        }
+    }
+
+    /// Whether it holds no items.
+    #[inline]
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { (result ≡ true) ↔ (Borrowed.item_count (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 ≡ 0) }
+    {
+        self.len() == 0
+    }
+
+    /// The bytes of item `i`, of `n`.
+    #[inline]
+    #[total]
+    fn item(&self, i: usize, n: usize) -> &'a [u8]
+        requires { n ≡ Borrowed.item_count (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 }
+        requires { i < n }
+        ensures { let r = specs.read_value (T-Kind.schema self.now.minimal) result.now in r.0 × (Borrowed.item_value (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 i ≡ r.1) }
+    {
+        match T::width(self.minimal) {
+            Some(w) => self.bytes.split_at(i * w).1.split_at(w).0,
+            None => {
+                let start = offset_at(self.bytes, 4 * i);
+                let end = if i + 1 < n { offset_at(self.bytes, 4 * (i + 1)) } else { self.bytes.len() };
+                self.bytes.split_at(end).0.split_at(start).1
+            }
+        }
+    }
+
+    /// Item `i`, read where it lies, or `None` past the end: two offsets read, in constant time.
+    #[inline]
+    #[total]
+    pub fn get(&self, i: usize) -> Option<T>
+        ensures { let v = (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 in elim result [ None ↦ Borrowed.item_count v ≤ i | Some x ↦ (i < Borrowed.item_count v) × (T-Kind.model x ≡ Borrowed.item_value v i) ] }
+    {
+        let n = self.len();
+        if i >= n { return None; }
+        Some(T::at(self.item(i, n), self.minimal))
+    }
+
+    /// The bytes, as checked: the list's encoding.
+    #[inline]
+    #[total]
+    pub fn as_bytes(&self) -> &'a [u8]
+        ensures { result.now ≡ self.now.bytes.now }
+    {
+        self.bytes
+    }
+}
+
+impl<'a, T: Kind, const S: usize, const L: usize> Kind for List<'a, T, S, L> {
+    ghost schema = { λ m. specs.list_of (T-Kind.schema m) (cond m S L) };
+    ghost model = { λ x. (specs.read_value (specs.list_of (T-Kind.schema x.minimal) (cond x.minimal S L)) x.bytes.now).1 };
+    ghost positive = { λ m v. tt };
+
+    #[inline(always)]
+    #[total]
+    fn valid(minimal: bool) -> bool { T::valid(minimal) }
+
+    #[inline(always)]
+    #[total]
+    fn width(_minimal: bool) -> Option<usize> { None }
+
+    #[inline]
+    #[total]
+    fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> {
+        let n = if minimal { S } else { L };
+        match T::width(minimal) {
+            Some(w) => {
+                if bytes.len() % w != 0 || bytes.len() / w > n { return Err(Error::Length); }
+                check_rows::<T>(bytes, w, minimal)
+            }
+            None => {
+                if bytes.is_empty() { return Ok(()); }
+                if bytes.len() < 4 { return Err(Error::Length); }
+                let first = offset_at(bytes, 0);
+                if first == 0 || bytes.len() < first || first % 4 != 0 { return Err(Error::Offset); }
+                if first / 4 > n { return Err(Error::Length); }
+                check_items::<T>(bytes, first / 4, minimal)
+            }
+        }
+    }
+}
+
+impl<'a, T: Kind, const S: usize, const L: usize> At<'a> for List<'a, T, S, L> {
+    #[inline(always)]
+    #[total]
+    fn at(bytes: &'a [u8], minimal: bool) -> List<'a, T, S, L> { List { bytes, minimal, item: PhantomData } }
+}
+
+/// A checked vector of `L` items of `T` (`S` in the minimal preset).
+#[derive(Clone, Copy)]
+#[keyed_by(Kind)]
+pub struct Vector<'a, T: Kind, const S: usize, const L: usize> {
+    bytes: &'a [u8],
+    minimal: bool,
+    item: PhantomData<T>,
+    ghost ok: { (specs.read_value (specs.vector_of (T-Kind.schema minimal) (cond minimal S L)) bytes.now).0 },
+}
+
+impl<'a, T: At<'a>, const S: usize, const L: usize> Vector<'a, T, S, L> {
+    /// How many items it holds: `L`, or `S` in the minimal preset.
+    #[inline]
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ Borrowed.item_count (specs.read_value (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 }
+    {
+        if self.minimal { S } else { L }
+    }
+
+    /// The bytes of item `i`, of `n`.
+    #[inline]
+    #[total]
+    fn item(&self, i: usize, n: usize) -> &'a [u8]
+        requires { n ≡ Borrowed.item_count (specs.read_value (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 }
+        requires { i < n }
+        ensures { let r = specs.read_value (T-Kind.schema self.now.minimal) result.now in r.0 × (Borrowed.item_value (specs.read_value (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 i ≡ r.1) }
+    {
+        match T::width(self.minimal) {
+            Some(w) => self.bytes.split_at(i * w).1.split_at(w).0,
+            None => {
+                let start = offset_at(self.bytes, 4 * i);
+                let end = if i + 1 < n { offset_at(self.bytes, 4 * (i + 1)) } else { self.bytes.len() };
+                self.bytes.split_at(end).0.split_at(start).1
+            }
+        }
+    }
+
+    /// Item `i`, read where it lies, or `None` past the end.
+    #[inline]
+    #[total]
+    pub fn get(&self, i: usize) -> Option<T>
+        ensures { let v = (specs.read_value (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 in elim result [ None ↦ Borrowed.item_count v ≤ i | Some x ↦ (i < Borrowed.item_count v) × (T-Kind.model x ≡ Borrowed.item_value v i) ] }
+    {
+        let n = self.len();
+        if i >= n { return None; }
+        Some(T::at(self.item(i, n), self.minimal))
+    }
+
+    /// The bytes, as checked: the vector's encoding.
+    #[inline]
+    #[total]
+    pub fn as_bytes(&self) -> &'a [u8]
+        ensures { result.now ≡ self.now.bytes.now }
+    {
+        self.bytes
+    }
+}
+
+impl<'a, T: Kind, const S: usize, const L: usize> Kind for Vector<'a, T, S, L> {
+    ghost schema = { λ m. specs.vector_of (T-Kind.schema m) (cond m S L) };
+    ghost model = { λ x. (specs.read_value (specs.vector_of (T-Kind.schema x.minimal) (cond x.minimal S L)) x.bytes.now).1 };
+    ghost positive = { λ m v. Borrowed.vector_positive (T-Kind.schema m) (cond m S L) v.0 (T-Kind.positive m v.1) };
+
+    #[inline(always)]
+    #[total]
+    fn valid(minimal: bool) -> bool {
+        let n = if minimal { S } else { L };
+        if n == 0 || !T::valid(minimal) { return false; }
+        match T::width(minimal) {
+            Some(w) => w <= 4294967295 / n,
+            None => 4 <= 4294967295 / n,
+        }
+    }
+
+    #[inline(always)]
+    #[total]
+    fn width(minimal: bool) -> Option<usize> {
+        let n = if minimal { S } else { L };
+        match T::width(minimal) { Some(w) => Some(w * n), None => None }
+    }
+
+    #[inline]
+    #[total]
+    fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> {
+        let n = if minimal { S } else { L };
+        match T::width(minimal) {
+            Some(w) => {
+                if bytes.len() != w * n { return Err(Error::Length); }
+                check_rows::<T>(bytes, w, minimal)
+            }
+            None => {
+                if bytes.len() < 4 * n { return Err(Error::Length); }
+                if offset_at(bytes, 0) != 4 * n { return Err(Error::Offset); }
+                check_items::<T>(bytes, n, minimal)
+            }
+        }
+    }
+}
+
+impl<'a, T: Kind, const S: usize, const L: usize> At<'a> for Vector<'a, T, S, L> {
+    #[inline(always)]
+    #[total]
+    fn at(bytes: &'a [u8], minimal: bool) -> Vector<'a, T, S, L> { Vector { bytes, minimal, item: PhantomData } }
+}
+
+/// A kind that a progressive type can wrap: a list, a byte list or a bit list.
+pub trait Listy: Kind {
+    ghost listy: { (m : Bool) → specs.Progressive (Self-Kind.schema m) [] };
+}
+
+impl<'a, T: Kind, const S: usize, const L: usize> Listy for List<'a, T, S, L> {
+    ghost listy = { λ m. refl };
+}
+
+impl<'a, const S: usize, const L: usize> Listy for ByteList<'a, S, L> {
+    ghost listy = { λ m. refl };
+}
+
+impl<'a, const S: usize, const L: usize> Listy for BitList<'a, S, L> {
+    ghost listy = { λ m. refl };
+}
+
+/// A progressive list, byte list or bit list: read as the kind inside it.
+#[derive(Clone, Copy)]
+pub struct Prog<K> {
+    inner: K,
+}
+
+impl<K: Listy> Kind for Prog<K> {
+    ghost schema = { λ m. specs.progressive_of (K-Kind.schema m) [] };
+    ghost model = { λ x. K-Kind.model x.inner };
+    ghost positive = { λ m v. K-Kind.positive m v.1 };
+
+    #[inline(always)]
+    #[total]
+    fn valid(minimal: bool) -> bool { K::valid(minimal) }
+
+    #[inline(always)]
+    #[total]
+    fn width(minimal: bool) -> Option<usize> { K::width(minimal) }
+
+    #[inline(always)]
+    #[total]
+    fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> { K::check_at(bytes, minimal) }
+}
+
+impl<'a, K: Listy + At<'a>> At<'a> for Prog<K> {
+    #[inline(always)]
+    #[total]
+    fn at(bytes: &'a [u8], minimal: bool) -> Prog<K> { Prog { inner: K::at(bytes, minimal) } }
+}
+
+impl<K: Listy + Copy> Prog<K> {
+    /// The list inside.
+    #[inline]
+    #[total]
+    pub fn inner(&self) -> K { self.inner }
+}
+
+/// The fields of a container, first to last: `Cons<A, Cons<B, Nil>>`.
+pub trait Fields {
+    ghost members: { Bool → List specs.Schema };
+    ghost wide: { (m : Bool) → specs.Valid (specs.members (members m)) → Borrowed.Wide (members m) };
+
+    /// Whether the members are valid fields.
+    fn valid(minimal: bool) -> bool
+        ensures { (result ≡ true) ↔ (specs.Valid (specs.members (members minimal)) × (specs.has_none (specs.members (members minimal)) ≡ false)) };
+
+    /// The size of the fixed part, if below 2 ^ 32.
+    fn size(minimal: bool) -> Option<usize>
+        requires { specs.Valid (specs.members (members minimal)) }
+        ensures { elim result [ Some h ↦ (h ≡ specs.section_size (specs.members (members minimal))) × (h < 2 ^ 32) | None ↦ 2 ^ 32 ≤ specs.section_size (specs.members (members minimal)) ] };
+
+    /// The width of every value, if they all have one.
+    fn fixed(minimal: bool) -> Option<usize>
+        requires { specs.Valid (specs.members (members minimal)) }
+        requires { specs.section_size (specs.members (members minimal)) < 2 ^ 32 }
+        ensures { result ≡ specs.fixed (specs.members (members minimal)) };
+
+    /// The fields in place, from `h`.
+    fn inline(bytes: &[u8], h: usize, minimal: bool) -> Result<(), Error>
+        requires { specs.Valid (specs.members (members minimal)) }
+        requires { h + specs.head_size (Borrowed.member_slots (members minimal)) ≤ length bytes.now }
+        requires { length bytes.now < 2 ^ 32 }
+        ensures { elim result [ Ok _ ↦ Borrowed.InlineReads (members minimal) bytes.now h | Err e ↦ Borrowed.list_inline (members minimal) bytes.now h ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ]) ] };
+
+    /// Where the next part at an offset starts, from `h`.
+    fn next(bytes: &[u8], h: usize, minimal: bool) -> usize
+        requires { specs.Valid (specs.members (members minimal)) }
+        requires { h + specs.head_size (Borrowed.member_slots (members minimal)) ≤ length bytes.now }
+        ensures { result ≡ Borrowed.list_next (members minimal) bytes.now h };
+
+    /// Whether the offsets from `h` are in order.
+    fn table(bytes: &[u8], h: usize, prev: usize, first: bool, minimal: bool) -> bool
+        requires { specs.Valid (specs.members (members minimal)) }
+        requires { h + specs.head_size (Borrowed.member_slots (members minimal)) ≤ length bytes.now }
+        ensures { result ≡ Borrowed.list_table (members minimal) bytes.now h prev first };
+
+    /// The parts at offsets, from `h`.
+    fn parts(bytes: &[u8], h: usize, prev: usize, minimal: bool) -> Result<(), Error>
+        requires { specs.Valid (specs.members (members minimal)) }
+        requires { h + specs.head_size (Borrowed.member_slots (members minimal)) ≤ length bytes.now }
+        requires { length bytes.now < 2 ^ 32 }
+        requires { prev ≤ length bytes.now }
+        requires { Borrowed.list_table (members minimal) bytes.now h prev false ≡ true }
+        ensures { elim result [ Ok _ ↦ Borrowed.PartsRead (members minimal) bytes.now h | Err e ↦ Borrowed.list_parts (members minimal) bytes.now h ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ]) ] };
+
+    /// Member `i`'s part, walking from `h`.
+    fn part<'b>(bytes: &'b [u8], h: usize, i: usize, minimal: bool) -> &'b [u8]
+        requires { specs.Valid (specs.members (members minimal)) }
+        requires { h + specs.head_size (Borrowed.member_slots (members minimal)) ≤ length bytes.now }
+        requires { Borrowed.Ordered (members minimal) bytes.now h }
+        ensures { result.now ≡ Borrowed.list_part (members minimal) bytes.now h i };
+}
+
+/// No more fields.
+pub struct Nil;
+
+/// A field of kind `A`, then the fields `R`.
+pub struct Cons<A, R>(PhantomData<A>, PhantomData<R>);
+
+impl Fields for Nil {
+    ghost members = { λ m. [] };
+    ghost wide = { λ m v. tt };
+
+    #[inline(always)]
+    #[total]
+    fn valid(_minimal: bool) -> bool { true }
+
+    #[inline(always)]
+    #[total]
+    fn size(_minimal: bool) -> Option<usize> { Some(0) }
+
+    #[inline(always)]
+    #[total]
+    fn fixed(_minimal: bool) -> Option<usize> { Some(0) }
+
+    #[inline]
+    #[total]
+    fn inline(_bytes: &[u8], _h: usize, _minimal: bool) -> Result<(), Error> { Ok(()) }
+
+    #[inline]
+    #[total]
+    fn next(bytes: &[u8], _h: usize, _minimal: bool) -> usize { bytes.len() }
+
+    #[inline]
+    #[total]
+    fn table(bytes: &[u8], _h: usize, prev: usize, first: bool, _minimal: bool) -> bool {
+        if first { bytes.len() == prev } else { true }
+    }
+
+    #[inline]
+    #[total]
+    fn parts(_bytes: &[u8], _h: usize, _prev: usize, _minimal: bool) -> Result<(), Error> { Ok(()) }
+
+    #[inline]
+    #[total]
+    fn part<'b>(bytes: &'b [u8], _h: usize, _i: usize, _minimal: bool) -> &'b [u8] { bytes.split_at(0).0 }
+}
+
+impl<A: Kind, R: Fields> Fields for Cons<A, R> {
+    ghost members = { λ m. A-Kind.schema m ∷ R-Fields.members m };
+    ghost wide = { λ m v. Borrowed.cons_wide (A-Kind.schema m) (R-Fields.members m) (A-Kind.positive m v.0) (R-Fields.wide m v.1) };
+
+    #[inline]
+    #[total]
+    fn valid(minimal: bool) -> bool {
+        A::valid(minimal) && R::valid(minimal)
+    }
+
+    #[inline]
+    #[total]
+    fn size(minimal: bool) -> Option<usize> {
+        let w = match A::width(minimal) { Some(w) => w, None => 4 };
+        match R::size(minimal) {
+            Some(r) => if r >= 4294967296 || w >= 4294967296 - r { None } else { Some(w + r) },
+            None => None,
+        }
+    }
+
+    #[inline]
+    #[total]
+    fn fixed(minimal: bool) -> Option<usize> {
+        match A::width(minimal) {
+            Some(w) => match R::fixed(minimal) { Some(r) => Some(w + r), None => None },
+            None => None,
+        }
+    }
+
+    #[inline]
+    #[total]
+    fn inline(bytes: &[u8], h: usize, minimal: bool) -> Result<(), Error> {
+        match A::width(minimal) {
+            Some(w) => {
+                if let Err(e) = A::check_at(bytes.split_at(h).1.split_at(w).0, minimal) { return Err(e); }
+                R::inline(bytes, h + w, minimal)
+            }
+            None => R::inline(bytes, h + 4, minimal),
+        }
+    }
+
+    #[inline]
+    #[total]
+    fn next(bytes: &[u8], h: usize, minimal: bool) -> usize {
+        match A::width(minimal) {
+            Some(w) => R::next(bytes, h + w, minimal),
+            None => offset_at(bytes, h),
+        }
+    }
+
+    #[inline]
+    #[total]
+    fn table(bytes: &[u8], h: usize, prev: usize, first: bool, minimal: bool) -> bool {
+        match A::width(minimal) {
+            Some(w) => R::table(bytes, h + w, prev, first, minimal),
+            None => {
+                let o = offset_at(bytes, h);
+                if first {
+                    if o != prev { return false; }
+                } else if o < prev || o > bytes.len() {
+                    return false;
+                }
+                R::table(bytes, h + 4, o, false, minimal)
+            }
+        }
+    }
+
+    #[inline]
+    #[total]
+    fn parts(bytes: &[u8], h: usize, prev: usize, minimal: bool) -> Result<(), Error> {
+        match A::width(minimal) {
+            Some(w) => R::parts(bytes, h + w, prev, minimal),
+            None => {
+                let o = offset_at(bytes, h);
+                let end = R::next(bytes, h + 4, minimal);
+                if let Err(e) = A::check_at(bytes.split_at(end).0.split_at(o).1, minimal) { return Err(e); }
+                R::parts(bytes, h + 4, o, minimal)
+            }
+        }
+    }
+
+    #[inline]
+    #[total]
+    fn part<'b>(bytes: &'b [u8], h: usize, i: usize, minimal: bool) -> &'b [u8] {
+        match A::width(minimal) {
+            Some(w) => if i == 0 { bytes.split_at(h).1.split_at(w).0 } else { R::part(bytes, h + w, i - 1, minimal) },
+            None => if i == 0 {
+                let o = offset_at(bytes, h);
+                let end = R::next(bytes, h + 4, minimal);
+                bytes.split_at(end).0.split_at(o).1
+            } else {
+                R::part(bytes, h + 4, i - 1, minimal)
+            },
+        }
+    }
+}
+
+/// A container of the fields `F`: refused as `decode_kind` refuses it, or accepted as `read_value` accepts it.
+#[inline]
+#[total]
+pub(crate) fn check_fields<F: Fields>(bytes: &[u8], minimal: bool) -> Result<(), Error>
+    requires { specs.Valid (specs.container (specs.members (F-Fields.members minimal))) }
+    requires { length bytes.now < 2 ^ 32 }
+    ensures { elim result [ Ok _ ↦ (specs.read_value (specs.container (specs.members (F-Fields.members minimal))) bytes.now).0 | Err e ↦ specs.decode_kind (specs.container (specs.members (F-Fields.members minimal))) bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ]) ] }
+{
+    match F::fixed(minimal) {
+        Some(w) => {
+            if bytes.len() != w { return Err(Error::Length); }
+            F::inline(bytes, 0, minimal)
+        }
+        None => {
+            let head = match F::size(minimal) { Some(h) => h, None => return Err(Error::Schema) };
+            if bytes.len() < head { return Err(Error::Length); }
+            if let Err(e) = F::inline(bytes, 0, minimal) { return Err(e); }
+            if !F::table(bytes, 0, head, true, minimal) { return Err(Error::Offset); }
+            F::parts(bytes, 0, head, minimal)
+        }
+    }
+}
+
+/// A named container: its schema, the container of its fields or a progressive container of them.
+pub trait Named: Fields {
+    ghost schema: { Bool → specs.Schema };
+    ghost shape: { (m : Bool) → Borrowed.unwrap (schema m) ≡ specs.container (specs.members (Self-Fields.members m)) };
+    ghost wrap: { (m : Bool) → specs.Valid (Borrowed.unwrap (schema m)) → specs.Valid (schema m) };
+}
+
+/// A type that `ssz_decode` reads: the native structs, read from the bytes a view checked.
+pub trait Decoded: Sized {
+    ghost schema: { Bool → specs.Schema };
+    ghost value: { Self → specs.Value };
+
+    fn decode(bytes: &[u8], minimal: bool) -> Result<Self, Error>
+        ensures { let r = specs.read_value (schema minimal) bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] };
+}
+
+/// A checked view of a named container `F`: its bytes, read where they lie. Only `check` makes one from bytes.
+#[derive(Clone, Copy)]
+#[keyed_by(Named)]
+pub struct View<'a, F: Named> {
+    bytes: &'a [u8],
+    minimal: bool,
+    fields: PhantomData<F>,
+    ghost ok: { (specs.read_value (F-Named.schema minimal) bytes.now).0 },
+}
+
+impl<'a, F: Named> Kind for View<'a, F> {
+    ghost schema = { λ m. F-Named.schema m };
+    ghost model = { λ x. (specs.read_value (F-Named.schema x.minimal) x.bytes.now).1 };
+    ghost positive = { λ m v. Borrowed.named_positive (F-Named.schema m) (F-Fields.members m) (F-Named.shape m) v (F-Fields.wide m) };
+
+    #[inline(always)]
+    #[total]
+    fn valid(minimal: bool) -> bool {
+        F::valid(minimal) && match F::size(minimal) { Some(h) => h > 0, None => false }
+    }
+
+    #[inline(always)]
+    #[total]
+    fn width(minimal: bool) -> Option<usize> { F::fixed(minimal) }
+
+    #[inline]
+    #[total]
+    fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> { check_fields::<F>(bytes, minimal) }
+}
+
+impl<'a, F: Named> At<'a> for View<'a, F> {
+    #[inline(always)]
+    #[total]
+    fn at(bytes: &'a [u8], minimal: bool) -> View<'a, F> { View { bytes, minimal, fields: PhantomData } }
+}
+
+impl<'a, F: Named> View<'a, F> {
+    /// The view of `bytes` if they are an SSZ value of `F`: refused exactly where `read_value` refuses them, with
+    /// `decode_kind`'s error.
+    #[total]
+    pub fn check(bytes: &'a [u8], minimal: bool) -> Result<View<'a, F>, Error>
+        ensures { let r = specs.read_value (F-Named.schema minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v.bytes.now ≡ bytes.now) × (v.minimal ≡ minimal) | Err e ↦ (r.0 → ⊥) × (specs.Valid (F-Named.schema minimal) → specs.decode_kind (F-Named.schema minimal) bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
+    {
+        if bytes.len() > 4294967295 { return Err(Error::Overflow); }
+        if !<View<'a, F> as Kind>::valid(minimal) { return Err(Error::Schema); }
+        match <View<'a, F> as Kind>::check_at(bytes, minimal) {
+            Ok(()) => Ok(View { bytes, minimal, fields: PhantomData }),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The bytes, as checked: the value's encoding.
+    #[inline]
+    #[total]
+    pub fn as_bytes(&self) -> &'a [u8]
+        ensures { result.now ≡ self.now.bytes.now }
+    {
+        self.bytes
+    }
+
+    /// The value the view holds, decoded into the type `D`: it cannot fail, since the bytes are checked.
+    #[inline(always)]
+    #[total]
+    pub(crate) fn decode<D: Decoded>(&self) -> D
+        requires { D-Decoded.schema self.now.minimal ≡ F-Named.schema self.now.minimal }
+        ensures { D-Decoded.value result ≡ (specs.read_value (F-Named.schema self.now.minimal) self.now.bytes.now).1 }
+    {
+        D::decode(self.bytes, self.minimal).unwrap()
+    }
+
+    /// Field `i`, read where it lies as the view `A`.
+    #[inline]
+    #[total]
+    pub(crate) fn field<A: At<'a>>(&self, i: usize) -> A
+        requires { get_elem? (F-Fields.members self.now.minimal) i ≡ Some (A-Kind.schema self.now.minimal) }
+        ensures { A-Kind.model result ≡ Borrowed.field_value (specs.read_value (F-Named.schema self.now.minimal) self.now.bytes.now).1 i }
+    {
+        A::at(F::part(self.bytes, 0, i, self.minimal), self.minimal)
+    }
+}
+

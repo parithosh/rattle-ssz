@@ -47,7 +47,7 @@ CASES = [
     ('C5', 'contract', 'src/packed/hash.rt', ' && ready[q.left] && ready[q.right]', '',
      'The hash planner no longer checks that a pair\'s children are hashed before it hashes the pair'),
     ('C6', 'contract', 'src/packed/hash.rt',
-     '.max(peek(&after, q.right.wrapping_sub(base))).max(low);', '.min(low);',
+     '.max(peek(&after, q.right.wrapping_sub(base)));', '.min(peek(&after, q.right.wrapping_sub(base)));',
      'Control: a wrong schedule that hashes pairs too early. Only a hint is wrong, so it must cost time, not roots'),
     ('G1', 'guard', 'specs/Lib.antt', None, None, 'Theorem round_trip deleted from the specs'),
     ('G2', 'guard', 'src/lib.rt',
@@ -59,7 +59,7 @@ CASES = [
 # A break counts as caught only if the checker fails for the reason it should: its output must match this.
 EXPECT = {'S1': r'NoProofFound: in `rejects`', 'S2': r'Gindex|parent', 'S3': r'hash_tree_root_binding_at',
           'S4': r'AxiomNotAccepted: .*Refine\.Statement\.cheat', 'C1': r'`decode_uint(16|32|64|128)` has goals',
-          'C2': r'`decode_fixed` has goals', 'C3': r'`compress` has goals|sha256', 'C4': r'digests16|proofs/WidePairs\.antt', 'C5': r'packed-hash-loaded',
+          'C2': r'`decode_fixed` has goals', 'C3': r'`compress` has goals|sha256', 'C4': r'digests16|proofs/WidePairs\.antt', 'C5': r'asks for `marked known\.args\.ready\.now',
           'G1': r'THEOREM gone: specs/Lib\.antt: round_trip',
           'G2': r'THEOREM changed: src/lib\.rt: .*\$decode'}
 
