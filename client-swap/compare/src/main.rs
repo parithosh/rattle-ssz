@@ -1,6 +1,7 @@
 //! Lighthouse's types through rattle-ssz against the derived code, outside Lighthouse's own tests.
 //!   compare fuzz VECTORS SECONDS SEED   (RATTLE_SSZ=shadow) mutated spec vectors: both must accept or refuse alike
 //!   compare hash                        nanoseconds per hash of two nodes, theirs and ours
+//!   compare native block|state FILE     our own Fulu structs, without Lighthouse's types around them
 //!   compare time TYPE FILE              (RATTLE_SSZ=upstream|swap) decode, encode and root of one input
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use ssz::{Decode, Encode};
@@ -247,17 +248,38 @@ fn hash() {
     println!("rattle-ssz, a tree in batches: {:.0} ns", batched * 1e3 / (N - 1) as f64);
 }
 
+/// Decode, encode and root of one of our structs.
+macro_rules! native {
+    ($t:ty, $bytes:expr) => {{
+        let bytes: &[u8] = $bytes;
+        let value = <$t>::ssz_decode(bytes, false).unwrap();
+        let time = |f: &dyn Fn()| median(|| { let start = Instant::now(); f(); start.elapsed() });
+        let decode = median(|| {
+            let start = Instant::now();
+            let v = black_box(<$t>::ssz_decode(black_box(bytes), false));
+            let took = start.elapsed();
+            drop(v);
+            took
+        });
+        let encode = time(&|| drop(black_box(value.ssz_encode(false))));
+        let root = time(&|| drop(black_box(value.hash_tree_root(false))));
+        println!("{} bytes: decode {decode:.1} us, encode {encode:.1} us, root {root:.1} us", bytes.len());
+    }};
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["fuzz", root, seconds, seed] => fuzz(Path::new(root), seconds.parse().unwrap(), seed.parse().unwrap()),
         ["hash"] => hash(),
+        ["native", "block", file] => native!(rattle_ssz::structs::fulu::SignedBeaconBlock, &read(Path::new(file))),
+        ["native", _, file] => native!(rattle_ssz::structs::fulu::BeaconState, &read(Path::new(file))),
         ["time", ty, file] => {
             let mut parts = ty.split('/');
             let mut next = || parts.next().expect("preset/fork/Type");
             let (_, time) = runner(next(), next(), next()).expect("a type we cover");
             time(&read(Path::new(file)));
         }
-        _ => panic!("compare fuzz VECTORS SECONDS SEED | compare hash | compare time preset/fork/Type FILE"),
+        _ => panic!("compare fuzz VECTORS SECONDS SEED | compare hash | compare native block|state FILE | compare time preset/fork/Type FILE"),
     }
 }
