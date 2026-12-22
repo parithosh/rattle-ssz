@@ -13,7 +13,7 @@ out=$(cd "$out" && pwd)
 cd "$here/src"
 find . -name '*.rt' | while read -r f; do
     mkdir -p "$out/src/$(dirname "$f")"
-    strip_contracts "$f" | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$out/src/${f%.rt}.rs"
+    strip_contracts "$f" | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/; /^#\[keyed_by(/d' > "$out/src/${f%.rt}.rs"
 done
 cp ./*.rs "$out/src/"
 {
