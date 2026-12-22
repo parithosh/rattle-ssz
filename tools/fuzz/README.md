@@ -81,7 +81,7 @@ therefore keep them apart.
 
 ## Check the harnesses
 
-`./plant.sh` plants 38 bugs in the stripped library, one at a time, and checks that the right target reports each
+`./plant.sh` plants 41 bugs in the stripped library, one at a time, and checks that the right target reports each
 as the invariant expected. Run it after changing a harness or the generator. `ONLY_DEEP=1 ./plant.sh` plants two others
 that random mutation seldom reaches.
 

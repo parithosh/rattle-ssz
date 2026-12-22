@@ -45,6 +45,9 @@ cached-spine|cached|(LIST\|STATE)-(LOOK\|ROOT)\|PANIC|cached.rs|let mut t = Node
 cached-relimit|cached|STATE-(LOOK\|ROOT)|cached.rs|let root = if list.limit == limit {|let root = if list.limit >= limit {
 cached-committee|cached|STATE-(LOOK\|ROOT)|cached.rs|self.value = Arc::new(value);\n        self.hash = None;|self.value = Arc::new(value);
 cached-share|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|let l = match left { Some(x) => Arc::new(x), None => l.clone() };|let l = match left { Some(mut x) => { x.hash = l.hash; Arc::new(x) } None => l.clone() };
+cached-top|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|let len = self.node.len + 1;\n        self.top = None;|let len = self.node.len + 1;
+cached-tall|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|raise(pair(root, padding(from)), from + 1, to)|raise(pair(root, padding(from.min(38))), from + 1, to)
+cached-spine-top|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|self.top = None;\n        *lend(&mut self.trees, i) = x;|*lend(&mut self.trees, i) = x;
 small-cached|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|if l.hash.is_none() { Arc::make_mut(l).root(); }|if l.hash.is_none() { Arc::make_mut(l).root(); Arc::make_mut(l).hash = Some([1; 32]); }
 TABLE
 )
