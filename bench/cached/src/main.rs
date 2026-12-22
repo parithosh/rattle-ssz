@@ -142,7 +142,22 @@ fn block(dir: &str) {
     let before = resident();
     let mut c = Cached::ssz_decode(&pre, false).unwrap();
     c.hash_tree_root(false).unwrap();
-    println!("resident memory grew by {} kB with the state and its hashes", resident() - before);
+    let grown = resident() - before;
+    println!("the state and its hashes: {} kB resident, {} bytes a validator", grown, grown * 1024 / c.validators.len());
+    // More states, each with as many random writes as the block below, and all of them held. Nothing has been freed
+    // yet, so that resident memory shows what they take.
+    let before = resident();
+    let (mut r, mut chain, mut head) = (Rng(3), Vec::new(), c.clone());
+    for _ in 0..32 {
+        let n = c.validators.len();
+        for _ in 0..529 { *head.balances.get_mut(r.below(n)).unwrap() = r.next(); }
+        for _ in 0..21_322 { *head.current_epoch_participation.get_mut(r.below(n)).unwrap() = r.next() as u8 & 7; }
+        head.hash_tree_root(false).unwrap();
+        chain.push(head.clone());
+    }
+    println!("each further state, a block later: {} kB", (resident() - before) / 32);
+    drop(chain);
+    drop(head);
     let (mut decode, mut first) = (Vec::new(), Vec::new());
     for _ in 0..3 {
         let t = Instant::now();
@@ -228,18 +243,6 @@ fn block(dir: &str) {
     show("the block's writes", writes);
     show("the root after them", roots);
     show("both, with the clone", both);
-    // More states, each a block's worth of writes later than the last.
-    let before = resident();
-    let (mut r, mut chain) = (Rng(3), Vec::new());
-    for _ in 0..32 {
-        let mut d = c.clone();
-        for _ in 0..balances.len() { *d.balances.get_mut(r.below(a.balances.len())).unwrap() = r.next(); }
-        for (i, _) in current.iter() { *d.current_epoch_participation.get_mut(*i).unwrap() = r.next() as u8 & 7; }
-        d.hash_tree_root(false).unwrap();
-        chain.push(d.clone());
-        c = d;
-    }
-    println!("each further state, a block later: {} kB", (resident() - before) / 32);
 }
 
 // ---- ordinary slots, as docs/bench-final/silver on branch bench-final has them
