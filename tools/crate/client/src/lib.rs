@@ -40,9 +40,10 @@ mod decode;
 mod encode;
 mod hash;
 pub mod legacy;
+mod native;
+pub mod cached;
 mod try_from_iter;
 mod union_selector;
-
 
 pub use bitfield::bitvector_dynamic::{BitVectorDynamic, Dynamic};
 pub use bitfield::progressive::{Progressive, ProgressiveBitList};
@@ -58,6 +59,7 @@ pub use hash::{
     TreeHashType, bitfield_bytes_tree_hash_root, hash_root, list_node, merkle_root, merkleize_padded, mix_in_active_fields,
     mix_in_length, mix_in_selector, packed, progressive_list_node, vector_node,
 };
+pub use native::{Mainnet, Minimal};
 pub use rattle_ssz::glue::{Hasher, Node};
 pub use try_from_iter::TryFromIter;
 pub use union_selector::UnionSelector;

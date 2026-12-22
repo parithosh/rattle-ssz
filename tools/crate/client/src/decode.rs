@@ -61,7 +61,7 @@ impl fmt::Display for DecodeError {
 impl std::error::Error for DecodeError {}
 
 // Not a `From`: a client's `?` on this type infers it only while nothing else converts into it.
-fn invalid(e: rattle_ssz::Error) -> DecodeError { DecodeError::BytesInvalid(e.to_string()) }
+pub(crate) fn invalid(e: rattle_ssz::Error) -> DecodeError { DecodeError::BytesInvalid(e.to_string()) }
 
 /// A type that SSZ bytes decode to.
 pub trait Decode: Sized {

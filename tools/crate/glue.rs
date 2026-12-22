@@ -97,7 +97,21 @@ impl Hasher {
         refs.into_iter().map(Node).collect()
     }
 
+    pub(crate) fn open(&mut self, plan: impl FnOnce(&mut Plan) -> Ref) -> Node { Node(plan(&mut self.0)) }
+
     /// The root at `node`.
     #[inline]
     pub fn finish(self, node: Node) -> Root { finish(self.0, node.0, crate::lanes::wide()) }
+}
+
+/// One of rattle-ssz's own structs, under a preset. Its impls, in native.rs, are generated: each hands over to the
+/// struct's proved function. The proofs of `write` and `plan` ask that `size` gives no error, which a caller must check.
+pub trait Native: Sized {
+    /// The bytes that every value takes, if they all take as many.
+    fn width(minimal: bool) -> Option<usize>;
+    fn read(bytes: &[u8], minimal: bool) -> Result<Self, Error>;
+    /// The length of the encoding, or why the value has none: a list over its limit, or 4 GiB.
+    fn size(&self, minimal: bool) -> Result<usize, Error>;
+    fn write(&self, minimal: bool, out: &mut Vec<u8>);
+    fn plan(&self, minimal: bool, h: &mut Hasher) -> Node;
 }

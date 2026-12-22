@@ -1,5 +1,5 @@
 //! Every container that rattle-ssz has as a proved struct, against a derived twin of the same schema: the same bytes are
-//! accepted, and give the same encoding and root. The inputs are random values, the same with their bytes changed, and
+//! accepted, and give the same encoding and root, also with the proved struct as a field of a derived type. The inputs are random values, the same with their bytes changed, and
 //! the consensus specs' vectors if SSZ_VECTORS names their `tests` directory. SSZ_RUNS sets how many values each type gets.
 
 #![recursion_limit = "256"]
@@ -8,7 +8,8 @@ use alloy_primitives::U256;
 extern crate rattle_ssz_client as ssz;
 extern crate rattle_ssz_client as tree_hash;
 use ssz_derive::{Decode, Encode, TreeHash};
-use ssz::{DecodeError, Hasher, Node, TreeHashType};
+use ssz::{Decode as _, DecodeError, Encode as _, Hasher, Node, TreeHashType};
+use tree_hash::TreeHash as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[path = "support/twins.rs"]
@@ -108,6 +109,27 @@ fn derived<T: ssz::Encode + ssz::Decode + tree_hash::TreeHash>(bytes: &[u8]) -> 
     Some((out, x.tree_hash_root().0))
 }
 
+/// A client's type around one of ours or its twin.
+#[derive(Encode, Decode, TreeHash)]
+struct Around<T: ssz::Encode + ssz::Decode + tree_hash::TreeHash> { a: u16, inner: T, b: List<u8, 9> }
+
+/// Our struct as a field, through the traits, does what the twin does.
+fn as_a_field<T: ssz::Encode + ssz::Decode + tree_hash::TreeHash, P: ssz::Encode + ssz::Decode + tree_hash::TreeHash>(bytes: &[u8]) {
+    assert_eq!((<T as ssz::Encode>::is_ssz_fixed_len(), <T as ssz::Encode>::ssz_fixed_len()), (<P as ssz::Encode>::is_ssz_fixed_len(), <P as ssz::Encode>::ssz_fixed_len()));
+    assert_eq!((<T as ssz::Decode>::is_ssz_fixed_len(), <T as ssz::Decode>::ssz_fixed_len()), (<P as ssz::Decode>::is_ssz_fixed_len(), <P as ssz::Decode>::ssz_fixed_len()));
+    let (twin, ours) = match (T::from_ssz_bytes(bytes), P::from_ssz_bytes(bytes)) {
+        (Ok(t), Ok(p)) => (t, p),
+        (t, p) => return assert!(t.is_err() && p.is_err()),
+    };
+    assert_eq!(twin.ssz_bytes_len(), ours.ssz_bytes_len());
+    assert_eq!(twin.tree_hash_root(), ours.tree_hash_root());
+    let (twin, ours) = (Around { a: 7, inner: twin, b: List(vec![1, 2]) }, Around { a: 7, inner: ours, b: List(vec![1, 2]) });
+    let out = twin.as_ssz_bytes();
+    assert!(out == ours.as_ssz_bytes());
+    assert_eq!(twin.tree_hash_root(), ours.tree_hash_root());
+    assert!(Around::<P>::from_ssz_bytes(&out).unwrap().as_ssz_bytes() == out);
+}
+
 /// One changed copy of `bytes`, by the operations that this run has.
 fn change(r: &mut Rng, bytes: &[u8], ops: u64) -> Vec<u8> {
     let mut b = bytes.to_vec();
@@ -136,7 +158,7 @@ fn change(r: &mut Rng, bytes: &[u8], ops: u64) -> Vec<u8> {
 }
 
 /// How many inputs both accepted, and how many both refused.
-fn check<T: Make + PartialEq + std::fmt::Debug + ssz::Encode + ssz::Decode + tree_hash::TreeHash>(name: &str, proved: Proved, runs: usize) -> [usize; 2] {
+fn check<T: Make + PartialEq + std::fmt::Debug + ssz::Encode + ssz::Decode + tree_hash::TreeHash, P: ssz::Encode + ssz::Decode + tree_hash::TreeHash>(name: &str, proved: Proved, runs: usize) -> [usize; 2] {
     let mut counts = [0, 0];
     let mut same = |bytes: &[u8], what: &dyn std::fmt::Display| {
         let got = catch_unwind(AssertUnwindSafe(|| derived::<T>(bytes)));
@@ -147,6 +169,7 @@ fn check<T: Make + PartialEq + std::fmt::Debug + ssz::Encode + ssz::Decode + tre
             assert!(g.0 == w.0 && g.0 == bytes, "TWIN-BYTES {name}: {what}");
             assert_eq!(g.1, w.1, "TWIN-ROOT {name}: {what}");
         }
+        catch_unwind(|| as_a_field::<T, P>(bytes)).unwrap_or_else(|_| panic!("TWIN-FIELD {name}: {what}"));
         counts[got.is_none() as usize] += 1;
     };
     let seed = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
@@ -210,4 +233,61 @@ fn derived_twins_agree_with_the_proved_structs() {
     let [accepted, refused] = totals.into_inner().unwrap();
     println!("{} containers: {accepted} inputs accepted by both, {refused} refused by both", twins::CASES.len());
     assert!(!only.is_empty() || refused > accepted / 10, "too few inputs were refused to say much");
+}
+
+/// The same fields in rattle-ssz's cached lists and in plain ones.
+#[derive(Clone, Encode, Decode, TreeHash)]
+struct Cached {
+    numbers: ssz::cached::List<u64, 5000>,
+    roots: ssz::cached::Vector<[u8; 32], 5>,
+    bytes: ssz::cached::ProgressiveList<u8, 3000>,
+    validators: ssz::cached::List<rattle_ssz::structs::deneb::Validator, 1099511627776>,
+}
+#[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+struct Plain {
+    numbers: List<u64, 5000>,
+    roots: Vector<[u8; 32], 5>,
+    bytes: Progressive<u8, 3000>,
+    validators: List<twins::deneb_mainnet::Validator, 1099511627776>,
+}
+impl Make for Plain {
+    fn make(r: &mut Rng) -> Self { Plain { numbers: Make::make(r), roots: Make::make(r), bytes: Make::make(r), validators: Make::make(r) } }
+}
+
+#[test]
+fn cached_lists_are_fields() {
+    for run in 0..200u64 {
+        let mut r = Rng(run * 0x9e37_79b9_7f4a_7c15 | 1);
+        let mut plain = Plain::make(&mut r);
+        let mut cached = Cached::from_ssz_bytes(&plain.as_ssz_bytes()).unwrap();
+        // Each run has each operation with even odds.
+        let ops = r.next() >> 9;
+        for step in 0..30 {
+            match r.below(8) {
+                0 if ops & 1 != 0 => { let x = r.next(); if plain.numbers.0.len() < 5000 { plain.numbers.0.push(x); cached.numbers.push(x).unwrap(); } else { assert!(cached.numbers.push(x).is_err()); } }
+                1 if ops & 2 != 0 => { let (i, x) = (r.below(6), Make::make(&mut r)); assert_eq!(cached.roots.set(i, x).is_ok(), i < 5); if i < 5 { plain.roots.0[i] = x; } }
+                2 if ops & 4 != 0 => { plain.bytes = Make::make(&mut r); cached.bytes.assign(&plain.bytes.0).unwrap(); }
+                3 if ops & 8 != 0 && !plain.validators.0.is_empty() => { let i = r.below(plain.validators.0.len()); plain.validators.0[i].f2 = 9; cached.validators.get_mut(i).unwrap().effective_balance = 9; }
+                4 if ops & 16 != 0 => { cached.numbers.hash_tree_root(); cached.validators.hash_tree_root(); }
+                5 if ops & 32 != 0 => { cached.bytes.hash_tree_root(); cached.roots.hash_tree_root(); }
+                6 if ops & 64 != 0 => { let mut copy = cached.clone(); let _ = copy.numbers.set(0, 1); let _ = copy.bytes.push(1); }
+                _ => {}
+            }
+            let out = plain.as_ssz_bytes();
+            assert!(cached.as_ssz_bytes() == out && cached.ssz_bytes_len() == out.len(), "CACHED-BYTES run {run}, step {step}, operations {ops:07b}");
+            assert_eq!(cached.tree_hash_root(), plain.tree_hash_root(), "CACHED-ROOT run {run}, step {step}, operations {ops:07b}");
+        }
+    }
+    let full = List::<u64, 5001>(vec![1; 5001]).as_ssz_bytes();
+    assert!(ssz::cached::List::<u64, 5000>::from_ssz_bytes(&full).is_err());
+    assert!(ssz::cached::Vector::<u64, 5000>::from_ssz_bytes(&full).is_err());
+    assert!(ssz::cached::Vector::<u64, 5>::from_slice(&[1; 4]).is_err());
+}
+
+#[test]
+fn a_value_over_its_limit_has_no_encoding() {
+    let mut block = rattle_ssz::structs::deneb::IndexedAttestation::ssz_decode(&twins::deneb_mainnet::IndexedAttestation::make(&mut Rng(1)).as_ssz_bytes()).unwrap();
+    block.attesting_indices = vec![0; 2049];
+    assert!(catch_unwind(AssertUnwindSafe(|| ssz::Encode::as_ssz_bytes(&block))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| tree_hash::TreeHash::tree_hash_root(&block))).is_err());
 }

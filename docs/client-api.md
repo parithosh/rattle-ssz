@@ -61,6 +61,25 @@ A type with its own codec implements the traits by hand, as before. `TreeHash` h
 `tree_hash_node`, which plans the type's tree as part of the tree around it, so that all of a block's pairs hash in
 batches. Its default is right for every type; derived types and lists override it.
 
+## rattle-ssz's own types as fields
+
+A client can also hold rattle-ssz's proved types. Their encoding, decoding and root are then proved, with no copy.
+
+```rust
+#[derive(Clone, Encode, Decode, TreeHash)]
+struct MyState {
+    finalized: rattle_ssz::structs::fulu::Checkpoint,               // the same under both presets
+    header: ssz::Mainnet<rattle_ssz::structs::fulu::BeaconBlock>,   // this one isn't, so `Mainnet` or `Minimal` says which
+    balances: ssz::cached::List<u64, 1_099_511_627_776>,            // keeps its hashes, and shares them with its clones
+}
+```
+
+All 139 structs have the traits, and `ssz::cached` has `List`, `Vector` and `ProgressiveList` with the limit in the type.
+`tree_hash_root` takes `&self`, so it uses the hashes that a list keeps but can't keep new ones. Call the list's
+`hash_tree_root` first, or every root of the whole value hashes the changed parts again.
+
+rattle-ssz's structs hold plain `Vec`s, so a value can break its list's limit. Encoding or hashing such a value panics.
+
 ## Errors
 
 `DecodeError` has upstream's variants. Unlike upstream's it implements `Display`, `std::error::Error` and `Eq`.

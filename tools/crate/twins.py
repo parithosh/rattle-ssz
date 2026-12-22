@@ -80,7 +80,9 @@ for fork in ['deneb', 'electra', 'fulu', 'gloas']:
             m = lambda f: minimal if 'minimal' in sig(f).group(1) else ''
             tail = lambda f: '.unwrap()' if sig(f).group(2).startswith('Result') else ''
             comma = ', ' if m('ssz_decode') else ''
-            cases.append(f'    ("{preset}/{fork}/{name}", check::<{fork}_{preset}::{name}>, '
+            ours = f'rattle_ssz::structs::{fork}::{name}'
+            if m('ssz_decode'): ours = f'ssz::{preset.title()}<{ours}>'
+            cases.append(f'    ("{preset}/{fork}/{name}", check::<{fork}_{preset}::{name}, {ours}>, '
                          f'|b| rattle_ssz::structs::{fork}::{name}::ssz_decode(b{comma}{m("ssz_decode")}).ok().map(|x| '
                          f'(x.ssz_encode({m("ssz_encode")}){tail("ssz_encode")}, x.hash_tree_root({m("hash_tree_root")}){tail("hash_tree_root")}))),')
 print('\n/// Each container: its name, the check of its twin, and what the proved struct makes of some bytes.')
