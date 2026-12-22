@@ -12,7 +12,7 @@ fetch() { # name, repository, revision
     git -C "$1" checkout -q FETCH_HEAD
     git -C "$1" apply "$here/$1.patch"
 }
-fetch lighthouse https://github.com/sigp/lighthouse 57c2abc13078bf949e4d19df6178a644b064c32c
+fetch lighthouse https://github.com/sigp/lighthouse 2ffb26de8fee53ce092ea8ef9dbb6c6bd71b15b7 # v8.4.0-rc.2
 fetch ethereum_ssz https://github.com/sigp/ethereum_ssz 974f78f421fbf70cba4e8f84e0fa28c23ad54f34
 fetch tree_hash https://github.com/sigp/tree_hash e5ea1875edddf12438506c3751cbb313f9c52d08
 cp "$here/rattle.rs" lighthouse/consensus/types/src/rattle.rs

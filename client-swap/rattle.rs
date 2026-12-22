@@ -12,13 +12,13 @@ use bls::{AggregateSignature, PublicKeyBytes, Signature, SignatureBytes};
 use itertools::process_results;
 use milhouse::{UpdateMap, Value};
 use rattle_ssz::structs::{
-    Bitlist, Bitvector, DepositProof, Transaction as NativeTransaction, U256, deneb, electra, fulu,
+    Bitlist, Bitvector, DepositProof, ProgressiveBytes, Transaction as NativeTransaction, U256, deneb, electra, fulu, gloas,
 };
 use rattle_ssz::cached::Item;
 use rattle_ssz::{Error, Root, Schema};
 use smallvec::SmallVec;
-use ssz::{BitList, BitVector, Decode, DecodeError};
-use ssz_types::{FixedVector, VariableList};
+use ssz::{BitList, BitVector, Decode, DecodeError, ProgressiveBitList};
+use ssz_types::{FixedVector, ProgressiveVariableList, VariableList};
 use std::any::{Any, type_name};
 use std::cell::Cell;
 use std::sync::{Arc, LazyLock};
@@ -170,15 +170,19 @@ macro_rules! native {
     };
 }
 
-native!(deneb electra fulu; fixed [Eth1Data BeaconBlockHeader SignedBeaconBlockHeader ProposerSlashing Checkpoint
+native!(deneb electra fulu gloas; fixed [Eth1Data BeaconBlockHeader SignedBeaconBlockHeader ProposerSlashing Checkpoint
     AttestationData DepositData Deposit VoluntaryExit SignedVoluntaryExit Withdrawal BLSToExecutionChange
     SignedBLSToExecutionChange Fork Validator HistoricalSummary]);
-native!(electra fulu; fixed [DepositRequest WithdrawalRequest ConsolidationRequest PendingDeposit
+native!(electra fulu gloas; fixed [DepositRequest WithdrawalRequest ConsolidationRequest PendingDeposit
     PendingPartialWithdrawal PendingConsolidation]);
 native!(deneb; plain [ExecutionPayloadHeader IndexedAttestation AttesterSlashing Attestation]);
 native!(electra fulu; plain [ExecutionPayloadHeader ExecutionRequests]);
-native!(electra fulu; preset [IndexedAttestation AttesterSlashing Attestation]);
-native!(deneb electra fulu; preset [SyncAggregate SyncCommittee ExecutionPayload BeaconBlockBody BeaconBlock
+native!(electra fulu gloas; preset [IndexedAttestation AttesterSlashing Attestation]);
+native!(gloas; fixed [PayloadAttestationData Builder BuilderPendingWithdrawal BuilderPendingPayment
+    BuilderDepositRequest BuilderExitRequest]);
+native!(gloas; plain [ExecutionPayloadBid SignedExecutionPayloadBid ExecutionRequests]);
+native!(gloas; preset [PayloadAttestation ExecutionPayloadEnvelope SignedExecutionPayloadEnvelope]);
+native!(deneb electra fulu gloas; preset [SyncAggregate SyncCommittee ExecutionPayload BeaconBlockBody BeaconBlock
     SignedBeaconBlock BeaconState]);
 
 // ---- Lighthouse's types to and from ours
@@ -187,6 +191,28 @@ native!(deneb electra fulu; preset [SyncAggregate SyncCommittee ExecutionPayload
 pub trait Bridge<N>: Sized {
     fn to_native(&self) -> N;
     fn from_native(native: N) -> Result<Self, DecodeError>;
+    fn slice_to_native(items: &[Self]) -> Vec<N> {
+        items.iter().map(Self::to_native).collect()
+    }
+    fn vec_from_native(items: Vec<N>) -> Result<Vec<Self>, DecodeError> {
+        items.into_iter().map(Self::from_native).collect()
+    }
+}
+
+/// Bytes move whole: block access lists are long.
+impl Bridge<u8> for u8 {
+    fn to_native(&self) -> u8 {
+        *self
+    }
+    fn from_native(n: u8) -> Result<Self, DecodeError> {
+        Ok(n)
+    }
+    fn slice_to_native(items: &[u8]) -> Vec<u8> {
+        items.to_vec()
+    }
+    fn vec_from_native(items: Vec<u8>) -> Result<Vec<u8>, DecodeError> {
+        Ok(items)
+    }
 }
 
 /// A container whose codec and root are ours.
@@ -219,7 +245,6 @@ macro_rules! leaves {
 }
 
 leaves! {
-    u8 = u8: |x| *x, |n| Ok(n);
     u64 = u64: |x| *x, |n| Ok(n);
     bool = bool: |x| *x, |n| Ok(n);
     [u8; 4] = [u8; 4]: |x| *x, |n| Ok(n);
@@ -239,6 +264,15 @@ leaves! {
 }
 
 impl<N: Unsigned + Clone> Bridge<Bitlist> for BitList<N> {
+    fn to_native(&self) -> Bitlist {
+        Bitlist::from_bytes(&self.clone().into_bytes()).expect("a bitlist has its marker bit")
+    }
+    fn from_native(n: Bitlist) -> Result<Self, DecodeError> {
+        Self::from_bytes(SmallVec::from_slice(n.as_bytes())).map_err(invalid)
+    }
+}
+
+impl Bridge<Bitlist> for ProgressiveBitList {
     fn to_native(&self) -> Bitlist {
         Bitlist::from_bytes(&self.clone().into_bytes()).expect("a bitlist has its marker bit")
     }
@@ -283,6 +317,24 @@ impl<N: Unsigned> Bridge<NativeTransaction> for VariableList<u8, N> {
     }
 }
 
+impl<N: Unsigned> Bridge<ProgressiveBytes> for ProgressiveVariableList<u8, N> {
+    fn to_native(&self) -> ProgressiveBytes {
+        ProgressiveBytes(self.to_vec())
+    }
+    fn from_native(n: ProgressiveBytes) -> Result<Self, DecodeError> {
+        Self::new(n.0).map_err(invalid)
+    }
+}
+
+impl<N: Unsigned> Bridge<gloas::PayloadTimelinessCommittee> for FixedVector<u64, N> {
+    fn to_native(&self) -> gloas::PayloadTimelinessCommittee {
+        gloas::PayloadTimelinessCommittee(self.to_vec())
+    }
+    fn from_native(n: gloas::PayloadTimelinessCommittee) -> Result<Self, DecodeError> {
+        Self::new(n.0).map_err(invalid)
+    }
+}
+
 impl<U, T: Bridge<U>> Bridge<U> for Arc<T> {
     fn to_native(&self) -> U {
         T::to_native(self)
@@ -305,6 +357,24 @@ macro_rules! sequences {
             }
         }
     )*};
+}
+
+impl<U, T: Bridge<U>, N: Unsigned> Bridge<Vec<U>> for ProgressiveVariableList<T, N> {
+    fn to_native(&self) -> Vec<U> {
+        T::slice_to_native(self)
+    }
+    fn from_native(n: Vec<U>) -> Result<Self, DecodeError> {
+        Self::new(T::vec_from_native(n)?).map_err(invalid)
+    }
+}
+
+impl<U, T: Bridge<U> + Value, M: UpdateMap<T>> Bridge<Vec<U>> for milhouse::ProgressiveList<T, M> {
+    fn to_native(&self) -> Vec<U> {
+        self.iter().map(|x| x.to_native()).collect()
+    }
+    fn from_native(n: Vec<U>) -> Result<Self, DecodeError> {
+        Self::try_from_iter(T::vec_from_native(n)?).map_err(invalid)
+    }
 }
 
 fn collect<T, L: TryFrom<Vec<T>>>(items: impl Iterator<Item = T>) -> Result<L, L::Error> {
@@ -373,6 +443,12 @@ macro_rules! hooked {
             fn minimal() -> Option<bool> { preset::<E>() }
         }
     )*};
+    (<E, any P> $($t:ident = $n:ty;)*) => {$(
+        impl<E: EthSpec, P: AbstractExecPayload<E>> Hooked for $t<E, P> {
+            type Native = $n;
+            fn minimal() -> Option<bool> { preset::<E>() }
+        }
+    )*};
     (<E, P> $($t:ident = $n:ty;)*) => {$(
         impl<E: EthSpec, P: AbstractExecPayload<E>> Hooked for $t<E, P> {
             type Native = $n;
@@ -383,33 +459,33 @@ macro_rules! hooked {
     )*};
 }
 
-bridge!([deneb electra fulu] Eth1Data = Eth1Data { deposit_root deposit_count block_hash });
-bridge!([deneb electra fulu] BeaconBlockHeader = BeaconBlockHeader {
+bridge!([deneb electra fulu gloas] Eth1Data = Eth1Data { deposit_root deposit_count block_hash });
+bridge!([deneb electra fulu gloas] BeaconBlockHeader = BeaconBlockHeader {
     slot proposer_index parent_root state_root body_root });
-bridge!([deneb electra fulu] SignedBeaconBlockHeader = SignedBeaconBlockHeader { message signature });
-bridge!([deneb electra fulu] ProposerSlashing = ProposerSlashing { signed_header_1 signed_header_2 });
-bridge!([deneb electra fulu] Checkpoint = Checkpoint { epoch root });
-bridge!([deneb electra fulu] AttestationData = AttestationData { slot index beacon_block_root source target });
-bridge!([deneb electra fulu] DepositData = DepositData { pubkey withdrawal_credentials amount signature });
-bridge!([deneb electra fulu] Deposit = Deposit { proof data });
-bridge!([deneb electra fulu] VoluntaryExit = VoluntaryExit { epoch validator_index });
-bridge!([deneb electra fulu] SignedVoluntaryExit = SignedVoluntaryExit { message signature });
-bridge!([deneb electra fulu] Withdrawal = Withdrawal { index validator_index address amount });
-bridge!([deneb electra fulu] BlsToExecutionChange = BLSToExecutionChange {
+bridge!([deneb electra fulu gloas] SignedBeaconBlockHeader = SignedBeaconBlockHeader { message signature });
+bridge!([deneb electra fulu gloas] ProposerSlashing = ProposerSlashing { signed_header_1 signed_header_2 });
+bridge!([deneb electra fulu gloas] Checkpoint = Checkpoint { epoch root });
+bridge!([deneb electra fulu gloas] AttestationData = AttestationData { slot index beacon_block_root source target });
+bridge!([deneb electra fulu gloas] DepositData = DepositData { pubkey withdrawal_credentials amount signature });
+bridge!([deneb electra fulu gloas] Deposit = Deposit { proof data });
+bridge!([deneb electra fulu gloas] VoluntaryExit = VoluntaryExit { epoch validator_index });
+bridge!([deneb electra fulu gloas] SignedVoluntaryExit = SignedVoluntaryExit { message signature });
+bridge!([deneb electra fulu gloas] Withdrawal = Withdrawal { index validator_index address amount });
+bridge!([deneb electra fulu gloas] BlsToExecutionChange = BLSToExecutionChange {
     validator_index from_bls_pubkey to_execution_address });
-bridge!([deneb electra fulu] SignedBlsToExecutionChange = SignedBLSToExecutionChange { message signature });
-bridge!([deneb electra fulu] Fork = Fork { previous_version current_version epoch });
-bridge!([deneb electra fulu] Validator = Validator {
+bridge!([deneb electra fulu gloas] SignedBlsToExecutionChange = SignedBLSToExecutionChange { message signature });
+bridge!([deneb electra fulu gloas] Fork = Fork { previous_version current_version epoch });
+bridge!([deneb electra fulu gloas] Validator = Validator {
     pubkey withdrawal_credentials effective_balance slashed activation_eligibility_epoch activation_epoch exit_epoch
     withdrawable_epoch });
-bridge!([deneb electra fulu] HistoricalSummary = HistoricalSummary { block_summary_root state_summary_root });
-bridge!([electra fulu] DepositRequest = DepositRequest { pubkey withdrawal_credentials amount signature index });
-bridge!([electra fulu] WithdrawalRequest = WithdrawalRequest { source_address validator_pubkey amount });
-bridge!([electra fulu] ConsolidationRequest = ConsolidationRequest { source_address source_pubkey target_pubkey });
-bridge!([electra fulu] PendingDeposit = PendingDeposit { pubkey withdrawal_credentials amount signature slot });
-bridge!([electra fulu] PendingPartialWithdrawal = PendingPartialWithdrawal {
+bridge!([deneb electra fulu gloas] HistoricalSummary = HistoricalSummary { block_summary_root state_summary_root });
+bridge!([electra fulu gloas] DepositRequest = DepositRequest { pubkey withdrawal_credentials amount signature index });
+bridge!([electra fulu gloas] WithdrawalRequest = WithdrawalRequest { source_address validator_pubkey amount });
+bridge!([electra fulu gloas] ConsolidationRequest = ConsolidationRequest { source_address source_pubkey target_pubkey });
+bridge!([electra fulu gloas] PendingDeposit = PendingDeposit { pubkey withdrawal_credentials amount signature slot });
+bridge!([electra fulu gloas] PendingPartialWithdrawal = PendingPartialWithdrawal {
     validator_index amount withdrawable_epoch });
-bridge!([electra fulu] PendingConsolidation = PendingConsolidation { source_index target_index });
+bridge!([electra fulu gloas] PendingConsolidation = PendingConsolidation { source_index target_index });
 hooked! {
     Eth1Data = fulu::Eth1Data;
     BeaconBlockHeader = fulu::BeaconBlockHeader;
@@ -435,8 +511,8 @@ hooked! {
     PendingConsolidation = fulu::PendingConsolidation;
 }
 
-bridge!([deneb electra fulu] SyncAggregate<E> = SyncAggregate { sync_committee_bits sync_committee_signature });
-bridge!([deneb electra fulu] SyncCommittee<E> = SyncCommittee { pubkeys aggregate_pubkey });
+bridge!([deneb electra fulu gloas] SyncAggregate<E> = SyncAggregate { sync_committee_bits sync_committee_signature });
+bridge!([deneb electra fulu gloas] SyncCommittee<E> = SyncCommittee { pubkeys aggregate_pubkey });
 bridge!([deneb] AttestationBase<E> = Attestation { aggregation_bits data signature });
 bridge!([deneb] IndexedAttestationBase<E> = IndexedAttestation { attesting_indices data signature });
 bridge!([deneb] AttesterSlashingBase<E> = AttesterSlashing { attestation_1 attestation_2 });
@@ -513,6 +589,81 @@ fork!(fulu ExecutionPayloadFulu ExecutionPayloadHeaderFulu FullPayloadFulu Beaco
         consolidation_balance_to_consume earliest_consolidation_epoch pending_deposits pending_partial_withdrawals
         pending_consolidations proposer_lookahead]);
 
+// Gloas: progressive lists and containers, and a block that holds a bid where the payload was. The payload comes in an
+// envelope of its own.
+bridge!([gloas] PayloadAttestationData = PayloadAttestationData {
+    beacon_block_root slot payload_present blob_data_available });
+bridge!([gloas] Builder = Builder {
+    pubkey version execution_address balance deposit_epoch withdrawable_epoch });
+bridge!([gloas] BuilderPendingWithdrawal = BuilderPendingWithdrawal { fee_recipient amount builder_index });
+bridge!([gloas] BuilderPendingPayment = BuilderPendingPayment { weight withdrawal proposer_index });
+bridge!([gloas] BuilderDepositRequest = BuilderDepositRequest { pubkey withdrawal_credentials amount signature });
+bridge!([gloas] BuilderExitRequest = BuilderExitRequest { source_address pubkey });
+hooked! {
+    PayloadAttestationData = gloas::PayloadAttestationData;
+    Builder = gloas::Builder;
+    BuilderPendingWithdrawal = gloas::BuilderPendingWithdrawal;
+    BuilderPendingPayment = gloas::BuilderPendingPayment;
+    BuilderDepositRequest = gloas::BuilderDepositRequest;
+    BuilderExitRequest = gloas::BuilderExitRequest;
+}
+
+bridge!([gloas] AttestationGloas<E> = Attestation { aggregation_bits data signature committee_bits });
+bridge!([gloas] IndexedAttestationGloas<E> = IndexedAttestation { attesting_indices data signature });
+bridge!([gloas] AttesterSlashingGloas<E> = AttesterSlashing { attestation_1 attestation_2 });
+bridge!([gloas] PayloadAttestation<E> = PayloadAttestation { aggregation_bits data signature });
+bridge!([gloas] ExecutionRequestsGloas<E> = ExecutionRequests {
+    deposits withdrawals consolidations builder_deposits builder_exits });
+bridge!([gloas] ExecutionPayloadBidGloas<E> = ExecutionPayloadBid {
+    parent_block_hash parent_block_root block_hash prev_randao fee_recipient gas_limit builder_index slot value
+    execution_payment blob_kzg_commitments execution_requests_root });
+bridge!([gloas] SignedExecutionPayloadBidGloas<E> = SignedExecutionPayloadBid { message signature });
+bridge!([gloas] ExecutionPayloadGloas<E> = ExecutionPayload {
+    parent_hash fee_recipient state_root receipts_root logs_bloom prev_randao block_number gas_limit gas_used
+    timestamp extra_data base_fee_per_gas block_hash transactions withdrawals blob_gas_used excess_blob_gas
+    block_access_list slot_number });
+bridge!([gloas] ExecutionPayloadEnvelope<E> = ExecutionPayloadEnvelope {
+    payload execution_requests builder_index beacon_block_root parent_beacon_block_root });
+bridge!([gloas] SignedExecutionPayloadEnvelope<E> = SignedExecutionPayloadEnvelope { message signature });
+bridge!([gloas] BeaconStateGloas<E> = BeaconState {
+    genesis_time genesis_validators_root slot fork latest_block_header block_roots state_roots historical_roots
+    eth1_data eth1_data_votes eth1_deposit_index validators balances randao_mixes slashings
+    previous_epoch_participation current_epoch_participation justification_bits previous_justified_checkpoint
+    current_justified_checkpoint finalized_checkpoint inactivity_scores current_sync_committee next_sync_committee
+    latest_block_hash next_withdrawal_index next_withdrawal_validator_index historical_summaries
+    deposit_requests_start_index deposit_balance_to_consume exit_balance_to_consume earliest_exit_epoch
+    consolidation_balance_to_consume earliest_consolidation_epoch pending_deposits pending_partial_withdrawals
+    pending_consolidations proposer_lookahead builders next_withdrawal_builder_index execution_payload_availability
+    builder_pending_payments builder_pending_withdrawals latest_execution_payload_bid payload_expected_withdrawals
+    ptc_window; skip total_active_balance committee_caches progressive_balances_cache pubkey_cache exit_cache
+    slashings_cache epoch_cache });
+hooked! { <E>
+    AttestationGloas = gloas::Attestation;
+    IndexedAttestationGloas = gloas::IndexedAttestation;
+    AttesterSlashingGloas = gloas::AttesterSlashing;
+    PayloadAttestation = gloas::PayloadAttestation;
+    ExecutionRequestsGloas = gloas::ExecutionRequests;
+    ExecutionPayloadBidGloas = gloas::ExecutionPayloadBid;
+    SignedExecutionPayloadBidGloas = gloas::SignedExecutionPayloadBid;
+    ExecutionPayloadGloas = gloas::ExecutionPayload;
+    ExecutionPayloadEnvelope = gloas::ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope = gloas::SignedExecutionPayloadEnvelope;
+    BeaconStateGloas = gloas::BeaconState, state true;
+}
+
+bridge!([gloas] BeaconBlockBodyGloas<E, P> = BeaconBlockBody {
+    randao_reveal eth1_data graffiti proposer_slashings attester_slashings attestations deposits voluntary_exits
+    sync_aggregate bls_to_execution_changes signed_execution_payload_bid payload_attestations
+    parent_execution_requests; skip _phantom });
+bridge!([gloas] BeaconBlockGloas<E, P> = BeaconBlock { slot proposer_index parent_root state_root body });
+bridge!([gloas] SignedBeaconBlockGloas<E, P> = SignedBeaconBlock { message signature });
+// Full and blinded blocks are the same here, so the database's blinded ones go through us too.
+hooked! { <E, any P>
+    BeaconBlockBodyGloas = gloas::BeaconBlockBody;
+    BeaconBlockGloas = gloas::BeaconBlock;
+    SignedBeaconBlockGloas = gloas::SignedBeaconBlock;
+}
+
 // ---- What the state's lists hold
 
 /// Items of the state's lists that go through our own structs.
@@ -541,6 +692,10 @@ items! {
     PendingDeposit = fulu::PendingDeposit;
     PendingPartialWithdrawal = fulu::PendingPartialWithdrawal;
     PendingConsolidation = fulu::PendingConsolidation;
+    Builder = gloas::Builder;
+    BuilderPendingPayment = gloas::BuilderPendingPayment;
+    BuilderPendingWithdrawal = gloas::BuilderPendingWithdrawal;
+    Withdrawal = gloas::Withdrawal;
 }
 
 impl Value for ParticipationFlags {
@@ -548,12 +703,6 @@ impl Value for ParticipationFlags {
         Some(bytemuck::cast_slice(items))
     }
 }
-
-// Gloas's, which have no struct of ours on this side: through the client's `ssz` and `tree_hash`.
-impl Value for Builder {}
-impl Value for BuilderPendingPayment {}
-impl Value for BuilderPendingWithdrawal {}
-impl Value for Withdrawal {}
 
 /// Lighthouse's own validator as an item of our lists, as docs/cached-lists.md asks: no struct of ours in between.
 impl Item for Validator {

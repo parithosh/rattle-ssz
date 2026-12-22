@@ -100,6 +100,19 @@ fn lookup<E: EthSpec>(fork: &str, name: &str) -> Option<(Run, Time)> {
             "ExecutionPayload" ExecutionPayloadFulu<E>, "ExecutionPayloadHeader" ExecutionPayloadHeaderFulu<E>,
             "BeaconBlockBody" BeaconBlockBodyFulu<E>, "BeaconBlock" BeaconBlockFulu<E>,
             "SignedBeaconBlock" SignedBeaconBlockFulu<E>, "BeaconState" BeaconStateFulu<E>,),
+        "gloas" => table!((fork, name), E;
+            "Attestation" AttestationGloas<E>, "IndexedAttestation" IndexedAttestationGloas<E>,
+            "AttesterSlashing" AttesterSlashingGloas<E>, "ExecutionRequests" ExecutionRequestsGloas<E>,
+            "ExecutionPayload" ExecutionPayloadGloas<E>, "ExecutionPayloadBid" ExecutionPayloadBidGloas<E>,
+            "SignedExecutionPayloadBid" SignedExecutionPayloadBidGloas<E>,
+            "ExecutionPayloadEnvelope" ExecutionPayloadEnvelope<E>,
+            "SignedExecutionPayloadEnvelope" SignedExecutionPayloadEnvelope<E>,
+            "PayloadAttestation" PayloadAttestation<E>, "PayloadAttestationData" PayloadAttestationData,
+            "Builder" Builder, "BuilderPendingPayment" BuilderPendingPayment,
+            "BuilderPendingWithdrawal" BuilderPendingWithdrawal, "BuilderDepositRequest" BuilderDepositRequest,
+            "BuilderExitRequest" BuilderExitRequest, "BeaconBlockBody" BeaconBlockBodyGloas<E>,
+            "BeaconBlock" BeaconBlockGloas<E>, "SignedBeaconBlock" SignedBeaconBlockGloas<E>,
+            "BeaconState" BeaconStateGloas<E>,),
         _ => None,
     })
 }
@@ -134,7 +147,7 @@ fn cases(root: &Path) -> Vec<Case> {
         v
     };
     for preset in ["mainnet", "minimal"] {
-        for fork in ["deneb", "electra", "fulu"] {
+        for fork in ["deneb", "electra", "fulu", "gloas"] {
             for ty in dirs(&root.join(preset).join(fork).join("ssz_static")) {
                 let name = ty.file_name().unwrap().to_string_lossy().into_owned();
                 let Some((run, _)) = runner(preset, fork, &name) else { continue };
