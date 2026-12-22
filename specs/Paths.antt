@@ -1,0 +1,281 @@
+-- The generalized index of a schema path as the code computes it: turn by turn, and none once it leaves 64 bits.
+-- `reach_index` ties that walk to `get_generalized_index`. `locate` reads a path that names fields as one that
+-- counts them, by the `Names` of specs/Views.antt.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌-◌, ◌%◌
+from native.Bool use ltb
+from native.Nat use mod-eq_of_lt, pow-le-pow_right
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.Logic use ◌⊎◌, inl, inr
+from package.Rattle.ssz.specs use Schema, PathPart, field_at, element_at, route_step, route, path_index, get_generalized_index,
+    active_slot, slot_index, basic, fixed, slot_size, spine_path, binary_path, depth, item_path, seq_path
+from package.Rattle.ssz.specs.Views use Names, fields_of, items, named, leaf
+from package.Rattle.ssz.specs.Expr use same
+
+-- The node some turns below `at`, while it fits 64 bits.
+abbrev pub extend : Option ℕ → List Bool → Option ℕ
+extend none bs = none
+extend (some i) bs = cond (ltb (path_index i bs) (2 ^ 64)) (some (path_index i bs)) none
+
+-- What a walk from `at`, in the schema `s`, comes to: none where the model refuses the path.
+abbrev pub reach : Option ℕ → Option Schema → List PathPart → Option (Option ℕ)
+reach at s ps = elim (route s ps) [ none ↦ none | some bs ↦ some (extend at bs) ]
+
+-- How many elements of a basic type share a chunk.
+abbrev pub per_chunk : Schema → Option ℕ
+per_chunk s = cond (basic s) (some (32 / slot_size (fixed s))) none
+
+index_grows : (i : ℕ) (bs : List Bool) → i ≤ path_index i bs
+index_grows i [] = omega
+index_grows i (true ∷ bs) = omega only (index_grows (2 * i + 1) bs)
+index_grows i (false ∷ bs) = omega only (index_grows (2 * i + 0) bs)
+
+index_joins : (i : ℕ) (a b : List Bool) → path_index i (a ++ b) ≡ path_index (path_index i a) b
+index_joins i [] b = refl
+index_joins i (x ∷ a) b = index_joins (2 * i + cond x 1 0) a b
+
+pub extend_joins : (at : Option ℕ) (a b : List Bool) → extend (extend at a) b ≡ extend at (a ++ b)
+extend_joins none a b = refl
+extend_joins (some i) a b =
+    let split : (path_index i a < 2 ^ 64) ⊎ (2 ^ 64 ≤ path_index i a) = omega in
+    elim split
+      [ inl low ↦ grind (index_joins i a b, low)
+      | inr high ↦ grind (index_joins i a b, high, index_grows (path_index i a) b) ]
+
+pub extend_turn : (at : Option ℕ) (b : Bool) (bs : List Bool) → extend at (b ∷ bs) ≡ extend (extend at [ b ]) bs
+extend_turn at b bs = sym (extend_joins at [ b ] bs)
+
+abbrev pub slot : List Bool → ℕ → ℕ
+slot = active_slot
+
+pub slots_same : (mask : List Bool) (i : ℕ) → slot_index mask i ≡ active_slot mask i
+slots_same [] i = refl
+slots_same (false ∷ bs) i = ap suc (slots_same bs i)
+slots_same (true ∷ bs) zero = refl
+slots_same (true ∷ bs) (suc i) = ap suc (slots_same bs i)
+
+joined : (at : Option ℕ) (b : List Bool) (o : Option (List Bool)) →
+    elim (elim o as (λ _. Option (List Bool)) [ none ↦ none | some tail ↦ some (b ++ tail) ])
+        as (λ _. Option (Option ℕ)) [ none ↦ none | some bs ↦ some (extend at bs) ]
+    ≡ elim o as (λ _. Option (Option ℕ)) [ none ↦ none | some bs ↦ some (extend (extend at b) bs) ]
+joined at b none = refl
+joined at b (some tail) = ap some (sym (extend_joins at b tail))
+
+pub reach_step : (at : Option ℕ) (s : Schema) (p : PathPart) (ps : List PathPart) (b : List Bool) (c : Option Schema) →
+    route_step s p ≡ some (b, c) → reach at (some s) (p ∷ ps) ≡ reach (extend at b) c ps
+reach_step at s p ps b c hit = grind (hit, joined at b (route c ps))
+
+pub reach_refused : (at : Option ℕ) (s : Schema) (p : PathPart) (ps : List PathPart) →
+    route_step s p ≡ none → reach at (some s) (p ∷ ps) ≡ none
+reach_refused at s p ps miss = grind (miss)
+
+-- Every node of a tree is numbered from 1.
+pub index_positive : (s : Schema) (ps : List PathPart) (g : ℕ) → get_generalized_index s ps ≡ some g → 1 ≤ g
+index_positive s ps g hit =
+    let at : (o : Option (List Bool)) → elim o as (λ _. Option ℕ) [ none ↦ none | some bs ↦ some (path_index 1 bs) ] ≡ some g → 1 ≤ g =
+        λ o. elim o as (λ o. elim o as (λ _. Option ℕ) [ none ↦ none | some bs ↦ some (path_index 1 bs) ] ≡ some g → 1 ≤ g)
+            [ none ↦ λ bad. absurd (grind (bad)) | some bs ↦ λ same. grind (same, index_grows 1 bs) ] in
+    at (route (some s) ps) hit
+
+-- What the walk comes to is what the model says: the index, or that it needs more than 64 bits, or no index.
+abbrev pub Indexed : Option ℕ → Option (Option ℕ) → Type 0
+Indexed g none = g ≡ none
+Indexed g (some (some i)) = g ≡ some i
+Indexed none (some none) = ⊥
+Indexed (some n) (some none) = 2 ^ 64 ≤ n
+
+pub reach_index : (s : Schema) (ps : List PathPart) → Indexed (get_generalized_index s ps) (reach (some 1) (some s) ps)
+reach_index s ps =
+    let at : (o : Option (List Bool)) →
+            Indexed (elim o as (λ _. Option ℕ) [ none ↦ none | some bs ↦ some (path_index 1 bs) ])
+                (elim o as (λ _. Option (Option ℕ)) [ none ↦ none | some bs ↦ some (extend (some 1) bs) ]) =
+        λ o. elim o as (λ o. Indexed (elim o as (λ _. Option ℕ) [ none ↦ none | some bs ↦ some (path_index 1 bs) ])
+                (elim o as (λ _. Option (Option ℕ)) [ none ↦ none | some bs ↦ some (extend (some 1) bs) ]))
+            [ none ↦ refl
+            | some bs ↦ let split : (path_index 1 bs < 2 ^ 64) ⊎ (2 ^ 64 ≤ path_index 1 bs) = omega in
+                elim split [ inl low ↦ grind (low) | inr high ↦ grind (high) ] ] in
+    at (route (some s) ps)
+
+-- ---- Paths that name their fields
+
+-- A step by a field's name, or by position as `PathPart` has it.
+pub data NamedPart : Type 0 where
+    by_name : List ℕ → NamedPart
+    by_place : PathPart → NamedPart
+
+-- The first field with this name: its position, counted from `i`, and the names below it.
+abbrev pub position : ℕ → List ℕ → Names → Option (ℕ × Names)
+position i n (named m sub rest) = cond (same m n) (some (i, sub)) (position (suc i) n rest)
+position i n _ = none
+
+-- The names below the field at a position.
+abbrev pub names_at : Names → ℕ → Names
+names_at (named _ sub rest) zero = sub
+names_at (named _ sub rest) (suc i) = names_at rest i
+names_at _ _ = leaf
+
+abbrev pub names_below : Names → PathPart → Names
+names_below (fields_of ns) (field_at i) = names_at ns i
+names_below (items n) (element_at _) = n
+names_below _ _ = leaf
+
+-- One step by name: the same step by position, and the names below it.
+abbrev pub locate_step : Names → NamedPart → Option (PathPart × Names)
+locate_step (fields_of ns) (by_name n) = elim (position 0 n ns) [ none ↦ none | some p ↦ some (field_at p.0, p.1) ]
+locate_step _ (by_name _) = none
+locate_step ns (by_place p) = some (p, names_below ns p)
+
+abbrev pub locate : Names → List NamedPart → Option (List PathPart)
+locate ns [] = some []
+locate ns (x ∷ xs) = elim (locate_step ns x) [ none ↦ none | some step ↦
+    elim (locate step.1 xs) [ none ↦ none | some rest ↦ some (step.0 ∷ rest) ] ]
+
+abbrev pub named_index : Schema → Names → List NamedPart → Option ℕ
+named_index s ns path = elim (locate ns path) [ none ↦ none | some ps ↦ get_generalized_index s ps ]
+
+-- The parts read so far, before those still to read.
+abbrev pub after : List PathPart → Option (List PathPart) → Option (List PathPart)
+after done none = none
+after done (some rest) = some (done ++ rest)
+
+pub after_none : (done : List PathPart) → after done none ≡ none
+after_none done = refl
+
+pub after_step : (done : List PathPart) (p : PathPart) (o : Option (List PathPart)) →
+    after done (elim o as (λ _. Option (List PathPart)) [ none ↦ none | some rest ↦ some (p ∷ rest) ]) ≡ after (done ++ [ p ]) o
+after_step done p none = refl
+after_step done p (some rest) = ap some (sym (append_assoc done [ p ] rest))
+
+pub after_nothing : (o : Option (List PathPart)) → after [] o ≡ o
+after_nothing none = refl
+after_nothing (some rest) = refl
+
+pub locate_next : (done : List PathPart) (ns : Names) (x : NamedPart) (xs : List NamedPart) (p : PathPart) (sub : Names) →
+    locate_step ns x ≡ some (p, sub) → after done (locate ns (x ∷ xs)) ≡ after (done ++ [ p ]) (locate sub xs)
+locate_next done ns x xs p sub hit = grind (hit, after_step done p (locate sub xs))
+
+pub locate_refused : (done : List PathPart) (ns : Names) (x : NamedPart) (xs : List NamedPart) →
+    locate_step ns x ≡ none → after done (locate ns (x ∷ xs)) ≡ none
+locate_refused done ns x xs miss = grind (miss)
+
+-- ---- One step of the code, against `route_step`
+
+pub chunks_same : (n per : ℕ) → 0 < per → (n + (per - 1)) / per ≡ (n + per - 1) / per
+chunks_same n per pos = ap (λ x. x / per) (let e : n + (per - 1) ≡ n + per - 1 = omega in e)
+
+pub shifted : (d : ℕ) → d < 64 → (1 * 2 ^ d) % 2 ^ 64 ≡ 2 ^ d
+shifted d lt = ap (λ x. x % 2 ^ 64) (let e : 1 * 2 ^ d ≡ 2 ^ d = omega in e) ∙ mod-eq_of_lt (omega only (lt, pow-le-pow_right {n = 2} omega {i = d} {j = 63} omega))
+
+pub leaf_step : (at : Option ℕ) (d e i half : ℕ) → d ≡ suc e → half ≡ 2 ^ e →
+    extend at (binary_path d i) ≡ extend (extend at [ ltb 0 (i / half) ]) (binary_path e (i % half))
+leaf_step at d e i half one two =
+    ap (λ d. extend at (binary_path d i)) one ∙ extend_turn at (ltb 0 (i / 2 ^ e)) (binary_path e (i % 2 ^ e))
+    ∙ ap (λ h. extend (extend at [ ltb 0 (i / h) ]) (binary_path e (i % h))) (sym two)
+
+pub spine_here : (at : Option ℕ) (n d i : ℕ) → i < 2 ^ d →
+    extend at (spine_path (suc n) d i) ≡ extend (extend at [ false ]) (binary_path d i)
+spine_here at n d i lt =
+    let b : ltb i (2 ^ d) ≡ true = grind only (lt) in
+    ap (λ x. extend at (cond x (false ∷ binary_path d i) (true ∷ spine_path n (d + 2) (i - 2 ^ d)))) b
+    ∙ extend_turn at false (binary_path d i)
+
+pub spine_down : (at : Option ℕ) (d i : ℕ) → d < 64 → d % 2 ≡ 0 → 2 ^ d ≤ i →
+    extend at (spine_path ((64 - d) / 2 + 1) d i) ≡
+        extend (extend at [ true ]) (spine_path ((64 - (d + 2)) / 2 + 1) (d + 2) (i - 2 ^ d))
+spine_down at d i lt even past =
+    let b : ltb i (2 ^ d) ≡ false = grind only (past) in
+    let n = (64 - (d + 2)) / 2 + 1 in
+    let fuel : (64 - d) / 2 + 1 ≡ suc n = omega in
+    ap (λ f. extend at (spine_path f d i)) fuel
+    ∙ ap (λ x. extend at (cond x (false ∷ binary_path d i) (true ∷ spine_path n (d + 2) (i - 2 ^ d)))) b
+    ∙ extend_turn at true (spine_path n (d + 2) (i - 2 ^ d))
+
+abbrev pub start : Bool → Option ℕ → Option ℕ
+start list at = cond list (extend at [ false ]) at
+
+-- The node of an item, as the code reaches it.
+pub item_node : (at : Option ℕ) (prog list : Bool) (n i per : ℕ) (c : Option Schema) → i < n → 0 < per →
+    (bs : List Bool) × (item_path prog list n i per c ≡ some (bs, c)) × (extend at bs ≡ cond prog
+        (extend (start list at) (spine_path 33 0 (i / per))) (extend (start list at) (binary_path (depth ((n + (per - 1)) / per)) (i / per))))
+item_node at prog list n i per c lt pos =
+    let b : ltb i n ≡ true = grind only (lt) in
+    let count = chunks_same n per pos in
+    let end = cond prog (spine_path 33 0 (i / per)) (binary_path (depth ((n + per - 1) / per)) (i / per)) in
+    let first : extend at (cond list [ false ] [] ++ end) ≡ extend (start list at) end = head at list end in
+    let which : extend (start list at) end ≡ cond prog (extend (start list at) (spine_path 33 0 (i / per)))
+            (extend (start list at) (binary_path (depth ((n + (per - 1)) / per)) (i / per))) =
+        ap (λ k. extend (start list at) (cond prog (spine_path 33 0 (i / per)) (binary_path (depth k) (i / per)))) (sym count)
+        ∙ split prog (start list at) (spine_path 33 0 (i / per)) (binary_path (depth ((n + (per - 1)) / per)) (i / per)) in
+    (cond list [ false ] [] ++ end, ap (λ x. cond x (some (cond list [ false ] [] ++ end, c)) none) b, first ∙ which)
+  where
+    head : (at : Option ℕ) (list : Bool) (end : List Bool) → extend at (cond list [ false ] [] ++ end) ≡ extend (start list at) end
+    head at true end = extend_turn at false end
+    head at false end = refl
+    split : (b : Bool) (at : Option ℕ) (x y : List Bool) → extend at (cond b x y) ≡ cond b (extend at x) (extend at y)
+    split true at x y = refl
+    split false at x y = refl
+
+pub item_past : (prog list : Bool) (n i per : ℕ) (c : Option Schema) → n ≤ i → item_path prog list n i per c ≡ none
+item_past prog list n i per c past = grind only (past)
+
+-- An element of a basic type packs, and one of any other type has a node of its own.
+pub element_packed : (prog list : Bool) (s : Schema) (n i per : ℕ) → per_chunk s ≡ some per →
+    seq_path prog list s n i ≡ item_path prog list n i per none
+element_packed prog list s n i per hit = kinds (basic s) refl
+  where
+    kinds : (b : Bool) → basic s ≡ b → seq_path prog list s n i ≡ item_path prog list n i per none
+    kinds true isb = grind only (isb, hit)
+    kinds false isb = absurd (grind only (isb, hit))
+
+pub element_whole : (prog list : Bool) (s : Schema) (n i : ℕ) → per_chunk s ≡ none →
+    seq_path prog list s n i ≡ item_path prog list n i 1 (some s)
+element_whole prog list s n i miss = kinds (basic s) refl
+  where
+    kinds : (b : Bool) → basic s ≡ b → seq_path prog list s n i ≡ item_path prog list n i 1 (some s)
+    kinds true isb = absurd (grind only (isb, miss))
+    kinds false isb = grind only (isb)
+
+-- `item_path` carries its payload through.
+pub item_carries : (prog list : Bool) (n i per : ℕ) (c : Option Schema) →
+    item_path prog list n i per c ≡ elim (item_path prog list n i per none) [ none ↦ none | some p ↦ some (p.0, c) ]
+item_carries prog list n i per c = go (ltb i n)
+  where
+    bs : List Bool
+    bs = (cond list [ false ] []) ++ cond prog (spine_path 33 0 (i / per)) (binary_path (depth ((n + per - 1) / per)) (i / per))
+    go : (b : Bool) → cond {A = Option (List Bool × Option Schema)} b (some (bs, c)) none ≡
+        elim (cond {A = Option (List Bool × Option Schema)} b (some (bs, none)) none) as (λ _. Option (List Bool × Option Schema)) [ none ↦ none | some p ↦ some (p.0, c) ]
+    go true = refl
+    go false = refl
+
+pub item_found : (at : Option ℕ) (prog list : Bool) (n i per : ℕ) (bs : List Bool) (o : Option ℕ) →
+    item_path prog list n i per none ≡ some (bs, none) → o ≡ extend at bs →
+    some o ≡ elim (item_path prog list n i per none) as (λ _. Option (Option ℕ)) [ none ↦ none | some p ↦ some (extend at p.0) ]
+item_found at prog list n i per bs o hit same =
+    ap some same ∙ sym (ap (λ r. elim r as (λ _. Option (Option ℕ)) [ none ↦ none | some p ↦ some (extend at p.0) ]) hit)
+
+-- An element with a node of its own, whose type goes on below it.
+pub element_apart : (prog list : Bool) (s : Schema) (n i : ℕ) → per_chunk s ≡ none →
+    seq_path prog list s n i ≡ elim (item_path prog list n i 1 none) [ none ↦ none | some p ↦ some (p.0, some s) ]
+element_apart prog list s n i miss = element_whole prog list s n i miss ∙ item_carries prog list n i 1 (some s)
+
+-- One step of the code: its node and the type below it are those of the model's step, or both have none. A type is
+-- held as an `R`, which `now` reads.
+abbrev pub Enters : {R : Type 0} → (R → Schema) → Option ℕ → Option (List Bool × Option Schema) → Option (Option ℕ × Option R) → Type 0
+Enters {R} now at o r = elim o as (λ _. Type 0) [ none ↦ r ≡ none | some p ↦ elim r as (λ _. Type 0) [ none ↦ ⊥ | some q ↦
+    (q.0 ≡ extend at p.0) × ((elim q.1 as (λ _. Option Schema) [ none ↦ none | some s ↦ some (now s) ]) ≡ p.1) ] ]
+
+pub entered : {R : Type 0} (now : R → Schema) (at : Option ℕ) (base : Option (List Bool × Option Schema)) (c : Option Schema) (below : Option R)
+    {o : Option (List Bool × Option Schema)} {node : Option (Option ℕ)} {out : Option (Option ℕ × Option R)} →
+    o ≡ elim base as (λ _. Option (List Bool × Option Schema)) [ none ↦ none | some p ↦ some (p.0, c) ] →
+    node ≡ elim base as (λ _. Option (Option ℕ)) [ none ↦ none | some p ↦ some (extend at p.0) ] →
+    (elim below as (λ _. Option Schema) [ none ↦ none | some s ↦ some (now s) ]) ≡ c →
+    out ≡ elim node as (λ _. Option (Option ℕ × Option R)) [ none ↦ none | some x ↦ some (x, below) ] → Enters now at o out
+entered {R} now at none c below {o} {node} {out} p q r s =
+    subst (λ o. Enters now at o out) (sym p)
+        (s ∙ ap (λ n. elim n as (λ _. Option (Option ℕ × Option R)) [ none ↦ none | some x ↦ some (x, below) ]) q)
+entered {R} now at (some b) c below {o} {node} {out} p q r s =
+    let made : out ≡ some (extend at b.0, below) =
+        s ∙ ap (λ n. elim n as (λ _. Option (Option ℕ × Option R)) [ none ↦ none | some x ↦ some (x, below) ]) q in
+    subst (λ o. Enters now at o out) (sym p) (subst (Enters now at (some (b.0, c))) (sym made) (refl, r))
