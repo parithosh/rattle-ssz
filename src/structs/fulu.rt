@@ -2387,14 +2387,6 @@ impl IndexedAttestation {
         Ok(IndexedAttestation { attesting_indices, data, signature })
     }
 
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_IndexedAttestation minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_IndexedAttestation minimal) self.now).0 → ⊥) ] }
-    {
-        let r0 = match basic_list_root(&self.attesting_indices, pick(minimal, 8192, 131072)) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[r0, self.data.root(), self.signature.root()], 2))
-    }
-
     /// The value as a node in a plan of hashes, when it writes.
     #[total]
     pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
@@ -2505,9 +2497,10 @@ impl AttesterSlashing {
     pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
         ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_AttesterSlashing minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_AttesterSlashing minimal) self.now).0 → ⊥) ] }
     {
-        let r0 = match self.attestation_1.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        let r1 = match self.attestation_2.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[r0, r1], 1))
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut plan = start(n);
+        let r = self.plan_at(minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
     }
 
     /// The value as a node in a plan of hashes, when it writes.
@@ -2666,9 +2659,10 @@ impl Attestation {
     pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
         ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_Attestation minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_Attestation minimal) self.now).0 → ⊥) ] }
     {
-        let r0 = match self.aggregation_bits.root(pick(minimal, 8192, 131072)) { Ok(r) => r, Err(e) => return Err(e) };
-        let r3 = match self.committee_bits.root(pick(minimal, 4, 64)) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[r0, self.data.root(), self.signature.root(), r3], 2))
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut plan = start(n);
+        let r = self.plan_at(minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
     }
 
     /// The value as a node in a plan of hashes, when it writes.
@@ -2811,14 +2805,6 @@ impl SyncAggregate {
         let sync_committee_signature = match <[u8; 96] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Forks.fulu_SyncAggregate minimal) bytes.now in r.0 × (specs.sequence (specs.values [ sync_committee_bits, specs.octets sync_committee_signature ]) ≡ r.1) };
         Ok(SyncAggregate { sync_committee_bits, sync_committee_signature })
-    }
-
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_SyncAggregate minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_SyncAggregate minimal) self.now).0 → ⊥) ] }
-    {
-        let r0 = match self.sync_committee_bits.root(pick(minimal, 32, 512)) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[r0, self.sync_committee_signature.root()], 1))
     }
 
     /// The value as a node in a plan of hashes, when it writes.
@@ -3005,15 +2991,6 @@ impl ExecutionPayload {
         Ok(ExecutionPayload { parent_hash, fee_recipient, state_root, receipts_root, logs_bloom, prev_randao, block_number, gas_limit, gas_used, timestamp, extra_data, base_fee_per_gas, block_hash, transactions, withdrawals, blob_gas_used, excess_blob_gas })
     }
 
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_ExecutionPayload minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_ExecutionPayload minimal) self.now).0 → ⊥) ] }
-    {
-        let r13 = match var_list_root(&self.transactions, 1048576, minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        let r14 = match list_root(&self.withdrawals, pick(minimal, 4, 16)) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[self.parent_hash.root(), self.fee_recipient.root(), self.state_root.root(), self.receipts_root.root(), self.logs_bloom.root(), self.prev_randao.root(), self.block_number.root(), self.gas_limit.root(), self.gas_used.root(), self.timestamp.root(), bytelist_root(&self.extra_data, 32), self.base_fee_per_gas.root(), self.block_hash.root(), r13, r14, self.blob_gas_used.root(), self.excess_blob_gas.root()], 5))
-    }
-
     /// The value as a node in a plan of hashes, when it writes.
     #[total]
     pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
@@ -3154,16 +3131,6 @@ impl ExecutionRequests {
         let consolidations = match read_list(x2, 2) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Forks.fulu_ExecutionRequests minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. x) deposits)), specs.sequence (specs.values (map (λ x. x) withdrawals)), specs.sequence (specs.values (map (λ x. x) consolidations)) ]) ≡ r.1) };
         Ok(ExecutionRequests { deposits, withdrawals, consolidations })
-    }
-
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_ExecutionRequests minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_ExecutionRequests minimal) self.now).0 → ⊥) ] }
-    {
-        let r0 = match list_root(&self.deposits, 8192) { Ok(r) => r, Err(e) => return Err(e) };
-        let r1 = match list_root(&self.withdrawals, 16) { Ok(r) => r, Err(e) => return Err(e) };
-        let r2 = match list_root(&self.consolidations, 2) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[r0, r1, r2], 2))
     }
 
     /// The value as a node in a plan of hashes, when it writes.
@@ -3357,23 +3324,6 @@ impl BeaconBlockBody {
         Ok(BeaconBlockBody { randao_reveal, eth1_data, graffiti, proposer_slashings, attester_slashings, attestations, deposits, voluntary_exits, sync_aggregate, execution_payload, bls_to_execution_changes, blob_kzg_commitments, execution_requests })
     }
 
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_BeaconBlockBody minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_BeaconBlockBody minimal) self.now).0 → ⊥) ] }
-    {
-        let r3 = match list_root(&self.proposer_slashings, 16) { Ok(r) => r, Err(e) => return Err(e) };
-        let r4 = match var_list_root(&self.attester_slashings, 1, minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        let r5 = match var_list_root(&self.attestations, 8, minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        let r6 = match list_root(&self.deposits, 16) { Ok(r) => r, Err(e) => return Err(e) };
-        let r7 = match list_root(&self.voluntary_exits, 16) { Ok(r) => r, Err(e) => return Err(e) };
-        let r8 = match self.sync_aggregate.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        let r9 = match self.execution_payload.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        let r10 = match list_root(&self.bls_to_execution_changes, 16) { Ok(r) => r, Err(e) => return Err(e) };
-        let r11 = match list_root(&self.blob_kzg_commitments, 4096) { Ok(r) => r, Err(e) => return Err(e) };
-        let r12 = match self.execution_requests.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[self.randao_reveal.root(), self.eth1_data.root(), self.graffiti.root(), r3, r4, r5, r6, r7, r8, r9, r10, r11, r12], 4))
-    }
-
     /// The value as a node in a plan of hashes, when it writes.
     #[total]
     pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
@@ -3511,14 +3461,6 @@ impl BeaconBlock {
         Ok(BeaconBlock { slot, proposer_index, parent_root, state_root, body })
     }
 
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_BeaconBlock minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_BeaconBlock minimal) self.now).0 → ⊥) ] }
-    {
-        let r4 = match self.body.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[self.slot.root(), self.proposer_index.root(), self.parent_root.root(), self.state_root.root(), r4], 3))
-    }
-
     /// The value as a node in a plan of hashes, when it writes.
     #[total]
     pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
@@ -3625,14 +3567,6 @@ impl SignedBeaconBlock {
         Ok(SignedBeaconBlock { message, signature })
     }
 
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_SignedBeaconBlock minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_SignedBeaconBlock minimal) self.now).0 → ⊥) ] }
-    {
-        let r0 = match self.message.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[r0, self.signature.root()], 1))
-    }
-
     /// The value as a node in a plan of hashes, when it writes.
     #[total]
     pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
@@ -3731,14 +3665,6 @@ impl SyncCommittee {
         let aggregate_pubkey = match <[u8; 48] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Forks.fulu_SyncCommittee minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. specs.octets x) pubkeys)), specs.octets aggregate_pubkey ]) ≡ r.1) };
         Ok(SyncCommittee { pubkeys, aggregate_pubkey })
-    }
-
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_SyncCommittee minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_SyncCommittee minimal) self.now).0 → ⊥) ] }
-    {
-        let r0 = match vector_root(&self.pubkeys, pick(minimal, 32, 512)) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[r0, self.aggregate_pubkey.root()], 1))
     }
 
     /// The value as a node in a plan of hashes, when it writes.
@@ -3914,13 +3840,6 @@ impl ExecutionPayloadHeader {
         let excess_blob_gas = match <u64 as Fixed>::read(x16) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Forks.fulu_ExecutionPayloadHeader minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.octets parent_hash, specs.octets fee_recipient, specs.octets state_root, specs.octets receipts_root, specs.octets logs_bloom, specs.octets prev_randao, specs.number 8 block_number, specs.number 8 gas_limit, specs.number 8 gas_used, specs.number 8 timestamp, specs.octets extra_data, base_fee_per_gas, specs.octets block_hash, specs.octets transactions_root, specs.octets withdrawals_root, specs.number 8 blob_gas_used, specs.number 8 excess_blob_gas ]) ≡ r.1) };
         Ok(ExecutionPayloadHeader { parent_hash, fee_recipient, state_root, receipts_root, logs_bloom, prev_randao, block_number, gas_limit, gas_used, timestamp, extra_data, base_fee_per_gas, block_hash, transactions_root, withdrawals_root, blob_gas_used, excess_blob_gas })
-    }
-
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_ExecutionPayloadHeader minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_ExecutionPayloadHeader minimal) self.now).0 → ⊥) ] }
-    {
-        Ok(merkle(&[self.parent_hash.root(), self.fee_recipient.root(), self.state_root.root(), self.receipts_root.root(), self.logs_bloom.root(), self.prev_randao.root(), self.block_number.root(), self.gas_limit.root(), self.gas_used.root(), self.timestamp.root(), bytelist_root(&self.extra_data, 32), self.base_fee_per_gas.root(), self.block_hash.root(), self.transactions_root.root(), self.withdrawals_root.root(), self.blob_gas_used.root(), self.excess_blob_gas.root()], 5))
     }
 
     /// The value as a node in a plan of hashes, when it writes.
@@ -4291,31 +4210,6 @@ impl BeaconState {
         let proposer_lookahead = match read_vector(x37, lim37) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Forks.fulu_BeaconState minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_header, specs.number 8 next_withdrawal_index, specs.number 8 next_withdrawal_validator_index, specs.sequence (specs.values (map (λ x. x) historical_summaries)), specs.number 8 deposit_requests_start_index, specs.number 8 deposit_balance_to_consume, specs.number 8 exit_balance_to_consume, specs.number 8 earliest_exit_epoch, specs.number 8 consolidation_balance_to_consume, specs.number 8 earliest_consolidation_epoch, specs.sequence (specs.values (map (λ x. x) pending_deposits)), specs.sequence (specs.values (map (λ x. x) pending_partial_withdrawals)), specs.sequence (specs.values (map (λ x. x) pending_consolidations)), specs.sequence (specs.values (map (λ x. specs.number 8 x) proposer_lookahead)) ]) ≡ r.1) };
         Ok(BeaconState { genesis_time, genesis_validators_root, slot, fork, latest_block_header, block_roots, state_roots, historical_roots, eth1_data, eth1_data_votes, eth1_deposit_index, validators, balances, randao_mixes, slashings, previous_epoch_participation, current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, inactivity_scores, current_sync_committee, next_sync_committee, latest_execution_payload_header, next_withdrawal_index, next_withdrawal_validator_index, historical_summaries, deposit_requests_start_index, deposit_balance_to_consume, exit_balance_to_consume, earliest_exit_epoch, consolidation_balance_to_consume, earliest_consolidation_epoch, pending_deposits, pending_partial_withdrawals, pending_consolidations, proposer_lookahead })
-    }
-
-    #[total]
-    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>
-        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (Forks.fulu_BeaconState minimal) self.now false []) | Err e ↦ ((specs.write_value (Forks.fulu_BeaconState minimal) self.now).0 → ⊥) ] }
-    {
-        let r5 = match vector_root(&self.block_roots, pick(minimal, 64, 8192)) { Ok(r) => r, Err(e) => return Err(e) };
-        let r6 = match vector_root(&self.state_roots, pick(minimal, 64, 8192)) { Ok(r) => r, Err(e) => return Err(e) };
-        let r7 = match list_root(&self.historical_roots, 16777216) { Ok(r) => r, Err(e) => return Err(e) };
-        let r9 = match list_root(&self.eth1_data_votes, pick(minimal, 32, 2048)) { Ok(r) => r, Err(e) => return Err(e) };
-        let r11 = match list_root(&self.validators, 1099511627776) { Ok(r) => r, Err(e) => return Err(e) };
-        let r12 = match basic_list_root(&self.balances, 1099511627776) { Ok(r) => r, Err(e) => return Err(e) };
-        let r13 = match vector_root(&self.randao_mixes, pick(minimal, 64, 65536)) { Ok(r) => r, Err(e) => return Err(e) };
-        let r14 = match basic_vector_root(&self.slashings, pick(minimal, 64, 8192)) { Ok(r) => r, Err(e) => return Err(e) };
-        let r17 = match self.justification_bits.root(4) { Ok(r) => r, Err(e) => return Err(e) };
-        let r21 = match basic_list_root(&self.inactivity_scores, 1099511627776) { Ok(r) => r, Err(e) => return Err(e) };
-        let r22 = match self.current_sync_committee.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        let r23 = match self.next_sync_committee.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        let r24 = match self.latest_execution_payload_header.root_at(minimal) { Ok(r) => r, Err(e) => return Err(e) };
-        let r27 = match list_root(&self.historical_summaries, 16777216) { Ok(r) => r, Err(e) => return Err(e) };
-        let r34 = match list_root(&self.pending_deposits, 134217728) { Ok(r) => r, Err(e) => return Err(e) };
-        let r35 = match list_root(&self.pending_partial_withdrawals, pick(minimal, 64, 134217728)) { Ok(r) => r, Err(e) => return Err(e) };
-        let r36 = match list_root(&self.pending_consolidations, pick(minimal, 64, 262144)) { Ok(r) => r, Err(e) => return Err(e) };
-        let r37 = match basic_vector_root(&self.proposer_lookahead, pick(minimal, 16, 64)) { Ok(r) => r, Err(e) => return Err(e) };
-        Ok(merkle(&[self.genesis_time.root(), self.genesis_validators_root.root(), self.slot.root(), self.fork.root(), self.latest_block_header.root(), r5, r6, r7, self.eth1_data.root(), r9, self.eth1_deposit_index.root(), r11, r12, r13, r14, bytelist_root(&self.previous_epoch_participation, 1099511627776), bytelist_root(&self.current_epoch_participation, 1099511627776), r17, self.previous_justified_checkpoint.root(), self.current_justified_checkpoint.root(), self.finalized_checkpoint.root(), r21, r22, r23, r24, self.next_withdrawal_index.root(), self.next_withdrawal_validator_index.root(), r27, self.deposit_requests_start_index.root(), self.deposit_balance_to_consume.root(), self.exit_balance_to_consume.root(), self.earliest_exit_epoch.root(), self.consolidation_balance_to_consume.root(), self.earliest_consolidation_epoch.root(), r34, r35, r36, r37], 6))
     }
 
     /// The value as a node in a plan of hashes, when it writes.

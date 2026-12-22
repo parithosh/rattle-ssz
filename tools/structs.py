@@ -382,7 +382,7 @@ def plain_type(name):
         src = 'out' if i == 0 else 'rest'
         rt.append(f'        let (x{i}, rest) = {src}.split_at_mut({widths[i]});')
         rt.append(f'        self.{f}.put(x{i});')
-    rt.append(f'        self.{names[-1]}.put(rest);')
+    rt.append(f'        self.{names[-1]}.put({"rest" if n > 1 else "out"});')
     rt.append('    }\n\n    #[total]\n    fn root(&self) -> Root {')
     roots = ', '.join(f'self.{f}.root()' for f in names)
     rt.append(f'        merkle(&[{roots}], {d})\n    }}\n\n    #[total]\n    fn valid(&self) {{')
@@ -503,7 +503,7 @@ def plain_type(name):
     xs_k = [f'{splits[i]}.result.0.now' for i in range(n - 1)] + [f'{splits[n - 2]}.result.1.now' if n > 1 else 'known.args.bytes.now']
     rests = ['known.args.bytes.now'] + [f'{splits[i]}.result.1.now' for i in range(n - 2)]
     cat_lets = ''.join(f'    let k{i} = split_cat {rests[i]} {xs_k[i]} {xs_k[i + 1] if i == n - 2 else rests[i + 1]} {widths[i]} {splits[i]}.ensures.front {splits[i]}.ensures.rest in\n' for i in range(n - 1))
-    chain = f'k{n - 2}'
+    chain = f'k{n - 2}' if n > 1 else 'refl'
     for i in reversed(range(n - 2)):
         chain = f'k{i} ∙ ap (λ r. x{i} ++ r) ({chain})'
     xlets = ''.join(f'    let x{i} = {xs_k[i]} in\n' for i in range(n))
@@ -914,7 +914,6 @@ def checked_type(name, variable_item, fixed_item=False):
     names = FIELDS[name]
     assert len(fields) == len(names), name
     n = len(fields)
-    d = depth(n)
     pre = any(preset(f) for f in fields)
     ws = [width(f) for f in fields]
     ptrs = [i for i in range(n) if ws[i] is None]
@@ -1096,44 +1095,15 @@ def checked_type(name, variable_item, fixed_item=False):
     rt.append(f'        prove! {{ let r = specs.read_value ({S}) bytes.now in r.0 × (specs.sequence (specs.values [ {vmods} ]) ≡ r.1) }};')
     rt.append(f'        Ok({name} {{ {", ".join(names)} }})\n    }}\n')
 
-    # root
-    rn = Names()
-    codec_end = len(rt)
-    hashed = [] if direct or CACHED else list(zip(names, fields))
-    rt.append(f'    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
-              f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ ((specs.write_value ({S}) self.now).0 → ⊥) ] }}\n    {{')
-    rfacts = []
-    leaves = []
-    for i, (f, s) in enumerate(hashed):
-        c = root_call(s, f)
-        if c[2]:
-            ex = []
-            for _ in range(c[0].count('pick(')):
-                ex.append(rn.call('pick'))
-                rfacts.append(('pick', ex[-1]))
-            cn = rn.call(c[1])
-            if c[3]:
-                ex.append(rn.call('deref'))
-                rfacts.append(('deref', ex[-1]))
-            okn, errn = rn.ok(c[1])
-            rfacts.append(('ok', okn, cn, c[1], i, errn, ex, rn.matches))
-            rt.append(f'        let r{i} = match {c[0]} {{ Ok(r) => r, Err(e) => return Err(e) }};')
-            leaves.append(f'r{i}')
-        else:
-            leaves.append(c[0])
-    # the plain roots are evaluated in the array, after the matches
-    for i, (f, s) in enumerate(hashed):
-        c = root_call(s, f)
-        if not c[2]:
-            for _ in range(c[0].count('pick(')):
-                rfacts.append(('pick', rn.call('pick')))
-            if c[3]:
-                rfacts.append(('deref', rn.call('deref')))
-            rfacts.append(('plain', rn.call(c[1])))
-    rt.append(f'        Ok(merkle(&[{", ".join(leaves)}], {d}))\n    }}\n')
+    # root: only what a list, a vector or a union holds needs one; the public root starts its own plan
+    if (variable_item or fixed_item or SM not in ('specs.', 'Forks.')) and not direct and not CACHED:
+        rt.append(f'    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
+                  f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ ((specs.write_value ({S}) self.now).0 → ⊥) ] }}\n    {{\n'
+                  '        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };\n'
+                  '        let mut plan = start(n);\n        let r = self.plan_at(minimal, &mut plan);\n'
+                  '        Ok(finish(plan, r, crate::lanes::WIDE))\n    }\n')
 
     # plan: the fields' nodes in a plan of hashes, reduced to the container's node, or put along a progressive one's spine
-    codec_plan = len(rt)
     SP = f'{SM}{F}_{name} minimal'
     rt.append(f'    /// The value as a node in a plan of hashes, when it writes.\n    #[total]\n    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref\n'
               f'        requires {{ specs.Sound plan.old × (specs.write_value ({SP}) self.now).0 }}\n'
@@ -1156,8 +1126,6 @@ def checked_type(name, variable_item, fixed_item=False):
     else:
         rt.append(f'        plan.reduce(&[{refs_}], {n})\n    }}\n')
 
-    if direct or CACHED:
-        del rt[codec_end:codec_plan]
     if CACHED:
         rt.append(cached_public(name, names, fields, SP, direct))
     # nativeness: cached states drop it
@@ -1334,11 +1302,6 @@ def checked_type(name, variable_item, fixed_item=False):
     if name in PACKED_ROOT and not direct:
         sp.append(f'pub {T}_native : (m : Bool) → NativeSchema ({T} m) × Packable ({T} m)\n' +
                   clause(f'{T}_native', '', '    (grind, grind)').replace(f'{T}_native false  =', f'{T}_native false =').replace(f'{T}_native true  =', f'{T}_native true =') + '\n')
-    rootlist = ', '.join(f'root (build_tree ({sch[i]}) v{i} false [])' for i in range(n))
-    sp.append(f'pub {T}_root : (m : Bool) ({vars_} : Value) →\n'
-              f'    root (build_tree ({T} m) (sequence (values {vs})) false []) ≡ merkle_roots {d} [ {rootlist} ]\n' +
-              clause(f'{T}_root', vars_, f'    let ss = {ss_txt} in let vs = {vs} in\n    ap root (struct_tree ss vs) ∙ tree_roots {d} _') + '\n')
-
     # ---- proofs
     fm = lambda i: '(' + cmodel(fields[i], f's.{an(names[i])}').replace('specs.', '') + ')'
     mv = ' '.join(fm(i) for i in range(n))
@@ -1522,17 +1485,6 @@ def checked_type(name, variable_item, fixed_item=False):
         g = f'{p}-read_at-returns-in-Err-{k}'
         pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n'
                   f'    let bad = rw known.{errn}.is at known.{cn}.ensures.value in λ ok. bad (known.prove ok){"" if n == 1 else "." + str(i)}\n')
-    # root_at: a field without a root does not write, so neither does the value.
-    for r in rfacts:
-        if r[0] != 'ok':
-            continue
-        _, okn, cn, callee, i, errn, ex, k = r
-        g = f'{p}-root_at-returns-in-Err' + ('' if k == 1 else f'-{k}')
-        exs = ''.join(f', known.{x}.ensures.value' for x in ex)
-        pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n'
-                  '    let s = known.fields_of-self in let m = known.args.minimal in\n'
-                  f'    rw (s.is) (λ ok. let u = {T}_unwrite m {mv} ok in (rw known.{errn}.is at known.{cn}.ensures.value) (grind (u.{upos[i]}{exs})))\n')
-
     if fixed_item:
         q = f'structs-{F}-impl-Checked-for-{name}'
         pf.append(f'pub {q}-width-returns {{𝓁}} : needs.{q}-width-returns-goal {{𝓁}}\n{q}-width-returns known =\n'
@@ -1634,25 +1586,7 @@ def checked_type(name, variable_item, fixed_item=False):
         own = lambda ls: [re.sub(rf'({p_}-(?:size|write|read))_at-', r'\1_fields-', l) for l in ls]
         rt = [re.sub(r'fn (size|write|read)_at\(', r'fn \1_fields(', l) for l in rt]
         return '\n'.join(rt), '\n'.join(sp), '\n'.join(own(pf))
-    if CACHED:
-        return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
-    lines = [f'pub {p}-root_at-returns {{𝓁}} : needs.{p}-root_at-returns-goal {{𝓁}}\n{p}-root_at-returns known =',
-             '    let s = known.fields_of-self in let m = known.args.minimal in',
-             f'    let t = {T}_root m {mv} in']
-    facts = ['t', 'known.merkle.ensures.value']
-    for r in rfacts:
-        if r[0] == 'deref':
-            facts.append(f'known.{r[1]}.ensures.value')
-        elif r[0] == 'ok':
-            okn, callee = r[1], r[3]
-            lines.append(f'    let r{r[4]} = rw known.{okn}.is at known.{r[2]}.ensures.value in')
-            facts.append(f'r{r[4]}')
-        else:
-            facts.append(f'known.{r[1]}.ensures.value')
-    lines.append(f'    rw (s.is) (grind ({", ".join(facts)}))')
-    pf.append('\n'.join(lines) + '\n')
     return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
-
 
 
 # ---- states whose lists keep their hashes, for src/cached/
@@ -2595,7 +2529,7 @@ def generate(fork):
         ('from package.Rattle.ssz.specs use progressive_of\n' if fields_of else '') + '\n' + sps)
     proofs = set(re.findall(r'[\w-]+', '\n'.join(pfs)))
     lemmas = ', '.join(l for l in [f'{F}_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
-                       [f'{F}_{t}_{k}' for t in checked + fields_of for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
+                       [f'{F}_{t}_{k}' for t in checked + fields_of for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count')] +
                        [f'{F}_{t}_native' for t in checked if t in PACKED_ROOT and SCHEMAS[t][0] == 'container'] +
                        [f'{F}_{t}_fixed' for t in checked if t in fixed_items] if l in proofs)
     proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas)
