@@ -1220,3 +1220,126 @@ placed_advance t start xs i h other prefix more (asc, inv) ne pos sib =
 pub placed_end : (t : Tree) (start : Frontier) (h : List ℕ) (prefix : List (List ℕ)) →
     Placed t start [ (1, h) ] prefix → Located t (needs start) prefix
 placed_end t start h prefix (asc, inv) = subst (λ zs. Located t (needs start) zs) (append-nil prefix) (inv [] refl)
+
+-- Gindex.get_helper_indices: the frontier fold over the claims alone, with no tree. Its frontier's hashes are
+-- never read, so any will do. While the claims are gathered, some are in the frontier and the rest to come.
+abbrev pub Seen : List ℕ → Frontier → List ℕ → Type 0
+Seen all xs is = Tracking all xs is ×
+    ((g : ℕ) → cond (has g is) true (has g (keys xs)) ≡ has g all) ×
+    ((g : ℕ) → has g (keys xs) ≡ true → 1 < g) ×
+    ((Fresh is × ((g : ℕ) → has g is ≡ true → has g (keys xs) ≡ false)) ↔ Fresh all)
+
+pub seen_start : (all : List ℕ) → Seen all [] all
+seen_start all = ((tt, λ q. grind), (λ g. grind), (λ g bad. absurd grind), (λ ok. ok.0, λ ok. (ok, λ g _. refl)))
+
+pub seen_step : (all : List ℕ) (xs : Frontier) (i : ℕ) (is : List ℕ) (h : List ℕ) → Seen all xs (i ∷ is) →
+    1 < i → find_root i xs ≡ none → Seen all (put_root i h xs) is
+seen_step all xs i is h (track, same, low, fresh) gt miss =
+    let absent = find_none_has i xs track.0 miss in
+    (tracking_step all xs i is h track,
+     (λ g. grind (same g, put_has g i h xs)),
+     (λ g hit. grind (low g, put_has g i h xs)),
+     ( λ ok. fresh.0
+         ( (let not_in : has i is ≡ true → ⊥ = λ hit. grind (ok.1 i hit, put_has i i h xs) in grind, ok.0)
+         , λ g hit.
+             let split : (g ≡ i) ⊎ (g ≢ i) = omega in
+             elim split [ inl eq ↦ rw (eq) absent
+                        | inr ne ↦ grind (ok.1 g (grind only (hit, ne)), put_has g i h xs) ] )
+     , λ ok. let old = fresh.1 ok in
+         ( old.0.1
+         , λ g hit.
+             let ne : g ≢ i = λ eq. grind only (eq, hit, old.0.0) in
+             grind (old.1 g (grind only hit), put_has g i h xs) ) ))
+
+pub seen_low : (all : List ℕ) (xs : Frontier) (i : ℕ) (is : List ℕ) → Seen all xs (i ∷ is) → i < 2 → valid all ≡ false
+seen_low all xs i is (track, same, low, fresh) small =
+    let on : has i all ≡ true = grind (same i) in
+    let bad : valid all ≡ true → ⊥ = λ ok. absurd (omega only (((valid_iff all).0 ok).2 i on, small)) in grind
+
+pub seen_twice : (all : List ℕ) (xs : Frontier) (i : ℕ) (is : List ℕ) → Seen all xs (i ∷ is) →
+    (find_root i xs ≡ none → ⊥) → valid all ≡ false
+seen_twice all xs i is (track, same, low, fresh) hit =
+    let held : has i (keys xs) ≡ true = grind (has_none_find i xs) in
+    let bad : valid all ≡ true → ⊥ = λ ok.
+        let old = (fresh.1 ((valid_iff all).0 ok).1).1 i grind in grind in
+    grind
+
+-- While the frontier is folded: the helpers found so far, then those of what is left; and the request is valid
+-- exactly when no index left is above another.
+abbrev pub Climbing : List ℕ → Frontier → List ℕ → Type 0
+Climbing is xs out = Asc xs × Rooted xs × (out ++ needs xs ≡ wanted is) × ((valid is ≡ true) ↔ Anti xs)
+
+pub climbing_start : (is : List ℕ) (xs : Frontier) → is ≢ [] → Seen is xs [] → Climbing is xs []
+climbing_start is xs some_claim (track, same, low, fresh) =
+    let on : (g : ℕ) → has g (keys xs) ≡ has g is = λ g. grind (same g) in
+    let full : xs ≢ [] = λ empty. let first = head_has is some_claim in grind (on first.0) in
+    let each : Low is = λ g hit. low g (on g ∙ hit) in
+    let once : Fresh is = fresh.0 (tt, λ g bad. absurd grind) in
+    (track.0, inl (full, over_of_keys 1 xs low), tracking_needs is xs track,
+     ( λ ok f q hf hq. on q ∙ ((valid_iff is).0 ok).3 f q (sym (on f) ∙ hf) hq
+     , λ anti. (valid_iff is).1 (some_claim, once, each, λ f q hf hq. sym (on q) ∙ anti f q (on f ∙ hf) hq) ))
+
+pub climbing_some : (is : List ℕ) (out : List ℕ) → Climbing is [] out → ⊥
+climbing_some is out (asc, rooted, rest, ok) = elim rooted [ inl full ↦ full.0 refl | inr one ↦ grind only (one.1) ]
+
+-- The largest index left is the root's or lies below it, and then so do the others.
+climbing_over : (ys : Frontier) (i : ℕ) (h : List ℕ) → Rooted (ys ++ [ (i, h) ]) → i ≢ 1 → Over 1 ys × (1 < i)
+climbing_over ys i h rooted ne = elim rooted
+  [ inl full ↦ over_end 1 ys i h full.1
+  | inr one ↦
+      let mine : has i (keys (ys ++ [ (i, h) ])) ≡ true = grind (end_has i ys i h) in
+      let same : has i (keys [ (1, one.0) ]) ≡ true = subst (λ zs. has i (keys zs) ≡ true) one.1 mine in
+      absurd (ne grind) ]
+
+pub climbing_low : (is : List ℕ) (ys : Frontier) (i : ℕ) (h : List ℕ) (out : List ℕ) →
+    Climbing is (ys ++ [ (i, h) ]) out → i ≢ 1 → 1 < i
+climbing_low is ys i h out c ne = (climbing_over ys i h c.1 ne).1
+
+pub climbing_clash : (is : List ℕ) (ys : Frontier) (i : ℕ) (h : List ℕ) (out : List ℕ) →
+    Climbing is (ys ++ [ (i, h) ]) out → i ≢ 1 → (find_root (i / 2) (erase_root (sibling i) ys) ≡ none → ⊥) → valid is ≡ false
+climbing_clash is ys i h out (asc, rooted, same, ok) ne hit =
+    let low = climbing_over ys i h rooted ne in
+    let bad : valid is ≡ true → ⊥ = λ v.
+        let absent = anti_absent ys i h low.1 (asc_end ys i h asc).0 low.0 (ok.0 v) in
+        hit (has_none_find (i / 2) (erase_root (sibling i) ys) absent) in
+    grind
+
+pub climbing_step : (is : List ℕ) (ys : Frontier) (i : ℕ) (h p : List ℕ) (out more : List ℕ) →
+    Climbing is (ys ++ [ (i, h) ]) out → i ≢ 1 → find_root (i / 2) (erase_root (sibling i) ys) ≡ none →
+    (find_root (sibling i) ys ≡ none → more ≡ out ++ [ sibling i ]) → ((find_root (sibling i) ys ≡ none → ⊥) → more ≡ out) →
+    Climbing is (put_root (i / 2) p (erase_root (sibling i) ys)) more
+climbing_step is ys i h p out more (asc, rooted, same, ok) ne free new old =
+    let j = sibling i in let rest = erase_root j ys in
+    let (over, gt) = climbing_over ys i h rooted ne in
+    let (asc_ys, under) = asc_end ys i h asc in
+    let absent = find_none_has (i / 2) rest (asc_erase j ys asc_ys) free in
+    let split : (1 < i / 2) ⊎ (i / 2 ≡ 1) = omega only gt in
+    let next : Rooted (after ys i p) = elim split
+        [ inl big ↦ inl (put_nonempty (i / 2) p rest, over_put 1 (i / 2) p rest big (over_erase 1 j ys over))
+        | inr one ↦ inr (p, rw (rest_empty ys i gt one asc_ys over under, one) refl) ] in
+    let helpers_left : more ++ needs (after ys i p) ≡ wanted is =
+      elim (option_cases (find_root j ys))
+        [ inl miss ↦
+            let nd : needs (ys ++ [ (i, h) ]) ≡ j ∷ needs (after ys i p) = rw (erase_absent j ys miss) (needs_helper ys i h p gt asc miss) in
+            rw (new miss) (append_assoc out [ j ] (needs (after ys i p)) ∙ ap (λ x. out ++ x) (sym nd) ∙ same)
+        | inr found ↦
+            let nd = needs_pair ys i h found.0 p gt asc found.1 in
+            rw (old (λ miss. grind only (miss, found.1))) (ap (λ x. out ++ x) (sym nd) ∙ same) ] in
+    (asc_put (i / 2) p rest (asc_erase j ys asc_ys), next, helpers_left,
+     ( λ v. anti_step ys i h p gt asc_ys under (ok.0 v)
+     , λ anti. ok.1 (anti_back ys i h p gt asc_ys under absent anti) ))
+
+pub climbing_end : (is : List ℕ) (ys : Frontier) (h : List ℕ) (out : List ℕ) →
+    Climbing is (ys ++ [ (1, h) ]) out → (valid is ≡ true) × (out ≡ wanted is)
+climbing_end is ys h out (asc, rooted, same, ok) =
+    let alone : ys ≡ [] = elim rooted
+        [ inl full ↦ absurd (omega only (over_end 1 ys 1 h full.1).1)
+        | inr one ↦ single_end ys (1, h) (1, one.0) one.1 ] in
+    let anti : Anti (ys ++ [ (1, h) ]) = rw (alone) (λ f q hf hq. absurd (grind (pth_bound (f / 2) q hq))) in
+    let none_left : needs (ys ++ [ (1, h) ]) ≡ [] = rw (alone) refl in
+    (ok.1 anti, sym (append-nil out) ∙ ap (λ x. out ++ x) (sym none_left) ∙ same)
+  where
+    single_end : (zs : Frontier) (x y : ℕ × List ℕ) → zs ++ [ x ] ≡ [ y ] → zs ≡ []
+    single_end [] x y eq = refl
+    single_end (z ∷ []) x y eq = absurd grind
+    single_end (z ∷ w ∷ zs) x y eq = absurd grind
