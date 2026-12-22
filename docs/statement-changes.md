@@ -1,10 +1,39 @@
-# Statement changes on statement-fixes
+# Statement changes
 
-**Please approve these statement changes.** Each one follows from an audit finding on branch `statement-fixes` (base ba3ebed). Four of them change what the library accepts or returns. The rest only make contracts say more.
+## Gloas at consensus-specs v1.7.0 (branch gloas-1.7, base f80370a, approved and merged)
+
+The Gloas types changed in the specification, so our Gloas schemas did, and every theorem about them now speaks of the v1.7.0 types. `tools/theorems.py f80370a` lists 21 differences, all in Gloas. The types cause all of them:
+
+- **Schemas.** `gloas_IndexedAttestation`, `gloas_Attestation`, `gloas_ExecutionPayloadBid`, `gloas_PayloadAttestation`, `gloas_BeaconBlockBody` and `gloas_BeaconState` are progressive containers, and most of their lists are progressive lists. `gloas_BuilderPendingWithdrawal` lost a field and `gloas_BuilderPendingPayment` gained one. The Rust structs' models follow.
+- **Payload bid codec.** A bid now holds a list, so it may not encode. `ssz_encode` and `hash_tree_root` of `ExecutionPayloadBid` and `SignedExecutionPayloadBid` return a `Result`, with the contract every struct with a list has. Their `to_value`, which only containers of fixed fields have, is gone.
+- **`forks_paths_exact`** (refine/Paths.antt), Gloas block, signed block and state only. It said EthLib gives a path an index exactly when our model does (`PathsExact`). Gloas now has progressive lists, which EthLib indexes past their limits, so the old statement is false for it. The new one (`PathsWithin`) says a path EthLib indexes is one of ours, at the same index, or one that names a position at or past a progressive list's limit. Electra and Fulu keep `PathsExact`.
+
+New statements: the contracts of the new Gloas structs, `gloas_envelopes_covered` (refine/Progressive.antt), and the contracts of the progressive list codecs in src/structs.rt. The domain, well-formedness, root, path-agreement and state-binding theorems of Gloas keep their words.
+
+## New: EthLib describes the same containers (branch gloas-1.7)
+
+`deneb_described`, `electra_described`, `fulu_described` and `gloas_described` (refine/Beacon.antt) are new. No statement changed for them. The translated EthLib library now holds EthLib's consensus containers too, still at pin 91199f4, so tools/check-spec.sh needs a tree from the current tools/gen-ethlib.sh. The translator named three EthLib lemmas differently in the larger tree, and refine/Gindex.antt and refine/Inherit.antt follow.
+
+## Deneb at consensus-specs v1.7.0 (branch gloas-1.7, approved and merged)
+
+This corrects a schema definition. `deneb_BeaconBlockBody true`, the minimal preset's block body, held at most 32 blob commitments, as consensus-specs v1.5.0 had it. From v1.6.0-beta.0 on the bound is 4096, as on mainnet. The old schema gave every minimal Deneb block a root that today's specification does not, and it refused bodies with 33 or more commitments.
+
+```
+old: list_of (byte_vector 48) (cond minimal 32 4096)
+new: list_of (byte_vector 48) 4096
+```
+
+Every theorem and contract about Deneb blocks keeps its words and now speaks of the corrected schema. No other Deneb bound differs between the v1.5.0 and v1.7.0 presets, and tools/forks.py gives Electra and Fulu the same schemas from v1.7.0 as before.
+
+`deneb_block_resolves` and `deneb_state_resolves` (specs/ExprDeneb.antt) are back, since a cleanup had removed them while the docs still cited them. The first now asks for 4096 commitments in both presets.
+
+## Audit fixes (branch statement-fixes, approved and merged)
+
+Each one follows from an audit finding on branch `statement-fixes` (base ba3ebed). Four of them change what the library accepts or returns. The rest only make contracts say more.
 
 `tools/theorems.py` flags these changes, and it should: the audit asked for them. All audit findings held up against consensus-specs v1.6.1, `ssz/simple-serialize.md`. In refine/, no theorem's statement changed.
 
-## Four definitions now follow the specification
+### Four definitions now follow the specification
 
 These are definitions, so every theorem that uses them keeps its text and now speaks of the corrected rule.
 
@@ -24,7 +53,7 @@ The specification does not settle two points, so these are our choices:
 - A bare `Schema::None` stays valid, as the type of the option that holds it. It encodes as no bytes.
 - `None` has no JSON document in either direction, because the specification does not say what its `data` is.
 
-## Three helper theorems changed
+### Three helper theorems changed
 
 **`compatible_union_options`** (specs/CompatUnion.antt) stated the old rule, so `compatible_legacy_unions` replaces it:
 
@@ -37,7 +66,7 @@ new: compatible (union_of ss) (union_of ts) ≡ same_type ss ts
 
 The guard also flags `Doc` in specs/Json.antt. Only a comment inside it changed.
 
-## Contracts that now say more
+### Contracts that now say more
 
 Each new contract implies the old one.
 
@@ -56,12 +85,26 @@ Two private contracts, `plan` and `plan_leaf` in src/packed.rt, gained the same 
 
 Two behaviors change without a weaker or different contract. `ValueDecoder::feed` returns `Error::Type` for a schema of another shape instead of dropping the bytes (B4). A generated union's `hash_tree_root` checks its size first, so it refuses a value that does not encode (B3).
 
-## New theorems
+### New theorems
 
 - `compatible_reflexive` and `compatible_symmetric` (specs/CompatLaws.antt) cover legacy unions. The first holds for every valid schema, the second for every schema. Both assume only the shape that `Schema` can hold. The versions in refine/ stay as they were.
 - `deneb_block_resolves` and `deneb_state_resolves` (specs/ExprDeneb.antt) prove what the doc claimed. For constants that give the names a preset's values, the shape resolves to that preset's schema. The state needs a `usize` above 2^40.
 
-## Tests whose expectations changed
+### Tests whose expectations changed
 
 - `schemas_without_defaults` and `views_by_name` used a legacy union as a type without a default. They now use a compatible union.
 - `refusals` in the JSON tests expected a legacy union to be refused. It now expects that of `None` and of an unknown selector.
+
+# Statement change on hardening
+
+Approved and merged. A size expression may now have at most 2000 parentheses open at once. The parser recurses once for each, so a line of 36,000 used to overflow the stack.
+
+| Definition (specs/Expr.antt) | Old | New |
+| --- | --- | --- |
+| `eval env cs` | the parsed value | the same when `shallow 0 cs`, else `none` |
+
+`max_nesting` (2000) and `shallow` are new. `shallow open cs` says that with `open` parentheses open before `cs`, no more than 2000 are ever open in it. The parser's own definitions, `sum` to `atom`, are unchanged.
+
+No contract's text changed. The contracts of `eval`, `read_line`, `config_value`, `read_config_line`, `load_preset`, `load_config` and `Shape::resolve` all go through this definition. For text that nests deeper, `eval`, `config_value` and `resolve` now return `None`, the line readers return `Bad`, and the loaders count the line as skipped. For all other text the results are as before.
+
+`tools/theorems.py` flags three names: `eval`, and in specs/ExprDeneb.antt `eval_word`, whose statement is unchanged and whose proof is new, and its private helper `eval_from`, which now also takes `shallow 0 cs ≡ true`.

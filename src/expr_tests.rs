@@ -91,6 +91,37 @@ fn expr_deep_and_long() {
 }
 
 #[test]
+fn expr_nesting_limit() {
+    let nested = |depth: usize| [vec![b'('; depth], b"1".to_vec(), vec![b')'; depth]].concat();
+    assert_eq!(eval(&nested(2000), &[]), Some(1));
+    assert_eq!(eval(&nested(2001), &[]), None);
+    // Parentheses that close make room again, and those side by side do not nest.
+    let wide = [nested(2000), b"+".to_vec(), nested(2000)].concat();
+    assert_eq!(eval(&wide, &[]), Some(2));
+    assert_eq!(eval(vec!["(1)"; 5000].join("+").as_bytes(), &[]), Some(5000));
+}
+
+#[test]
+fn expr_long_lines_do_not_overflow() {
+    use crate::expr::load_config;
+    let n = 1 << 20;
+    let value = |c: u8| [b"A: ".to_vec(), vec![c; n]].concat();
+    assert_eq!(eval(&vec![b'('; n], &[]), None);
+    assert_eq!(eval(&[vec![b'0'; n], b"12".to_vec()].concat(), &[]), Some(12));
+    for load in [load_preset, load_config] {
+        let mut table = Vec::new();
+        assert_eq!(load(&value(b'('), &mut table), 1);
+        assert_eq!(load(&value(b'0'), &mut table), 0);
+        assert_eq!(table, vec![(b"A".to_vec(), 0)]);
+    }
+    // A long name, and a table of many constants whose first entry is the one asked for.
+    let name = vec![b'A'; n];
+    assert_eq!(eval(&name, &[(name.clone(), 7)]), Some(7));
+    let table: Vec<_> = (0..n as u64).map(|i| (format!("A{i}").into_bytes(), i)).collect();
+    assert_eq!(lookup(b"A0", &table), Some(0));
+}
+
+#[test]
 fn preset_lines() {
     let mut table = constants(&[("BASE", 10)]);
     let text = b"# comment\n\nA: 2 # two\n  B : A*BASE\nC: 'mainnet'\nD: 0x01\nE: 99999999999999999999\nF:\n3: 4\nG 5\nBASE: 1\nH: BASE";
@@ -177,5 +208,26 @@ fn config_files_hex_and_quotes() {
         // load_preset still skips what it skipped before.
         let mut plain = Vec::new();
         assert!(load_preset(file, &mut plain) > skipped);
+    }
+}
+
+#[test]
+fn long_files_load_in_one_pass() {
+    use crate::expr::load_config;
+    // Reading each name's value off the whole table would be about 10^9 comparisons.
+    let count = 1u64 << 15;
+    let mut text = String::from("N0: 1\n");
+    for i in 1..count {
+        text += &format!("N{i}: N{} + 1\n", i - 1);
+    }
+    for load in [load_preset, load_config] {
+        let start = std::time::Instant::now();
+        let mut table = constants(&[("N0", 7)]);
+        assert_eq!(load(text.as_bytes(), &mut table), 0);
+        assert_eq!(table.last().unwrap().1, count);
+        // A later entry hides an earlier one.
+        assert_eq!(load(b"N5: N0\nN0: N5 + 1\nN5: N0 + N5", &mut table), 0);
+        assert_eq!(lookup(b"N5", &table), Some(3));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 }

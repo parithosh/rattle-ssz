@@ -188,7 +188,7 @@ def proofs_page(data):
 <p>The checker reads everything, so a reviewer only has to read the statements. Three files hold what matters. <a href="{GH}/refine/Statement.antt"><code>refine/Statement.antt</code></a> states the root-binding theorem using only our model\u2019s definitions and EthLib\u2019s SHA-256. <a href="{GH}/specs/Lib.antt"><code>specs/Lib.antt</code></a> defines the model, write_value, read_value and build_tree, in a few hundred lines you can compare with the SSZ spec. The contracts in <a href="{GH}/src/lib.rt"><code>src/lib.rt</code></a> say which model function each public function computes. Then run two checks. <code>tools/check-spec.sh</code> checks the math, our model, the refinement and EthLib, and must report 0 rejected and the same three axioms. <code>bazel test</code> builds the code, which is when Rattle proves every contract; check-spec alone doesn\u2019t look at the code. The <a href="appendix.html#premises">appendix</a> lists, for each public operation, which theorem reaches it and under which premises.</p>
 
 <h2>What the proofs don\u2019t cover</h2>
-<p>The domain has edges. The refinement theorems cover every schema without legacy unions, which EthLib doesn\u2019t implement, and inputs under 4 GiB. Every beacon block and state from Deneb to Gloas is inside, for both presets; we haven\u2019t written constructors for Phase0 to Capella. Gloas is as of consensus-specs v1.6.0-beta.0, before its move to progressive containers.</p>
+<p>The domain has edges. The refinement theorems cover every schema without legacy unions, which EthLib doesn\u2019t implement, and inputs under 4 GiB. Every beacon block and state from Deneb to Gloas is inside, for both presets; we haven\u2019t written constructors for Phase0 to Capella. Gloas is as of consensus-specs v1.7.0, with its progressive containers.</p>
 <p>EthLib is the reference, and the English spec isn\u2019t. EthLib\u2019s authors list agreement with the prose spec as a review obligation, and we inherit that. The 384 ssz-specs vectors and 768 consensus fixtures we pass are a separate check on it.</p>
 <p>Totality has limits. {total_fns} of {fns} functions are proved to always terminate; the rest, mostly the hash planner in <code>src/packed/hash.rt</code>, are proved correct whenever they return. No proof bounds stack depth or memory: a deep enough schema or a large enough input can run out of either, and the process then aborts, which Rattle\u2019s model allows.</p>
 <p>Speed isn\u2019t proved. The benchmark harness and its numbers are ordinary code and measurements, and we claim nothing about constant time.</p>
@@ -344,7 +344,7 @@ def appendix_page(t, libs, data):
 tools/check-spec.sh RATTLE ETHLIB_TREE                                  # the proof check, under a minute
 bazel test --override_module=rattle=RATTLE --define=processor=avx512 \\
     //:ssz_test //bench:deneb                                           # every contract, and the tests
-tools/check-forks.sh FIXTURES                                           # 768 consensus fixtures
+tools/check-forks.sh FIXTURES                                           # 17,826 consensus fixtures
 REPO=$PWD RATTLE=RATTLE ETHLIB=ETHLIB_TREE CLIMB=WORKDIR \\
     python3 tools/evidence/tamper.py HEAD OUT                           # the planted bugs
 # The benchmark: build our bench binaries (AVX-512 and portable) and the Rust harness from the

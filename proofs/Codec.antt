@@ -9,6 +9,7 @@ from native.List use get_elem?, get_elem?-eq-get_or
 from std.Bool use Bool, true, false
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
 from native.List use take-append-drop, drop_of_length-le, drop, take-take
+from Rattle.ssz.specs use option_for, compatible_union
 from Rattle.ssz.specs use fields_round_trip, encoded_fields, serialize_fields, Fits, pointer, inline_bytes
 from std.List use ◌++◌
 from Rattle.ssz.specs use byte_range, bytes_at, at
@@ -24,7 +25,7 @@ from Rattle.ssz.specs use packable_child, packable_unpacked
 from Rattle.ssz.specs use packable_option, visit_held
 from Rattle.ssz.specs use smaller_pack, pack_child, packable_kind, packable_table, table_accepted, parts_inline_none
 from Rattle.ssz.specs use Packable, read_value
-from Rattle.ssz.specs use frees_push, Frees, Repeats, members_length, code_cases, uncode_nz, Plan, code, uncode, unplan_code, combine, combine_zero, chain_list, chain_members, fields_of, native_positive, no_fields, FieldsOnly, fixed_err, Cursor, ChildPlan, cursor_child, cursor_init, plan_item, PlanFor, members_fields_only, FreeAt, vector_of, plan_nil, plan_cons, plan_finish, leaf_kids, Planned, NodeAt, FreeOK, FreeFields, free_fields_nil, free_fields_cons, free_container, free_vector, fixed, members, section_size, NativeSchema, Positive, slot_size, Leaf, KidsPlanned, has_none, is_none_option
+from Rattle.ssz.specs use frees_push, Frees, Repeats, members_length, code_cases, uncode_nz, Plan, code, uncode, unplan_code, combine, combine_zero, chain_list, chain_members, fields_of, native_positive, no_fields, FieldsOnly, fixed_err, Cursor, ChildPlan, cursor_child, cursor_init, plan_item, PlanFor, members_fields_only, FreeAt, vector_of, plan_nil, plan_cons, plan_finish, leaf_kids, wraps, Planned, NodeAt, FreeOK, FreeFields, free_fields_nil, free_fields_cons, free_container, free_vector, fixed, members, section_size, NativeSchema, Positive, slot_size, Leaf, KidsPlanned, has_none, is_none_option
 from native.Nat use suc-mul
 from Rattle.ssz.specs use LeafRowsAt, leaf_rows_bool, leaf_rows_free, leaf_container, Bytes, vector_read, container_rows, field_rows_cons, repeated_rows, free_rows, flat_layout, accepted_fields, fits_count, parse_fields, head_size, compact_sequence, Record
 from native.List use length-map, map-set, set
@@ -278,8 +279,8 @@ codec-impl-Schema-read_sequence-loop-rest-preserved known =
     let s = known.in-Ok-child-2.field-0.now in
     let prev = known.loop-rest.result in
     let tail = read_parts (smaller_reads p) p (suc (length prev)) (map (λ x. x.now) known.unwrap-part.result.1.now) in
-    grind (read_child p s grind, kind_child p s grind, length-append prev [ known.in-Ok-decode-2.field-0 ],
-        append_assoc prev [ known.in-Ok-decode-2.field-0 ] tail.1)
+    grind (read_child p s grind, kind_child p s grind, length-append prev [ known.in-Ok-decode_valid-2.field-0 ],
+        append_assoc prev [ known.in-Ok-decode_valid-2.field-0 ] tail.1)
 
 pub codec-impl-Schema-read_sequence-returns {𝓁} : needs.codec-impl-Schema-read_sequence-returns-goal {𝓁}
 codec-impl-Schema-read_sequence-returns known =
@@ -288,12 +289,48 @@ codec-impl-Schema-read_sequence-returns known =
     grind (inline_kind_raw (smaller_kind p) p ss bs, accept_fields_ok_iff ss bs,
         length-eq-zero_iff known.loop-rest.rest.now, append-nil known.loop-rest.result)
 
--- ---- decode: the refusal is `decode_kind`'s
+pub unpack_valid-requires-child : (p s : Schema) (i : ℕ) → Valid p → NativeSchema p → child p i ≡ some s →
+    Valid s × NativeSchema s × Positive (fixed s) × (fixed_err s ≡ none)
+unpack_valid-requires-child p s i valid native hit =
+    let v = valid_child p i s valid hit in let n = native_child p i s native hit in
+    (v, n.1, n.0, valid_fixed_err s v n.1)
+
+-- An option of a union that is native is native, with a width other than zero.
+native_selected : (ss : Schema) (tag : ℕ) (s : Schema) → NativeSchema ss → select ss tag ≡ some s → NativeSchema s × Positive (fixed s)
+native_selected (field _ t rest) tag s native hit = grind (native_selected rest tag s native.2)
+native_selected _ _ _ _ bad = grind
+
+native_choice : (p : Schema) (tag : ℕ) (s : Schema) → NativeSchema p → option_for p tag ≡ some s → NativeSchema s × Positive (fixed s)
+native_choice (union_of ss) tag s native hit = native_selected ss tag s native hit
+native_choice (compatible_union ss) tag s native hit = native_selected ss tag s native hit
+native_choice _ _ _ _ bad = grind
+
+pub codec-impl-Schema-read_sequence-decode_valid-requires {𝓁} : needs.codec-impl-Schema-read_sequence-decode_valid-requires-goal {𝓁}
+codec-impl-Schema-read_sequence-decode_valid-requires known =
+    let c = unpack_valid-requires-child known.args.self.now known.in-Ok-child.field-0.now known.loop-slots.index known.requires.0 known.requires.1 grind in
+    c
+
+pub codec-impl-Schema-read_sequence-decode_valid-2-requires {𝓁} : needs.codec-impl-Schema-read_sequence-decode_valid-2-requires-goal {𝓁}
+codec-impl-Schema-read_sequence-decode_valid-2-requires known =
+    let c = unpack_valid-requires-child known.args.self.now known.in-Ok-child-2.field-0.now (length known.loop-rest.result) known.requires.0 known.requires.1 grind in
+    c
+
+pub codec-impl-Schema-decode_valid-decode_valid-in-Union-requires {𝓁} : needs.codec-impl-Schema-decode_valid-decode_valid-in-Union-requires-goal {𝓁}
+codec-impl-Schema-decode_valid-decode_valid-in-Union-requires known =
+    let s = known.args.self.now in let o = known.in-Ok-option.field-0.now in
+    let v : Valid o = grind (valid_option) in let n = native_choice s known.in-Some-split_first.field-0.0.now o known.requires.1 grind in
+    grind (v, n, valid_fixed_err o v n.0)
+
+pub codec-impl-Schema-decode_valid-decode_valid-in-CompatibleUnion-requires {𝓁} : needs.codec-impl-Schema-decode_valid-decode_valid-in-CompatibleUnion-requires-goal {𝓁}
+codec-impl-Schema-decode_valid-decode_valid-in-CompatibleUnion-requires known =
+    let s = known.args.self.now in let o = known.in-Ok-option-2.field-0.now in
+    let v : Valid o = grind (valid_option) in let n = native_choice s known.in-Some-split_first-2.field-0.0.now o known.requires.1 grind in
+    grind (v, n, valid_fixed_err o v n.0)
 
 -- ---- decode: the refusal is `decode_kind`'s
 
-pub codec-impl-Schema-decode-returns {𝓁} : needs.codec-impl-Schema-decode-returns-goal {𝓁}
-codec-impl-Schema-decode-returns known =
+pub codec-impl-Schema-decode_valid-returns {𝓁} : needs.codec-impl-Schema-decode_valid-returns-goal {𝓁}
+codec-impl-Schema-decode_valid-returns known =
     let b = known.args.bytes.now in let s = known.args.self.now in
     grind (members_length, read_child s, kind_child s, length-eq-zero_iff b,
         decoded_node_bound s b (byte_range b known.ranges.bytes-items), countable_ok_iff, valid_option)
@@ -511,12 +548,6 @@ pub packed-impl-Schema-unpack_valid-returns-in-Err-5 {𝓁} : needs.packed-impl-
 packed-impl-Schema-unpack_valid-returns-in-Err-5 known =
     let p = known.args.self.now in
     grind (members_length, kind_child p, pack_child p, read_child p, packable_kind p)
-
-pub unpack_valid-requires-child : (p s : Schema) (i : ℕ) → Valid p → NativeSchema p → child p i ≡ some s →
-    Valid s × NativeSchema s × Positive (fixed s) × (fixed_err s ≡ none)
-unpack_valid-requires-child p s i valid native hit =
-    let v = valid_child p i s valid hit in let n = native_child p i s native hit in
-    (v, n.1, n.0, valid_fixed_err s v n.1)
 
 pub packed-impl-Schema-valid_widths-returns-in-Err {𝓁} : needs.packed-impl-Schema-valid_widths-returns-in-Err-goal {𝓁}
 packed-impl-Schema-valid_widths-returns-in-Err known = λ ok.
@@ -1355,10 +1386,19 @@ packed-impl-Schema-plan-returns known =
         let kids : KidsPlanned (T0 ++ [ (0, 0, 1) ]) T1 s = grind (fin2.0) in
         let done = plan_finish T0 T1 s w f kids (grind (pos)) fx free in
         grind (fin2, valid, pos, fx, free, done, tnew, l0, members_fields_only fs)
-    | inr (inr (inr way)) ↦
+    | inr (inr (inr (inl way))) ↦
+        let item = way.deref-inner.result.now in let r = way.in-Some-plan-3.field-0 in let mask = way.in-Progressive.field-1 in
+        let raw : Valid item × NativeSchema item × Positive (fixed item) × (r.0 ≡ code (fixed item)) × FreeOK item (uncode r.1) ×
+            Planned (map (λ x. (x.0, x.1, x.2)) known.borrow-push.new) T1 item × NodeAt T1 (length known.borrow-push.new) item × (is_none_option item ≡ false) = grind in
+        let pi : Valid item × NativeSchema item × Positive (fixed item) × (r.0 ≡ code (fixed item)) × FreeOK item (uncode r.1) ×
+            Planned (T0 ++ [ (0, 0, 1) ]) T1 item × NodeAt T1 (suc (length T0)) item × (is_none_option item ≡ false) = grind (raw, pushed, lb) in
+        let kids : KidsPlanned (T0 ++ [ (0, 0, 1) ]) T1 s = grind (pi.5, pi.6, lp) in
+        let done = plan_finish T0 T1 s w f kids (grind) (grind) (grind) in
+        grind (pi, done, tnew, l0)
+    | inr (inr (inr (inr way))) ↦
         let r = way.in-Some-plan_leaf.field-0 in
-        let pl : Valid s × NativeSchema s × Positive (fixed s) × (r.0 ≡ code (fixed s)) × FreeOK s (uncode r.1) × Leaf s × (is_none_option s ≡ false) = grind in
-        let kids = leaf_kids (T0 ++ [ (0, 0, 1) ]) s pl.5 in
+        let pl : Valid s × NativeSchema s × Positive (fixed s) × (r.0 ≡ code (fixed s)) × FreeOK s (uncode r.1) × Leaf s × (is_none_option s ≡ false) × (wraps s ≡ false) = grind in
+        let kids = leaf_kids (T0 ++ [ (0, 0, 1) ]) s pl.5 pl.7 in
         let done = plan_finish T0 T1 s w f (grind (kids, pushed)) pl.2 (grind (pl.3)) (grind (pl.4)) in
         grind (pl, done, tnew, l0) ]
 

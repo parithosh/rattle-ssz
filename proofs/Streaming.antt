@@ -2,10 +2,10 @@ from RattleGenerated.Prelude use ThisTarget
 mod Streaming ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 use Rattle.ssz.crate.needs as needs
-from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌^◌, ◌≤◌, ◌<◌, ◌*◌, ◌/◌, ◌%◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌^◌, ◌≤◌, ◌<◌, ◌*◌, ◌/◌, ◌%◌
 from native.Nat use div-add-mod, mod-lt
 from native.List use drop-drop, take-add
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.List use append-nil, append_assoc, [], ◌∷◌, List, ◌++◌
 from native.List use length, length-append, length-eq-zero_iff, length-drop, take, drop, length-take_of_le, take_of_length-le, take-nil, drop-nil, take-append-drop
 from std.Path use ◌≡◌, ap, ◌∙◌, subst, sym
@@ -370,16 +370,85 @@ streaming-impl-Schema-emit_sequence-returns known =
 
 -- ---- ValueEncoder::write: the window is cut to what is left, which changes nothing
 
+-- The bytes held in `a` start what is left, `b`. So do those of a shorter window, and the rest starts the rest.
+held_take : (a b : List ℕ) (n : ℕ) → a ≡ take (length a) b → n ≤ length a → take n a ≡ take n b
+held_take [] b n eq le = let none_left : n ≡ 0 = omega only le in grind
+held_take (x ∷ a) [] n eq le = absurd grind
+held_take (x ∷ a) (y ∷ b) zero eq le = grind
+held_take (x ∷ a) (y ∷ b) (suc n) eq le = grind (held_take a b n grind (omega only le))
+
+held_drop : (a b : List ℕ) (n : ℕ) → a ≡ take (length a) b → n ≤ length a → drop n a ≡ take (length a - n) (drop n b)
+held_drop [] b n eq le = let none_left : n ≡ 0 = omega only le in grind
+held_drop (x ∷ a) [] n eq le = absurd grind
+held_drop (x ∷ a) (y ∷ b) zero eq le = grind
+held_drop (x ∷ a) (y ∷ b) (suc n) eq le = grind (held_drop a b n grind (omega only le))
+
+fresh_window : (w : ℕ) (b : List ℕ) → take w b ≡ take (length (take w b)) b
+fresh_window w b =
+    let split : (w ≤ length b) ⊎ (length b ≤ w) = omega only in
+    elim split [ inl lo ↦ grind (length-take_of_le w b lo) | inr hi ↦ grind (take_of_length-le b {i = w} hi, take_of_length-le b {i = length b} (omega only)) ]
+
+enough : (w n : ℕ) (b : List ℕ) → n < w → n ≤ length b → n ≤ length (take w b)
+enough w n b in_window le =
+    let split : (w ≤ length b) ⊎ (length b ≤ w) = omega only in
+    elim split [ inl lo ↦ omega only (length-take_of_le w b lo, in_window) | inr hi ↦ rw (take_of_length-le b {i = w} hi) le ]
+
+cut : (budget left n : ℕ) (b : List ℕ) → length b ≡ left → ((budget < left) × (n ≡ budget)) ⊎ ((left ≤ budget) × (n ≡ left)) →
+    (take budget b ≡ take n b) × (n ≡ length (take budget b))
+cut budget left n b size (inl short) = grind (length-take_of_le budget b (omega only (size, short.0)))
+cut budget left n b size (inr long) = grind (take_of_length-le b {i = budget} (omega only (size, long.0)), take_of_length-le b {i = length b} (omega only))
+
+pub streaming-impl-ValueEncoder-write-returns-then-n-window {𝓁} : needs.streaming-impl-ValueEncoder-write-returns-then-n-window-goal {𝓁}
+streaming-impl-ValueEncoder-write-returns-then-n-window known =
+    let e = known.args.self.old in let b = drop e.pos (write_value e.schema.now e.value.now).1 in let n = known.if-budget-left.n in
+    let held = known.ranges.self-invariant in
+    let size : length b ≡ known.left.result = grind (length-drop {A = ℕ}) in
+    let c = cut known.args.budget known.left.result n b size
+      (elim known.if-budget-left.branch [ inl short ↦ inl (short.if-budget-left.is, short.n-is) | inr long ↦ inr (long.if-budget-left.is, long.n-is) ]) in
+    grind (known.emit.ensures.value, c)
+
 pub streaming-impl-ValueEncoder-write-returns {𝓁} : needs.streaming-impl-ValueEncoder-write-returns-goal {𝓁}
 streaming-impl-ValueEncoder-write-returns known =
-    let b = drop known.args.self.old.pos (write_value known.args.self.old.schema.now known.args.self.old.value.now).1 in
-    let n = known.args.budget in
+    let e = known.args.self.old in let b = drop e.pos (write_value e.schema.now e.value.now).1 in let n = known.if-budget-left.n in
     let held = known.ranges.self-invariant in
-    elim known.if-budget-left.branch [
-      inl short ↦ let size : length b ≡ known.args.self.old.len - known.args.self.old.pos = grind (length-drop {A = ℕ}) in
-          grind (length-take_of_le n b (omega only (size, short.if-budget-left.is, known.left.is)))
-    | inr long ↦ let size : length b ≡ known.args.self.old.len - known.args.self.old.pos = grind (length-drop {A = ℕ}) in
-          grind (take_of_length-le b {i = n} (omega only (size, long.if-budget-left.is, known.left.is)), take_of_length-le b {i = length b} (omega only size)) ]
+    let size : length b ≡ known.left.result = grind (length-drop {A = ℕ}) in
+    let c = cut known.args.budget known.left.result n b size
+      (elim known.if-budget-left.branch [ inl short ↦ inl (short.if-budget-left.is, short.n-is) | inr long ↦ inr (long.if-budget-left.is, long.n-is) ]) in
+    let s = known.if-sub-n in let a = drop s.self-used s.self-ahead in
+    let few : n ≤ length b = elim known.if-budget-left.branch [ inl short ↦ omega only (size, short.if-budget-left.is, short.n-is) | inr long ↦ omega only (size, long.n-is) ] in
+    let start : (s.self-used ≤ length s.self-ahead) × (n ≤ length a) × (a ≡ take (length a) b) = elim s.branch
+      [ inl made ↦
+          let is_window : s.self-ahead ≡ take known.window.result b = grind in
+          let none_used : s.self-used ≡ 0 = made.self-used-is in
+          let long : n ≤ length (take known.window.result b) = enough known.window.result n b known.if-n-window.is few in
+          rw (none_used, is_window) (omega, long, fresh_window known.window.result b)
+      | inr kept ↦ grind (length-drop {A = ℕ}) ] in
+    grind (known.append_window.ensures.value, known.deref.ensures.value, held_take a b n start.2 start.1, c)
+
+pub streaming-impl-ValueEncoder-write-invariant_of-self-2 {𝓁} : needs.streaming-impl-ValueEncoder-write-invariant_of-self-2-goal {𝓁}
+streaming-impl-ValueEncoder-write-invariant_of-self-2 known =
+    let e = known.args.self.old in let b = drop e.pos (write_value e.schema.now e.value.now).1 in let n = known.if-budget-left.n in
+    let held = known.ranges.self-invariant in
+    let size : length b ≡ known.left.result = grind (length-drop {A = ℕ}) in
+    let c = cut known.args.budget known.left.result n b size
+      (elim known.if-budget-left.branch [ inl short ↦ inl (short.if-budget-left.is, short.n-is) | inr long ↦ inr (long.if-budget-left.is, long.n-is) ]) in
+    let s = known.if-sub-n in let a = drop s.self-used s.self-ahead in
+    let few : n ≤ length b = elim known.if-budget-left.branch [ inl short ↦ omega only (size, short.if-budget-left.is, short.n-is) | inr long ↦ omega only (size, long.n-is) ] in
+    let start : (s.self-used ≤ length s.self-ahead) × (n ≤ length a) × (a ≡ take (length a) b) = elim s.branch
+      [ inl made ↦
+          let is_window : s.self-ahead ≡ take known.window.result b = grind in
+          let none_used : s.self-used ≡ 0 = made.self-used-is in
+          let long : n ≤ length (take known.window.result b) = enough known.window.result n b known.if-n-window.is few in
+          rw (none_used, is_window) (omega, long, fresh_window known.window.result b)
+      | inr kept ↦ grind (length-drop {A = ℕ}) ] in
+    let next = held_drop a b n start.2 start.1 in
+    let w = (write_value e.schema.now e.value.now).1 in
+    let one : drop (s.self-used + n) s.self-ahead ≡ drop n a = grind (drop-drop {A = ℕ}) in
+    let two : drop n b ≡ drop (e.pos + n) w = grind (drop-drop {A = ℕ}) in
+    let len : length a - n ≡ length s.self-ahead - (s.self-used + n) = grind (length-drop {A = ℕ}) in
+    let ready : drop (s.self-used + n) s.self-ahead ≡ take (length s.self-ahead - (s.self-used + n)) (drop (e.pos + n) w) =
+        one ∙ next ∙ ap (λ k. take k (drop n b)) len ∙ ap (take (length s.self-ahead - (s.self-used + n))) two in
+    grind (ready, start.0, start.1, length-drop {A = ℕ}, few, size)
 
 -- ---- items of one fixed size: no header
 
@@ -615,17 +684,19 @@ streaming-impl-FieldsState-close-returns known =
           inl got_child ↦
             let t = got_child.in-Ok.field-0.now in
             let kid : child s f.slot ≡ some t = grind in
-            elim known.match-var_slot.branch [
+            let next = St.var_index_next f.widths f.done f.slot
+                (St.fields_slot s f.widths f.hs f.head f.table f.values f.bad f.done f.slot f.start f.got false f.current bs held3 full) in
+            elim known.match-next_slot.branch [
               inl found ↦ elim found.match-child-in-Some.branch [
                   inl ok2 ↦
                     let k = found.in-Some.field-0 in let t' = ok2.in-Ok-child.field-0.now in
                     let both = fields_close s f.widths f.hs f.head f.table f.values f.bad f.done f.slot f.start f.got f.current ok2.new-in-Ok.result bs t t' k
-                        held3 full more reached kid (grind) (grind) ok2.new-in-Ok.ensures.value in
+                        held3 full more reached kid (grind (next)) (grind) ok2.new-in-Ok.ensures.value in
                     elim got_child.match-finish.branch [
                       inl read ↦ grind (both.0 read.in-Ok-finish.field-0 (λ c h. grind (got_child.finish.ensures.value c (grind (h)))), get_elem?-eq-get_or {A = ℕ})
                     | inr refused ↦ grind (both.1 (λ c h. grind (got_child.finish.ensures.value c (grind (h)))), get_elem?-eq-get_or {A = ℕ}) ]
-                | inr bad2 ↦ absurd (var_child s (suc f.done) found.in-Some.field-0 held2.1 (grind (held2.0)) (grind)) ]
-            | inr missing ↦ let got = var_index_some f.widths (suc f.done) 0 (grind (now.3, more)) in absurd (grind (got.1)) ]
+                | inr bad2 ↦ absurd (var_child s (suc f.done) found.in-Some.field-0 held2.1 (grind (held2.0, next)) (grind)) ]
+            | inr missing ↦ let got = var_index_some f.widths (suc f.done) 0 (grind (now.3, more)) in absurd (grind (got.1, next)) ]
         | inr no_child ↦ absurd (child_missing s f.slot f.current now.0 (grind) now.1) ],
      grind, grind, grind, grind, grind, grind (get_elem?-eq-get_or {A = ℕ}, known.requires, known.fields_of-self.is))
 

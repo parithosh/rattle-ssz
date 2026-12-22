@@ -54,3 +54,13 @@ fn gindex_helpers() {
     assert_eq!(get_helper_indices(&[4, 14]), Ok(vec![15, 6, 5]));
     assert_eq!(get_helper_indices(&[u64::MAX - 1]), get_branch_indices(u64::MAX - 1));
 }
+
+#[test]
+fn gindex_helpers_of_many_claims() {
+    // Each claim against each node above every other would be about 10^11 comparisons.
+    let start = std::time::Instant::now();
+    let claims: Vec<u64> = (1 << 17..1 << 18).step_by(2).collect();
+    let beside: Vec<u64> = claims.iter().rev().map(|i| i + 1).collect();
+    assert_eq!(get_helper_indices(&claims), Ok(beside));
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}

@@ -388,7 +388,7 @@ def forks_section(data):
 <p>We built each fork\u2019s mainnet BeaconState from the benchmark\u2019s Deneb state: the same 16.8 MB of validators and balances, with every field a fork adds set to its default. So the columns compare types, not data. Hash tree root went from {d / 1e6:.1f} ms at Deneb to {gl / 1e6:.1f} ms at Gloas, which is inside the noise. A live Electra state, with real pending deposits and consolidations, would cost more because it holds more data, not because of the type.</p>
 <div class="fig"><div class="legend">{legend}</div>{chart}
 <div class="scroll"><table class="t"><tr><th>Fork</th><th class="n">Encoded bytes</th><th class="n">Hash tree root</th><th class="n">Marshal</th><th class="n">Unmarshal</th></tr>{rows}</table></div>
-<div class="cap">AVX-512 build in the table. Gloas is as of consensus-specs v1.6.1. The current Gloas draft has since moved to a progressive container with builder fields, which our constructors don\u2019t follow yet.</div></div>"""
+<div class="cap">AVX-512 build in the table. The Gloas column was measured on the Gloas of consensus-specs v1.6.1. Our constructors now follow v1.7.0, whose state is a progressive container with builder fields.</div></div>"""
 
 def typed_section(data, t, best_rival):
     p = os.path.join(data, 'typed.csv')

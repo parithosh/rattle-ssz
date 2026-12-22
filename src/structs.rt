@@ -10,7 +10,7 @@ ghost { from native.List use replicate };
 ghost { from std.List use map };
 ghost { from std.Bool use cond };
 
-use crate::packed::hash::{Plan, Ref};
+use crate::packed::hash::{Plan, Ref, finish, part, start, strip_marker};
 use crate::{Error, Root, Schema, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding};
 use crate::sha256::pair;
 
@@ -113,6 +113,14 @@ pub trait Fixed: Sized {
         requires { specs.Sound plan.old }
         ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree schema (value self.now) false [])) }
     ;
+
+    /// The bytes whose chunks are the items' nodes, if they lie in memory so: a run of chunks hashes faster.
+    #[total]
+    fn chunks(_items: &[Self]) -> Option<&[u8]>
+        ensures { elim result [ None ↦ ⊤ | Some b ↦ (n : ℕ) → specs.root (specs.reduce_nodes (StructsList.uniform_trees schema (map value _items.now)) n) ≡ specs.root (specs.reduce_nodes (specs.chunk_roots b.now) n) ] }
+    {
+        None
+    }
 
     /// Nothing at run time: every value writes, at the width.
     fn valid(&self)
@@ -272,6 +280,12 @@ impl Fixed for [u8; 32] {
     #[total]
     fn plan(&self, plan: &mut Plan) -> Ref {
         plan.leaf(self.root())
+    }
+
+    #[total]
+    fn chunks(items: &[[u8; 32]]) -> Option<&[u8]> {
+        if items.len() >= 1 << 26 { return None; }
+        Some(items.as_flattened())
     }
 
     #[total]
@@ -715,6 +729,10 @@ pub(crate) fn plan_list<T: Fixed>(items: &[T], limit: usize, plan: &mut Plan) ->
     requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
     ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
 {
+    if let Some(bytes) = T::chunks(items) {
+        let node = plan.bytes(bytes, limit);
+        return plan.mix(node, items.len());
+    }
     let refs = plan_items(items, plan);
     let node = plan.reduce(&refs, limit);
     plan.mix(node, items.len())
@@ -726,6 +744,7 @@ pub(crate) fn plan_vector<T: Fixed>(items: &[T], count: usize, plan: &mut Plan) 
     requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≡ count) }
     ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
 {
+    if let Some(bytes) = T::chunks(items) { return plan.bytes(bytes, count); }
     let refs = plan_items(items, plan);
     plan.reduce(&refs, count)
 }
@@ -893,6 +912,18 @@ pub(crate) fn write_list_u8(items: &[u8], limit: usize, out: &mut Vec<u8>)
     ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of (specs.unsigned 1) limit) (specs.sequence (specs.values (map (λ x. specs.number 1 x) items.now)))).1 }
 {
     append_bytes(out, items);
+}
+
+/// A list of uint8 items, read from its bytes in one copy.
+#[total]
+pub(crate) fn read_list_u8(bytes: &[u8], limit: usize) -> Result<Vec<u8>, Error>
+    ensures { let r = specs.read_value (specs.list_of (specs.unsigned 1) limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map (λ x. specs.number 1 x) v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+    if bytes.len() > limit { return Err(Error::Length); }
+    let mut out = Vec::new();
+    append_bytes(&mut out, bytes);
+    Ok(out)
 }
 
 /// The size of a vector of `count` items of one width, if it writes.
@@ -1076,6 +1107,42 @@ impl Bitlist {
             }
             Err(e) => return Err(e),
         }
+    }
+
+    /// The bitlist as a progressive one, as a node in a plan of hashes.
+    #[total]
+    pub(crate) fn progressive_plan(&self, limit: usize, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (specs.progressive_of (specs.bit_list limit) []) self.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.bit_list limit) []) self.now false [])) }
+    {
+        let (bits, count) = strip_marker(&self.bytes, limit);
+        let refs = plan.leaves(&bits);
+        let node = plan.spine(&refs, 0);
+        plan.mix(node, count)
+    }
+
+    /// The size of the bitlist as a progressive one, if its bits fit `limit`.
+    #[total]
+    pub(crate) fn progressive_size(&self, limit: usize) -> Result<usize, Error>
+        ensures { let w = specs.write_value (specs.progressive_of (specs.bit_list limit) []) self.now in elim result [ Ok k ↦ w.0 × (k ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        self.size(limit)
+    }
+
+    #[total]
+    pub(crate) fn progressive_write(&self, limit: usize, out: &mut Vec<u8>)
+        requires { (specs.write_value (specs.progressive_of (specs.bit_list limit) []) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.bit_list limit) []) self.now).1 }
+    {
+        self.write(limit, out);
+    }
+
+    /// A progressive bitlist, read from its bytes.
+    #[total]
+    pub(crate) fn progressive_read(bytes: &[u8], limit: usize) -> Result<Bitlist, Error>
+        ensures { let r = specs.read_value (specs.progressive_of (specs.bit_list limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        Bitlist::read(bytes, limit)
     }
 
     /// Nothing at run time: the bitlist reads back as itself.
@@ -1757,11 +1824,33 @@ pub(crate) fn plan_var_items<T: Variable>(items: &[T], minimal: bool, plan: &mut
 {
     let mut refs = Vec::with_capacity(items.len());
     let mut rest = items;
+    let since = plan.size();
     while !rest.is_empty() {
+        if plan.crowded(since) { return plan_var_parts(rest, minimal, plan, refs); }
         let (x, more) = rest.split_first().unwrap();
         let r = x.plan(minimal, plan);
         refs.push(r);
         rest = more;
+    }
+    refs
+}
+
+// The rest of `plan_var_items`: a plan to every few items, for their roots alone.
+#[total]
+fn plan_var_parts<T: Variable>(mut rest: &[T], minimal: bool, plan: &mut Plan, mut refs: Vec<Ref>) -> Vec<Ref>
+    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-Variable.schema minimal) (specs.values (map T-Variable.value rest.now))).0 × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs ts) }
+    ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs ts → Structs.Grown plan.old plan.new result (ts ++ StructsList.uniform_trees (T-Variable.schema minimal) (map T-Variable.value rest.now)) }
+{
+    while !rest.is_empty() {
+        let mut some = part();
+        let mut roots = Vec::new();
+        while !rest.is_empty() && (roots.is_empty() || !some.crowded(0)) {
+            let (x, more) = rest.split_first().unwrap();
+            let r = x.plan(minimal, &mut some);
+            roots.push(r);
+            rest = more;
+        }
+        plan.absorb(some, &roots, &mut refs);
     }
     refs
 }
@@ -1786,11 +1875,33 @@ pub(crate) fn plan_checked_items<T: Checked>(items: &[T], minimal: bool, plan: &
 {
     let mut refs = Vec::with_capacity(items.len());
     let mut rest = items;
+    let since = plan.size();
     while !rest.is_empty() {
+        if plan.crowded(since) { return plan_checked_parts(rest, minimal, plan, refs); }
         let (x, more) = rest.split_first().unwrap();
         let r = x.plan(minimal, plan);
         refs.push(r);
         rest = more;
+    }
+    refs
+}
+
+// The rest of `plan_checked_items`: a plan to every few items, for their roots alone.
+#[total]
+fn plan_checked_parts<T: Checked>(mut rest: &[T], minimal: bool, plan: &mut Plan, mut refs: Vec<Ref>) -> Vec<Ref>
+    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-Checked.schema minimal) (specs.values (map T-Checked.value rest.now))).0 × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs ts) }
+    ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs ts → Structs.Grown plan.old plan.new result (ts ++ StructsList.uniform_trees (T-Checked.schema minimal) (map T-Checked.value rest.now)) }
+{
+    while !rest.is_empty() {
+        let mut some = part();
+        let mut roots = Vec::new();
+        while !rest.is_empty() && (roots.is_empty() || !some.crowded(0)) {
+            let (x, more) = rest.split_first().unwrap();
+            let r = x.plan(minimal, &mut some);
+            roots.push(r);
+            rest = more;
+        }
+        plan.absorb(some, &roots, &mut refs);
     }
     refs
 }
@@ -1805,4 +1916,278 @@ pub(crate) fn plan_checked_list<T: Checked>(items: &[T], limit: usize, minimal: 
     let refs = plan_checked_items(items, minimal, plan);
     let node = plan.reduce(&refs, limit);
     plan.mix(node, items.len())
+}
+
+// ---- progressive lists: the same bytes as the list inside, a schema of their own, and a tree along EIP-7916's spine.
+
+/// The size of a progressive list of items of one width, if it writes.
+#[total]
+pub(crate) fn progressive_list_size<T: Fixed>(items: &[T], limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) (specs.sequence (specs.values (map T-Fixed.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    list_size(items, limit)
+}
+
+/// A progressive list of items of one width that writes.
+#[total]
+pub(crate) fn progressive_write_list<T: Fixed>(items: &[T], limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) (specs.sequence (specs.values (map T-Fixed.value items.now)))).1 }
+{
+    write_list(items, limit, out);
+}
+
+/// A progressive list of items of one width, read from its bytes.
+#[total]
+pub(crate) fn progressive_read_list<T: Fixed + Drop>(bytes: &[u8], limit: usize) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Fixed.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    read_list(bytes, limit)
+}
+
+/// A progressive list of byte arrays that writes.
+#[total]
+pub(crate) fn progressive_write_list_bytes<const N: usize>(items: &[[u8; N]], limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of (specs.byte_vector N) limit) []) (specs.sequence (specs.values (map (λ x. specs.octets x) items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of (specs.byte_vector N) limit) []) (specs.sequence (specs.values (map (λ x. specs.octets x) items.now)))).1 }
+{
+    write_list_bytes(items, limit, out);
+}
+
+/// A progressive list of byte arrays, read from its bytes.
+#[total]
+pub(crate) fn progressive_read_list_bytes<const N: usize>(bytes: &[u8], limit: usize) -> Result<Vec<[u8; N]>, Error>
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of (specs.byte_vector N) limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map (λ x. specs.octets x) v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    read_list_bytes(bytes, limit)
+}
+
+/// A progressive list of uint8 items that writes.
+#[total]
+pub(crate) fn progressive_write_list_u8(items: &[u8], limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of (specs.unsigned 1) limit) []) (specs.sequence (specs.values (map (λ x. specs.number 1 x) items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of (specs.unsigned 1) limit) []) (specs.sequence (specs.values (map (λ x. specs.number 1 x) items.now)))).1 }
+{
+    write_list_u8(items, limit, out);
+}
+
+/// A progressive list of uint8 items, read from its bytes.
+#[total]
+pub(crate) fn progressive_read_list_u8(bytes: &[u8], limit: usize) -> Result<Vec<u8>, Error>
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of (specs.unsigned 1) limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map (λ x. specs.number 1 x) v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    read_list_u8(bytes, limit)
+}
+
+/// The size of a progressive list of items of variable size, if it writes.
+#[total]
+pub(crate) fn progressive_var_list_size<T: Variable>(items: &[T], limit: usize, minimal: bool) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) (specs.sequence (specs.values (map T-Variable.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    var_list_size(items, limit, minimal)
+}
+
+/// A progressive list of items of variable size that writes.
+#[total]
+pub(crate) fn progressive_write_var_list<T: Variable>(items: &[T], limit: usize, minimal: bool, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) (specs.sequence (specs.values (map T-Variable.value items.now)))).1 }
+{
+    write_var_list(items, limit, minimal, out);
+}
+
+/// A progressive list of items of variable size, read from its bytes.
+#[total]
+pub(crate) fn progressive_read_var_list<T: Variable + Drop>(bytes: &[u8], limit: usize, minimal: bool) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Variable.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    read_var_list(bytes, limit, minimal)
+}
+
+/// The size of a progressive list of checked items of one width, if it writes.
+#[total]
+pub(crate) fn progressive_checked_list_size<T: Checked>(items: &[T], limit: usize, minimal: bool) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) (specs.sequence (specs.values (map T-Checked.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    checked_list_size(items, limit, minimal)
+}
+
+/// A progressive list of checked items of one width that writes.
+#[total]
+pub(crate) fn progressive_write_checked_list<T: Checked>(items: &[T], limit: usize, minimal: bool, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) (specs.sequence (specs.values (map T-Checked.value items.now)))).1 }
+{
+    write_checked_list(items, limit, minimal, out);
+}
+
+/// A progressive list of checked items of one width, read from its bytes.
+#[total]
+pub(crate) fn progressive_read_checked_list<T: Checked + Drop>(bytes: &[u8], limit: usize, minimal: bool) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Checked.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    read_checked_list(bytes, limit, minimal)
+}
+
+/// The size of a progressive byte list, if it writes.
+#[total]
+pub(crate) fn progressive_bytelist_size(bytes: &[u8], limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.progressive_of (specs.byte_list limit) []) (specs.octets bytes.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    bytelist_size(bytes, limit)
+}
+
+/// A progressive byte list that writes.
+#[total]
+pub(crate) fn progressive_write_bytelist(bytes: &[u8], limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.progressive_of (specs.byte_list limit) []) (specs.octets bytes.now)).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.byte_list limit) []) (specs.octets bytes.now)).1 }
+{
+    write_bytelist(bytes, limit, out);
+}
+
+/// A progressive byte list, read from its bytes.
+#[total]
+pub(crate) fn progressive_read_bytelist(bytes: &[u8], limit: usize) -> Result<Vec<u8>, Error>
+    ensures { let r = specs.read_value (specs.progressive_of (specs.byte_list limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.octets v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    read_bytelist(bytes, limit)
+}
+
+/// A progressive list of composite items of one width, as a node in a plan of hashes.
+#[total]
+pub(crate) fn progressive_plan_list<T: Fixed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
+{
+    let refs = plan_items(items, plan);
+    let node = plan.spine(&refs, 0);
+    plan.mix(node, items.len())
+}
+
+/// A progressive list of fixed containers, as a node in a plan of hashes: their bytes as rows, as `plan_rows` has them.
+#[total]
+pub(crate) fn progressive_plan_rows<T: Rowed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
+{
+    if items.len() < 8 {
+        return progressive_plan_list(items, limit, plan);
+    }
+    let w = T::width();
+    native_items(items);
+    let parts = T::parts();
+    let mut bytes = Vec::with_capacity(items.len().saturating_mul(w));
+    write_items(items, &mut bytes);
+    let refs = plan.row_roots(&parts, &bytes, w);
+    let node = plan.spine(&refs, 0);
+    plan.mix(node, items.len())
+}
+
+/// A progressive list of basic items, as a node in a plan of hashes: the chunks of their bytes, mixed with their count.
+#[total]
+pub(crate) fn progressive_plan_basic_list<T: Fixed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ true) × (T-Fixed.width < 33) × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
+{
+    let mut raw = Vec::with_capacity(items.len().saturating_mul(T::width()));
+    write_items(items, &mut raw);
+    let refs = plan.leaves(&raw);
+    let node = plan.spine(&refs, 0);
+    plan.mix(node, items.len())
+}
+
+/// A progressive list of uint8 items, as a node in a plan of hashes: the items are the bytes.
+#[total]
+pub(crate) fn progressive_plan_list_u8(items: &[u8], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of (specs.unsigned 1) limit) []) (specs.sequence (specs.values (map (λ x. specs.number 1 x) items.now))) false [])) }
+{
+    let refs = plan.leaves(items);
+    let node = plan.spine(&refs, 0);
+    plan.mix(node, items.len())
+}
+
+/// A progressive byte list, as a node in a plan of hashes.
+#[total]
+pub(crate) fn progressive_plan_bytelist(bytes: &[u8], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.byte_list limit) []) (specs.octets bytes.now) false [])) }
+{
+    let refs = plan.leaves(bytes);
+    let node = plan.spine(&refs, 0);
+    plan.mix(node, bytes.len())
+}
+
+/// A progressive list of items of variable size that writes, as a node in a plan of hashes.
+#[total]
+pub(crate) fn progressive_plan_var_list<T: Variable>(items: &[T], limit: usize, minimal: bool, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.write_value (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) (specs.sequence (specs.values (map T-Variable.value items.now))) false [])) }
+{
+    T::facts(minimal);
+    let refs = plan_var_items(items, minimal, plan);
+    let node = plan.spine(&refs, 0);
+    plan.mix(node, items.len())
+}
+
+/// A progressive list of checked items that writes, as a node in a plan of hashes.
+#[total]
+pub(crate) fn progressive_plan_checked_list<T: Checked>(items: &[T], limit: usize, minimal: bool, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.write_value (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) (specs.sequence (specs.values (map T-Checked.value items.now))) false [])) }
+{
+    T::width(minimal);
+    let refs = plan_checked_items(items, minimal, plan);
+    let node = plan.spine(&refs, 0);
+    plan.mix(node, items.len())
+}
+
+/// A byte list with no limit, as a progressive list holds them: one of Gloas's transactions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProgressiveBytes(pub Vec<u8>);
+
+impl core::marker::Model for ProgressiveBytes {
+    ghost Value = { specs.Value };
+    ghost ProgressiveBytes = { λ bytes. specs.octets bytes };
+}
+
+impl Variable for ProgressiveBytes {
+    ghost schema = { λ m. specs.progressive_of (specs.byte_list 18446744073709551615) [] };
+    ghost value = { λ it. it };
+
+    #[total]
+    fn facts(minimal: bool) {}
+
+    #[total]
+    fn size(&self, minimal: bool) -> Result<usize, Error> {
+        progressive_bytelist_size(&self.0, 18446744073709551615)
+    }
+
+    #[total]
+    fn write(&self, minimal: bool, out: &mut Vec<u8>) {
+        progressive_write_bytelist(&self.0, 18446744073709551615, out);
+    }
+
+    #[total]
+    fn read(bytes: &[u8], minimal: bool) -> Result<ProgressiveBytes, Error> {
+        match progressive_read_bytelist(bytes, 18446744073709551615) { Ok(v) => Ok(ProgressiveBytes(v)), Err(e) => Err(e) }
+    }
+
+    #[total]
+    fn root(&self, minimal: bool) -> Result<Root, Error> {
+        let mut plan = start(self.0.len());
+        let node = progressive_plan_bytelist(&self.0, 18446744073709551615, &mut plan);
+        Ok(finish(plan, node, crate::lanes::WIDE))
+    }
+
+    #[total]
+    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {
+        progressive_plan_bytelist(&self.0, 18446744073709551615, plan)
+    }
+
+    #[total]
+    fn native(&self) {
+        let _ = &self.0;
+    }
 }

@@ -1,9 +1,11 @@
 #![dialect(Rust)]
 
-use crate::Error;
+use crate::{Error, Root, merkle::{put, take_sibling}};
+use std::lang::rust::native::BTreeMap;
 
 ghost { use Rattle.ssz.specs.Gindex as G };
 ghost { from Rattle.ssz.types use Error };
+ghost { use Rattle.ssz.specs.MerkleNodes as MN };
 
 #[total]
 pub fn gindex_depth(index: u64) -> Result<u32, Error>
@@ -75,60 +77,20 @@ pub fn get_branch_indices(index: u64) -> Result<Vec<u64>, Error>
     indices(index, true)
 }
 
+// The claims, in a frontier of their own: some claim, none twice, and none at the root or above it.
 #[total]
-fn has(i: u64, mut xs: &[u64]) -> bool
-    ensures { result ≡ G.has i xs.now }
+fn frontier(indices: &[u64]) -> Option<BTreeMap<u64, Root>>
+    ensures { elim result [ Some m ↦ MN.Climbing indices.now m [] | None ↦ G.valid indices.now ≡ false ] }
 {
-    while !xs.is_empty() {
-        let (&x, rest) = xs.split_first().unwrap();
-        if i == x { return true; }
-        xs = rest;
-    }
-    false
-}
-
-#[total]
-fn disjoint(mut xs: &[u64], all: &[u64]) -> bool
-    ensures { result ≡ G.disjoint xs.now all.now }
-{
-    while !xs.is_empty() {
-        let (&x, rest) = xs.split_first().unwrap();
-        if has(x, all) { return false; }
-        xs = rest;
-    }
-    true
-}
-
-#[total]
-fn claim_paths(all: &[u64]) -> Result<Vec<u64>, Error>
-    ensures { elim result [ Ok v ↦ (G.valid all.now ≡ true) × (v ≡ G.paths all.now) | Err e ↦ (e ≡ Error.Length) × (G.valid all.now ≡ false) ] }
-{
-    if all.is_empty() { return Err(Error::Length); }
-    let mut claims = all;
-    let mut paths = Vec::new();
+    if indices.is_empty() { return None; }
+    let mut pending = BTreeMap::new();
+    let mut claims = indices;
     while !claims.is_empty() {
         let (&i, rest) = claims.split_first().unwrap();
-        if i < 2 || has(i, rest) { return Err(Error::Length); }
-        let path = get_path_indices(i).unwrap();
-        if !disjoint(path.split_at(1).1, all) { return Err(Error::Length); }
-        paths.extend_from_slice(&path);
+        if i < 2 || !put(&mut pending, i, [0; 32]) { return None; }
         claims = rest;
     }
-    Ok(paths)
-}
-
-#[total]
-fn insert(i: u64, out: &mut Vec<u64>)
-    ensures { out.new ≡ G.insert i out.old }
-{
-    let mut k = 0;
-    while k < out.len() {
-        let x = out[k];
-        if x == i { return; }
-        if x < i { break; }
-        k += 1;
-    }
-    out.insert(k, i);
+    Some(pending)
 }
 
 /// Missing siblings in descending order, as consumed by MultiProof.
@@ -136,13 +98,14 @@ fn insert(i: u64, out: &mut Vec<u64>)
 pub fn get_helper_indices(indices: &[u64]) -> Result<Vec<u64>, Error>
     ensures { let xs = G.helpers indices.now in elim result [ Ok v ↦ xs ≡ Some v | Err e ↦ (e ≡ Error.Length) × (xs ≡ None) ] }
 {
-    let paths = match claim_paths(indices) { Ok(v) => v, Err(e) => return Err(e) };
+    // The fold of `MultiProof::verify`, whose hashes nobody reads: the greatest index first, then its parent for it
+    // and its sibling. A parent that is there already is a claim above another.
+    let Some(mut pending) = frontier(indices) else { return Err(Error::Length); };
     let mut out = Vec::new();
-    let mut k = paths.len();
-    while k > 0 {
-        k -= 1;
-        let j = gindex_sibling(paths[k]);
-        if !has(j, &paths) { insert(j, &mut out); }
+    loop {
+        let Some((index, _)) = pending.pop_last() else { return Err(Error::Length); };
+        if index == 1 { return Ok(out); }
+        if take_sibling(&mut pending, index).is_none() { out.push(gindex_sibling(index)); }
+        if !put(&mut pending, index / 2, [0; 32]) { return Err(Error::Length); }
     }
-    Ok(out)
 }

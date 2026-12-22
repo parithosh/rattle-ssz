@@ -1,0 +1,112 @@
+-- What a round of `single`'s machine code computes, in the terms of FIPS 180-4 that specs/Lib.antt uses.
+from RattleGenerated.Prelude use ThisTarget
+mod SingleBits ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, zero, bit_and, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use rotate_right
+from Rattle.ssz.crate.proofs.WideBits use and_small, xor_small
+from Rattle.ssz.specs use at, step
+from Rattle.ssz.specs.Single use majority_short
+from native.Bits use bit_not_of_lt, bit_xor-eq-add, eq_of_test_bit-eq, test_bit-bit_and, test_bit-bit_not, test_bit-bit_xor,
+    zero-test_bit
+from native.Nat use mod-eq_of_lt
+from std.List use List
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- An operation on 32 bits reads the low half of each register.
+abbrev pub low : ℕ → ℕ
+low x = x % 2 ^ 32
+
+abbrev pub turn : (x n : ℕ) → ℕ
+turn x n = low x / 2 ^ n + low x % 2 ^ n * 2 ^ (32 - n)
+
+abbrev pub big1 : ℕ → ℕ
+big1 e = bit_xor (low (bit_xor (low (turn e 25)) (low (turn e 11)))) (low (turn e 6))
+
+abbrev pub big0 : ℕ → ℕ
+big0 a = bit_xor (low (bit_xor (low (turn a 22)) (low (turn a 13)))) (low (turn a 2))
+
+abbrev pub both : (e f : ℕ) → ℕ
+both e f = bit_and (low (low e)) (low f)
+
+abbrev pub other : (e g : ℕ) → ℕ
+other e g = bit_and (2 ^ 32 - 1 - low e) (low g)
+
+abbrev pub differ : (a b : ℕ) → ℕ
+differ a b = bit_xor (low (low a)) (low b)
+
+abbrev pub most : (a b bc : ℕ) → ℕ
+most a b bc = bit_xor (low (bit_and (low bc) (low (differ a b)))) (low b)
+
+abbrev pub onto : (x y : ℕ) → ℕ
+onto x y = low (low x + low y)
+
+abbrev pub first_sum : (e f g h m : ℕ) → ℕ
+first_sum e f g h m = onto (onto (onto (low (low h + m)) (other e g)) (both e f)) (big1 e)
+
+abbrev pub new_e : (d e f g h m : ℕ) → ℕ
+new_e d e f g h m = onto d (first_sum e f g h m)
+
+abbrev pub new_a : (a b e f g h m bc : ℕ) → ℕ
+new_a a b e f g h m bc = onto (onto (first_sum e f g h m) (most a b bc)) (big0 a)
+
+rotated : (x : ℕ) → x < 2 ^ 32 → (low (turn x 2) ≡ rotate_right 32 x 2) × (low (turn x 13) ≡ rotate_right 32 x 13)
+    × (low (turn x 22) ≡ rotate_right 32 x 22) × (low (turn x 6) ≡ rotate_right 32 x 6)
+    × (low (turn x 11) ≡ rotate_right 32 x 11) × (low (turn x 25) ≡ rotate_right 32 x 25)
+rotated x lt = (omega, omega, omega, omega, omega, omega)
+
+turns_small : (x n : ℕ) → rotate_right 32 x n < 2 ^ 32
+turns_small x n = omega
+
+-- The two halves of the choice share no bit.
+choice_sum : (e f g : ℕ) → e < 2 ^ 32
+    → bit_and (2 ^ 32 - 1 - e) g + bit_and e f ≡ bit_xor (bit_and e f) (bit_and (2 ^ 32 - 1 - e) g)
+choice_sum e f g le =
+    let apart : bit_and (bit_and e f) (bit_and (2 ^ 32 - 1 - e) g) ≡ 0 = eq_of_test_bit-eq _ _ λ i.
+      grind (test_bit-bit_and, test_bit-bit_not 32 e i, bit_not_of_lt 32 e le, zero-test_bit i) in
+    omega (bit_xor-eq-add (bit_and e f) (bit_and (2 ^ 32 - 1 - e) g) apart)
+
+xors : (x y z : ℕ) → bit_xor (bit_xor z y) x ≡ bit_xor (bit_xor x y) z
+xors x y z = eq_of_test_bit-eq _ _ λ i. grind (test_bit-bit_xor)
+
+big1_is : (e : ℕ) → e < 2 ^ 32
+    → big1 e ≡ bit_xor (bit_xor (rotate_right 32 e 6) (rotate_right 32 e 11)) (rotate_right 32 e 25)
+big1_is e lt =
+    let t = rotated e lt in
+    let inner = xor_small (rotate_right 32 e 25) (rotate_right 32 e 11) (turns_small e 25) (turns_small e 11) in
+    rw (t.3, t.4, t.5, mod-eq_of_lt inner) (xors (rotate_right 32 e 6) (rotate_right 32 e 11) (rotate_right 32 e 25))
+
+big0_is : (a : ℕ) → a < 2 ^ 32
+    → big0 a ≡ bit_xor (bit_xor (rotate_right 32 a 2) (rotate_right 32 a 13)) (rotate_right 32 a 22)
+big0_is a lt =
+    let t = rotated a lt in
+    let inner = xor_small (rotate_right 32 a 22) (rotate_right 32 a 13) (turns_small a 22) (turns_small a 13) in
+    rw (t.0, t.1, t.2, mod-eq_of_lt inner) (xors (rotate_right 32 a 2) (rotate_right 32 a 13) (rotate_right 32 a 22))
+
+pub differ_is : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 → differ a b ≡ bit_xor a b
+differ_is a b la lb = rw (mod-eq_of_lt la, mod-eq_of_lt la, mod-eq_of_lt lb)
+
+most_is : (a b c : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 → c < 2 ^ 32
+    → most a b (bit_xor b c) ≡ bit_xor (bit_xor (bit_and a b) (bit_and a c)) (bit_and b c)
+most_is a b c la lb lc =
+    let ab = xor_small a b la lb in let bc = xor_small b c lb lc in
+    rw (differ_is a b la lb, mod-eq_of_lt ab, mod-eq_of_lt bc, mod-eq_of_lt lb,
+        mod-eq_of_lt (and_small (bit_xor b c) (bit_xor a b) bc))
+      (eq_of_test_bit-eq _ _ λ i. grind (test_bit-bit_xor, test_bit-bit_and))
+
+-- Three registers after a round: the new a and e, and a ^ b for the next one.
+pub turned : (v : List ℕ) (kw a b c d e f g h m bc : ℕ) → ((j : ℕ) → j < 8 → at v j < 2 ^ 32)
+    → a ≡ at v 0 → b ≡ at v 1 → c ≡ at v 2 → d ≡ at v 3 → e ≡ at v 4 → f ≡ at v 5 → g ≡ at v 6 → h ≡ at v 7
+    → m ≡ kw → bc ≡ bit_xor (at v 1) (at v 2)
+    → (new_a a b e f g h m bc ≡ at (step v kw) 0) × (new_e d e f g h m ≡ at (step v kw) 4)
+      × (differ a b ≡ bit_xor (at v 0) (at v 1))
+turned v kw a b c d e f g h m bc small ia ib ic id ie if' ig ih im ibc =
+    rw (ia, ib, id, ie, if', ig, ih, im, ibc)
+      (let sum1 = big1_is (at v 4) (small 4 omega) in
+       let sum0 = big0_is (at v 0) (small 0 omega) in
+       let maj = most_is (at v 0) (at v 1) (at v 2) (small 0 omega) (small 1 omega) (small 2 omega) in
+       let low_e = mod-eq_of_lt (small 4 omega) in let low_f = mod-eq_of_lt (small 5 omega) in let low_g = mod-eq_of_lt (small 6 omega) in
+       let o : other (at v 4) (at v 6) ≡ bit_and (2 ^ 32 - 1 - at v 4) (at v 6) = rw (low_e, low_g) in
+       let b : both (at v 4) (at v 5) ≡ bit_and (at v 4) (at v 5) = rw (low_e, low_e, low_f) in
+       let ch = choice_sum (at v 4) (at v 5) (at v 6) (small 4 omega) in
+       (rw (sum1, sum0, maj, o, b) (omega only (ch)), rw (sum1, o, b) (omega only (ch)),
+        differ_is (at v 0) (at v 1) (small 0 omega) (small 1 omega)))

@@ -6,6 +6,8 @@ ghost { use Rattle.ssz.specs.Progressive };
 ghost { from Prim.Native.Nat use log2 };
 ghost { from native.List use take };
 ghost { use Rattle.ssz.specs.Wide };
+ghost { use Rattle.ssz.specs.Structs };
+ghost { use Rattle.ssz.specs.StructsList };
 
 use super::Packed;
 use crate::{
@@ -36,11 +38,13 @@ fn ceil(n: usize, k: usize) -> usize
 #[derive(Clone, Copy)]
 pub(crate) struct Ref {
     index: usize,
+    // Where `Order` puts a job on this row: a hint, so the model leaves it out.
+    level: u32,
 }
 
 impl core::marker::Model for Ref {
     ghost Value = { specs.Id };
-    ghost Ref = { λ index. index };
+    ghost Ref = { λ index level. index };
 }
 
 // A pair of rows to hash, and the row that takes the hash.
@@ -62,12 +66,24 @@ pub(crate) struct Plan {
     rows: Vec<Root>,
     jobs: Vec<Job>,
     zeros: Vec<Ref>,
+    // A hint, so the model leaves it out.
+    order: Order,
 }
 
 impl core::marker::Model for Plan {
     ghost Value = { specs.Schedule };
-    ghost Plan = { λ rows jobs zeros. specs.schedule rows jobs zeros };
+    ghost Plan = { λ rows jobs zeros order. specs.schedule rows jobs zeros };
 }
+
+// How many rows a list's items may add to a plan. The items after that are hashed in parts, a plan to each, which
+// leave only their roots: a one-byte item of a list with a high limit takes some thirty rows.
+const PART: usize = 1 << 16;
+
+// How many records of a list a part takes.
+const ROWS: usize = 4096;
+
+// From how many bytes on a run of chunks hashes on its own. Its pairs fill the sixteen lanes at least once.
+const RUN: usize = 1024;
 
 // The plan of a schema that `unpack` reads, at a position: each node's fixed width, from `Schema::plan`.
 type Tab<'t> = Option<(&'t [(usize, usize, usize)], usize)>;
@@ -118,6 +134,19 @@ fn next_field<'a, 's, 't>(parent: &'a Schema, index: usize, bytes: &'a [u8], fie
     }
 }
 
+// The fixed width of a list's or vector's items, from the list's plan.
+fn item_width(_list: &Schema, tab: Tab, item: &Schema) -> Option<usize>
+    requires { specs.Repeats _list.now item.now × elim tab [ None ↦ ⊤ | Some q ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 _list.now × specs.NativeSchema _list.now ] }
+    total_if { specs.Valid item.now }
+    panics_only_if { specs.Valid item.now → ⊥ }
+    ensures { (result ≡ specs.fixed item.now) × specs.Positive result × specs.NativeSchema item.now }
+{
+    match tab {
+        Some((t, p)) => super::planned(t, p + 1, item).0,
+        None => item.fixed().unwrap(),
+    }
+}
+
 fn row_spans(mut parts: &[Schema], _width: usize) -> Vec<(usize, usize)>
     total_if { specs.FixedRow parts.now _width }
     panics_only_if { specs.FixedRow parts.now _width → ⊥ }
@@ -137,7 +166,7 @@ fn row_spans(mut parts: &[Schema], _width: usize) -> Vec<(usize, usize)>
 
 // Drop a bitlist's delimiter bit, as hashing leaves it out.
 #[total]
-fn strip_marker(data: &[u8], _limit: usize) -> (Vec<u8>, usize)
+pub(crate) fn strip_marker(data: &[u8], _limit: usize) -> (Vec<u8>, usize)
     requires { specs.BitPayload true _limit «data».now }
     ensures { let b = «data».now in let pre = take (length b - 1) b in let x = specs.at b (length b - 1) in let top = log2 x in (result.0 ≡ specs.strip_marker pre x top) × (result.1 ≡ length pre * 8 + top) }
 {
@@ -194,7 +223,32 @@ impl Plan {
         }
         let index = self.rows.len();
         self.rows.push(data);
-        Ref { index }
+        Ref { index, level: 0 }
+    }
+
+    #[total]
+    pub(crate) fn size(&self) -> usize {
+        self.rows.len()
+    }
+
+    // Whether the plan has grown by more than a part since it had `since` rows.
+    #[total]
+    pub(crate) fn crowded(&self, since: usize) -> bool {
+        self.rows.len().saturating_sub(since) > PART
+    }
+
+    // Hashes `part`, and adds the roots that it has at `refs`.
+    #[total]
+    pub(crate) fn absorb(&mut self, part: Plan, refs: &[Ref], nodes: &mut Vec<Ref>)
+        requires { specs.Sound self.old × specs.Sound part × ((us : List specs.Tree) × specs.Forest (specs.table part) refs.now us) }
+        ensures { (ts us : List specs.Tree) → specs.Forest (specs.table self.old) nodes.old ts → specs.Forest (specs.table part) refs.now us → specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) nodes.new (ts ++ us) }
+    {
+        let rows = hashed(part, refs);
+        let mut i = 0;
+        while i < refs.len() {
+            nodes.push(self.leaf(rows[refs[i].index]));
+            i += 1;
+        }
     }
 
     // The cached zero one level above `node`, when `node` is a cached zero below the deepest one.
@@ -222,8 +276,9 @@ impl Plan {
         }
         let index = self.rows.len();
         self.rows.push([0; 32]);
+        let level = self.order.place(self.jobs.len(), a.level, b.level);
         self.jobs.push(Job { left: a.index, right: b.index, out: index });
-        Ref { index }
+        Ref { index, level }
     }
 
     pub(crate) fn mix(&mut self, node: Ref, n: usize) -> Ref
@@ -358,11 +413,39 @@ impl Plan {
                 return self.uniform(chunk(block), count as u64, depth).1;
             }
         }
+        if crate::lanes::WIDE && data.len() >= RUN {
+            let capacity = limit.max(count);
+            let depth = 64 - (capacity as u64 - 1).leading_zeros();
+            // Cache the zeros first, as `reduce` does.
+            self.zero_at(depth as usize);
+            return self.stretch(data, depth);
+        }
         let nodes = self.leaves(data);
         self.reduce(&nodes, limit)
     }
 
-    fn leaves(&mut self, data: &[u8]) -> Vec<Ref>
+    // A long run of chunks. Its longest front of a power of two of them hashes level by level, sixteen pairs at a
+    // time, with no row or job to a node, until sixteen nodes are left.
+    fn stretch(&mut self, data: &[u8], depth: u32) -> Ref
+        total_if { ⊤ }
+        panics_only_if { specs.Sound self.old → length (specs.chunk_roots «data».now) ≤ 2 ^ depth → depth ≤ 64 → ⊥ }
+        ensures { specs.Sound self.old → length (specs.chunk_roots «data».now) ≤ 2 ^ depth → depth ≤ 64 → specs.Builds self.old self.new result (specs.root (specs.tree_root depth (specs.chunk_roots «data».now))) }
+    {
+        if data.len() < RUN {
+            let nodes = self.leaves(data);
+            return self.balanced(&nodes, depth);
+        }
+        let high = 63 - (data.len() as u64 / 32).leading_zeros();
+        let (front, rest) = data.split_at((32u64 << high) as usize);
+        let nodes = self.leaves(front_nodes(front).as_flattened());
+        let left = self.balanced(&nodes, 4);
+        if rest.is_empty() { return self.chain(left, high, depth); }
+        let right = self.stretch(rest, high);
+        let top = self.join(left, right);
+        self.chain(top, high + 1, depth)
+    }
+
+    pub(crate) fn leaves(&mut self, data: &[u8]) -> Vec<Ref>
         total_if { ⊤ }
         panics_only_if { specs.Sound self.old → ⊥ }
         ensures { specs.Sound self.old → specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result (specs.chunk_roots «data».now) }
@@ -380,7 +463,7 @@ impl Plan {
     }
 
     // EIP-7916: binary subtrees of 1, 4, 16, ... leaves along the right spine.
-    fn spine(&mut self, nodes: &[Ref], depth: u32) -> Ref
+    pub(crate) fn spine(&mut self, nodes: &[Ref], depth: u32) -> Ref
         total_if { ⊤ }
         panics_only_if { (ts : List specs.Tree) → specs.Sound self.old → specs.Forest (specs.table self.old) nodes.now ts → depth ≤ 64 → depth % 2 ≡ 0 → ⊥ }
         ensures { (ts : List specs.Tree) → specs.Sound self.old → specs.Forest (specs.table self.old) nodes.now ts → depth ≤ 64 → depth % 2 ≡ 0 → specs.Builds self.old self.new result (specs.root (specs.progressive depth ts)) }
@@ -416,7 +499,11 @@ impl Plan {
         let mut nodes = Vec::with_capacity(count);
         // The cursor over the children's plans: a container's fields' plans follow its node in turn.
         let mut cursor = first_cursor(tab, schema);
+        // A container has few fields, so it takes them in one plan: a long list among them has parts of its own.
+        let listed = !matches!(schema, Schema::Container(_));
+        let since = self.size();
         while nodes.len() < count {
+            if listed && self.crowded(since) { return self.parts(schema, nodes, bytes, fields, count, tab, cursor); }
             let (child, part, nested, rest, more, below, next) = next_field(schema, nodes.len(), bytes, fields, tab, cursor);
             nodes.push(self.visit(child, part, nested, below));
             bytes = rest;
@@ -426,15 +513,36 @@ impl Plan {
         nodes
     }
 
+    // The rest of `nodes`, from the item after the last of `nodes`: a plan to every few items, for their roots alone.
+    #[total]
+    fn parts<'a, 's>(&mut self, schema: &'a Schema, mut nodes: Vec<Ref>, mut bytes: &'a [u8], mut fields: &'a [(usize, Packed<'s>)], count: usize, tab: Tab, mut cursor: usize) -> Vec<Ref>
+        requires { specs.InlineChildren schema.now count × elim tab [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 schema.now (length nodes) cursor × specs.NativeSchema schema.now ] × ((ts : List specs.Tree) × (length ts ≡ count) × specs.Visiting schema.now ts self.old self.old nodes bytes.now (map (λ x. (x.0, x.1)) fields.now)) }
+        ensures { (ts : List specs.Tree) → length ts ≡ count → specs.Visiting schema.now ts self.old self.old nodes bytes.now (map (λ x. (x.0, x.1)) fields.now) → specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result ts }
+    {
+        while nodes.len() < count {
+            let mut part = part();
+            let mut refs = Vec::new();
+            while nodes.len() + refs.len() < count && (refs.is_empty() || !part.crowded(0)) {
+                let (child, piece, nested, rest, more, below, next) = next_field(schema, nodes.len() + refs.len(), bytes, fields, tab, cursor);
+                refs.push(part.visit(child, piece, nested, below));
+                bytes = rest;
+                fields = more;
+                cursor = next;
+            }
+            self.absorb(part, &refs, &mut nodes);
+        }
+        nodes
+    }
+
     // A progressive record keeps its inner schema's layout; only the tree shape differs.
     #[total]
-    fn progressive(&mut self, inner: &Schema, mask: &[bool], data: &[u8], fields: &[(usize, Packed<'_>)]) -> Ref
-        requires { specs.Sound self.old × specs.Visit (specs.progressive_of inner.now mask.now) «data».now (map (λ x. (x.0, x.1)) fields.now) }
+    fn progressive(&mut self, inner: &Schema, mask: &[bool], data: &[u8], fields: &[(usize, Packed<'_>)], tab: Tab) -> Ref
+        requires { specs.Sound self.old × specs.Visit (specs.progressive_of inner.now mask.now) «data».now (map (λ x. (x.0, x.1)) fields.now) × elim tab [ None ↦ ⊤ | Some q ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 inner.now × specs.NativeSchema inner.now ] }
         ensures { specs.Builds self.old self.new result (specs.root (specs.wire_tree (specs.progressive_of inner.now mask.now) (specs.packed_wire «data».now (map (λ x. (x.0, x.1)) fields.now)))) }
     {
         match inner {
             Schema::Container(parts) => {
-                let nodes = self.nodes(inner, data, fields, parts.len(), None);
+                let nodes = self.nodes(inner, data, fields, parts.len(), tab);
                 let zero = self.zero_at(0);
                 let spine = self.spine(&spread(mask, &nodes, zero), 0);
                 let mut bits = Vec::new();
@@ -448,11 +556,22 @@ impl Plan {
                     let node = self.spine(&nodes, 0);
                     return self.mix(node, data.len() / size);
                 }
-                let count = match item.fixed().unwrap() {
+                let width = item_width(inner, tab, item);
+                if let Some(width) = width {
+                    if let Schema::Container(parts) = item.as_ref() {
+                        let count = data.len() / width;
+                        if parts.len().is_power_of_two() && count >= 8 {
+                            let nodes = self.row_roots(parts, data, width);
+                            let node = self.spine(&nodes, 0);
+                            return self.mix(node, count);
+                        }
+                    }
+                }
+                let count = match width {
                     Some(width) => data.len() / width,
                     None => fields.len(),
                 };
-                let nodes = self.nodes(inner, data, fields, count, None);
+                let nodes = self.nodes(inner, data, fields, count, tab);
                 let node = self.spine(&nodes, 0);
                 return self.mix(node, count);
             }
@@ -486,17 +605,46 @@ impl Plan {
         nodes[1]
     }
 
-    // Consecutive fixed records often agree on entire groups of fields.
-    // Reuse a subtree only after comparing its complete source bytes in this call.
+    // Fixed records, reduced to one tree.
     #[total]
     pub(crate) fn rows(&mut self, parts: &[Schema], data: &[u8], width: usize, limit: usize) -> Ref
         requires { let p = specs.container (specs.members parts.now) in let n = length parts.now in specs.Sound self.old × specs.FixedRow parts.now width × (0 < width) × (2 ^ specs.depth n ≡ n) × specs.NativeSchema p × specs.Packable p × specs.Rows p width (length «data».now / width) «data».now }
         ensures { let p = specs.container (specs.members parts.now) in specs.Builds self.old self.new result (specs.root (specs.reduce_nodes (specs.row_trees p width (length «data».now / width) «data».now) limit)) }
     {
-        let mut count = data.len() / width;
-        if count == 0 {
-            return self.reduce(&[], limit);
+        let roots = self.row_roots(parts, data, width);
+        self.reduce(&roots, limit)
+    }
+
+    // The records' nodes. A plan for all of a mainnet state's validators outgrows the cache, and the buffers that the
+    // allocator keeps, so many records are hashed in parts.
+    #[total]
+    pub(crate) fn row_roots(&mut self, parts: &[Schema], data: &[u8], width: usize) -> Vec<Ref>
+        requires { let p = specs.container (specs.members parts.now) in let n = length parts.now in specs.Sound self.old × specs.FixedRow parts.now width × (0 < width) × (2 ^ specs.depth n ≡ n) × specs.NativeSchema p × specs.Packable p × specs.Rows p width (length «data».now / width) «data».now }
+        ensures { let p = specs.container (specs.members parts.now) in specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result (specs.row_trees p width (length «data».now / width) «data».now) }
+    {
+        if data.len() / width <= 4 * ROWS { return self.row_run(parts, data, width); }
+        let mut roots = Vec::with_capacity(data.len() / width);
+        let mut rest = data;
+        while !rest.is_empty() {
+            let size = if rest.len() > ROWS * width { ROWS * width } else { rest.len() };
+            let (some, more) = rest.split_at(size);
+            let mut part = part();
+            let refs = part.row_run(parts, some, width);
+            self.absorb(part, &refs, &mut roots);
+            rest = more;
         }
+        roots
+    }
+
+    // The nodes of records, in one plan. Consecutive fixed records often agree on entire groups of fields.
+    // Reuse a subtree only after comparing its complete source bytes in this call.
+    #[total]
+    fn row_run(&mut self, parts: &[Schema], data: &[u8], width: usize) -> Vec<Ref>
+        requires { let p = specs.container (specs.members parts.now) in let n = length parts.now in specs.Sound self.old × specs.FixedRow parts.now width × (0 < width) × (2 ^ specs.depth n ≡ n) × specs.NativeSchema p × specs.Packable p × specs.Rows p width (length «data».now / width) «data».now }
+        ensures { let p = specs.container (specs.members parts.now) in specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result (specs.row_trees p width (length «data».now / width) «data».now) }
+    {
+        let mut count = data.len() / width;
+        if count == 0 { return Vec::new(); }
         let spans = row_spans(parts, width);
         let mut roots = Vec::with_capacity(count);
         let mut old = data.split_at(0).0;
@@ -521,7 +669,7 @@ impl Plan {
             rest = tail;
             count -= 1;
         }
-        self.reduce(&roots, limit)
+        roots
     }
 
     #[total]
@@ -549,7 +697,7 @@ impl Plan {
             }
             Schema::Container(parts) => return self.children(schema, data, fields, parts.len(), parts.len(), tab),
             Schema::List(item, max) | Schema::Vector(item, max) => {
-                if let Some(width) = item.fixed().unwrap() {
+                if let Some(width) = item_width(schema, tab, item) {
                     let count = data.len() / width;
                     if let Some(size) = schema.basic_width() {
                         let node = self.bytes(data, ceil(*max, 32 / size));
@@ -581,13 +729,25 @@ impl Plan {
                 let node = self.bytes(&bytes, ceil(*n, 256));
                 return self.mix(node, len);
             }
-            Schema::Progressive(inner, mask) => return self.progressive(inner, mask, data, fields),
+            Schema::Progressive(inner, mask) => {
+                let below = match tab { Some((t, p)) => Some((t, p + 1)), None => None };
+                return self.progressive(inner, mask, data, fields, below);
+            }
             _ => self.bytes(data, ceil(data.len(), 32)),
         }
     }
 }
 
 // ---- Ordering the jobs. Nothing here has to be right: `finish` checks each job's children before it hashes it.
+
+// How many jobs to order at a time: enough to fill the lanes, and few enough for their rows to stay in the cache.
+const WINDOW: usize = 4096;
+
+// The size from which a value's jobs are put in order as they are made. A smaller one gains more from `batches`.
+const LARGE: usize = 1 << 16;
+
+// How many levels `Order` keeps apart, more than a block or state has.
+const LEVELS: usize = 256;
 
 #[inline(always)]
 #[total]
@@ -635,70 +795,93 @@ fn waiting(jobs: &[Job], base: usize, n: usize) -> (Vec<u32>, Vec<u32>, usize) {
     (first, next, top)
 }
 
-// The first batch from `t` on with room for a job. A full batch's `skip` is a later one, past only full ones.
-#[inline(always)]
-#[total]
-fn room(taken: &[u32], skip: &mut [u32], from: usize, width: usize) -> usize {
-    let mut t = from;
-    while t < taken.len() && taken[t] as usize >= width {
-        let next = peek(skip, t);
-        t = if next > t { next } else { t + 1 };
-    }
-    poke(skip, from, t);
-    t
+// Sixteen jobs of a level at a time, for a large plan: `join` knows each job's level, the length of the chain of jobs
+// that leads to it, so there is nothing left to work out.
+struct Order {
+    on: bool,
+    // The batches, how many jobs each has, and for each the one before it at its level, one past its place.
+    slots: Vec<[u32; 16]>,
+    taken: Vec<u32>,
+    before: Vec<u32>,
+    // For each level, the slot past its last job, counting sixteen to a batch.
+    latest: Vec<u32>,
+    // The closed windows' batches, in the order to run them.
+    done: Vec<u32>,
 }
 
-// The deepest level that `by_level` keeps apart. Deeper jobs run last, in the plan's order.
-const DEEPEST: usize = 255;
+impl core::marker::Model for Order {
+    ghost Value = { Unit };
+    ghost Order = { λ on slots taken before latest done. tt };
+}
 
-// Batches of each level's jobs in turn, where a job's level is the length of the chain of these jobs that leads to it.
-// It is quicker to find than the chain that waits for it, and as good where every level is wide.
-#[total]
-fn by_level(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
-    if jobs.is_empty() { return (Vec::new(), Vec::new()); }
-    let base = jobs[0].out;
-    let n = jobs[jobs.len() - 1].out.saturating_sub(base).saturating_add(1);
-    // Each row's level, past its own job.
-    let mut level = vec![0; n];
-    let mut levels = Vec::with_capacity(jobs.len());
-    let mut next = [0usize; DEEPEST + 1];
-    let mut k = 0;
-    while k < jobs.len() {
-        let q = jobs[k];
-        let l = peek(&level, q.left.wrapping_sub(base)).max(peek(&level, q.right.wrapping_sub(base)));
-        let l = if l < DEEPEST { l } else { DEEPEST };
-        poke(&mut level, q.out.wrapping_sub(base), l + 1);
-        levels.push(short(l));
-        next[l] = next[l].wrapping_add(1);
-        k += 1;
-    }
-    let mut taken = Vec::with_capacity(jobs.len() / 8);
-    let mut l = 0;
-    while l <= DEEPEST {
-        let mut left = next[l];
-        next[l] = 16usize.wrapping_mul(taken.len());
-        while left > 0 {
-            let n = if left < width { left } else { width };
-            taken.push((n % 17) as u32);
-            left = if n > 0 { left - n } else { 0 };
+impl Order {
+    #[total]
+    fn new(size: usize) -> Order {
+        let on = size >= LARGE;
+        let room = if on && size < (1 << 30) { size / 128 } else { 0 };
+        Order {
+            on, slots: Vec::with_capacity(room), taken: Vec::with_capacity(room), before: Vec::with_capacity(room),
+            latest: if on { vec![0; LEVELS] } else { Vec::new() }, done: Vec::with_capacity(room),
         }
-        l += 1;
     }
-    let mut slots = vec![[0; 16]; taken.len()];
-    k = 0;
-    while k < jobs.len() {
-        let l = peek(&levels, k);
-        let l = if l < DEEPEST { l } else { DEEPEST };
-        let at = next[l];
-        if at / 16 < slots.len() { slots[at / 16][at % 16] = short(from.wrapping_add(k)); }
-        next[l] = if at % 16 + 1 < width { at.wrapping_add(1) } else { (at / 16 * 16).wrapping_add(16) };
-        k += 1;
+
+    // Puts job `k` into a batch, given its children's levels, and returns its row's level.
+    #[inline(always)]
+    #[total]
+    fn place(&mut self, k: usize, a: u32, b: u32) -> u32 {
+        let level = (if a > b { a } else { b }) as usize;
+        if level >= self.latest.len() { return 0; }
+        let at = self.latest[level] as usize;
+        if at % 16 != 0 && at / 16 < self.slots.len() {
+            self.slots[at / 16][at % 16] = short(k);
+            poke(&mut self.latest, level, at.wrapping_add(1));
+        } else {
+            self.begin(level, k, at);
+        }
+        // Few enough jobs that their rows stay in the cache. Past the last level, each job runs on its own.
+        if level == LEVELS - 1 || k % WINDOW == WINDOW - 1 { self.close(); }
+        if level == LEVELS - 1 { level as u32 } else { short(level.wrapping_add(1)) }
     }
-    (slots, taken)
+
+    // Starts a batch at a level with job `k`; the level's last one ends at `at`.
+    #[total]
+    fn begin(&mut self, level: usize, k: usize, at: usize) {
+        let mut batch = [0; 16];
+        batch[0] = short(k);
+        poke(&mut self.latest, level, self.slots.len().wrapping_mul(16).wrapping_add(1));
+        self.slots.push(batch);
+        self.taken.push(16);
+        self.before.push(short(at / 16));
+    }
+
+    // Ends the window: its batches run level by level.
+    #[total]
+    fn close(&mut self) {
+        let mut level = 0;
+        while level < self.latest.len() {
+            let at = self.latest[level] as usize;
+            self.latest[level] = 0;
+            if at % 16 != 0 { poke(&mut self.taken, at / 16, at % 16); }
+            let mut t = at.div_ceil(16);
+            while t > 0 {
+                self.done.push(short(t - 1));
+                let next = peek(&self.before, t - 1);
+                t = if next < t { next } else { 0 };
+            }
+            level += 1;
+        }
+    }
+
+    // The batches, how many jobs each has, and the order to run them in.
+    #[total]
+    fn batches(mut self) -> (Vec<[u32; 16]>, Vec<u32>, Vec<u32>) {
+        self.close();
+        (self.slots, self.taken, self.done)
+    }
 }
 
-// Batches of up to `width` jobs, by their places in a plan where the first is at `from`, and how many each has. Each job in turn joins the first batch with room past the
-// batches of its children.
+// Batches of up to `width` jobs, by their places in a plan where the first is at `from`, and how many each has. Each
+// job in turn joins the first batch with room past the batches of its children.
 #[total]
 fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>) {
     if jobs.is_empty() { return (Vec::new(), Vec::new()); }
@@ -708,7 +891,7 @@ fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>
     let mut after = vec![0; n];
     let mut slots = Vec::with_capacity(jobs.len() / 8);
     let mut taken = Vec::with_capacity(jobs.len() / 8);
-    let mut skip = Vec::with_capacity(jobs.len() / 8);
+    // Every batch before this one is full.
     let mut low = 0;
     // The longest chains first, so that the other jobs fill the lanes beside them.
     let mut length = top;
@@ -721,19 +904,19 @@ fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>
         }
         if k == 0 || k > jobs.len() { return (slots, taken); }
         let q = jobs[k - 1];
-        let ready = peek(&after, q.left.wrapping_sub(base)).max(peek(&after, q.right.wrapping_sub(base))).max(low);
-        let mut t = room(&taken, &mut skip, ready, width);
+        let ready = peek(&after, q.left.wrapping_sub(base)).max(peek(&after, q.right.wrapping_sub(base)));
+        let mut t = if ready > low { ready } else { low };
+        while t < taken.len() && taken[t] as usize >= width { t += 1; }
+        if ready <= low { low = t; }
         if t >= taken.len() {
             t = taken.len();
             slots.push([0; 16]);
             taken.push(0);
-            skip.push(0);
         }
         let have = peek(&taken, t);
         if t < slots.len() && have < 16 { slots[t][have] = short(from.wrapping_add(k - 1)); }
         poke(&mut taken, t, have.wrapping_add(1));
         poke(&mut after, q.out.wrapping_sub(base), t.wrapping_add(1));
-        if t == low { low = room(&taken, &mut skip, low, width); }
         k = peek(&next, k - 1);
         left -= 1;
     }
@@ -742,8 +925,6 @@ fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>
 
 // ---- Hashing them.
 
-// How many jobs to order at a time: enough to fill the lanes, and few enough for their rows to stay in the cache.
-const WINDOW: usize = 4096;
 
 // Which rows are final before any job runs: all but the jobs' own.
 #[total]
@@ -787,12 +968,14 @@ fn settle(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], k: usize, root: R
 }
 
 #[total]
-fn hash_one(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], k: usize)
+fn hash_one(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], k: usize, wide: bool, kw: &mut [u32; 64])
     ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
     if loaded(rows, ready, jobs, k) {
         let q = jobs[k];
-        settle(rows, ready, jobs, k, sha256::pair(rows[q.left], rows[q.right]));
+        let (left, right) = (&rows[q.left], &rows[q.right]);
+        let root = if wide { sha256::hash1(left, right, kw) } else { sha256::pair(*left, *right) };
+        settle(rows, ready, jobs, k, root);
     }
 }
 
@@ -841,18 +1024,82 @@ fn fill(rows: &[Root], ready: &[bool], jobs: &[Job], batch: &[u32], messages: &m
     true
 }
 
+// The nodes one level above a run of chunks that fills the lanes each time.
+#[total]
+fn level(data: &[u8]) -> Vec<Root>
+    requires { length data.now % 1024 ≡ 0 }
+    ensures { StructsList.Halves data.now result }
+{
+    let mut nodes = Vec::with_capacity(data.len() / 64);
+    let mut sched = [0; 1024];
+    let mut digests = [0; 512];
+    let mut messages = [0; 1024];
+    let mut rest = data;
+    while !rest.is_empty() {
+        let (some, more) = rest.split_at(1024);
+        messages.copy_from_slice(some);
+        sha256::hash16(&messages, &mut sched, &mut digests);
+        let mut j = 0;
+        while j < 16 {
+            nodes.push(sha256::slot_root(&digests, j));
+            j += 1;
+        }
+        rest = more;
+    }
+    nodes
+}
+
+// The sixteen nodes above a power of two of chunks.
+#[total]
+fn front_nodes(data: &[u8]) -> Vec<Root>
+    requires { (d : ℕ) × (5 ≤ d) × (length data.now ≡ 32 * 2 ^ d) }
+    ensures { (d : ℕ) → 5 ≤ d → length data.now ≡ 32 * 2 ^ d → (length result ≡ 16) × (Structs.merkle_roots 4 result ≡ Structs.merkle_roots d (StructsList.chunk_list data.now (2 ^ d))) }
+{
+    let mut nodes = level(data);
+    while nodes.len() > 16 {
+        nodes = level(nodes.as_flattened());
+    }
+    nodes
+}
+
 // Up to sixteen jobs, through the wide kernel.
 #[total]
-fn hash_wide(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32], start: &[u32; 128], pad: &[u32; 1024], tail: &[u32; 144], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512])
-    requires { (length batch.now ≤ 16) × ((j : ℕ) → j < 16 → Wide.lane start.now j 8 ≡ specs.iv) × ((j : ℕ) → j < 16 → Wide.lane pad.now j 64 ≡ specs.expand specs.pad_block 48) × Wide.Tail specs.constants pad.now tail.now }
+fn hash_wide(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512])
+    requires { length batch.now ≤ 16 }
     ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
     if !fill(rows, ready, jobs, batch, messages) { return; }
-    sha256::digests16(messages, sched, start, pad, tail, digests);
+    sha256::hash16(messages, sched, digests);
     let mut j = 0;
     while j < batch.len() {
         settle(rows, ready, jobs, batch[j] as usize, sha256::slot_root(digests, j));
         j += 1;
+    }
+}
+
+// A batch of up to sixteen jobs, through the kernel that suits its size.
+#[inline(always)]
+#[total]
+fn hash_batch(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32], wide: bool, lanes: &[core::simd::u32x8; 64], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512], kw: &mut [u32; 64])
+    requires { (length batch.now ≤ 16) × ((wide ≡ false) → (j : ℕ) → j < 8 → specs.column lanes.now j ≡ specs.expand specs.pad_block 48) }
+    ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
+{
+    if batch.len() == 1 || wide && batch.len() == 2 {
+        // Two single hashes take less time than a wide batch.
+        let mut j = 0;
+        while j < batch.len() {
+            hash_one(rows, ready, jobs, batch[j] as usize, wide, kw);
+            j += 1;
+        }
+    } else if wide {
+        // Even for three jobs: one wide batch takes less time than eight lanes do.
+        hash_wide(rows, ready, jobs, batch, messages, sched, digests);
+    } else if batch.len() <= 8 {
+        hash_lanes(rows, ready, jobs, batch, lanes);
+    } else {
+        let (low, high) = batch.split_at(8);
+        hash_lanes(rows, ready, jobs, low, lanes);
+        hash_lanes(rows, ready, jobs, high, lanes);
     }
 }
 
@@ -875,13 +1122,108 @@ fn replay(mut rows: Vec<Root>, jobs: &[Job]) -> Vec<Root>
 pub(crate) fn start(size: usize) -> Plan
     ensures { specs.Sound result }
 {
-    // Room for a usual tree, so that its lists needn't grow: about two jobs to a chunk of the value.
+    // Room for a usual tree, so that its lists needn't grow: up to three jobs to a chunk of a small value, and two of
+    // a large one. More would have the allocator map a large state's rows afresh for each root.
     let chunks = if size < (1 << 30) { size / 32 } else { 1 << 25 };
-    let mut rows = Vec::with_capacity(3 * chunks + 256);
+    let jobs = if size < LARGE { 3 * chunks } else { 2 * chunks };
+    let mut rows = Vec::with_capacity(chunks + jobs + 256);
     rows.push([0; 32]);
     let mut zeros = Vec::with_capacity(64);
-    zeros.push(Ref { index: 0 });
-    Plan { rows, jobs: Vec::with_capacity(2 * chunks + 192), zeros }
+    zeros.push(Ref { index: 0, level: 0 });
+    Plan { rows, jobs: Vec::with_capacity(jobs + 192), zeros, order: Order::new(size) }
+}
+
+// Every job whose children are final when its batch comes up.
+#[total]
+fn run(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], order: Order, wide: bool)
+    ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
+{
+    // Only the narrow kernel reads the padding schedule.
+    let lanes = if wide { [core::simd::u32x8::splat(0); 64] } else { sha256::padding() };
+    let mut messages = [0; 1024];
+    let mut sched = [0; 1024];
+    let mut digests = [0; 512];
+    let mut kw = [0; 64];
+    if order.on {
+        let (slots, taken, done) = order.batches();
+        let mut i = 0;
+        while i < done.len() {
+            let t = done[i] as usize;
+            if t < slots.len() && t < taken.len() {
+                let n = if taken[t] < 16 { taken[t] as usize } else { 16 };
+                let batch = slots[t].split_at(n).0;
+                hash_batch(rows, ready, jobs, batch, wide, &lanes, &mut messages, &mut sched, &mut digests, &mut kw);
+            }
+            i += 1;
+        }
+    } else {
+        let mut from = 0;
+        while from < jobs.len() {
+            let rest = jobs.split_at(from).1;
+            let size = if rest.len() < WINDOW { rest.len() } else { WINDOW };
+            let (slots, taken) = batches(rest.split_at(size).0, from, 16);
+            let mut t = 0;
+            while t < taken.len() && t < slots.len() {
+                let n = if taken[t] < 16 { taken[t] as usize } else { 16 };
+                let batch = slots[t].split_at(n).0;
+                hash_batch(rows, ready, jobs, batch, wide, &lanes, &mut messages, &mut sched, &mut digests, &mut kw);
+                t += 1;
+            }
+            from += size;
+        }
+    }
+}
+
+// A plan for some of a list's items.
+#[total]
+pub(crate) fn part() -> Plan
+    ensures { specs.Sound result }
+{
+    start(PART * 16)
+}
+
+// Whether all these rows are final.
+#[total]
+fn settled(ready: &[bool], refs: &[Ref]) -> bool
+    ensures { result ≡ true → (i : ℕ) → i < length refs.now → specs.marked ready.now (specs.at refs.now i) }
+{
+    let mut i = 0;
+    while i < refs.len() {
+        let k = refs[i].index;
+        if k >= ready.len() || !ready[k] { return false; }
+        i += 1;
+    }
+    true
+}
+
+// The rows of a plan once hashed: right at `refs`.
+#[total]
+fn hashed(plan: Plan, refs: &[Ref]) -> Vec<Root>
+    requires { specs.Sound plan }
+    ensures { (length result ≡ length (specs.table plan)) × ((i : ℕ) → i < length refs.now → specs.Ready (specs.table plan) (specs.at refs.now i) → specs.row result (specs.at refs.now i) ≡ specs.fetch (specs.table plan) (specs.at refs.now i)) }
+{
+    let mut rows = plan.rows;
+    let jobs = plan.jobs;
+    let mut ready = known(&jobs, rows.len());
+    run(&mut rows, &mut ready, &jobs, plan.order, crate::lanes::WIDE);
+    if settled(&ready, refs) { return rows; }
+    replay(rows, &jobs)
+}
+
+/// A plan's roots at `refs`, in their order, once hashed.
+#[total]
+pub(crate) fn finish_rows(plan: Plan, refs: &[Ref]) -> Vec<Root>
+    requires { specs.Sound plan × ((ts : List specs.Tree) × specs.Forest (specs.table plan) refs.now ts) }
+    ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan) refs.now ts → result ≡ map specs.root ts }
+{
+    let rows = hashed(plan, refs);
+    let mut roots = Vec::with_capacity(refs.len());
+    let mut i = 0;
+    while i < refs.len() {
+        roots.push(rows[refs[i].index]);
+        i += 1;
+    }
+    roots
 }
 
 pub(crate) fn finish(plan: Plan, answer: Ref, wide: bool) -> Root
@@ -892,36 +1234,7 @@ pub(crate) fn finish(plan: Plan, answer: Ref, wide: bool) -> Root
     let mut rows = plan.rows;
     let jobs = plan.jobs;
     let mut ready = known(&jobs, rows.len());
-    let lanes = sha256::padding();
-    let start = sha256::start16();
-    let pad = sha256::padding16();
-    let tail = sha256::tail16(&pad);
-    let mut messages = [0; 1024];
-    let mut sched = [0; 1024];
-    let mut digests = [0; 512];
-    // A window of the jobs at a time, so that their rows stay in the cache.
-    let width = if wide { 16 } else { 8 };
-    let mut from = 0;
-    while from < jobs.len() {
-        let rest = jobs.as_slice().split_at(from).1;
-        let size = if rest.len() < WINDOW { rest.len() } else { WINDOW };
-        let window = rest.split_at(size).0;
-        let (slots, taken) = if jobs.len() > WINDOW { by_level(window, from, width) } else { batches(window, from, width) };
-        let mut t = 0;
-        while t < taken.len() && t < slots.len() {
-            let n = if taken[t] < 16 { taken[t] as usize } else { 16 };
-            let batch = slots[t].split_at(n).0;
-            if n == 1 {
-                hash_one(&mut rows, &mut ready, &jobs, batch[0] as usize);
-            } else if n <= 8 {
-                hash_lanes(&mut rows, &mut ready, &jobs, batch, &lanes);
-            } else {
-                hash_wide(&mut rows, &mut ready, &jobs, batch, &start, &pad, &tail, &mut messages, &mut sched, &mut digests);
-            }
-            t += 1;
-        }
-        from += size;
-    }
+    run(&mut rows, &mut ready, &jobs, plan.order, wide);
     if answer.index < ready.len() && ready[answer.index] {
         return rows[answer.index];
     }

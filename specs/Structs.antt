@@ -9,6 +9,8 @@ from native.Nat use mod-eq_of_lt
 from native.Bool use eqb
 from std.Bool use cond
 from std.List use map, append-nil
+from std.Path use ap₂
+from package.Rattle.ssz.specs use progressive_of, masked_tree, progressive, positions, pack_bits, finish_pair
 from package.Rattle.ssz.specs use chunk_at, tip
 from package.Rattle.ssz.specs use Schema, Value, container, members, sequence, values, more_values, empty_values
 from package.Rattle.ssz.specs use Slot, widths, field_widths, serialize_fields, Fits, head_size, Valid, Children, values_length, members_length, write_step, write_body, write_sequence
@@ -282,6 +284,31 @@ pub grown_struct : (ss : List Schema) (vs : List Value) (p q r : Schedule) (ids 
     Builds p r i (root (build_tree (container (members ss)) (sequence (values vs)) false []))
 grown_struct ss vs p q r ids i g b =
     (b.0, (λ j h hit. b.1 j h (g.1 j h hit)), rw (struct_tree ss vs) b.2)
+
+-- A progressive container's tree: the spine of its fields' trees, beside the word of its active fields.
+pub progressive_struct_node : (ss : List Schema) (vs : List Value) (mask : List Bool) → eqb (length mask) 0 ≡ false →
+    build_tree (progressive_of (container (members ss)) mask) (sequence (values vs)) false [] ≡ masked_tree mask (field_trees (values vs) ss)
+progressive_struct_node ss vs mask filled =
+    let p = container (members ss) in
+    let parts = parts_tree ss 0 (values vs) ss (λ i. grind (members_at ss i)) in
+    let inner = tree_child (progressive_of p mask) p omega in
+    let outer : build_tree (progressive_of p mask) (sequence (values vs)) false [] ≡ build_tree p (sequence (values vs)) true mask =
+        ap (λ (b : Value → Bool → List Bool → Tree). b (sequence (values vs)) true mask) inner in
+    outer ∙ rw (build_tree, tree_step, sequence_tree, values_length vs, parts, filled) refl
+
+-- The same as `grown_struct`, for a progressive container whose fields are all active: `word` holds a bit for each.
+pub grown_progressive : (ss : List Schema) (vs : List Value) (mask : List Bool) (word : List ℕ) (p q r t u : Schedule)
+    (ids : List Id) (i j k : Id) → let ts = field_trees (values vs) ss in
+    eqb (length mask) 0 ≡ false → positions mask ts ≡ ts → chunk_at (pack_bits mask false) 0 ≡ word →
+    Grown p q ids ts → Builds q r i (root (progressive 0 ts)) → Adds r t j word →
+    Adds t u k (pair (fetch (table t) i) (fetch (table t) j)) →
+    Builds p u k (root (build_tree (progressive_of (container (members ss)) mask) (sequence (values vs)) false []))
+grown_progressive ss vs mask word p q r t u ids i j k filled every bits g b a c =
+    let ts = field_trees (values vs) ss in
+    let f = finish_pair q r t u i j k (root (progressive 0 ts)) word b (a.0, a.1, a.3) c in
+    let node : root (build_tree (progressive_of (container (members ss)) mask) (sequence (values vs)) false []) ≡ pair (root (progressive 0 ts)) word =
+        ap root (progressive_struct_node ss vs mask filled) ∙ ap₂ (λ x y. pair (root (progressive 0 x)) y) every bits in
+    (f.0, (λ x h hit. f.1 x h (g.1 x h hit)), subst (λ h. Holds (table u) k h) (sym node) f.2)
 
 -- A node mixed with a count: the root of the node's tree mixed with it.
 pub mixed : (p q r : Schedule) (i j : Id) (t : Tree) (n : ℕ) → Builds p q i (root t) →

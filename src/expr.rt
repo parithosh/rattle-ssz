@@ -8,7 +8,11 @@ ghost { use Rattle.ssz.specs.Expr };
 ghost { use Rattle.ssz.specs.ExprDeneb };
 ghost { from std.List use map };
 ghost { from Rattle.ssz.specs use members };
+ghost { from std.Bool use cond };
+ghost { use Rattle.std.specs.Collections.BTree };
+ghost { use Rattle.core.specs.Traits.Cmp };
 use crate::Schema;
+use std::lang::rust::native::BTreeMap;
 
 /// Named constants, such as a loaded preset. A later entry hides an earlier one with the same name.
 pub type Constants = Vec<(Vec<u8>, u64)>;
@@ -76,14 +80,17 @@ fn word_len(text: &[u8]) -> usize
 }
 
 #[total]
-pub(crate) fn same(a: &[u8], b: &[u8]) -> bool
+pub(crate) fn same(mut a: &[u8], mut b: &[u8]) -> bool
     ensures { result ≡ Expr.same a.now b.now }
 {
-    match (a.split_first(), b.split_first()) {
-        (None, None) => true,
-        (Some((x, xs)), Some((y, ys))) => *x == *y && same(xs, ys),
-        _ => false,
+    while !a.is_empty() {
+        let (&x, xs) = a.split_first().unwrap();
+        let Some((&y, ys)) = b.split_first() else { return false; };
+        if x != y { return false; }
+        a = xs;
+        b = ys;
     }
+    b.is_empty()
 }
 
 /// The value of the last constant with this name.
@@ -91,28 +98,70 @@ pub(crate) fn same(a: &[u8], b: &[u8]) -> bool
 pub fn lookup(name: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
     ensures { result ≡ Expr.lookup name.now (map (λ x. (x.0, x.1)) constants.now) }
 {
-    let Some((first, rest)) = constants.split_first() else { return None; };
-    if let Some(v) = lookup(name, rest) {
-        return Some(v);
+    let mut found = None;
+    let mut rest = constants;
+    while !rest.is_empty() {
+        let (first, more) = rest.split_first().unwrap();
+        if same(&first.0, name) { found = Some(first.1); }
+        rest = more;
     }
-    if same(&first.0, name) { Some(first.1) } else { None }
+    found
+}
+
+// The last value of each name, for a table read many times. Every reader below takes one beside its constants, or
+// `None` to look each name up in the constants themselves.
+type Names = BTreeMap<Vec<u8>, u64>;
+
+#[total]
+fn names_of(constants: &[(Vec<u8>, u64)]) -> Names
+    ensures { Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) result (map (λ x. (x.0, x.1)) constants.now) }
+{
+    let mut names = BTreeMap::new();
+    let mut rest = constants;
+    while !rest.is_empty() {
+        let (first, more) = rest.split_first().unwrap();
+        name(&mut names, &first.0, first.1);
+        rest = more;
+    }
+    names
 }
 
 #[total]
-fn digits(n: u64, text: &[u8]) -> Option<(u64, usize)>
+fn name(names: &mut Names, name: &[u8], value: u64)
+    ensures { (n : List ℕ) → BTree.lookup (Cmp.text_cmp n) names.new ≡ cond (Expr.same name.now n) (Some value) (BTree.lookup (Cmp.text_cmp n) names.old) }
+{
+    names.insert(copy_bytes(name), value);
+}
+
+#[total]
+fn find(name: &[u8], constants: &[(Vec<u8>, u64)], names: Option<&Names>) -> Option<u64>
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
+    ensures { result ≡ Expr.lookup name.now (map (λ x. (x.0, x.1)) constants.now) }
+{
+    match names {
+        Some(m) => match m.get(name) { Some(v) => Some(*v), None => None },
+        None => lookup(name, constants),
+    }
+}
+
+#[total]
+fn digits(mut n: u64, text: &[u8]) -> Option<(u64, usize)>
     ensures { Expr.Gives (Expr.digits n text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
 {
-    let Some((&c, rest)) = text.split_first() else { return Some((n, 0)); };
-    if !is_digit(c) {
-        return Some((n, 0));
-    }
-    let d = (c - 48) as u64;
-    if n > (u64::MAX - d) / 10 {
-        return None;
-    }
-    match digits(10 * n + d, rest) {
-        None => None,
-        Some((v, k)) => Some((v, k + 1)),
+    let mut k: usize = 0;
+    let mut rest = text;
+    loop {
+        let Some((&c, more)) = rest.split_first() else { return Some((n, k)); };
+        if !is_digit(c) {
+            return Some((n, k));
+        }
+        let d = (c - 48) as u64;
+        if n > (u64::MAX - d) / 10 {
+            return None;
+        }
+        n = 10 * n + d;
+        k += 1;
+        rest = more;
     }
 }
 
@@ -159,21 +208,22 @@ fn close(v: u64, k: usize, text: &[u8]) -> Option<(u64, usize)>
 }
 
 #[total]
-fn sum(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(u64, usize)>
+fn sum(fuel: u64, constants: &[(Vec<u8>, u64)], names: Option<&Names>, text: &[u8]) -> Option<(u64, usize)>
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
     ensures { Expr.Gives (Expr.sum fuel (map (λ x. (x.0, x.1)) constants.now) text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
 {
     if fuel == 0 {
         return None;
     }
-    match product(fuel - 1, constants, text) {
+    match product(fuel - 1, constants, names, text) {
         None => None,
-        Some((v, k)) => sums(fuel - 1, constants, v, k, text),
+        Some((v, k)) => sums(fuel - 1, constants, names, v, k, text),
     }
 }
 
 #[total]
-fn sums(mut fuel: u64, constants: &[(Vec<u8>, u64)], mut acc: u64, mut k: usize, text: &[u8]) -> Option<(u64, usize)>
-    requires { k ≤ length text.now }
+fn sums(mut fuel: u64, constants: &[(Vec<u8>, u64)], names: Option<&Names>, mut acc: u64, mut k: usize, text: &[u8]) -> Option<(u64, usize)>
+    requires { (k ≤ length text.now) × elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
     ensures { Expr.Gives (Expr.sums fuel (map (λ x. (x.0, x.1)) constants.now) acc k text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
 {
     loop {
@@ -185,7 +235,7 @@ fn sums(mut fuel: u64, constants: &[(Vec<u8>, u64)], mut acc: u64, mut k: usize,
         if !is_sum_op(c) {
             return Some((acc, k));
         }
-        let Some((v, n)) = product(fuel - 1, constants, rest) else { return None; };
+        let Some((v, n)) = product(fuel - 1, constants, names, rest) else { return None; };
         let Some(w) = apply(c, acc, v) else { return None; };
         fuel -= 1;
         acc = w;
@@ -194,21 +244,22 @@ fn sums(mut fuel: u64, constants: &[(Vec<u8>, u64)], mut acc: u64, mut k: usize,
 }
 
 #[total]
-fn product(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(u64, usize)>
+fn product(fuel: u64, constants: &[(Vec<u8>, u64)], names: Option<&Names>, text: &[u8]) -> Option<(u64, usize)>
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
     ensures { Expr.Gives (Expr.product fuel (map (λ x. (x.0, x.1)) constants.now) text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
 {
     if fuel == 0 {
         return None;
     }
-    match atom(fuel - 1, constants, text) {
+    match atom(fuel - 1, constants, names, text) {
         None => None,
-        Some((v, k)) => products(fuel - 1, constants, v, k, text),
+        Some((v, k)) => products(fuel - 1, constants, names, v, k, text),
     }
 }
 
 #[total]
-fn products(mut fuel: u64, constants: &[(Vec<u8>, u64)], mut acc: u64, mut k: usize, text: &[u8]) -> Option<(u64, usize)>
-    requires { k ≤ length text.now }
+fn products(mut fuel: u64, constants: &[(Vec<u8>, u64)], names: Option<&Names>, mut acc: u64, mut k: usize, text: &[u8]) -> Option<(u64, usize)>
+    requires { (k ≤ length text.now) × elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
     ensures { Expr.Gives (Expr.products fuel (map (λ x. (x.0, x.1)) constants.now) acc k text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
 {
     loop {
@@ -220,7 +271,7 @@ fn products(mut fuel: u64, constants: &[(Vec<u8>, u64)], mut acc: u64, mut k: us
         if !is_product_op(c) {
             return Some((acc, k));
         }
-        let Some((v, n)) = atom(fuel - 1, constants, rest) else { return None; };
+        let Some((v, n)) = atom(fuel - 1, constants, names, rest) else { return None; };
         let Some(w) = apply(c, acc, v) else { return None; };
         fuel -= 1;
         acc = w;
@@ -229,7 +280,8 @@ fn products(mut fuel: u64, constants: &[(Vec<u8>, u64)], mut acc: u64, mut k: us
 }
 
 #[total]
-fn atom(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(u64, usize)>
+fn atom(fuel: u64, constants: &[(Vec<u8>, u64)], names: Option<&Names>, text: &[u8]) -> Option<(u64, usize)>
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
     ensures { Expr.Gives (Expr.atom fuel (map (λ x. (x.0, x.1)) constants.now) text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
 {
     if fuel == 0 {
@@ -239,7 +291,7 @@ fn atom(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(u64, us
     let after = text.split_at(s).1;
     let Some((&c, rest)) = after.split_first() else { return None; };
     if c == 40 {
-        match sum(fuel - 1, constants, rest) {
+        match sum(fuel - 1, constants, names, rest) {
             None => None,
             Some((v, n)) => close(v, s + 1 + n, text),
         }
@@ -250,7 +302,7 @@ fn atom(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(u64, us
         }
     } else if is_letter(c) {
         let n = word_len(after);
-        match lookup(after.split_at(n).0, constants) {
+        match find(after.split_at(n).0, constants, names) {
             None => None,
             Some(v) => Some((v, s + n)),
         }
@@ -259,14 +311,45 @@ fn atom(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(u64, us
     }
 }
 
+/// Whether no more than 2000 parentheses are open at once anywhere in the text (`Expr.max_nesting`). The parser
+/// recurses once for each, so this bounds its stack.
+#[total]
+fn shallow(text: &[u8]) -> bool
+    ensures { result ≡ Expr.shallow 0 text.now }
+{
+    let mut open: usize = 0;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (&c, more) = rest.split_first().unwrap();
+        if c == 40 {
+            if open >= 2000 { return false; }
+            open += 1;
+        } else if c == 41 {
+            open = open.saturating_sub(1);
+        }
+        rest = more;
+    }
+    true
+}
+
 /// The value of `text` with these constants, or `None` when the text is not an expression, names a
-/// constant that is missing, or overflows, underflows or divides by zero on the way.
+/// constant that is missing, overflows, underflows or divides by zero on the way, or nests more than 2000
+/// parentheses.
 #[total]
 pub fn eval(text: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
     ensures { result ≡ Expr.eval (map (λ x. (x.0, x.1)) constants.now) text.now }
 {
+    eval_in(text, constants, None)
+}
+
+#[total]
+fn eval_in(text: &[u8], constants: &[(Vec<u8>, u64)], names: Option<&Names>) -> Option<u64>
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
+    ensures { result ≡ Expr.eval (map (λ x. (x.0, x.1)) constants.now) text.now }
+{
+    if !shallow(text) { return None; }
     let fuel = if (text.len() as u64) < 1u64 << 32 { 4 * (text.len() as u64) + 4 } else { 0 };
-    match sum(fuel, constants, text) {
+    match sum(fuel, constants, names, text) {
         None => None,
         Some((v, k)) => {
             if k + spaces(text.split_at(k).1) == text.len() { Some(v) } else { None }
@@ -510,14 +593,15 @@ pub(crate) fn copy_bytes(mut bytes: &[u8]) -> Vec<u8>
 }
 
 #[total]
-fn entry_value(name: &[u8], after: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
+fn entry_value(name: &[u8], after: &[u8], constants: &[(Vec<u8>, u64)], names: Option<&Names>) -> Line
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
     ensures { result ≡ Expr.entry_value (map (λ x. (x.0, x.1)) constants.now) name.now after.now }
 {
     let Some((&d, value)) = after.split_at(spaces(after)).1.split_first() else { return Line::Bad; };
     if d != 58 {
         return Line::Bad;
     }
-    match eval(value, constants) {
+    match eval_in(value, constants, names) {
         None => Line::Bad,
         Some(v) => Line::Entry(copy_bytes(name), v),
     }
@@ -528,6 +612,14 @@ fn entry_value(name: &[u8], after: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
 pub fn read_line(line: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
     ensures { result ≡ Expr.read_line (map (λ x. (x.0, x.1)) constants.now) line.now }
 {
+    read_line_in(line, constants, None)
+}
+
+#[total]
+fn read_line_in(line: &[u8], constants: &[(Vec<u8>, u64)], names: Option<&Names>) -> Line
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
+    ensures { result ≡ Expr.read_line (map (λ x. (x.0, x.1)) constants.now) line.now }
+{
     let body = line.split_at(until(35, line)).0;
     let start = body.split_at(spaces(body)).1;
     let Some((&c, _)) = start.split_first() else { return Line::Blank; };
@@ -535,7 +627,7 @@ pub fn read_line(line: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
         return Line::Bad;
     }
     let (name, after) = start.split_at(word_len(start));
-    entry_value(name, after, constants)
+    entry_value(name, after, constants, names)
 }
 
 /// Reads a consensus-specs preset (or config) YAML file onto `constants`: each `NAME: value` line adds
@@ -548,13 +640,17 @@ pub fn load_preset(text: &[u8], constants: &mut Vec<(Vec<u8>, u64)>) -> usize
     ensures { Expr.load (map (λ x. (x.0, x.1)) constants.old, 0) [] text.now ≡ (map (λ x. (x.0, x.1)) constants.new, result) }
 {
     let mut skipped: usize = 0;
+    let mut names = names_of(constants);
     let mut rest = text;
     loop {
         let k = until(10, rest);
         let (line, after) = rest.split_at(k);
-        match read_line(line, constants) {
+        match read_line_in(line, constants, Some(&names)) {
             Line::Blank => {}
-            Line::Entry(name, v) => constants.push((name, v)),
+            Line::Entry(n, v) => {
+                name(&mut names, &n, v);
+                constants.push((n, v));
+            }
             Line::Bad => skipped += 1,
         }
         if after.is_empty() {
@@ -871,24 +967,26 @@ fn hex_number(text: &[u8]) -> Option<u64>
 }
 
 #[total]
-fn number(text: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
+fn number(text: &[u8], constants: &[(Vec<u8>, u64)], names: Option<&Names>) -> Option<u64>
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
     ensures { result ≡ Expr.number (map (λ x. (x.0, x.1)) constants.now) text.now }
 {
     let start = text.split_at(spaces(text)).1;
     if start.len() >= 2 && start[0] == 48 && (start[1] == 120 || start[1] == 88) {
         hex_number(start.split_at(2).1)
     } else {
-        eval(text, constants)
+        eval_in(text, constants, names)
     }
 }
 
 #[total]
-fn quoted(q: u8, rest: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
+fn quoted(q: u8, rest: &[u8], constants: &[(Vec<u8>, u64)], names: Option<&Names>) -> Option<u64>
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
     ensures { result ≡ Expr.quoted (map (λ x. (x.0, x.1)) constants.now) q rest.now }
 {
     let k = until(q, rest);
     if k < rest.len() && k + 1 + spaces(rest.split_at(k + 1).1) == rest.len() {
-        number(rest.split_at(k).0, constants)
+        number(rest.split_at(k).0, constants, names)
     } else {
         None
     }
@@ -899,19 +997,28 @@ fn quoted(q: u8, rest: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
 pub fn config_value(text: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
     ensures { result ≡ Expr.config_value (map (λ x. (x.0, x.1)) constants.now) text.now }
 {
-    let Some((&c, rest)) = text.split_at(spaces(text)).1.split_first() else { return None; };
-    if c == 39 || c == 34 { quoted(c, rest, constants) } else { number(text, constants) }
+    config_value_in(text, constants, None)
 }
 
 #[total]
-fn config_entry(name: &[u8], after: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
+fn config_value_in(text: &[u8], constants: &[(Vec<u8>, u64)], names: Option<&Names>) -> Option<u64>
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
+    ensures { result ≡ Expr.config_value (map (λ x. (x.0, x.1)) constants.now) text.now }
+{
+    let Some((&c, rest)) = text.split_at(spaces(text)).1.split_first() else { return None; };
+    if c == 39 || c == 34 { quoted(c, rest, constants, names) } else { number(text, constants, names) }
+}
+
+#[total]
+fn config_entry(name: &[u8], after: &[u8], constants: &[(Vec<u8>, u64)], names: Option<&Names>) -> Line
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
     ensures { result ≡ Expr.config_entry (map (λ x. (x.0, x.1)) constants.now) name.now after.now }
 {
     let Some((&d, value)) = after.split_at(spaces(after)).1.split_first() else { return Line::Bad; };
     if d != 58 {
         return Line::Bad;
     }
-    match config_value(value, constants) {
+    match config_value_in(value, constants, names) {
         None => Line::Bad,
         Some(v) => Line::Entry(copy_bytes(name), v),
     }
@@ -922,6 +1029,14 @@ fn config_entry(name: &[u8], after: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
 pub fn read_config_line(line: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
     ensures { result ≡ Expr.read_config_line (map (λ x. (x.0, x.1)) constants.now) line.now }
 {
+    read_config_line_in(line, constants, None)
+}
+
+#[total]
+fn read_config_line_in(line: &[u8], constants: &[(Vec<u8>, u64)], names: Option<&Names>) -> Line
+    requires { elim names [ None ↦ ⊤ | Some m ↦ Expr.Indexed (λ n. BTree.lookup (Cmp.text_cmp n)) m.now (map (λ x. (x.0, x.1)) constants.now) ] }
+    ensures { result ≡ Expr.read_config_line (map (λ x. (x.0, x.1)) constants.now) line.now }
+{
     let body = line.split_at(until(35, line)).0;
     let start = body.split_at(spaces(body)).1;
     let Some((&c, _)) = start.split_first() else { return Line::Blank; };
@@ -929,7 +1044,7 @@ pub fn read_config_line(line: &[u8], constants: &[(Vec<u8>, u64)]) -> Line
         return Line::Bad;
     }
     let (name, after) = start.split_at(word_len(start));
-    config_entry(name, after, constants)
+    config_entry(name, after, constants, names)
 }
 
 /// `load_preset` for consensus-specs config files (and presets): a value may also be `0x` and hex digits,
@@ -940,13 +1055,17 @@ pub fn load_config(text: &[u8], constants: &mut Vec<(Vec<u8>, u64)>) -> usize
     ensures { Expr.load_by Expr.read_config_line (map (λ x. (x.0, x.1)) constants.old, 0) [] text.now ≡ (map (λ x. (x.0, x.1)) constants.new, result) }
 {
     let mut skipped: usize = 0;
+    let mut names = names_of(constants);
     let mut rest = text;
     loop {
         let k = until(10, rest);
         let (line, after) = rest.split_at(k);
-        match read_config_line(line, constants) {
+        match read_config_line_in(line, constants, Some(&names)) {
             Line::Blank => {}
-            Line::Entry(name, v) => constants.push((name, v)),
+            Line::Entry(n, v) => {
+                name(&mut names, &n, v);
+                constants.push((n, v));
+            }
             Line::Bad => skipped += 1,
         }
         if after.is_empty() {

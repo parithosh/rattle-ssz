@@ -238,8 +238,7 @@ impl Schema {
         }
         // A progressive schema has its inner schema's wire format and layout.
         let kind = if let Self::Progressive(inner, _) = self { inner.as_ref() } else { self };
-        // A progressive schema has no plan below its node.
-        let below = if let Self::Progressive(_, _) = self { None } else { plan };
+        let below = self.plan_inner(plan);
         // A container or a vector of a fixed size has exactly that size; a leaf checks its own.
         let sized = match kind { Self::Container(_) | Self::Vector(_, _) => width, _ => None };
         if let Some(w) = sized {
@@ -337,6 +336,11 @@ impl Schema {
                 }
                 (if var { 0 } else { size }, if var || unfree { 0 } else { size })
             }
+            Self::Progressive(inner, mask) => {
+                if !inner.progressive_mask(mask) { return None; }
+                let Some((w, _)) = inner.plan(t) else { return None; };
+                (w, 0)
+            }
             _ => match self.plan_leaf() { Some(r) => r, None => return None },
         };
         let n = t.len() - i;
@@ -347,7 +351,7 @@ impl Schema {
     /// `plan` at a leaf: its width, and the width at which it accepts any bytes, each 0 for none.
     #[total]
     fn plan_leaf(&self) -> Option<(usize, usize)>
-        ensures { elim result [ None ↦ ⊤ | Some r ↦ specs.Valid self.now × specs.NativeSchema self.now × specs.Positive (specs.fixed self.now) × (r.0 ≡ specs.code (specs.fixed self.now)) × specs.FreeOK self.now (specs.uncode r.1) × specs.Leaf self.now × (specs.is_none_option self.now ≡ false) ] }
+        ensures { elim result [ None ↦ ⊤ | Some r ↦ specs.Valid self.now × specs.NativeSchema self.now × specs.Positive (specs.fixed self.now) × (r.0 ≡ specs.code (specs.fixed self.now)) × specs.FreeOK self.now (specs.uncode r.1) × specs.Leaf self.now × (specs.is_none_option self.now ≡ false) × (specs.wraps self.now ≡ false) ] }
     {
         match self {
             Self::Bool => Some((1, 0)),
@@ -412,7 +416,7 @@ impl Schema {
 
     /// `field_widths` for a schema already checked: its children need no check of their own.
     #[total]
-    fn valid_widths(&self, count: usize, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<Vec<Option<usize>>, Error>
+    pub(crate) fn valid_widths(&self, count: usize, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<Vec<Option<usize>>, Error>
         requires { specs.Valid self.now × specs.NativeSchema self.now × elim plan [ None ↦ ⊤ | Some p ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) p.0.now) p.1 self.now ] }
         ensures { elim result [ Ok ws ↦ specs.Children self.now count × (ws ≡ specs.field_widths self.now count) | Err e ↦ (specs.Children self.now count → ⊥) ] }
     {
@@ -432,7 +436,7 @@ impl Schema {
 
     /// The fixed width of a schema already checked: no checks, and a container stops at its first variable field.
     #[total]
-    fn width_of(&self) -> Option<usize>
+    pub(crate) fn width_of(&self) -> Option<usize>
         requires { specs.Valid self.now × specs.NativeSchema self.now }
         ensures { result ≡ specs.fixed self.now }
     {
@@ -613,6 +617,16 @@ impl Schema {
             rest = more;
         }
         Ok((Bytes::owned(bs), fields))
+    }
+
+    /// The plan of the schema whose layout this one has: for a progressive schema, the one inside it.
+    #[total]
+    fn plan_inner<'p>(&self, plan: Option<(&'p [(usize, usize, usize)], usize)>) -> Option<(&'p [(usize, usize, usize)], usize)>
+        requires { elim plan [ None ↦ ⊤ | Some q ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 self.now ] }
+        ensures { elim result [ None ↦ ⊤ | Some r ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) r.0.now) r.1 (specs.unwrapped self.now) ] }
+    {
+        let Some((t, p)) = plan else { return None; };
+        if matches!(self, Self::Progressive(_, _)) { Some((t, p + 1)) } else { plan }
     }
 
     /// Where the plan of child `i` is, from this schema's plan at `p` and the cursor over its fields' plans.
