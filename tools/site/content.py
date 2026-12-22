@@ -115,11 +115,11 @@ LAYER_CSS = """<style>.layers{display:grid;max-width:820px}.layer{display:grid;g
 .thm{border-top:1px solid var(--line);padding:18px 0 6px}.thm h3{margin:0 0 6px}.thm pre{margin:10px 0 4px;font-size:12px}.thm .why{color:var(--fg-muted);font-size:14px}</style>"""
 ARROW = '<svg width="30" height="44" viewBox="0 0 30 44" aria-hidden="true"><line x1="15" y1="42" x2="15" y2="6" stroke="currentColor" stroke-width="1.3"/><path d="M8 13 L15 4 L22 13" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>'
 
-FILES = ['specs/Lib.antt', 'specs/Lib.antt', 'refine/Decode.antt', 'refine/Merkle.antt', 'refine/Statement.antt', 'specs/Lib.antt', 'refine/Gindex.antt', 'src/cached.rt', 'src/sha256.rt']
+FILES = ['refine/Shipped.antt', 'specs/Lib.antt', 'refine/Decode.antt', 'refine/Merkle.antt', 'refine/Statement.antt', 'specs/Lib.antt', 'refine/Gindex.antt', 'src/cached.rt', 'src/sha256.rt']
 THEOREMS = [
-    ('Integers decode exactly, and wrong lengths are refused',
-     'pub round_trip : (width n : ℕ) → n < 256 ^ width → decode width (little_endian width n) ≡ some n\npub rejects : (width : ℕ) (bytes : List ℕ) → (decode width bytes ≡ none) ↔ (length bytes ≢ width)',
-     'The simplest example of the method, and the first thing we proved. Every unsigned integer from uint8 to uint128 round-trips through little-endian bytes, and the decoder refuses an input exactly when its length is wrong. The Rust decoder carries a contract that says the same thing, and Rattle proves the code meets it.'),
+    ('Ethereum\u2019s own types: we do what EthLib does',
+     'pub deneb_mainnet_state : Matches E.deneb_mainnet_state (deneb_BeaconState false)\npub gloas_mainnet_signed_block : Matches E.gloas_mainnet_signed_block (gloas_SignedBeaconBlock false)\n… 26 more, one for each block and state from Deneb to Gloas, mainnet and minimal',
+     'If you read one thing, read this. On the left is EthLib\u2019s own description of its beacon state, field names and all. On the right is the schema our library builds. Matches is six statements: we write what EthLib writes, refuse to write what it refuses, read what it reads and get the same value, read nothing it wouldn\u2019t, refuse for the same reason, and compute the same root.'),
     ('Encoding and decoding agree, for every schema',
      'pub typed_round_trip : (s : Schema) → RoundTrip s\npub typed_canonical : (s : Schema) → Canonical s',
      'Decode what you encoded and you get the value back. Encode what the decoder accepted and you get the same bytes back, so there is exactly one encoding of each value. This holds for nested containers, lists, vectors, bitfields, progressive types and unions, not for a list of test cases.'),
