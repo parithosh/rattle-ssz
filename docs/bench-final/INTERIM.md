@@ -15,6 +15,7 @@ places; where they disagree with this file, this file is right.
 | second-machine/versions.* | bba4519, aafe555 and f80370a |
 | second-machine/lean-roots.raw, lean-codec.raw | 0ebda3d and bc903aa |
 | second-machine/after-root* | 0ebda3d and bc903aa, diagnostic builds without proof checking |
+| second-machine/after-libssz* | 0ebda3d structs (the after-root build) beside both libssz builds |
 | second-machine/silver-roots.raw | 0ebda3d, beside Silver 81d5b27 |
 | second-machine/silver-blocks.raw, silver-states.raw | bc903aa, beside Silver 81d5b27; see silver/README.md |
 | second-machine/bc903aa* | bc903aa and f80370a |
@@ -33,6 +34,27 @@ difference that small. `paired.py` turns the `.raw` files into ratios.
 
 `discarded.csv` holds samples set aside: ssz-rs native and Grandine native rows
 from when the orb paused, and two noisy libssz series that were retaken.
+
+## A root before every call, beside libssz
+
+`second-machine/after-libssz-ratios.txt` holds 12 paired rounds of large-state decode and
+encode, with no root and with a root before each call, for rattle-ssz's native structs at
+0ebda3d and both libssz builds. The root is of a separate fresh copy and is off the clock,
+in both programs. Below 1, rattle-ssz is faster.
+
+| case | operation | no root: native, noavx | root before each: native, noavx |
+|---|---|---|---|
+| state-mainnet | decode | 0.759, 0.743 | 0.811, 0.787 |
+| state-mainnet | encode | 1.051, 1.040 | 1.194, 1.143 |
+| gloas-state-big | decode | 0.726, 0.735 | 0.859, 0.876 |
+| gloas-state-big | encode | 1.039, 1.026 | 1.369, 1.314 |
+
+libssz's plain native build takes about 10 s per root here, so its "native" program in this
+run compiles only the hashing crates without AVX (`interim-scripts/rustc-noavx-merkle.sh`).
+Against the plain native build, with no root, it measured 1.022 at decode and 0.961 at
+encode over 6 rounds (`after-libssz-builds.raw`), so differences of 4% between the two
+native programs mean nothing. The after-root build of rattle-ssz has no proof checking and
+does not check its output in this mode; the root rounds, with the normal 0ebda3d binary, do.
 
 ## Diagnosis files
 
