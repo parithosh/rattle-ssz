@@ -24,7 +24,7 @@ The library is safe Rust, so `-s none` loses nothing and runs about five times f
 | Target | What it compares |
 | --- | --- |
 | `schema` | random types, values and wire bytes through every path, against the model in `src/model.rs` |
-| `consensus` | generated values of Deneb, Electra, Fulu and Gloas blocks and states, Gloas payload envelopes, and the example types: schema paths, native structs, [libssz](https://github.com/lambdaclass/libssz) `054c12e` and the model |
+| `consensus` | generated values of Deneb, Electra, Fulu and Gloas blocks and states, Gloas payload envelopes, and the example types: schema paths, native structs, borrowed views with each of their getters, [libssz](https://github.com/lambdaclass/libssz) `054c12e` and the model |
 | `wire` | the same on raw bytes: the first byte picks one of 62 types, without states, and the rest is its wire. A fuzzer that solves for its input does best here. Build it without `--no-trace-compares`, and seed it with `cargo run --release --example seeds -- corpus/wire` |
 | `extras` | expressions, presets and configs, extended types, and views, each against a second implementation |
 | `proofs` | generalized indices, and proofs and multiproofs that no tree has to have made |
@@ -37,7 +37,7 @@ library. It reproduced the 384 serialization vectors of ssz-specs v0.2.0 when it
 libssz's Gloas lists have no limits, and ours have consensus-specs v1.7.0's. Past a limit, the harness expects libssz
 to accept and ours to refuse.
 
-A new reading of the same types, such as a borrowed view, goes into `Case` in `src/consensus.rs`, beside `native`:
+A new reading of the same types goes into `Case` in `src/consensus.rs`, beside `native`:
 both targets then compare it on every input.
 
 The generators keep schemas to five levels and expressions short. Deeper ones overflow the stack, which the library's
@@ -77,11 +77,12 @@ therefore keep them apart.
 | `REF-*`, `NATIVE-*` | libssz and the native structs agree with the model |
 | `EXPR-*`, `PRESET-*`, `EXT-*`, `VIEW-*` | expressions, presets, extended types and views agree with the second implementation |
 | `LIST-*`, `STATE-*`, `ITEM-*` | a cached value is the plain one after the same edits; `LIST-*` covers vectors too |
+| `BORROW-*` | a borrowed view's check gives `decode`'s verdict and error, and `to_struct` and every getter give the value |
 | `HEAP-*` | heap stays within the budgets in `src/hostile.rs`, which are ours: the library states none |
 
 ## Check the harnesses
 
-`./plant.sh` plants 41 bugs in the stripped library, one at a time, and checks that the right target reports each
+`./plant.sh` plants 50 bugs in the stripped library, one at a time, and checks that the right target reports each
 as the invariant expected. Run it after changing a harness or the generator. `ONLY_DEEP=1 ./plant.sh` plants two others
 that random mutation seldom reaches.
 

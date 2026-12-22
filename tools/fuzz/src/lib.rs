@@ -3,6 +3,7 @@
 #![feature(core_intrinsics)]
 #![allow(internal_features)]
 
+pub mod borrowed;
 pub mod cached;
 pub mod checks;
 pub mod consensus;
@@ -87,7 +88,9 @@ panics! {
     "gindex.rs" panic_in_gindex "hashing.rs" panic_in_hashing "typed.rs" panic_in_typed "views.rs" panic_in_views
     "ext.rs" panic_in_ext "structs.rs" panic_in_structs "sha256.rs" panic_in_sha256
     "structs/deneb.rs" panic_in_deneb "structs/electra.rs" panic_in_electra "structs/fulu.rs" panic_in_fulu
-    "structs/gloas.rs" panic_in_gloas "cached.rs" panic_in_cached
+    "structs/gloas.rs" panic_in_gloas "cached.rs" panic_in_cached "cached/pages.rs" panic_in_pages
+    "borrowed.rs" panic_in_borrowed "borrowed/deneb.rs" panic_in_borrowed_deneb "borrowed/electra.rs" panic_in_borrowed_electra
+    "borrowed/fulu.rs" panic_in_borrowed_fulu "borrowed/gloas.rs" panic_in_borrowed_gloas
     "cached/deneb.rs" panic_in_cached_deneb "cached/electra.rs" panic_in_cached_electra
     "cached/fulu.rs" panic_in_cached_fulu "cached/gloas.rs" panic_in_cached_gloas
     "structs/examples.rs" panic_in_examples

@@ -223,7 +223,7 @@ impl<X: Sample> Kind<X> for Vector<X> {
 /// A count on either side of a leaf node, a power of two or the end of a progressive subtree.
 fn edge<X: Sample>(tape: &mut Tape, chunks: usize) -> usize {
     let per = if X::basic() { 32 / X::width() } else { 1 };
-    let leaf = if X::basic() { 32 } else { 16 };
+    let leaf = if X::basic() { 128 } else { 16 };
     let at = match tape.below(8) {
         0 => return tape.below(4),
         1..=3 => tape.pick(&[1, 5, 21, 85, 341, 1365]),
@@ -236,6 +236,8 @@ fn edge<X: Sample>(tape: &mut Tape, chunks: usize) -> usize {
 
 /// One edit of a list or vector and of its plain items.
 fn edit<X: Sample, C: Kind<X>>(tape: &mut Tape, op: Op, c: &mut C, p: &mut Vec<X>, chunks: usize) {
+    // More than two pages of numbers, also in a state.
+    let chunks = if X::basic() { chunks.max(300) } else { chunks };
     let most = chunks * if X::basic() { 32 / X::width() } else { 1 };
     // Items near the last one often.
     let i = if tape.chance(30) { (p.len() + 1).saturating_sub(tape.below(4)) } else { tape.below(p.len() + 2) };

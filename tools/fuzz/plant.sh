@@ -37,7 +37,7 @@ small-stretch|schema|PACK-(ROOT\|CHILD)\|ROOT-VALUE|packed/hash.rs|self.chain(to
 small-parts|schema|PACK-(ROOT\|CHILD)\|ROOT-VALUE|packed/hash.rs|nodes.push(self.leaf(rows[refs[i].index]));|nodes.push(self.leaf(rows[refs[0].index]));
 wire-bits|wire|DEC-VERDICT\|REF-VERDICT\|PANIC|lib.rs|if size == 0 \|\| size > u32::MAX as usize \|\| last == 0 {|if size == 0 \|\| size > u32::MAX as usize {
 wire-selector|wire|DEC-VERDICT\|PACK-(VERDICT\|ERROR)|codec.rs|let option = match self.option(id) { Ok(s) => s, Err(e) => return Err(e) };\n                match option.decode_valid(tail) {\n                    Ok(v) => Ok(Value::CompatibleSelected|let option = match self.option(if id == 86 { 2 } else { id }) { Ok(s) => s, Err(e) => return Err(e) };\n                match option.decode_valid(tail) {\n                    Ok(v) => Ok(Value::CompatibleSelected
-cached-slot|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|self.hash = None;\n        match &mut self.kids {\n            None => &mut self.items[i],|match &mut self.kids {\n            None => &mut self.items[i],
+cached-slot|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|self.hash = None;\n        match &mut self.kids {\n            None => self.items.slot(i),|match &mut self.kids {\n            None => self.items.slot(i),
 cached-halves|cached|(LIST\|STATE)-[A-Z]+\|PANIC|cached.rs|if room::<T>(l.depth, len) > left {|if room::<T>(l.depth, len) >= left {
 cached-with|cached|LIST-[A-Z]+\|STATE-[A-Z]+|cached.rs|if left.is_none() && right.is_none() { return None; }|if left.is_none() { return None; }
 cached-kept-order|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|let a = l.plan(plan, refs);\n                let b = r.plan(plan, refs);|let b = r.plan(plan, refs);\n                let a = l.plan(plan, refs);
@@ -48,6 +48,15 @@ cached-share|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|let l = match left { So
 cached-top|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|let len = self.node.len + 1;\n        self.top = None;|let len = self.node.len + 1;
 cached-tall|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|raise(pair(root, padding(from)), from + 1, to)|raise(pair(root, padding(from.min(38))), from + 1, to)
 cached-spine-top|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|self.top = None;\n        *lend(&mut self.trees, i) = x;|*lend(&mut self.trees, i) = x;
+cached-page|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached/pages.rs|while k > 0 {|while k > 1 {
+cached-page-low|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached/pages.rs|if !same_run(x, y) { inner.touch(j); }|if !same_run(x, y) && j < 63 { inner.touch(j); }
+cached-page-keep|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached/pages.rs|works[p].inner.keep(k, &roots[q]);|works[p].inner.keep(k, &roots[q & 7]);
+view-field|consensus|BORROW-VALUE|borrowed/fulu.rs|pub fn excess_blob_gas(&self) -> u64\n    {\n        self.field::<u64>(16)|pub fn excess_blob_gas(&self) -> u64\n    {\n        self.field::<u64>(15)
+view-offset|consensus|BORROW-(VERDICT\|ERROR)\|PANIC|borrowed.rs|if first == 0 \|\| bytes.len() < first \|\| first % 4 != 0 { return Err(Error::Offset); }|if first == 0 \|\| bytes.len() < first { return Err(Error::Offset); }
+view-error|consensus|BORROW-ERROR|borrowed.rs|if next < prev \|\| next > size {|if next > size {
+view-item|consensus|BORROW-(VALUE\|STRUCT)\|PANIC|borrowed.rs|let start = offset_at(self.bytes, 4 * i);|let start = offset_at(self.bytes, if i == 2 { 0 } else { 4 * i });
+walk-mask|schema|PACK-(ROOT\|CHILD)\|ROOT-VALUE|packed/hash.rs|if !*active { return false; }|if !*active && mask.len() < 9 { return false; }
+walk-limit|schema|PACK-(ROOT\|CHILD)\|ROOT-VALUE|packed/hash.rs|let node = self.run_of(&bytes, ceil(*max, 256), false, stack);|let node = self.run_of(&bytes, ceil(*max, 255), false, stack);
 small-cached|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|if l.hash.is_none() { Arc::make_mut(l).root(); }|if l.hash.is_none() { Arc::make_mut(l).root(); Arc::make_mut(l).hash = Some([1; 32]); }
 TABLE
 )
