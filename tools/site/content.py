@@ -125,7 +125,7 @@ THEOREMS = [
      'Decode what you encoded and you get the value back. Encode what the decoder accepted and you get the same bytes back, so there is exactly one encoding of each value. This holds for nested containers, lists, vectors, bitfields, progressive types and unions, not for a list of test cases.'),
     ('Our decoder says yes and no exactly where EthLib does',
      'pub accepts_all : (ν : Naming) (s : Schema) → Shared s → Valid s → NativeSchema s → (b : List ℕ) → Bytes b → length b < 2 ^ 32\n    → (w : V.Value) → deserialize (desc ν s) (bytes b) ≡ Except-ok-con w → (read_value s b).0 × (embed (read_value s b).1 ≡ w)\npub refusals_all : … → deserialize (desc ν s) (bytes b) ≡ Except-error-con e → decode_kind s b ≡ some (kind e)',
-     'This is the bridge to Ethereum\u2019s own spec. When EthLib\u2019s deserializer accepts a byte string, ours accepts it and produces the same value. When EthLib refuses, ours refuses with the same kind of error. The native structs and the packed record are proved to give the same verdict.'),
+     'This is the bridge to Ethereum\u2019s own spec. When EthLib\u2019s deserializer accepts a byte string, ours accepts it and produces the same value. When EthLib refuses, ours refuses with the same kind of error. The packed record is proved to give the same verdict, and the native structs to accept and refuse the same bytes.'),
     ('Our hash tree root is EthLib\u2019s hash tree root',
      'pub roots_all : PairIsSha → (ν : E.Naming) (s : S.Schema) → C.Shared s → S.NativeSchema s → Widths s → Roots ν s',
      'For every schema in the domain, the root our tree builder computes equals EthLib\u2019s hashTreeRoot of the same value. The hash planner that the native structs and the packed record use, AVX-512 kernels included, is proved to compute the tree builder\u2019s root. So the chain reaches the code we benchmark.'),
@@ -134,7 +134,7 @@ THEOREMS = [
      'Two values of one schema with the same root are the same value, or you have found two different 64-byte messages with one SHA-256 hash. It assumes nothing about SHA-256: a collision is something the proof hands you, not something it rules out. We prove it twice, once by carrying EthLib\u2019s theorem over and once from our own model, and instantiate it for the Deneb, Electra, Fulu and Gloas beacon states.'),
     ('Merkle proofs cannot lie without a collision',
      'pub branch_sound : … → Branch i x ys (root t) → HasRoot (lookup t i) x ⊎ Collision\npub multiproof_sound : … → Collect [] is ls hs (root t) → Located t is ls ⊎ Collision',
-     'Say a light client holds a trusted state root and gets a branch for an index. If our verifier accepts, and that index exists in the state\u2019s tree, the leaf is the one really at that index, or the proof exposes a SHA-256 collision. The verifier only sees hashes, so knowing that the index exists, and that it names the field you want, is the caller\u2019s job: compute it from the schema with our generalized-index functions (equal to EthLib\u2019s, below), and for a list element also check the list length, which sits in the tree too. EthLib\u2019s verifier has the same contract, and both refuse the root index itself.'),
+     'Say a light client holds a trusted state root and gets a branch for an index. If our verifier accepts, and that index exists in the state\u2019s tree, the leaf is the one really at that index, or the proof exposes a SHA-256 collision. The verifier only sees hashes, so knowing that the index exists, and that it names the field you want, is the caller\u2019s job: the caller supplies it, and for a list element also check the list length, which sits in the tree too. EthLib\u2019s verifier has the same contract, and both refuse the root index itself.'),
     ('Generalized indices are EthLib\u2019s, at every input',
      'refine/Gindex.antt: depth, parent, child, concat, sibling, path, branch, helpers\n    each equal to EthLib\u2019s gindexDepth, gindexParent, …, getHelperIndices',
      'Index arithmetic is where off-by-one bugs live. Each of our functions equals EthLib\u2019s at every input, and the code returns an overflow error exactly when the true result does not fit in 64 bits.'),
@@ -145,6 +145,21 @@ THEOREMS = [
      'pub(crate) asm fn digests16(rows: &[u8; 1024], sched: &mut [u32; 1024], start: &[u32; 128], pad: &[u32; 1024], tail: &[u32; 144], out: &mut [u8; 512])\n    requires { Wide.Tail specs.constants pad.now tail.now }\n    ensures { … (out.new ≡ Wide.digests (Wide.compressed (Wide.compressed start.now s specs.constants) pad.now specs.constants)) }\n    for "x86-64-v4+vbmi2+vnni+vpopcntdq" { machine_code [ … ] }',
      'Our pair hash follows FIPS 180-4 and is proved equal to EthLib\u2019s SHA-256. The AVX-512 kernel below hashes sixteen pairs at once. Rattle checks its machine code against its x86 model instruction by instruction, and specs/Wide.antt proves that every lane of its result is the pair hash. The portable build runs the same function\u2019s Rattle body, which meets the same contract.'),
 ]
+
+def wheel():
+    """The proof wheel: site/assets/wheel.js holds the graph (tools/site/wheel.py)."""
+    d = json.loads(open(os.path.join(ROOT, 'site/assets/wheel.js')).read()[len('window.WHEEL='):-1])
+    import sys; sys.path.insert(0, os.path.join(ROOT, 'tools')); import glob, theorems
+    lemmas = sum(1 for f in glob.glob(os.path.join(ROOT, 'proofs/*.antt')) for _ in theorems.declarations(open(f).read()))
+    n, links = len(d['names']), sum(map(len, d['edges']))
+    dot = lambda c, t: f'<span><b style="background:{c}"></b>{t}</span>'
+    return f"""<h2 id="wheel-title">The whole proof in one picture</h2>
+<p>Every dot is something the checker accepted: {n:,} declarations around the contracts of {len(d['fns']):,} functions, joined by {links:,} links. The code sits in the middle. Within a slice, the further out a dot is, the more steps it is from the code. Bigger dots carry more of the others.</p>
+<div class="legend">{dot('var(--signal)', 'our code’s contracts')}{dot('var(--accent)', 'our model of SSZ')}{dot('var(--highlight)', 'proofs that it is EthLib’s')}{dot('var(--info)', 'EthLib')}{dot('var(--line-strong)', 'base libraries')}<span><b style="background:#b98a2f;border-radius:0;transform:rotate(45deg)"></b>main theorems</span></div>
+<div class="fig"><div class="wheel"><canvas id="wheel" role="img" aria-label="Wheel of {n:,} checked declarations around the code"></canvas><div id="wheel-tip" hidden></div></div>
+<div id="wheel-heads" role="group" aria-label="Show what a theorem rests on"></div><p id="wheel-say" class="muted" aria-live="polite"></p>
+<div class="cap">Drawn from the checker’s own listing of what each declaration uses. Our {lemmas:,} lemmas that tie the code to its contracts aren’t drawn: Rattle checks those when it builds the code.</div></div>
+<script src="assets/wheel.js"></script><script src="assets/wheel-view.js"></script>"""
 
 def proofs_page():
     libs, (nlibs, nmods, ndecl, nnot), axioms, results = evidence()
@@ -170,8 +185,10 @@ def proofs_page():
  <div class="key"><div class="v num">{nnot} of {ndecl:,}</div><div class="d">declarations rejected by the checker, across {nmods} modules</div></div>
  <div class="key"><div class="v num">{covered} of {total - counts["not_applicable"]}</div><div class="d">EthLib proven-property groups that hold for our code in full; {counts["model"]} more for our model only, {counts["partial"]} in part</div></div>
  <div class="key"><div class="v num">{caught} of {len(breaks)}</div><div class="d">planted bugs caught by the checks</div></div>
- <div class="key"><div class="v num">{len(axioms)}</div><div class="d">axioms, the standard base of classical math, and nothing else</div></div>
+ <div class="key"><div class="v num">{len(axioms)}</div><div class="d">axioms, the standard base of classical math</div></div>
 </div>
+
+{wheel()}
 
 <h2>Three layers, each checked against the one above</h2>
 <p>A proof is only as good as what it proves things about. Ours runs from Ethereum\u2019s specification down to the code that ships, and the checker reads every step of it, including EthLib\u2019s SSZ library itself (all of it except two modules we don\u2019t use: its random-oracle bounds and its Lean typed-value classes). We don\u2019t take EthLib\u2019s Lean proofs on trust: they are translated and checked again alongside ours.</p>
@@ -197,7 +214,7 @@ def proofs_page():
 <p class="muted">The exact diffs and the checker\u2019s error messages are in the <a href="appendix.html#tamper">appendix</a>.{stale}</p>
 
 <h2 id="audit">How to check this without reading 30,000 declarations</h2>
-<p>The checker reads everything, so a reviewer only has to read the statements. Three files hold what matters. <a href="{GH}/refine/Statement.antt"><code>refine/Statement.antt</code></a> states the root-binding theorem using only our model\u2019s definitions and EthLib\u2019s SHA-256. <a href="{GH}/specs/Lib.antt"><code>specs/Lib.antt</code></a> defines the model, write_value, read_value and build_tree, in a few hundred lines you can compare with the SSZ spec. The contracts in <a href="{GH}/src/lib.rt"><code>src/lib.rt</code></a> say which model function each public function computes. Then run two checks. <code>tools/check-spec.sh</code> checks the math, our model, the refinement and EthLib, and must report 0 rejected and the same three axioms. <code>bazel test</code> builds the code, which is when Rattle proves every contract; check-spec alone doesn\u2019t look at the code. A third script, <code>tools/theorems.py</code>, compares the public statements of two commits word for word, so nobody can make a proof pass by quietly weakening what it says. It guards 3,008 of them. The <a href="appendix.html#premises">appendix</a> lists, for each public operation, which theorem reaches it and under which premises.</p>
+<p>The checker reads everything, so a reviewer only has to read the statements. Three files hold what matters. <a href="{GH}/refine/Statement.antt"><code>refine/Statement.antt</code></a> states the root-binding theorem using only our model\u2019s definitions and EthLib\u2019s SHA-256. <a href="{GH}/specs/Lib.antt"><code>specs/Lib.antt</code></a> defines the model, write_value, read_value and build_tree, in a few hundred lines you can compare with the SSZ spec. The contracts in <a href="{GH}/src/lib.rt"><code>src/lib.rt</code></a> say which model function each public function computes. Then run two checks. <code>tools/check-spec.sh</code> checks the math, our model, the refinement and EthLib, and must report 0 rejected and the same three axioms. <code>bazel test</code> builds the code, which is when Rattle proves every contract; check-spec alone doesn\u2019t look at the code. A third script, <code>tools/theorems.py</code>, compares the public statements of two commits word for word, together with what trait contracts, invariants and the check scripts promise, so nobody can make a proof pass by quietly weakening what it says. It guards more than 4,000 of them. The <a href="appendix.html#premises">appendix</a> lists, for each public operation, which theorem reaches it and under which premises.</p>
 
 <h2>What the proofs don\u2019t cover</h2>
 <p>The domain has edges. The refinement theorems cover every schema without legacy unions, which EthLib doesn\u2019t implement, and inputs under 4 GiB. Every beacon block and state from Deneb to Gloas is inside, for both presets; we haven\u2019t written the older forks. Gloas is as of consensus-specs v1.7.0, with its progressive containers.</p>
@@ -238,7 +255,7 @@ DONE = [
     ('Reading without decoding', 'Check a received block and read its fields in place, proved for all 139 container types.'),
     ('Lighthouse on our cached lists', 'All rerun tests pass, and a real mainnet block takes a third less time.'),
     ('dynamic-ssz features', 'Streaming, views, extended types, spec expressions, unions, progressive types.'),
-    ('Pruned, and guarded', 'About 13,000 lines went, and a script now stops any theorem from changing unnoticed.'),
+    ('Pruned, and guarded', 'About 13,000 lines went, and a script now flags any change to a public promise.'),
 ]
 NOW = [
     ('The final benchmark', 'Deneb and Electra are in. Gloas, Silver and the all-libraries table follow overnight.'),
