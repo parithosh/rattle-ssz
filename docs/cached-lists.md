@@ -61,13 +61,13 @@ These lists hold any type that implements `Item`, which names only public types.
 | `same` | True only if the two items are equal. The default, `false`, is always right, and `set` then never skips a write |
 | `valid` | Does nothing. It carries the proof that every value encodes |
 
-An item must also have no way to change through a shared reference, such as a `Cell`. A list can't see such a change, so it would keep the old hash.
+In a proved build, each method must also be `#[total]` for the lists' own promise to always return. An item must also have no way to change through a shared reference, such as a `Cell`. A list can't see such a change, so it would keep the old hash.
 
 ## Proved or trusted
 
 **In a Rattle program, you prove these promises** by giving `Item`'s ghost members (`schema`, `value`, `width`) and proving each method. The lists' theorems then hold for your type with nothing more to trust. Rattle makes no guarantees for a program built with `--unproved`.
 
-**In an ordinary `rustc` build, you trust them.** The annotations are stripped, so the compiler doesn't check them. A method that breaks its promise gives a wrong root or encoding, or a panic. It can't corrupt memory, since these lists and the hashing below them contain no `unsafe`. Test each type against the plain struct: write random items, and compare `ssz_encode` and `hash_tree_root` with those of the generic codec, as [src/cached_tests.rs](../src/cached_tests.rs) does.
+**In an ordinary `rustc` build, you trust them.** The annotations are stripped, so the compiler doesn't check them. A method that breaks its promise gives a wrong root or encoding, or a panic. The lists themselves contain no `unsafe`. The packaged crate's SHA-256 kernels do; [rustc-crate.md](rustc-crate.md) says what is trusted there. Test each type against the plain struct: write random items, and compare `ssz_encode` and `hash_tree_root` with those of the generic codec, as [src/cached_tests.rs](../src/cached_tests.rs) does.
 
 ## How fast, and how to measure it
 

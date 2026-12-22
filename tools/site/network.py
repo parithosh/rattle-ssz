@@ -95,6 +95,11 @@ def headline():
         if len(ps) > 50: out.append((NAME[net], len(ps), med([a for _, a, _ in ps]), med([b for _, _, b in ps])))
     return out
 
+def teaser():
+    net = next(n for n in ('mainnet', 'hoodi') if len(pairs(n, 'import_ms')) > 50); ps = pairs(net, 'import_ms')
+    top = next(t for t in (200, 300, 400, 500, 600, 800, 1000, 1500, 2000) if t >= p95([max(x, y) for _, x, y in ps]) * 1.1)
+    return LEG + scatter(ps, top, top / 4, f'Import time of every block on {NAME[net]}') + f'<div class="cap">Import time of {len(ps):,} blocks on {NAME[net]}. The lines are the medians. Slower blocks sit on the upper edge.</div>'
+
 def network(net):
     imp, tr, ro = (pairs(net, c) for c in ('import_ms', 'transition_ms', 'state_root_ms'))
     if len(imp) < 50: return ''
