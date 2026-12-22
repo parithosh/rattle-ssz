@@ -435,12 +435,13 @@ They do not verify its transcription from Ethereum's specifications, the
 compiler or cryptographic security. [Rattle's totality checks](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL_DETAILS.md#L21-L27)
 allow resource exhaustion and do not bound physical memory or stack use.
 
-  Two cases to know about, measured with `rustc` on x86-64. A schema nested
-  tens of thousands deep overflows an 8 MiB stack in `decode` (near 45,000
-  levels; near 2,700 on 512 KiB), so don't build schemas from untrusted
-  input without a depth limit. A size expression with 2,000 open
-  parentheses, the most `eval` accepts, needs about 0.7 MB of stack, so
-  don't load configuration on a thread with less.
+Two cases to know about, measured with `rustc` on x86-64. A schema nested
+tens of thousands deep overflows an 8 MiB stack in `decode` (near 45,000
+levels; near 2,700 on 512 KiB), so don't build schemas from untrusted
+input without a depth limit. A size expression with 2,000 open
+parentheses, the most `eval` accepts, needs about 0.7 MB of stack, so
+don't load configuration on a thread with less.
+
 `decoded_size_not_wire_only` proves why a decoded-size bound must account for
 the schema: arbitrarily many nested singleton containers still encode one
 boolean in one byte. For every successful `decode`, `decoded_node_bound`
