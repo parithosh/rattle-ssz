@@ -122,7 +122,8 @@ pub struct Packed<'a> {
     fixed_bytes: Bytes,
     fields: Kids<'a>,
     size: usize,
-    // The schema's plan, which `unpack` made: at a value's top alone, for its root to follow.
+    // The schema's plan, which `unpack` made, for the root to follow: a value has it at its top, and a signed value in
+    // its message too.
     tab: Option<Arc<Vec<(usize, usize, usize)>>>,
     ghost order: { specs.Ordered schema.now (length fixed_bytes) 0 (map (λ x. (x.0, x.1)) fields) },
     ghost extent: { (size ≡ length fixed_bytes + length fields * 4 + length (specs.insert_tail (map (λ x. (x.0, x.1)) fields))) × (size < 2 ^ 32) },
@@ -615,6 +616,11 @@ impl Schema {
                 if width.is_some() {
                     crate::append_bytes(&mut bs, *part);
                 } else {
+                    // A signed value: what gets hashed is the message.
+                    let child = match below {
+                        Some((t, c)) if count == 2 && matches!(plan, Some((_, 0))) && matches!(field, Self::Container(_)) => with_plan(child, t, c),
+                        _ => child,
+                    };
                     fields.push((bs.len(), child));
                 }
             }
@@ -912,6 +918,23 @@ fn fixed_total(widths: &[Option<usize>]) -> usize {
         rest = more;
     }
     total
+}
+
+/// The record with its schema's plan, which is at `c` in `t`.
+#[total]
+fn with_plan<'s>(mut value: Packed<'s>, t: &[(usize, usize, usize)], c: usize) -> Packed<'s>
+    requires { specs.PlanFor (map (λ x. (x.0, x.1, x.2)) t.now) c value.kind × specs.NativeSchema value.kind }
+    ensures { result ≡ value }
+{
+    let mut own = Vec::with_capacity(t.len() - c);
+    let mut rest = t.split_at(c).1;
+    while !rest.is_empty() {
+        let (node, more) = rest.split_first().unwrap();
+        own.push(*node);
+        rest = more;
+    }
+    value.tab = Some(Arc::new(own));
+    value
 }
 
 /// What a plan says of the schema at `i`: its fixed width, the width at which it accepts any bytes, and how many
