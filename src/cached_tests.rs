@@ -87,7 +87,7 @@ struct Pair<C, T> {
     plain: Vec<T>,
 }
 
-const OPS: [&str; 7] = ["set", "lend", "push", "root", "fork", "drop", "recode"];
+const OPS: [&str; 8] = ["set", "lend", "assign", "push", "root", "fork", "drop", "recode"];
 
 /// The operations of a run, each with even odds.
 fn pick_ops(r: &mut Rng) -> Vec<&'static str> {
@@ -104,6 +104,8 @@ trait Cached<T>: Sized {
     fn at(&self, i: usize) -> Option<&T>;
     fn lend(&mut self, i: usize) -> Option<&mut T>;
     fn put(&mut self, i: usize, x: T) -> bool;
+    fn items(&self) -> Vec<T>;
+    fn fill(&mut self, xs: &[T]) -> bool;
     fn add(&mut self, x: T) -> bool;
     fn root(&mut self) -> Root;
     fn look(&self) -> Root;
@@ -121,6 +123,8 @@ macro_rules! cached {
             fn at(&self, i: usize) -> Option<&T> { self.get(i) }
             fn lend(&mut self, i: usize) -> Option<&mut T> { self.get_mut(i) }
             fn put(&mut self, i: usize, x: T) -> bool { self.set(i, x).is_ok() }
+            fn items(&self) -> Vec<T> { self.to_vec() }
+            fn fill(&mut self, xs: &[T]) -> bool { self.assign(xs).is_ok() }
             fn add(&mut self, x: T) -> bool { self.push(x).is_ok() }
             fn root(&mut self) -> Root { self.hash_tree_root() }
             fn look(&self) -> Root { $list::root(self) }
@@ -176,6 +180,15 @@ fn list_run<T: Sample, L: Cached<T>>(seed: u64, limit: usize, start: usize, step
                     (None, None) => {}
                     _ => panic!("LIST-BOUNDS {at}"),
                 }
+            }
+            "assign" => {
+                // As many items, a few of them new, or another count.
+                let mut xs = p.cached.items();
+                assert_eq!(xs, p.plain, "LIST-VEC {at}");
+                if r.below(2) == 0 { let n = r.below(3 * p.plain.len() + 2); xs = items(&mut r, n); }
+                for _ in 0..r.below(3) { if !xs.is_empty() { let i = r.below(xs.len()); xs[i] = T::random(&mut r); } }
+                assert_eq!(p.cached.fill(&xs), xs.len() <= limit, "LIST-ASSIGN {at}");
+                if xs.len() <= limit { p.plain = xs; }
             }
             "push" => {
                 let x = T::random(&mut r);
@@ -274,6 +287,16 @@ fn vector_runs<T: Sample>(leaf: usize) {
                             *y = x.clone();
                         }
                         if i < count { p.plain[i] = x; }
+                    }
+                    "assign" => {
+                        let mut xs = p.cached.to_vec();
+                        assert_eq!(xs, p.plain, "VECTOR-VEC {at}");
+                        let i = r.below(count);
+                        xs[i] = T::random(&mut r);
+                        assert!(p.cached.assign(&xs).is_ok(), "VECTOR-ASSIGN {at}");
+                        p.plain = xs.clone();
+                        xs.push(T::random(&mut r));
+                        assert!(p.cached.assign(&xs).is_err(), "VECTOR-ASSIGN {at}");
                     }
                     "root" => { p.cached.hash_tree_root(); }
                     "fork" => other = Pair { cached: p.cached.clone(), plain: p.plain.clone() },
