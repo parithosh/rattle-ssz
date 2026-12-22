@@ -600,6 +600,9 @@ const WINDOW: usize = 4096;
 // The size from which a value's jobs are put in order as they are made. A smaller one gains more from `batches`.
 const LARGE: usize = 1 << 16;
 
+// How many levels `Order` keeps apart, more than a block or state has.
+const LEVELS: usize = 256;
+
 #[inline(always)]
 #[total]
 fn short(x: usize) -> u32 {
@@ -646,38 +649,23 @@ fn waiting(jobs: &[Job], base: usize, n: usize) -> (Vec<u32>, Vec<u32>, usize) {
     (first, next, top)
 }
 
-// The first batch from `t` on with room for a job. A full batch's `skip` is a later one, past only full ones.
-#[inline(always)]
-#[total]
-fn room(taken: &[u32], skip: &mut [u32], from: usize, width: usize) -> usize {
-    let mut t = from;
-    while t < taken.len() && taken[t] as usize >= width {
-        let next = peek(skip, t);
-        t = if next > t { next } else { t + 1 };
-    }
-    poke(skip, from, t);
-    t
-}
-
-// Sixteen jobs of a level at a time, for a large plan: `join` knows each job's level, so there is nothing left to work
-// out. A job's level is the length of the chain of jobs in its window that leads to it.
+// Sixteen jobs of a level at a time, for a large plan: `join` knows each job's level, the length of the chain of jobs
+// that leads to it, so there is nothing left to work out.
 struct Order {
     on: bool,
-    // How many windows are closed. A row's level names the window it was made in, and counts as zero in later ones.
-    window: u32,
     // The batches, how many jobs each has, and for each the one before it at its level, one past its place.
     slots: Vec<[u32; 16]>,
     taken: Vec<u32>,
     before: Vec<u32>,
-    // For each level, the batch that takes its jobs, one past its place, and zero for none.
-    latest: [u32; 256],
+    // For each level, the slot past its last job, counting sixteen to a batch.
+    latest: Vec<u32>,
     // The closed windows' batches, in the order to run them.
     done: Vec<u32>,
 }
 
 impl core::marker::Model for Order {
     ghost Value = { Unit };
-    ghost Order = { λ on window slots taken before latest done. tt };
+    ghost Order = { λ on slots taken before latest done. tt };
 }
 
 impl Order {
@@ -686,8 +674,8 @@ impl Order {
         let on = size >= LARGE;
         let room = if on && size < (1 << 30) { size / 128 } else { 0 };
         Order {
-            on, window: 0, slots: Vec::with_capacity(room), taken: Vec::with_capacity(room),
-            before: Vec::with_capacity(room), latest: [0; 256], done: Vec::with_capacity(room),
+            on, slots: Vec::with_capacity(room), taken: Vec::with_capacity(room), before: Vec::with_capacity(room),
+            latest: if on { vec![0; LEVELS] } else { Vec::new() }, done: Vec::with_capacity(room),
         }
     }
 
@@ -695,36 +683,40 @@ impl Order {
     #[inline(always)]
     #[total]
     fn place(&mut self, k: usize, a: u32, b: u32) -> u32 {
-        if !self.on { return 0; }
-        let a = if a / 256 == self.window { a % 256 } else { 0 };
-        let b = if b / 256 == self.window { b % 256 } else { 0 };
         let level = (if a > b { a } else { b }) as usize;
-        let last = self.latest[level] as usize;
-        let have = if last == 0 { 16 } else { peek(&self.taken, last - 1) };
-        if have < 16 && last > 0 && last <= self.slots.len() {
-            self.slots[last - 1][have] = short(k);
-            poke(&mut self.taken, last - 1, have + 1);
+        if level >= self.latest.len() { return 0; }
+        let at = self.latest[level] as usize;
+        if at % 16 != 0 && at / 16 < self.slots.len() {
+            self.slots[at / 16][at % 16] = short(k);
+            poke(&mut self.latest, level, at.wrapping_add(1));
         } else {
-            let mut batch = [0; 16];
-            batch[0] = short(k);
-            self.slots.push(batch);
-            self.taken.push(1);
-            self.before.push(short(last));
-            self.latest[level] = short(self.slots.len());
+            self.begin(level, k, at);
         }
-        let above = self.window.wrapping_mul(256).wrapping_add(level as u32).wrapping_add(1);
-        // Few enough jobs that their rows stay in the cache, and levels that fit.
-        if level == 254 || k % WINDOW == WINDOW - 1 { self.close(); }
-        above
+        // Few enough jobs that their rows stay in the cache. Past the last level, each job runs on its own.
+        if level == LEVELS - 1 || k % WINDOW == WINDOW - 1 { self.close(); }
+        if level == LEVELS - 1 { level as u32 } else { short(level.wrapping_add(1)) }
+    }
+
+    // Starts a batch at a level with job `k`; the level's last one ends at `at`.
+    #[total]
+    fn begin(&mut self, level: usize, k: usize, at: usize) {
+        let mut batch = [0; 16];
+        batch[0] = short(k);
+        poke(&mut self.latest, level, self.slots.len().wrapping_mul(16).wrapping_add(1));
+        self.slots.push(batch);
+        self.taken.push(16);
+        self.before.push(short(at / 16));
     }
 
     // Ends the window: its batches run level by level.
     #[total]
     fn close(&mut self) {
         let mut level = 0;
-        while level < 256 {
-            let mut t = self.latest[level] as usize;
+        while level < self.latest.len() {
+            let at = self.latest[level] as usize;
             self.latest[level] = 0;
+            if at % 16 != 0 { poke(&mut self.taken, at / 16, at % 16); }
+            let mut t = at.div_ceil(16);
             while t > 0 {
                 self.done.push(short(t - 1));
                 let next = peek(&self.before, t - 1);
@@ -732,7 +724,6 @@ impl Order {
             }
             level += 1;
         }
-        self.window = self.window.wrapping_add(1);
     }
 
     // The batches, how many jobs each has, and the order to run them in.
@@ -754,8 +745,8 @@ fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>
     let mut after = vec![0; n];
     let mut slots = Vec::with_capacity(jobs.len() / 8);
     let mut taken = Vec::with_capacity(jobs.len() / 8);
-    let mut skip = Vec::with_capacity(jobs.len() / 8);
-    let mut low = 0;
+    // A bit for each batch with room.
+    let mut open = [!0u64; 64];
     // The longest chains first, so that the other jobs fill the lanes beside them.
     let mut length = top;
     let mut k = peek(&first, top);
@@ -767,19 +758,24 @@ fn batches(jobs: &[Job], from: usize, width: usize) -> (Vec<[u32; 16]>, Vec<u32>
         }
         if k == 0 || k > jobs.len() { return (slots, taken); }
         let q = jobs[k - 1];
-        let ready = peek(&after, q.left.wrapping_sub(base)).max(peek(&after, q.right.wrapping_sub(base))).max(low);
-        let mut t = room(&taken, &mut skip, ready, width);
+        let ready = peek(&after, q.left.wrapping_sub(base)).max(peek(&after, q.right.wrapping_sub(base)));
+        let mut w = ready / 64 % 64;
+        let mut free = open[w] & (!0u64 << (ready % 64));
+        while free == 0 && w < 63 {
+            w += 1;
+            free = open[w];
+        }
+        let mut t = if free == 0 { taken.len() } else { (w % 64) * 64 + free.trailing_zeros() as usize };
         if t >= taken.len() {
             t = taken.len();
             slots.push([0; 16]);
             taken.push(0);
-            skip.push(0);
         }
         let have = peek(&taken, t);
         if t < slots.len() && have < 16 { slots[t][have] = short(from.wrapping_add(k - 1)); }
         poke(&mut taken, t, have.wrapping_add(1));
         poke(&mut after, q.out.wrapping_sub(base), t.wrapping_add(1));
-        if t == low { low = room(&taken, &mut skip, low, width); }
+        if have.wrapping_add(1) >= width { open[t / 64 % 64] &= !(1u64 << (t % 64)); }
         k = peek(&next, k - 1);
         left -= 1;
     }
@@ -939,13 +935,13 @@ fn replay(mut rows: Vec<Root>, jobs: &[Job]) -> Vec<Root>
 pub(crate) fn start(size: usize) -> Plan
     ensures { specs.Sound result }
 {
-    // Room for a usual tree, so that its lists needn't grow: about two jobs to a chunk of the value.
+    // Room for a usual tree, so that its lists needn't grow: up to three jobs to a chunk of the value.
     let chunks = if size < (1 << 30) { size / 32 } else { 1 << 25 };
-    let mut rows = Vec::with_capacity(3 * chunks + 256);
+    let mut rows = Vec::with_capacity(4 * chunks + 256);
     rows.push([0; 32]);
     let mut zeros = Vec::with_capacity(64);
     zeros.push(Ref { index: 0, level: 0 });
-    Plan { rows, jobs: Vec::with_capacity(2 * chunks + 192), zeros, order: Order::new(size) }
+    Plan { rows, jobs: Vec::with_capacity(3 * chunks + 192), zeros, order: Order::new(size) }
 }
 
 // Every job whose children are final when its batch comes up.
