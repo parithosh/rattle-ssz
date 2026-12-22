@@ -111,6 +111,6 @@ No contract's text changed. The contracts of `eval`, `read_line`, `config_value`
 
 # Statement change on packed-blocks
 
-To approve. No theorem, contract or definition says less, and none says anything else.
+No theorem, contract or definition says less, and none says anything else.
 
 `Packed` has a new private field, `tab`: the plan of its schema, for its root to follow. The model of `Packed` takes one argument for each field, so its text changed from `λ schema fixed_bytes fields size. …` to `λ schema fixed_bytes fields size tab. …`. What follows is the same, and `tab` doesn't occur in it: a record still stands for the same schema and bytes. `tools/theorems.py` flags `model of Packed` for this alone.
