@@ -76,14 +76,17 @@ fn word_len(text: &[u8]) -> usize
 }
 
 #[total]
-pub(crate) fn same(a: &[u8], b: &[u8]) -> bool
+pub(crate) fn same(mut a: &[u8], mut b: &[u8]) -> bool
     ensures { result ≡ Expr.same a.now b.now }
 {
-    match (a.split_first(), b.split_first()) {
-        (None, None) => true,
-        (Some((x, xs)), Some((y, ys))) => *x == *y && same(xs, ys),
-        _ => false,
+    while !a.is_empty() {
+        let (&x, xs) = a.split_first().unwrap();
+        let Some((&y, ys)) = b.split_first() else { return false; };
+        if x != y { return false; }
+        a = xs;
+        b = ys;
     }
+    b.is_empty()
 }
 
 /// The value of the last constant with this name.
@@ -91,28 +94,34 @@ pub(crate) fn same(a: &[u8], b: &[u8]) -> bool
 pub fn lookup(name: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
     ensures { result ≡ Expr.lookup name.now (map (λ x. (x.0, x.1)) constants.now) }
 {
-    let Some((first, rest)) = constants.split_first() else { return None; };
-    if let Some(v) = lookup(name, rest) {
-        return Some(v);
+    let mut found = None;
+    let mut rest = constants;
+    while !rest.is_empty() {
+        let (first, more) = rest.split_first().unwrap();
+        if same(&first.0, name) { found = Some(first.1); }
+        rest = more;
     }
-    if same(&first.0, name) { Some(first.1) } else { None }
+    found
 }
 
 #[total]
-fn digits(n: u64, text: &[u8]) -> Option<(u64, usize)>
+fn digits(mut n: u64, text: &[u8]) -> Option<(u64, usize)>
     ensures { Expr.Gives (Expr.digits n text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
 {
-    let Some((&c, rest)) = text.split_first() else { return Some((n, 0)); };
-    if !is_digit(c) {
-        return Some((n, 0));
-    }
-    let d = (c - 48) as u64;
-    if n > (u64::MAX - d) / 10 {
-        return None;
-    }
-    match digits(10 * n + d, rest) {
-        None => None,
-        Some((v, k)) => Some((v, k + 1)),
+    let mut k: usize = 0;
+    let mut rest = text;
+    loop {
+        let Some((&c, more)) = rest.split_first() else { return Some((n, k)); };
+        if !is_digit(c) {
+            return Some((n, k));
+        }
+        let d = (c - 48) as u64;
+        if n > (u64::MAX - d) / 10 {
+            return None;
+        }
+        n = 10 * n + d;
+        k += 1;
+        rest = more;
     }
 }
 
@@ -259,12 +268,35 @@ fn atom(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(u64, us
     }
 }
 
+/// Whether no more than 2000 parentheses are open at once anywhere in the text (`Expr.max_nesting`). The parser
+/// recurses once for each, so this bounds its stack.
+#[total]
+fn shallow(text: &[u8]) -> bool
+    ensures { result ≡ Expr.shallow 0 text.now }
+{
+    let mut open: usize = 0;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (&c, more) = rest.split_first().unwrap();
+        if c == 40 {
+            if open >= 2000 { return false; }
+            open += 1;
+        } else if c == 41 {
+            open = open.saturating_sub(1);
+        }
+        rest = more;
+    }
+    true
+}
+
 /// The value of `text` with these constants, or `None` when the text is not an expression, names a
-/// constant that is missing, or overflows, underflows or divides by zero on the way.
+/// constant that is missing, overflows, underflows or divides by zero on the way, or nests more than 2000
+/// parentheses.
 #[total]
 pub fn eval(text: &[u8], constants: &[(Vec<u8>, u64)]) -> Option<u64>
     ensures { result ≡ Expr.eval (map (λ x. (x.0, x.1)) constants.now) text.now }
 {
+    if !shallow(text) { return None; }
     let fuel = if (text.len() as u64) < 1u64 << 32 { 4 * (text.len() as u64) + 4 } else { 0 };
     match sum(fuel, constants, text) {
         None => None,

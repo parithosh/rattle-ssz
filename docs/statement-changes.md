@@ -65,3 +65,17 @@ Two behaviors change without a weaker or different contract. `ValueDecoder::feed
 
 - `schemas_without_defaults` and `views_by_name` used a legacy union as a type without a default. They now use a compatible union.
 - `refusals` in the JSON tests expected a legacy union to be refused. It now expects that of `None` and of an unknown selector.
+
+# Statement change on hardening
+
+**Please approve this statement change.** A size expression may now have at most 2000 parentheses open at once. The parser recurses once for each, so a line of 36,000 used to overflow the stack.
+
+| Definition (specs/Expr.antt) | Old | New |
+| --- | --- | --- |
+| `eval env cs` | the parsed value | the same when `shallow 0 cs`, else `none` |
+
+`max_nesting` (2000) and `shallow` are new. `shallow open cs` says that with `open` parentheses open before `cs`, no more than 2000 are ever open in it. The parser's own definitions, `sum` to `atom`, are unchanged.
+
+No contract's text changed. The contracts of `eval`, `read_line`, `config_value`, `read_config_line`, `load_preset`, `load_config` and `Shape::resolve` all go through this definition. For text that nests deeper, `eval`, `config_value` and `resolve` now return `None`, the line readers return `Bad`, and the loaders count the line as skipped. For all other text the results are as before.
+
+`tools/theorems.py` flags three names: `eval`, and in specs/ExprDeneb.antt `eval_word`, whose statement is unchanged and whose proof is new, and its private helper `eval_from`, which now also takes `shallow 0 cs ≡ true`.
