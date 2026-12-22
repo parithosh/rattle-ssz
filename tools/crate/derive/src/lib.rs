@@ -226,8 +226,21 @@ fn derive_encode(item: &DeriveInput) -> Result<Tokens> {
                 }
             }
             let lengths = lengths(&of, &fixed, &widths);
+            // Only a type with a fixed length is asked for this.
+            let put = kept.iter().all(|f| f.opts.with.is_none()).then(|| {
+                let (members, types): (Vec<_>, Vec<_>) = kept.iter().map(|f| (&f.member, f.ty)).unzip();
+                quote! {
+                    fn ssz_put(&self, __out: &mut [u8]) {
+                        let __rest = __out;
+                        #(let (__field, __rest) = __rest.split_at_mut(#widths);
+                          <#types as ssz::Encode>::ssz_put(&self.#members, __field);)*
+                        assert!(__rest.is_empty());
+                    }
+                }
+            });
             quote! {
                 #lengths
+                #put
                 fn ssz_bytes_len(&self) -> usize { 0usize #(+ #widths + if #fixed { 0 } else { #sizes })* }
                 fn ssz_append(&self, __buf: &mut Vec<u8>) {
                     let mut __encoder = ssz::ContainerEncoder::new(__buf);
@@ -244,6 +257,7 @@ fn derive_encode(item: &DeriveInput) -> Result<Tokens> {
                 fn ssz_fixed_len() -> usize { <#ty as ssz::Encode>::ssz_fixed_len() }
                 fn ssz_bytes_len(&self) -> usize { <#ty as ssz::Encode>::ssz_bytes_len(&self.#member) }
                 fn ssz_append(&self, __buf: &mut Vec<u8>) { <#ty as ssz::Encode>::ssz_append(&self.#member, __buf) }
+                fn ssz_put(&self, __out: &mut [u8]) { <#ty as ssz::Encode>::ssz_put(&self.#member, __out) }
             }
         }
         Shape::Enum(e, behaviour) if behaviour == "tag" => {
@@ -385,6 +399,7 @@ fn derive_decode(item: &DeriveInput) -> Result<Tokens> {
 
 fn derive_tree_hash(item: &DeriveInput) -> Result<Tokens> {
     let o = opts(&item.attrs, "tree_hash", true)?;
+    let mut schema = quote!();
     let (kind, node) = match &item.data {
         Data::Struct(s) => {
             if o.enum_behaviour.is_some() { return Err(Error::new(item.span(), "`enum_behaviour` on a struct")); }
@@ -393,6 +408,16 @@ fn derive_tree_hash(item: &DeriveInput) -> Result<Tokens> {
             let node = match (o.struct_behaviour.as_deref(), &o.active_fields) {
                 (None | Some("container"), None) => {
                     let (nodes, n) = (kept.iter().map(field), kept.len());
+                    // Only if the encoding surely has the same fields: no `ssz` attribute, and nothing skipped.
+                    let plain = kept.len() == s.fields.len() && !item.attrs.iter().chain(s.fields.iter().flat_map(|f| &f.attrs)).any(|a| a.path().is_ident("ssz"));
+                    if plain {
+                        let types = kept.iter().map(|f| f.ty);
+                        schema = quote! {
+                            fn tree_hash_schema() -> ::std::option::Option<tree_hash::Schema> {
+                                Some(tree_hash::Schema::Container(::std::vec![#(<#types as tree_hash::TreeHash>::tree_hash_schema()?),*]))
+                            }
+                        };
+                    }
                     quote! { let __nodes = [#(#nodes),*]; __hasher.merkleize(&__nodes, #n) }
                 }
                 (Some("progressive_container"), Some(active)) => {
@@ -446,5 +471,6 @@ fn derive_tree_hash(item: &DeriveInput) -> Result<Tokens> {
             tree_hash::hash_root(::std::mem::size_of_val(self), |__hasher| <Self as tree_hash::TreeHash>::tree_hash_node(self, __hasher))
         }
         fn tree_hash_node(&self, __hasher: &mut tree_hash::Hasher) -> tree_hash::Node { #node }
+        #schema
     }))
 }

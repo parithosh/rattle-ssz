@@ -1,14 +1,73 @@
 //! rattle-ssz's lists that keep their hashes, as fields of a client's types. `rattle_ssz::cached` has their limits in
 //! the value; here the type has them. A clone shares its items and hashes with the original.
 //!
-//! The items are rattle-ssz's `Item`s: `u8`, `u64`, `bool`, `[u8; 32]`, its own records such as `Validator`, and what a
-//! client implements it for. `tree_hash_root` uses the hashes that are kept but has only `&self`, so it can't keep more:
+//! The items are rattle-ssz's `Item`s: `u8`, `u64`, `bool`, `[u8; 32]`, and its own records such as `Validator`. For a
+//! client's own type of one width, `rattle_ssz_client::list_item!(Validator)` makes it one through its derived traits.
+//! For a type of a third crate, which Rust doesn't allow that for, there is `Held`. `tree_hash_root` uses the hashes that are kept but has only `&self`, so it can't keep more:
 //! call `hash_tree_root`, which can, before taking the root of the whole value.
 
 use crate::{Decode, DecodeError, Encode, Hash256, Hasher, Node, PackedEncoding, TreeHash, TreeHashType};
-use rattle_ssz::cached::{self, Item};
-use rattle_ssz::Error;
+use bytemuck::TransparentWrapper;
+pub use rattle_ssz::Error as SszError;
+use rattle_ssz::cached;
+pub use rattle_ssz::cached::Item;
+use rattle_ssz::{Error, Schema};
 use std::ops::Deref;
+
+/// Makes a client's own types items of cached lists: `list_item!(Validator, Builder)`. Each has a fixed length, and
+/// `Encode`, `Decode`, `TreeHash`, `Clone` and `PartialEq`. TRUSTED: that those agree with each other.
+#[macro_export]
+macro_rules! list_item {
+    ($($t:ty),* $(,)?) => {$( $crate::list_item!(@ [] $t, $t, |x| x, |x| x, |items| items); )*};
+    // The type, what it holds, and how to go between the two.
+    (@ [$($g:tt)*] $t:ty, $inner:ty, |$x:ident| $of:expr, $wrap:expr, |$items:ident| $peel:expr) => {
+        impl<$($g)*> $crate::cached::Item for $t {
+            fn width() -> usize {
+                assert!(<$inner as $crate::Encode>::is_ssz_fixed_len(), "an item of a cached list has a fixed length");
+                <$inner as $crate::Encode>::ssz_fixed_len()
+            }
+            fn basic() -> bool { <$inner as $crate::TreeHash>::tree_hash_type() == $crate::TreeHashType::Basic }
+            fn read(bytes: &[u8]) -> Result<Self, $crate::cached::SszError> {
+                <$inner as $crate::Decode>::from_ssz_bytes(bytes).map($wrap).map_err(|_| $crate::cached::SszError::Type)
+            }
+            fn put(&self, out: &mut [u8]) { let $x = self; <$inner as $crate::Encode>::ssz_put($of, out) }
+            fn raw($items: &[Self]) -> Option<&[u8]> { <$inner as $crate::Encode>::ssz_raw($peel) }
+            fn root(&self) -> [u8; 32] { let $x = self; <$inner as $crate::TreeHash>::tree_hash_root($of).0 }
+            fn parts() -> Option<Vec<$crate::Schema>> { $crate::cached::parts::<$inner>() }
+            fn copies(items: &[Self]) -> Vec<Self> { items.to_vec() }
+            fn same(&self, other: &Self) -> bool { self == other }
+            fn valid(&self) {}
+        }
+    };
+}
+
+/// An item of any type that has the traits.
+#[derive(Clone, PartialEq, Debug, TransparentWrapper)]
+#[repr(transparent)]
+pub struct Held<T>(pub T);
+list_item!(@ [T: Encode + Decode + TreeHash + Clone + PartialEq] Held<T>, T, |x| &x.0, Held, |items| Held::peel_slice(items));
+
+/// The schemas of a record's fields, if there are a power of two of them and each is a number or bytes: what the proved
+/// lists can hash a run of together.
+#[doc(hidden)]
+pub fn parts<T: Encode + TreeHash>() -> Option<Vec<Schema>> {
+    let Some(Schema::Container(fields)) = T::tree_hash_schema() else { return None };
+    let mut width = 0;
+    for field in &fields {
+        width += match field {
+            Schema::Uint8 => 1,
+            Schema::Uint16 => 2,
+            Schema::Uint32 => 4,
+            Schema::Uint64 => 8,
+            Schema::Uint128 => 16,
+            Schema::Uint256 => 32,
+            Schema::ByteVector(n) => *n,
+            _ => return None,
+        };
+    }
+    assert_eq!(width, T::ssz_fixed_len(), "{}: the schema and the encoding differ", std::any::type_name::<T>());
+    fields.len().is_power_of_two().then_some(fields)
+}
 
 macro_rules! list {
     ($(#[$doc:meta])* $name:ident, $kind:ident, $fixed:expr) => {

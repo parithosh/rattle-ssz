@@ -8,6 +8,7 @@ use alloy_primitives::U256;
 extern crate rattle_ssz_client as ssz;
 extern crate rattle_ssz_client as tree_hash;
 use ssz_derive::{Decode, Encode, TreeHash};
+use ssz::cached::Held;
 use ssz::{Decode as _, DecodeError, Encode as _, Hasher, Node, TreeHashType};
 use tree_hash::TreeHash as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -157,8 +158,28 @@ fn change(r: &mut Rng, bytes: &[u8], ops: u64) -> Vec<u8> {
     b
 }
 
+/// A cached list of a derived type has the bytes and root of a plain list, after each of a few edits.
+fn in_a_cached_list<T: Make + Clone + PartialEq + ssz::Encode + ssz::Decode + tree_hash::TreeHash>(r: &mut Rng) {
+    const N: usize = 1 << 30;
+    let n = [0, 1, 2, 3, 15, 16, 17, 40, 100][r.below(9)];
+    let mut plain = List::<T, N>((0..n).map(|_| T::make(r)).collect());
+    let mut cached = ssz::cached::List::<Held<T>, N>::from_ssz_bytes(&plain.as_ssz_bytes()).unwrap();
+    // Each run has each operation with even odds.
+    let ops = r.next() >> 9;
+    for _ in 0..6 {
+        match r.below(4) {
+            0 if ops & 1 != 0 => { let x = T::make(r); plain.0.push(x.clone()); cached.push(Held(x)).unwrap(); }
+            1 if ops & 2 != 0 && !plain.0.is_empty() => { let (i, x) = (r.below(plain.0.len()), T::make(r)); plain.0[i] = x.clone(); cached.set(i, Held(x)).unwrap(); }
+            2 if ops & 4 != 0 => { cached.hash_tree_root(); }
+            _ => {}
+        }
+        assert!(cached.as_ssz_bytes() == plain.as_ssz_bytes(), "operations {ops:03b}");
+        assert_eq!(cached.tree_hash_root(), plain.tree_hash_root(), "operations {ops:03b}");
+    }
+}
+
 /// How many inputs both accepted, and how many both refused.
-fn check<T: Make + PartialEq + std::fmt::Debug + ssz::Encode + ssz::Decode + tree_hash::TreeHash, P: ssz::Encode + ssz::Decode + tree_hash::TreeHash>(name: &str, proved: Proved, runs: usize) -> [usize; 2] {
+fn check<T: Make + Clone + PartialEq + std::fmt::Debug + ssz::Encode + ssz::Decode + tree_hash::TreeHash, P: ssz::Encode + ssz::Decode + tree_hash::TreeHash>(name: &str, proved: Proved, runs: usize) -> [usize; 2] {
     let mut counts = [0, 0];
     let mut same = |bytes: &[u8], what: &dyn std::fmt::Display| {
         let got = catch_unwind(AssertUnwindSafe(|| derived::<T>(bytes)));
@@ -180,6 +201,9 @@ fn check<T: Make + PartialEq + std::fmt::Debug + ssz::Encode + ssz::Decode + tre
         assert_eq!(T::from_ssz_bytes(&bytes).as_ref(), Ok(&value), "TWIN-ROUNDTRIP {name}: run {run}");
         assert!(proved(&bytes).is_some(), "TWIN-ENCODE {name}: run {run}: the proved struct refuses the derived encoding");
         same(&bytes, &format_args!("run {run}"));
+        if <T as ssz::Encode>::is_ssz_fixed_len() && bytes.len() < 1000 {
+            catch_unwind(AssertUnwindSafe(|| in_a_cached_list::<T>(&mut r))).unwrap_or_else(|_| panic!("TWIN-CACHED {name}: run {run}"));
+        }
         // Each run has each operation with even odds.
         let ops = r.next() >> 7 & 127;
         for i in 0..if bytes.len() > 100_000 { 4 } else { 30 } { same(&change(&mut r, &bytes, ops), &format_args!("run {run}, change {i} with operations {ops:07b}")); }
@@ -290,4 +314,40 @@ fn a_value_over_its_limit_has_no_encoding() {
     block.attesting_indices = vec![0; 2049];
     assert!(catch_unwind(AssertUnwindSafe(|| ssz::Encode::as_ssz_bytes(&block))).is_err());
     assert!(catch_unwind(AssertUnwindSafe(|| tree_hash::TreeHash::tree_hash_root(&block))).is_err());
+}
+
+/// A client's own item, by name.
+#[derive(Clone, PartialEq, Encode, Decode, TreeHash)]
+struct Record { a: u64, b: [u8; 48], c: bool, d: u16 }
+ssz::list_item!(Record);
+
+#[test]
+fn a_clients_type_is_an_item() {
+    use ssz::cached::Item;
+    assert_eq!(Record::parts().unwrap().len(), 4);
+    let mut r = Rng(5);
+    let items: Vec<Record> = (0..100).map(|_| Record { a: Make::make(&mut r), b: Make::make(&mut r), c: Make::make(&mut r), d: 7 }).collect();
+    let mut list = ssz::cached::List::<Record, 128>::from_slice(&items).unwrap();
+    let plain = |items: &[Record]| List::<Record, 128>(items.to_vec()).tree_hash_root();
+    assert_eq!(list.hash_tree_root(), plain(&items));
+    let mut changed = items.clone();
+    changed[77].b[3] ^= 1;
+    list.get_mut(77).unwrap().b[3] ^= 1;
+    assert_eq!(list.tree_hash_root(), plain(&changed));
+    assert_ne!(plain(&items), plain(&changed));
+}
+
+/// A schema that disagrees with the encoding is noticed.
+#[test]
+fn a_wrong_schema_panics() {
+    #[derive(Clone, PartialEq, Encode, Decode)]
+    struct Wrong { a: u64, b: u16 }
+    impl tree_hash::TreeHash for Wrong {
+        fn tree_hash_type() -> TreeHashType { TreeHashType::Container }
+        fn tree_hash_packed_encoding(&self) -> tree_hash::PackedEncoding { unreachable!() }
+        fn tree_hash_packing_factor() -> usize { unreachable!() }
+        fn tree_hash_root(&self) -> tree_hash::Hash256 { Default::default() }
+        fn tree_hash_schema() -> Option<ssz::Schema> { Some(ssz::Schema::Container(vec![ssz::Schema::Uint64, ssz::Schema::Uint64])) }
+    }
+    assert!(catch_unwind(|| <Held<Wrong> as ssz::cached::Item>::parts()).is_err());
 }

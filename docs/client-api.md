@@ -61,6 +61,14 @@ A type with its own codec implements the traits by hand, as before. `TreeHash` h
 `tree_hash_node`, which plans the type's tree as part of the tree around it, so that all of a block's pairs hash in
 batches. Its default is right for every type; derived types and lists override it.
 
+Three more methods have right defaults and exist for speed in cached lists. The derives write the first two.
+
+| Method | Worth writing by hand for |
+|---|---|
+| `TreeHash::tree_hash_schema` | A byte vector: `Some(Schema::ByteVector(48))` for a public key. Without it, records that hold one are hashed one at a time. A wrong schema gives a wrong root |
+| `Encode::ssz_put` | Nothing, usually. It writes into a slice, and the default goes through a buffer |
+| `Encode::ssz_raw` | A wrapper of a `u8` or `u64`, such as participation flags: a cast of the slice to bytes |
+
 ## rattle-ssz's own types as fields
 
 A client can also hold rattle-ssz's proved types. Their encoding, decoding and root are then proved, with no copy.
@@ -75,6 +83,20 @@ struct MyState {
 ```
 
 All 139 structs have the traits, and `ssz::cached` has `List`, `Vector` and `ProgressiveList` with the limit in the type.
+A list holds a client's own type after one line:
+
+```rust
+#[derive(Clone, PartialEq, Encode, Decode, TreeHash)]
+struct Validator { … }
+ssz::list_item!(Validator);
+
+let mut validators = ssz::cached::List::<Validator, 1_099_511_627_776>::from_ssz_bytes(&bytes)?;
+```
+
+The type needs a fixed length. For a type of a third crate, wrap it: `List<Held<B256>, N>`.
+[client-swap/milhouse](../client-swap/milhouse) does that for every item type and gives the lists `milhouse`'s interface,
+so a client that has `milhouse` changes nothing in its state.
+
 `tree_hash_root` takes `&self`, so it uses the hashes that a list keeps but can't keep new ones. Call the list's
 `hash_tree_root` first, or every root of the whole value hashes the changed parts again.
 
@@ -110,6 +132,8 @@ One thing differs on purpose: encoding a value of 4 GiB or more panics. Upstream
 | Numbers, booleans and byte arrays are read, written and packed | Give a wrong value |
 | The bit field types, which are upstream's own code | Give wrong bits |
 | `glue.rs` opens the proved functions, with one loop of its own that splits long lists into parts | Give a wrong root |
+| `tree_hash_schema` says how a record's bytes hash. The derive leaves it out if a field has an `ssz` attribute or is skipped, and its width is checked | Give a wrong root from a cached list |
+| `list_item!` and `Held` pass a type's traits on to the proved lists | Give wrong bytes or a wrong root |
 | Codecs that a client writes by hand | Anything |
 
 ## How the glue is tested
@@ -117,7 +141,8 @@ One thing differs on purpose: encoding a value of 4 GiB or more panics. Upstream
 rattle-ssz has 139 containers as proved structs, each for two presets.
 [twins.py](../tools/crate/twins.py) reads their schemas and writes a derived twin of each.
 [The test](../tools/crate/client/tests/containers.rs) gives both the same bytes: random values, the consensus specs'
-vectors, and changed copies of both. The verdict, the bytes and the root must agree. A run with the vectors covers
+vectors, and changed copies of both. The verdict, the bytes and the root must agree. Each input also goes through the
+proved struct as a field of a derived type, and twins of a fixed length go into cached lists that are then edited. A run with the vectors covers
 441,882 inputs, 183,013 of them refused by both.
 
 ```sh

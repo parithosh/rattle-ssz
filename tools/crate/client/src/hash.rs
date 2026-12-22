@@ -1,5 +1,6 @@
 use crate::{Bitfield, Fixed, MAX_UNION_SELECTOR, Progressive, Variable};
 use alloy_primitives::{Address, B256, Bloom, FixedBytes, U128, U256};
+use rattle_ssz::Schema;
 use rattle_ssz::glue::{self, Hasher, Node};
 use smallvec::SmallVec;
 use std::fmt;
@@ -37,6 +38,23 @@ pub trait TreeHash {
     /// The root as a node of a larger tree, whose pairs are then hashed together. Derived types and lists give their whole
     /// tree here. The default is right for any type, but hashes it on its own.
     fn tree_hash_node(&self, hasher: &mut Hasher) -> Node { hasher.leaf(self.tree_hash_root().0) }
+
+    /// The type's schema, if its encoding holds its values as the schema has them. Only for speed: lists that keep
+    /// their hashes then hash a run of records together. The default knows the basic types, and derived containers
+    /// know theirs. A byte vector with a trait written by hand can say `Some(Schema::ByteVector(n))`; a wrong schema
+    /// gives wrong roots.
+    fn tree_hash_schema() -> Option<Schema> {
+        if Self::tree_hash_type() != TreeHashType::Basic { return None; }
+        match Self::tree_hash_packing_factor() {
+            32 => Some(Schema::Uint8),
+            16 => Some(Schema::Uint16),
+            8 => Some(Schema::Uint32),
+            4 => Some(Schema::Uint64),
+            2 => Some(Schema::Uint128),
+            1 => Some(Schema::Uint256),
+            _ => None,
+        }
+    }
 
     /// Appends basic values as they share chunks. For bytes this is one copy.
     #[doc(hidden)]
@@ -219,6 +237,7 @@ macro_rules! byte_vectors {
             fn tree_hash_root(&self) -> Hash256 { let $x = self; merkle_root($bytes, $n.div_ceil(32)) }
             #[inline]
             fn tree_hash_node(&self, h: &mut Hasher) -> Node { let $x = self; h.bytes($bytes, $n.div_ceil(32)) }
+            fn tree_hash_schema() -> Option<Schema> { Some(Schema::ByteVector($n)) }
         }
     )*};
 }
@@ -237,6 +256,7 @@ macro_rules! through {
             fn tree_hash_packing_factor() -> usize { T::tree_hash_packing_factor() }
             fn tree_hash_root(&self) -> Hash256 { T::tree_hash_root(self) }
             fn tree_hash_node(&self, h: &mut Hasher) -> Node { T::tree_hash_node(self, h) }
+            fn tree_hash_schema() -> Option<Schema> { T::tree_hash_schema() }
         }
     )*};
 }

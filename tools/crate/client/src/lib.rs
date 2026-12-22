@@ -60,6 +60,7 @@ pub use hash::{
     mix_in_length, mix_in_selector, packed, progressive_list_node, vector_node,
 };
 pub use native::{Mainnet, Minimal};
+pub use rattle_ssz::Schema;
 pub use rattle_ssz::glue::{Hasher, Node};
 pub use try_from_iter::TryFromIter;
 pub use union_selector::UnionSelector;

@@ -1,6 +1,7 @@
 use crate::BYTES_PER_LENGTH_OFFSET;
 use alloy_primitives::{Address, Bloom, Bytes, FixedBytes, U128, U256};
 use smallvec::SmallVec;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -31,6 +32,21 @@ pub trait Encode {
     fn ssz_append_items(items: &[Self], buf: &mut Vec<u8>) where Self: Sized {
         for x in items { x.ssz_append(buf); }
     }
+
+    /// Writes the encoding of a type with a fixed length into a slice of that length, for lists that keep their hashes.
+    /// Only for speed: the default goes through a buffer.
+    fn ssz_put(&self, out: &mut [u8]) {
+        thread_local!(static BUF: Cell<Vec<u8>> = const { Cell::new(Vec::new()) });
+        let mut buf = BUF.take();
+        buf.clear();
+        self.ssz_append(&mut buf);
+        out.copy_from_slice(&buf);
+        BUF.set(buf);
+    }
+
+    /// The encodings of these items one after another, if they lie in memory so. Only for speed: a client's wrapper of
+    /// a number can cast here.
+    fn ssz_raw(_items: &[Self]) -> Option<&[u8]> where Self: Sized { None }
 }
 
 /// `len` as an offset.
@@ -149,7 +165,7 @@ pub(crate) fn slice_ssz_append<T: Encode>(items: &[T], buf: &mut Vec<u8>) {
 
 /// An encoding of one width: the width, and the bytes of `self`.
 macro_rules! fixed {
-    ($(($($g:tt)*) $t:ty, $n:expr, |$x:ident| $bytes:expr;)*) => {$(
+    ($(($($g:tt)*) $t:ty, $n:expr, |$x:ident| $bytes:expr $(, $raw:item)*;)*) => {$(
         impl<$($g)*> Encode for $t {
             #[inline(always)]
             fn is_ssz_fixed_len() -> bool { true }
@@ -159,13 +175,18 @@ macro_rules! fixed {
             fn ssz_bytes_len(&self) -> usize { $n }
             #[inline(always)]
             fn ssz_append(&self, buf: &mut Vec<u8>) { let $x = self; buf.extend_from_slice(&$bytes); }
+            #[inline(always)]
+            fn ssz_put(&self, out: &mut [u8]) { let $x = self; out.copy_from_slice(&$bytes); }
+            $($raw)*
         }
     )*};
 }
 fixed! {
     () u16, 2, |x| x.to_le_bytes();
     () u32, 4, |x| x.to_le_bytes();
-    () u64, 8, |x| x.to_le_bytes();
+    () u64, 8, |x| x.to_le_bytes(),
+        #[cfg(target_endian = "little")]
+        fn ssz_raw(items: &[u64]) -> Option<&[u8]> { Some(bytemuck::cast_slice(items)) };
     () u128, 16, |x| x.to_le_bytes();
     () usize, 8, |x| (*x as u64).to_le_bytes();
     () NonZeroUsize, 8, |x| (x.get() as u64).to_le_bytes();
@@ -189,6 +210,10 @@ impl Encode for u8 {
     fn ssz_append(&self, buf: &mut Vec<u8>) { buf.push(*self); }
     #[inline]
     fn ssz_append_items(items: &[u8], buf: &mut Vec<u8>) { buf.extend_from_slice(items); }
+    #[inline(always)]
+    fn ssz_put(&self, out: &mut [u8]) { out.copy_from_slice(&[*self]); }
+    #[inline(always)]
+    fn ssz_raw(items: &[u8]) -> Option<&[u8]> { Some(items) }
 }
 
 impl Encode for Bytes {
@@ -204,6 +229,7 @@ macro_rules! through {
             fn ssz_fixed_len() -> usize { T::ssz_fixed_len() }
             fn ssz_append(&self, buf: &mut Vec<u8>) { T::ssz_append(self, buf) }
             fn ssz_bytes_len(&self) -> usize { T::ssz_bytes_len(self) }
+            fn ssz_put(&self, out: &mut [u8]) { T::ssz_put(self, out) }
         }
     )*};
 }
