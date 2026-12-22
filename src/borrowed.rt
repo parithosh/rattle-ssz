@@ -9,7 +9,7 @@
 //! fields with a marker type of its own, so a container's field list holds the views of the containers inside it
 //! by name.
 
-use crate::Error;
+use crate::{Error, Schema};
 use core::marker::PhantomData;
 use crate::packed::hash::{Plan, Ref, finish, start};
 use crate::structs::{Bitlist, Bitvector, Fixed, plan_bytelist, progressive_plan_bytelist};
@@ -59,6 +59,16 @@ pub trait Kind: Sized {
         requires { specs.Sound plan.old }
         requires { (specs.read_value (schema minimal) bytes.now).0 }
         ensures { specs.Builds plan.old plan.new result (specs.root (BorrowedRoot.tree_of (schema minimal) bytes.now)) };
+
+    /// The schemas of its fields, if it is a container of a power of two of fixed leaf fields: a list of them hashes
+    /// as rows, where a field equal to the one above it, as most of the validators' are, is hashed once.
+    #[inline(always)]
+    #[total]
+    fn row_parts(minimal: bool) -> Option<Vec<Schema>>
+        ensures { elim result [ None ↦ ⊤ | Some fs ↦ (specs.container (specs.members fs) ≡ schema minimal) × (2 ^ specs.depth (length fs) ≡ length fs) × specs.NativeSchema (schema minimal) × specs.Packable (schema minimal) ] }
+    {
+        None
+    }
 }
 
 /// A view made from checked bytes.
@@ -668,6 +678,22 @@ impl<'a, T: Kind, const S: usize, const L: usize> List<'a, T, S, L> {
         plan.mix(node, count)
     }
 
+    /// Its tree, from its bytes as the packed hasher's rows: items of a container of fixed leaf fields, `parts`, of
+    /// width `w`. The bytes are hashed where they lie; struct `plan_rows` writes its items out to the same bytes first.
+    #[total]
+    fn plan_rows(&self, parts: &[Schema], w: usize, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        requires { specs.basic (T-Kind.schema self.now.minimal) ≡ false }
+        requires { (specs.container (specs.members parts.now) ≡ T-Kind.schema self.now.minimal) × (2 ^ specs.depth (length parts.now) ≡ length parts.now) × specs.NativeSchema (T-Kind.schema self.now.minimal) × specs.Packable (T-Kind.schema self.now.minimal) }
+        requires { specs.fixed (T-Kind.schema self.now.minimal) ≡ Some w }
+        ensures { specs.Builds plan.old plan.new result (specs.root (BorrowedRoot.tree_of (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now)) }
+    {
+        let n = if self.minimal { S } else { L };
+        let count = self.len();
+        let node = plan.rows(parts, self.bytes, w, n);
+        plan.mix(node, count)
+    }
+
     /// The tree of the progressive list around it, from the chunks of its bytes: items of a basic schema.
     #[total]
     fn prog_basic(&self, plan: &mut Plan) -> Ref
@@ -749,7 +775,16 @@ impl<'a, T: Kind, const S: usize, const L: usize> Kind for List<'a, T, S, L> {
     #[total]
     fn plan_at(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
         let l = List::<T, S, L> { bytes, minimal, item: PhantomData };
-        if T::basic(minimal) { l.plan_basic(plan) } else { l.plan_nodes(plan) }
+        if T::basic(minimal) { return l.plan_basic(plan); }
+        // Fewer than eight items hash as fast one by one, as struct `plan_rows` has it.
+        if l.len() < 8 { return l.plan_nodes(plan); }
+        match T::row_parts(minimal) {
+            None => l.plan_nodes(plan),
+            Some(parts) => match T::width(minimal) {
+                None => l.plan_nodes(plan),
+                Some(w) => l.plan_rows(&parts, w, plan),
+            },
+        }
     }
 }
 
@@ -1285,6 +1320,15 @@ pub trait Named: Fields {
     /// The chunk of a progressive container's active fields, or none for a container.
     fn word(minimal: bool) -> Option<[u8; 32]>
         ensures { elim result [ None ↦ eqb (length (mask minimal)) 0 ≡ true | Some w ↦ (eqb (length (mask minimal)) 0 ≡ false) × (specs.chunk_at (specs.pack_bits (mask minimal) false) 0 ≡ w) ] };
+
+    /// The schemas of its fields, if it is a container of a power of two of fixed leaf fields, as `Kind::row_parts`.
+    #[inline(always)]
+    #[total]
+    fn row_parts(minimal: bool) -> Option<Vec<Schema>>
+        ensures { elim result [ None ↦ ⊤ | Some fs ↦ (specs.container (specs.members fs) ≡ schema minimal) × (2 ^ specs.depth (length fs) ≡ length fs) × specs.NativeSchema (schema minimal) × specs.Packable (schema minimal) ] }
+    {
+        None
+    }
 }
 
 /// A type that `ssz_decode` reads: the native structs, read from the bytes a view checked.
@@ -1343,6 +1387,10 @@ impl<'a, F: Named> Kind for View<'a, F> {
             }
         }
     }
+
+    #[inline(always)]
+    #[total]
+    fn row_parts(minimal: bool) -> Option<Vec<Schema>> { F::row_parts(minimal) }
 }
 
 impl<'a, F: Named> At<'a> for View<'a, F> {
