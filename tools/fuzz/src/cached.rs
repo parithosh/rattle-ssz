@@ -154,6 +154,8 @@ trait Kind<X: Sample>: Clone {
     const FIXED: bool = false;
     /// The model's type. `n` is the limit, or a vector's count.
     fn t(n: usize) -> T;
+    /// An empty one, if the kind has it.
+    fn new(limit: usize) -> Option<Self>;
     fn start(xs: &[X], limit: usize) -> Option<Self>;
     fn decode(wire: &[u8], n: usize) -> Option<Self>;
     fn encode(&self) -> Option<Vec<u8>>;
@@ -172,6 +174,11 @@ trait Kind<X: Sample>: Clone {
 macro_rules! kinds {
     ($($c:ident $t:expr;)*) => { $(impl<X: Sample> Kind<X> for $c<X> {
         fn t(n: usize) -> T { $t(T::List(Box::new(X::t()), n)) }
+        fn new(limit: usize) -> Option<Self> {
+            let c = $c::new(limit);
+            check!(LIST_LEN, c.is_empty(), "a new list has {} items", c.len());
+            Some(c)
+        }
         fn start(xs: &[X], limit: usize) -> Option<Self> { $c::from_slice(xs, limit).ok() }
         fn limit(&self) -> usize { $c::limit(self) }
         fn push(&mut self, x: X) -> bool { $c::push(self, x).is_ok() }
@@ -199,6 +206,7 @@ kinds! {
 impl<X: Sample> Kind<X> for Vector<X> {
     const FIXED: bool = true;
     fn t(n: usize) -> T { T::Vector(Box::new(X::t()), n) }
+    fn new(_: usize) -> Option<Self> { None }
     fn start(xs: &[X], _: usize) -> Option<Self> { Vector::from_slice(xs).ok() }
     fn limit(&self) -> usize { Vector::len(self) }
     fn push(&mut self, _: X) -> bool { false }
@@ -326,7 +334,17 @@ fn list<X: Sample, C: Kind<X>>(tape: &mut Tape, on: u32, name: &str) {
     describe(|| format!("ops=[{}] {name} start={count} limit={limit}", names(on, LISTS)));
     let p: Vec<X> = samples(tape, count);
     check!(LIST_START, C::FIXED || limit == 0 || C::start(&samples(tape, 3), 2).is_none(), "three items under a limit of 2");
-    let mut live = vec![Pair::new(C::start(&p, limit).unwrap(), p)];
+    // From nothing, item by item: the tree then has grown to the size that the others are built at.
+    let grown = if tape.chance(30) { C::new(limit) } else { None };
+    note(|| if grown.is_some() { "grown".into() } else { "built".into() });
+    let c = match grown {
+        Some(mut c) => {
+            for x in &p { check!(LIST_FULL, c.push(x.clone()), "push on {} of {limit}", c.len()); }
+            c
+        }
+        None => C::start(&p, limit).unwrap(),
+    };
+    let mut live = vec![Pair::new(c, p)];
     live[0].check(limit);
     for _ in 0..4 + tape.below(16) {
         let Some(op) = pick(tape, on, LISTS) else { break };
