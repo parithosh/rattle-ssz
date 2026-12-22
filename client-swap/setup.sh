@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lighthouse with its SSZ on rattle-ssz, from scratch: client-swap/setup.sh DIR
-# Then, in DIR/lighthouse with RUSTC_BOOTSTRAP=rattle_ssz set, use cargo as usual. At run time RATTLE_SSZ picks
+# Then, in DIR/lighthouse, use cargo as usual, on stable Rust. At run time RATTLE_SSZ picks
 # upstream, shadow or swap (the default); see the head of rattle.rs.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
