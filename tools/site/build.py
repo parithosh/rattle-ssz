@@ -141,6 +141,12 @@ COMMIT = os.environ.get('SITE_COMMIT', 'unknown')
 def raw(name):
     """{(case, op): {version: {round: ns}}} of one *.raw file."""
     d = defaultdict(dict)
+    if name == 'final':  # the final run's paired rounds
+        for f in ('deneb', 'heldout', 'afterroot'):
+            for r in csv.DictReader(open(os.path.join(DATA, f'pairs-{f}.csv'))):
+                v = {US: r['variant'] + '-structs', US + '-packed': r['variant']}.get(r['library'], r['library'] + '-' + r['variant'])
+                d[(r['case'], r['op'])].setdefault(v, {})[int(r['round'])] = float(r['sample_ns'])
+        return d
     for line in open(os.path.join(DATA, name + '.raw')):
         f = line.strip().split(',')
         if len(f) == 5: d[(f[1], f[2])].setdefault(f[0], {})[int(f[3])] = float(f[4])
@@ -158,20 +164,20 @@ def time_of(rows, *names):
 
 # Where each fork's newest paired rounds against libssz are: (group, op) -> (file, case prefix, our version's name)
 HEAD = [
-    ('Decode', 'Unmarshal', [('Deneb block', 'close', 'block-mainnet', 'ours-structs'), ('Electra blocks', 'close', 'electra-block', 'ours-structs'),
+    ('Decode', 'Unmarshal', [('Deneb block', 'final', 'block-mainnet', '33277dc-structs'), ('Electra blocks', 'final', 'electra-block', '33277dc-structs'),
         ('Fulu blocks', 'silver-blocks', 'fulu-block', 'structs'), ('Gloas blocks', 'gloas', 'gloas-block', 'ours-structs'),
-        ('Deneb states', 'lean-codec', 'state-', '0ebda3d-structs'), ('Electra states', 'lean-codec', 'electra-state', '0ebda3d-structs'),
+        ('Deneb states', 'final', 'state-', '33277dc-structs'), ('Electra states', 'final', 'electra-state', '33277dc-structs'),
         ('Fulu states', 'silver-states', 'fulu-state', 'structs'), ('Gloas states', 'lean-codec', 'gloas-state', '0ebda3d-structs')]),
-    ('Encode', 'Marshal', [('Deneb block', 'close', 'block-mainnet', 'ours-structs'), ('Electra blocks', 'close', 'electra-block', 'ours-structs'),
+    ('Encode', 'Marshal', [('Deneb block', 'final', 'block-mainnet', '33277dc-structs'), ('Electra blocks', 'final', 'electra-block', '33277dc-structs'),
         ('Fulu blocks', 'silver-blocks', 'fulu-block', 'structs'), ('Gloas blocks', 'gloas', 'gloas-block', 'ours-structs'),
-        ('Deneb states', 'lean-codec', 'state-', '0ebda3d-structs'), ('Electra states', 'lean-codec', 'electra-state', '0ebda3d-structs'),
+        ('Deneb states', 'final', 'state-', '33277dc-structs'), ('Electra states', 'final', 'electra-state', '33277dc-structs'),
         ('Fulu states', 'silver-states', 'fulu-state', 'structs'), ('Gloas states', 'lean-codec', 'gloas-state', '0ebda3d-structs')]),
-    ('Root', 'HashTreeRoot', [('Deneb block', 'lean-roots', 'block-mainnet', '0ebda3d-structs'), ('Electra blocks', 'lean-roots', 'electra-block', '0ebda3d-structs'),
+    ('Root', 'HashTreeRoot', [('Deneb block', 'final', 'block-mainnet', '33277dc-structs'), ('Electra blocks', 'final', 'electra-block', '33277dc-structs'),
         ('Fulu blocks', 'silver-roots', 'fulu-block', '0ebda3d-structs'), ('Gloas blocks', 'lean-roots', 'gloas-block', '0ebda3d-structs'),
-        ('Deneb states', 'lean-roots', 'state-', '0ebda3d-structs'), ('Electra states', 'lean-roots', 'electra-state', '0ebda3d-structs'),
+        ('Deneb states', 'final', 'state-', '33277dc-structs'), ('Electra states', 'final', 'electra-state', '33277dc-structs'),
         ('Fulu states', 'silver-roots', 'fulu-state', '0ebda3d-structs'), ('Gloas states', 'lean-roots', 'gloas-state', '0ebda3d-structs')]),
 ]
-VERSION = {'close': 'bba4519', 'gloas': 'bba4519', 'silver-blocks': 'bc903aa', 'silver-states': 'bc903aa', 'lean-codec': '0ebda3d',
+VERSION = {'final': '33277dc', 'close': 'bba4519', 'gloas': 'bba4519', 'silver-blocks': 'bc903aa', 'silver-states': 'bc903aa', 'lean-codec': '0ebda3d',
            'lean-roots': '0ebda3d', 'silver-roots': '0ebda3d'}
 
 def against_libssz():

@@ -123,7 +123,7 @@ for case in CASES:
                 subprocess.run(['git', '-C', repo, 'checkout', '-q', '-f', '--detach', commit], check=True)
                 if f: shutil.copy(os.path.join(work, f), os.path.join(repo, f))
                 r = subprocess.run(f'source $HOME/.cargo/env; taskset -c 2-15 bazel test --override_module=rattle={rattle} '
-                                   '--define=processor=avx512 //:ssz_test //bench:deneb', shell=True, cwd=repo,
+                                   '--jobs=2 --define=processor=avx512 //:ssz_test //bench:deneb', shell=True, cwd=repo,
                                    capture_output=True, text=True, executable='/bin/bash')
             finally:
                 subprocess.run(['git', '-C', repo, 'checkout', '-q', '--', '.'])

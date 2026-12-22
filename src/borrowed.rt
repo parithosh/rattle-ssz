@@ -11,6 +11,8 @@
 
 use crate::Error;
 use core::marker::PhantomData;
+use crate::packed::hash::{Plan, Ref, finish, start};
+use crate::structs::{Bitlist, Bitvector, Fixed, plan_bytelist, progressive_plan_bytelist};
 
 pub mod deneb;
 pub mod electra;
@@ -19,10 +21,13 @@ pub mod gloas;
 
 ghost { use Rattle.ssz.specs };
 ghost { from std.Bool use cond };
+ghost { from native.Bool use eqb };
 ghost { use Rattle.ssz.specs.Borrowed };
 ghost { from Rattle.ssz.types use Error };
 ghost { use Rattle.ssz.specs.StructsList };
-ghost { from native.List use get_or, get_elem? };
+ghost { from native.List use get_or, get_elem?, replicate };
+ghost { use Rattle.ssz.specs.Structs };
+ghost { use Rattle.ssz.specs.BorrowedRoot };
 
 /// A kind of SSZ value, checked where its bytes lie.
 pub trait Kind: Sized {
@@ -44,6 +49,16 @@ pub trait Kind: Sized {
         requires { specs.Valid (schema minimal) }
         requires { length bytes.now < 2 ^ 32 }
         ensures { elim result [ Ok _ ↦ (specs.read_value (schema minimal) bytes.now).0 | Err e ↦ specs.decode_kind (schema minimal) bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ]) ] };
+
+    /// Whether the schema is a basic one, which packs into chunks.
+    fn basic(minimal: bool) -> bool
+        ensures { result ≡ specs.basic (schema minimal) };
+
+    /// The tree of the value the bytes hold, as a node in a plan of hashes: planned from the bytes where they lie.
+    fn plan_at(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        requires { (specs.read_value (schema minimal) bytes.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (BorrowedRoot.tree_of (schema minimal) bytes.now)) };
 }
 
 /// A view made from checked bytes.
@@ -83,6 +98,19 @@ impl Kind for u64 {
         if bytes.len() != 8 { return Err(Error::Length); }
         Ok(())
     }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { true }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], _minimal: bool, plan: &mut Plan) -> Ref {
+        match crate::decode_uint64(bytes) {
+            Ok(x) => <u64 as Fixed>::plan(&x, plan),
+            Err(_) => plan.bytes(bytes, 0),
+        }
+    }
 }
 
 impl<'a> At<'a> for u64 {
@@ -112,6 +140,16 @@ impl Kind for u8 {
         if bytes.len() != 1 { return Err(Error::Length); }
         Ok(())
     }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { true }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], _minimal: bool, plan: &mut Plan) -> Ref {
+        <u8 as Fixed>::plan(&bytes[0], plan)
+    }
 }
 
 impl<'a> At<'a> for u8 {
@@ -140,6 +178,16 @@ impl Kind for bool {
         if bytes[0] > 1 { return Err(Error::Boolean); }
         Ok(())
     }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { true }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], _minimal: bool, plan: &mut Plan) -> Ref {
+        <bool as Fixed>::plan(&(bytes[0] == 1), plan)
+    }
 }
 
 impl<'a> At<'a> for bool {
@@ -166,6 +214,16 @@ impl<const N: usize> Kind for [u8; N] {
     fn check_at(bytes: &[u8], _minimal: bool) -> Result<(), Error> {
         if bytes.len() != N { return Err(Error::Length); }
         Ok(())
+    }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { false }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], _minimal: bool, plan: &mut Plan) -> Ref {
+        plan.bytes(bytes, N / 32 + (N % 32 != 0) as usize)
     }
 }
 
@@ -207,6 +265,18 @@ impl<'a> Kind for U256<'a> {
     fn check_at(bytes: &[u8], _minimal: bool) -> Result<(), Error> {
         if bytes.len() != 32 { return Err(Error::Length); }
         Ok(())
+    }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { true }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], _minimal: bool, plan: &mut Plan) -> Ref {
+        let mut x = [0u8; 32];
+        x.copy_from_slice(bytes);
+        <crate::structs::U256 as Fixed>::plan(&crate::structs::U256(x), plan)
     }
 }
 
@@ -268,6 +338,17 @@ impl<'a, const S: usize, const L: usize> Kind for Bytes<'a, S, L> {
         if bytes.len() != if minimal { S } else { L } { return Err(Error::Length); }
         Ok(())
     }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { false }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
+        let n = if minimal { S } else { L };
+        plan.bytes(bytes, n / 32 + (n % 32 != 0) as usize)
+    }
 }
 
 impl<'a, const S: usize, const L: usize> Kind for ByteList<'a, S, L> {
@@ -288,6 +369,16 @@ impl<'a, const S: usize, const L: usize> Kind for ByteList<'a, S, L> {
     fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> {
         if bytes.len() > if minimal { S } else { L } { return Err(Error::Length); }
         Ok(())
+    }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { false }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
+        plan_bytelist(bytes, if minimal { S } else { L }, plan)
     }
 }
 
@@ -318,6 +409,20 @@ impl<'a, const S: usize, const L: usize> Kind for BitVector<'a, S, L> {
         if !crate::bitvector_padding(bytes[bytes.len() - 1], n) { return Err(Error::Length); }
         Ok(())
     }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { false }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
+        let n = if minimal { S } else { L };
+        match Bitvector::from_bytes(bytes, n) {
+            Some(b) => b.plan(n, plan),
+            None => plan.bytes(bytes, 0),
+        }
+    }
 }
 
 impl<'a, const S: usize, const L: usize> Kind for BitList<'a, S, L> {
@@ -339,6 +444,19 @@ impl<'a, const S: usize, const L: usize> Kind for BitList<'a, S, L> {
         if bytes.is_empty() { return Err(Error::Length); }
         if let Err(e) = crate::bitlist_length(bytes.len(), bytes[bytes.len() - 1], if minimal { S } else { L }) { return Err(e); }
         Ok(())
+    }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { false }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
+        match Bitlist::from_bytes(bytes) {
+            Some(b) => b.plan(if minimal { S } else { L }, plan),
+            None => plan.bytes(bytes, 0),
+        }
     }
 }
 
@@ -410,6 +528,17 @@ fn check_items<T: Kind>(bytes: &[u8], count: usize, minimal: bool) -> Result<(),
     Ok(())
 }
 
+/// How many chunks `n` items `w` bytes wide fill, for `n` up to the limit of a list or the count of a vector.
+#[inline]
+#[total]
+fn chunk_cap(w: usize, n: usize) -> usize
+    ensures { result ≡ (n + (32 / w - 1)) / (32 / w) }
+{
+    if w == 0 || w > 32 { return 0; }
+    let per = 32 / w;
+    n / per + (n % per != 0) as usize
+}
+
 /// A checked list of at most `L` items of `T` (`S` in the minimal preset).
 #[derive(Clone, Copy)]
 #[keyed_by(Kind)]
@@ -420,7 +549,7 @@ pub struct List<'a, T: Kind, const S: usize, const L: usize> {
     ghost ok: { (specs.read_value (specs.list_of (T-Kind.schema minimal) (cond minimal S L)) bytes.now).0 },
 }
 
-impl<'a, T: At<'a>, const S: usize, const L: usize> List<'a, T, S, L> {
+impl<'a, T: Kind, const S: usize, const L: usize> List<'a, T, S, L> {
     /// How many items it holds.
     #[inline]
     #[total]
@@ -460,6 +589,88 @@ impl<'a, T: At<'a>, const S: usize, const L: usize> List<'a, T, S, L> {
         }
     }
 
+    /// The bytes, as checked: the list's encoding.
+    #[inline]
+    #[total]
+    pub fn as_bytes(&self) -> &'a [u8]
+        ensures { result.now ≡ self.now.bytes.now }
+    {
+        self.bytes
+    }
+
+    /// The trees of its items, as nodes in a plan of hashes, one after another.
+    #[total]
+    fn plan_items(&self, n: usize, plan: &mut Plan) -> Vec<Ref>
+        requires { specs.Sound plan.old }
+        requires { n ≡ Borrowed.item_count (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 }
+        ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees (T-Kind.schema self.now.minimal) (BorrowedRoot.seq_items (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1)) }
+    {
+        let mut refs = Vec::with_capacity(n);
+        let mut i: usize = 0;
+        while i < n {
+            let r = T::plan_at(self.item(i, n), self.minimal, plan);
+            refs.push(r);
+            i += 1;
+        }
+        refs
+    }
+
+    /// Its tree, from the chunks of its bytes: items of a basic schema.
+    #[total]
+    fn plan_basic(&self, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        requires { specs.basic (T-Kind.schema self.now.minimal) ≡ true }
+        ensures { specs.Builds plan.old plan.new result (specs.root (BorrowedRoot.tree_of (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now)) }
+    {
+        let n = if self.minimal { S } else { L };
+        let count = self.len();
+        let w = match T::width(self.minimal) { Some(w) => w, None => 0 };
+        let node = plan.bytes(self.bytes, chunk_cap(w, n));
+        plan.mix(node, count)
+    }
+
+    /// Its tree, from the nodes of its items.
+    #[total]
+    fn plan_nodes(&self, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        requires { specs.basic (T-Kind.schema self.now.minimal) ≡ false }
+        ensures { specs.Builds plan.old plan.new result (specs.root (BorrowedRoot.tree_of (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now)) }
+    {
+        let n = if self.minimal { S } else { L };
+        let count = self.len();
+        let refs = self.plan_items(count, plan);
+        let node = plan.reduce(&refs, n);
+        plan.mix(node, count)
+    }
+
+    /// The tree of the progressive list around it, from the chunks of its bytes: items of a basic schema.
+    #[total]
+    fn prog_basic(&self, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        requires { specs.basic (T-Kind.schema self.now.minimal) ≡ true }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) []) (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 false [])) }
+    {
+        let count = self.len();
+        let leaves = plan.leaves(self.bytes);
+        let node = plan.spine(&leaves, 0);
+        plan.mix(node, count)
+    }
+
+    /// The tree of the progressive list around it, from the nodes of its items.
+    #[total]
+    fn prog_nodes(&self, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        requires { specs.basic (T-Kind.schema self.now.minimal) ≡ false }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) []) (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 false [])) }
+    {
+        let count = self.len();
+        let refs = self.plan_items(count, plan);
+        let node = plan.spine(&refs, 0);
+        plan.mix(node, count)
+    }
+}
+
+impl<'a, T: At<'a>, const S: usize, const L: usize> List<'a, T, S, L> {
     /// Item `i`, read where it lies, or `None` past the end: two offsets read, in constant time.
     #[inline]
     #[total]
@@ -469,15 +680,6 @@ impl<'a, T: At<'a>, const S: usize, const L: usize> List<'a, T, S, L> {
         let n = self.len();
         if i >= n { return None; }
         Some(T::at(self.item(i, n), self.minimal))
-    }
-
-    /// The bytes, as checked: the list's encoding.
-    #[inline]
-    #[total]
-    pub fn as_bytes(&self) -> &'a [u8]
-        ensures { result.now ≡ self.now.bytes.now }
-    {
-        self.bytes
     }
 }
 
@@ -513,6 +715,17 @@ impl<'a, T: Kind, const S: usize, const L: usize> Kind for List<'a, T, S, L> {
             }
         }
     }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { false }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
+        let l = List::<T, S, L> { bytes, minimal, item: PhantomData };
+        if T::basic(minimal) { l.plan_basic(plan) } else { l.plan_nodes(plan) }
+    }
 }
 
 impl<'a, T: Kind, const S: usize, const L: usize> At<'a> for List<'a, T, S, L> {
@@ -531,7 +744,7 @@ pub struct Vector<'a, T: Kind, const S: usize, const L: usize> {
     ghost ok: { (specs.read_value (specs.vector_of (T-Kind.schema minimal) (cond minimal S L)) bytes.now).0 },
 }
 
-impl<'a, T: At<'a>, const S: usize, const L: usize> Vector<'a, T, S, L> {
+impl<'a, T: Kind, const S: usize, const L: usize> Vector<'a, T, S, L> {
     /// How many items it holds: `L`, or `S` in the minimal preset.
     #[inline]
     #[total]
@@ -559,6 +772,58 @@ impl<'a, T: At<'a>, const S: usize, const L: usize> Vector<'a, T, S, L> {
         }
     }
 
+    /// The bytes, as checked: the vector's encoding.
+    #[inline]
+    #[total]
+    pub fn as_bytes(&self) -> &'a [u8]
+        ensures { result.now ≡ self.now.bytes.now }
+    {
+        self.bytes
+    }
+
+    /// The trees of its items, as nodes in a plan of hashes, one after another.
+    #[total]
+    fn plan_items(&self, n: usize, plan: &mut Plan) -> Vec<Ref>
+        requires { specs.Sound plan.old }
+        requires { n ≡ Borrowed.item_count (specs.read_value (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 }
+        ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees (T-Kind.schema self.now.minimal) (BorrowedRoot.seq_items (specs.read_value (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1)) }
+    {
+        let mut refs = Vec::with_capacity(n);
+        let mut i: usize = 0;
+        while i < n {
+            let r = T::plan_at(self.item(i, n), self.minimal, plan);
+            refs.push(r);
+            i += 1;
+        }
+        refs
+    }
+
+    /// Its tree, from the chunks of its bytes: items of a basic schema.
+    #[total]
+    fn plan_basic(&self, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        requires { specs.basic (T-Kind.schema self.now.minimal) ≡ true }
+        ensures { specs.Builds plan.old plan.new result (specs.root (BorrowedRoot.tree_of (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now)) }
+    {
+        let n = if self.minimal { S } else { L };
+        let w = match T::width(self.minimal) { Some(w) => w, None => 0 };
+        plan.bytes(self.bytes, chunk_cap(w, n))
+    }
+
+    /// Its tree, from the nodes of its items.
+    #[total]
+    fn plan_nodes(&self, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        requires { specs.basic (T-Kind.schema self.now.minimal) ≡ false }
+        ensures { specs.Builds plan.old plan.new result (specs.root (BorrowedRoot.tree_of (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now)) }
+    {
+        let n = if self.minimal { S } else { L };
+        let refs = self.plan_items(n, plan);
+        plan.reduce(&refs, n)
+    }
+}
+
+impl<'a, T: At<'a>, const S: usize, const L: usize> Vector<'a, T, S, L> {
     /// Item `i`, read where it lies, or `None` past the end.
     #[inline]
     #[total]
@@ -568,15 +833,6 @@ impl<'a, T: At<'a>, const S: usize, const L: usize> Vector<'a, T, S, L> {
         let n = self.len();
         if i >= n { return None; }
         Some(T::at(self.item(i, n), self.minimal))
-    }
-
-    /// The bytes, as checked: the vector's encoding.
-    #[inline]
-    #[total]
-    pub fn as_bytes(&self) -> &'a [u8]
-        ensures { result.now ≡ self.now.bytes.now }
-    {
-        self.bytes
     }
 }
 
@@ -619,6 +875,17 @@ impl<'a, T: Kind, const S: usize, const L: usize> Kind for Vector<'a, T, S, L> {
             }
         }
     }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { false }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
+        let v = Vector::<T, S, L> { bytes, minimal, item: PhantomData };
+        if T::basic(minimal) { v.plan_basic(plan) } else { v.plan_nodes(plan) }
+    }
 }
 
 impl<'a, T: Kind, const S: usize, const L: usize> At<'a> for Vector<'a, T, S, L> {
@@ -630,18 +897,46 @@ impl<'a, T: Kind, const S: usize, const L: usize> At<'a> for Vector<'a, T, S, L>
 /// A kind that a progressive type can wrap: a list, a byte list or a bit list.
 pub trait Listy: Kind {
     ghost listy: { (m : Bool) → specs.Progressive (Self-Kind.schema m) [] };
+
+    /// The tree of the progressive type around it, as a node in a plan of hashes.
+    fn plan_prog(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        requires { (specs.read_value (Self-Kind.schema minimal) bytes.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (Self-Kind.schema minimal) []) (specs.read_value (Self-Kind.schema minimal) bytes.now).1 false [])) };
 }
 
 impl<'a, T: Kind, const S: usize, const L: usize> Listy for List<'a, T, S, L> {
     ghost listy = { λ m. refl };
+
+    #[inline]
+    #[total]
+    fn plan_prog(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
+        let l = List::<T, S, L> { bytes, minimal, item: PhantomData };
+        if T::basic(minimal) { l.prog_basic(plan) } else { l.prog_nodes(plan) }
+    }
 }
 
 impl<'a, const S: usize, const L: usize> Listy for ByteList<'a, S, L> {
     ghost listy = { λ m. refl };
+
+    #[inline]
+    #[total]
+    fn plan_prog(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
+        progressive_plan_bytelist(bytes, if minimal { S } else { L }, plan)
+    }
 }
 
 impl<'a, const S: usize, const L: usize> Listy for BitList<'a, S, L> {
     ghost listy = { λ m. refl };
+
+    #[inline]
+    #[total]
+    fn plan_prog(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
+        match Bitlist::from_bytes(bytes) {
+            Some(b) => b.progressive_plan(if minimal { S } else { L }, plan),
+            None => plan.bytes(bytes, 0),
+        }
+    }
 }
 
 /// A progressive list, byte list or bit list: read as the kind inside it.
@@ -666,6 +961,14 @@ impl<K: Listy> Kind for Prog<K> {
     #[inline(always)]
     #[total]
     fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> { K::check_at(bytes, minimal) }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { false }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref { K::plan_prog(bytes, minimal, plan) }
 }
 
 impl<'a, K: Listy + At<'a>> At<'a> for Prog<K> {
@@ -735,6 +1038,16 @@ pub trait Fields {
         requires { h + specs.head_size (Borrowed.member_slots (members minimal)) ≤ length bytes.now }
         requires { Borrowed.Ordered (members minimal) bytes.now h }
         ensures { result.now ≡ Borrowed.list_part (members minimal) bytes.now h i };
+
+    /// The trees of the fields from `h`, as nodes in a plan of hashes, after the nodes in `refs`.
+    fn plan_fields(bytes: &[u8], h: usize, minimal: bool, plan: &mut Plan, refs: &mut Vec<Ref>)
+        requires { specs.Valid (specs.members (members minimal)) }
+        requires { h + specs.head_size (Borrowed.member_slots (members minimal)) ≤ length bytes.now }
+        requires { Borrowed.Ordered (members minimal) bytes.now h }
+        requires { Borrowed.InlineReads (members minimal) bytes.now h }
+        requires { Borrowed.PartsRead (members minimal) bytes.now h }
+        requires { specs.Sound plan.old }
+        ensures { (p : specs.Schedule) (ts : List specs.Tree) → Structs.Grown p plan.old refs.old ts → Structs.Grown p plan.new refs.new (ts ++ BorrowedRoot.list_trees (members minimal) bytes.now h) };
 }
 
 /// No more fields.
@@ -780,6 +1093,10 @@ impl Fields for Nil {
     #[inline]
     #[total]
     fn part<'b>(bytes: &'b [u8], _h: usize, _i: usize, _minimal: bool) -> &'b [u8] { bytes.split_at(0).0 }
+
+    #[inline]
+    #[total]
+    fn plan_fields(_bytes: &[u8], _h: usize, _minimal: bool, _plan: &mut Plan, _refs: &mut Vec<Ref>) {}
 }
 
 impl<A: Kind, R: Fields> Fields for Cons<A, R> {
@@ -877,6 +1194,25 @@ impl<A: Kind, R: Fields> Fields for Cons<A, R> {
             },
         }
     }
+
+    #[inline]
+    #[total]
+    fn plan_fields(bytes: &[u8], h: usize, minimal: bool, plan: &mut Plan, refs: &mut Vec<Ref>) {
+        match A::width(minimal) {
+            Some(w) => {
+                let r = A::plan_at(bytes.split_at(h).1.split_at(w).0, minimal, plan);
+                refs.push(r);
+                R::plan_fields(bytes, h + w, minimal, plan, refs)
+            }
+            None => {
+                let o = offset_at(bytes, h);
+                let end = R::next(bytes, h + 4, minimal);
+                let r = A::plan_at(bytes.split_at(end).0.split_at(o).1, minimal, plan);
+                refs.push(r);
+                R::plan_fields(bytes, h + 4, minimal, plan, refs)
+            }
+        }
+    }
 }
 
 /// A container of the fields `F`: refused as `decode_kind` refuses it, or accepted as `read_value` accepts it.
@@ -907,6 +1243,13 @@ pub trait Named: Fields {
     ghost schema: { Bool → specs.Schema };
     ghost shape: { (m : Bool) → Borrowed.unwrap (schema m) ≡ specs.container (specs.members (Self-Fields.members m)) };
     ghost wrap: { (m : Bool) → specs.Valid (Borrowed.unwrap (schema m)) → specs.Valid (schema m) };
+    /// The active fields of a progressive container, all of them; none for a container.
+    ghost mask: { Bool → List Bool };
+    ghost masked: { (m : Bool) → elim (eqb (length (mask m)) 0) [ true ↦ schema m ≡ specs.container (specs.members (Self-Fields.members m)) | false ↦ (schema m ≡ specs.progressive_of (specs.container (specs.members (Self-Fields.members m))) (mask m)) × (mask m ≡ replicate (length (Self-Fields.members m)) true) × (0 < length (Self-Fields.members m)) ] };
+
+    /// The chunk of a progressive container's active fields, or none for a container.
+    fn word(minimal: bool) -> Option<[u8; 32]>
+        ensures { elim result [ None ↦ eqb (length (mask minimal)) 0 ≡ true | Some w ↦ (eqb (length (mask minimal)) 0 ≡ false) × (specs.chunk_at (specs.pack_bits (mask minimal) false) 0 ≡ w) ] };
 }
 
 /// A type that `ssz_decode` reads: the native structs, read from the bytes a view checked.
@@ -946,6 +1289,25 @@ impl<'a, F: Named> Kind for View<'a, F> {
     #[inline]
     #[total]
     fn check_at(bytes: &[u8], minimal: bool) -> Result<(), Error> { check_fields::<F>(bytes, minimal) }
+
+    #[inline(always)]
+    #[total]
+    fn basic(_minimal: bool) -> bool { false }
+
+    #[inline]
+    #[total]
+    fn plan_at(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
+        let mut refs = Vec::new();
+        F::plan_fields(bytes, 0, minimal, plan, &mut refs);
+        match F::word(minimal) {
+            None => plan.reduce(&refs, refs.len()),
+            Some(w) => {
+                let node = plan.spine(&refs, 0);
+                let word = plan.leaf(w);
+                plan.join(node, word)
+            }
+        }
+    }
 }
 
 impl<'a, F: Named> At<'a> for View<'a, F> {
@@ -967,6 +1329,16 @@ impl<'a, F: Named> View<'a, F> {
             Ok(()) => Ok(View { bytes, minimal, fields: PhantomData }),
             Err(e) => Err(e),
         }
+    }
+
+    /// The hash tree root of the value, hashed from its bytes where they lie: no struct is decoded.
+    #[total]
+    pub fn hash_tree_root(&self) -> [u8; 32]
+        ensures { result ≡ specs.root (specs.build_tree (F-Named.schema self.now.minimal) (specs.read_value (F-Named.schema self.now.minimal) self.now.bytes.now).1 false []) }
+    {
+        let mut plan = start(self.bytes.len());
+        let r = <View<'a, F> as Kind>::plan_at(self.bytes, self.minimal, &mut plan);
+        finish(plan, r, crate::lanes::WIDE)
     }
 
     /// The bytes, as checked: the value's encoding.

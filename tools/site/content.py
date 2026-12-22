@@ -216,13 +216,13 @@ def then_and_now(s):
     lib = lambda c, o: min(med(v) for (l, _, cc, oo), v in old.items() if l == 'libssz' and (cc, oo) == (c, o))
     root = lambda c: med(old[(US, 'avx512', c, 'HashTreeRoot')]) / lib(c, 'HashTreeRoot')
     dec = [med(typed[(c, 'TypedUnmarshal')]) / lib(c, 'Unmarshal') for c in ('block-mainnet', 'state-mainnet')]
-    lean, close, codec = raw('lean-roots'), raw('close'), raw('lean-codec')
+    fin = raw('final')
     x = lambda r: f'{r:.2f}×'
     rows = [
-        ('Decode a mainnet block into real fields', x(dec[0]), x(ratio(close[('block-mainnet', 'Unmarshal')], 'ours-structs'))),
-        ('Decode a mainnet state into real fields', x(dec[1]), x(ratio(codec[('state-mainnet', 'Unmarshal')], '0ebda3d-structs'))),
-        ('Hash a mainnet block', x(root('block-mainnet')), x(ratio(lean[('block-mainnet', 'HashTreeRoot')], '0ebda3d-structs'))),
-        ('Hash a mainnet state', x(root('state-mainnet')), x(ratio(lean[('state-mainnet', 'HashTreeRoot')], '0ebda3d-structs'))),
+        ('Decode a mainnet block into real fields', x(dec[0]), x(ratio(fin[('block-mainnet', 'Unmarshal')], '33277dc-structs'))),
+        ('Decode a mainnet state into real fields', x(dec[1]), x(ratio(fin[('state-mainnet', 'Unmarshal')], '33277dc-structs'))),
+        ('Hash a mainnet block', x(root('block-mainnet')), x(ratio(fin[('block-mainnet', 'HashTreeRoot')], '33277dc-structs'))),
+        ('Hash a mainnet state', x(root('state-mainnet')), x(ratio(fin[('state-mainnet', 'HashTreeRoot')], '33277dc-structs'))),
         ('State root after a block', 'from scratch every time', '7 ms on a full mainnet state'),
         ('Gloas', 'an old draft, v1.6.1', 'v1.7.0, blocks and states'),
         ('Official test cases passed', '768', '17,826'),
@@ -236,18 +236,18 @@ DONE = [
     ('Gloas at v1.7.0', 'Checked against the official vectors and against EthLib’s own descriptions.'),
     ('Cached states', 'Proved lists and beacon states for all four forks, now with hashes kept in pages.'),
     ('Reading without decoding', 'Check a received block and read its fields in place, proved for all 139 container types.'),
+    ('Lighthouse on our cached lists', 'All rerun tests pass, and a real mainnet block takes a third less time.'),
     ('dynamic-ssz features', 'Streaming, views, extended types, spec expressions, unions, progressive types.'),
     ('Pruned, and guarded', 'About 13,000 lines went, and a script now stops any theorem from changing unnoticed.'),
 ]
 NOW = [
+    ('The final benchmark', 'Deneb and Electra are in. Gloas, Silver and the all-libraries table follow overnight.'),
     ('Hashing from received bytes', 'Checking and reading a block without decoding it is proved. Hashing it in place is next.'),
-    ('Lighthouse on our cached lists', 'Works, all rerun tests pass. Careful timings are running.'),
-    ('Fuzzing on ffuzz.ai', 'A six-hour run is under way. About $7 of the $30 is spent, and it has found nothing new so far.'),
+    ('Fuzzing on ffuzz.ai', 'A six-hour run found nothing. Four more runs on the released code are under way. About $11 of the $30 is spent.'),
+    ('A live node', 'Lighthouse with our library follows the Hoodi testnet beside a plain one. All roots match so far.'),
+    ('Stable Rust and CPU detection', 'Both work on a branch for the next version.'),
 ]
 LATER = [
-    ('The final benchmark', 'All libraries again, once the work in progress is merged.'),
-    ('Stable Rust', 'We need one nightly feature. A stand-in works in a copy. Its speed isn’t measured.'),
-    ('CPU detection at run time', 'Today you pick the AVX-512 build when you compile.'),
     ('Your own types', 'A derive macro, so a client keeps its own structs and skips the copies.'),
     ('Missing Fulu and Gloas types', '26 of Fulu’s 60 containers and 29 of Gloas’s 73, mostly network and light client messages.'),
 ]
@@ -256,12 +256,12 @@ TOPICS = [
     ('Can we match Silver on cached states?', 'Not in this version', 'no',
      'After a real block, Silver has the new root in 2.7 ms and we need 6.9, down from 8.8. When nothing changed we are faster. Our proved page layout can’t reach Silver’s time, because our states share pages and a write copies them.',
      'Next: nothing for this version. Going further needs another design.'),
-    ('Encoding a large state right after its root', 'Fixed, not timed yet', 'part',
-     'When a client took a root first, we needed 1.2 to 1.4 times libssz’s time to encode. The root had pushed the state out of the CPU’s cache, and our writer waited for it line by line. It now asks for memory ahead of time, and that code is proved. In the prototype it beat libssz.',
-     'Next: the final benchmark measures the proved version.'),
+    ('Decoding small states', 'Being retested', 'part',
+     'All our losses in the final results so far are here: libssz decodes the small Electra test states 6 to 14% faster. About 94% of that time is copying bytes, so there is little to gain. One question is open: whether every library had the same warm-up.',
+     'Next: a run with equal warm-up for all of them, tonight.'),
     ('Would a client really use us?', 'Open', 'part',
-     'Lighthouse runs on our code and passes every test we reran. In early timings, applying a real mainnet block costs the same in total: 77 ms against 79. Our root is twice as fast, but reading and writing our lists is slower than theirs, which eats the gain.',
-     'Next: cheaper list access, then the blockers on the <a href="adoption.html#blockers">Using it</a> page.'),
+     'Lighthouse runs on our code and passes every test we reran. A real mainnet block takes it 54 ms with our lists and 84 without. What still stands in the way is mostly packaging: this version needs nightly Rust, you pick the CPU when you compile, and a client can’t bring its own types.',
+     'Next: the blockers on the <a href="adoption.html#blockers">Using it</a> page.'),
     ('CPUs without AVX-512', 'Accepted', 'no',
      'libssz hashes 1.2 to 1.6 times faster there, because it uses SHA instructions that Rattle’s verified assembly doesn’t have. You ruled out changing Rattle, so this is a limit to state plainly to libssz’s team, not one to fix.',
      'Next: nothing, unless you change your mind.'),
@@ -280,13 +280,15 @@ def index_page(t, libs, s):
     short = [(name, [(k, [r for lab, rs, _ in rows for r in rs if ('state' in lab) == (k == 'States')]) for k in ('Blocks', 'States')]) for name, rows in g]
     breaks = [r for r in results if r['id'] not in CONTROL]
     caught = sum(r['verdict'] == 'rejected' for r in breaks)
+    lost = [max(r for _, r in rs) for _, rows in g for _, rs, _ in rows if any(r > 1.03 for _, r in rs)]
+    loss = f'We lose some small-state decodes and a few encodes, by up to {100 * (max(lost) - 1):.0f}%.'
     lst = lambda xs: '<ul>' + ''.join(f'<li><b>{esc(a)}</b>{esc(b)}</li>' for a, b in xs) + '</ul>'
     topics = ''.join(f'<div class="topic"><h3>{esc(a)}</h3><div><span class="pill {c}">{esc(p)}</span></div><p>{b}</p><p class="next">{x}</p></div>' for a, p, c, b, x in TOPICS)
     app = total - counts['not_applicable']
     def meter(a, v, m, lab): return f'<div>{esc(a)}</div><div style="display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:10px;align-items:center"><div class="b"><i style="width:{100 * v / m:.1f}%"></i></div><div class="num">{lab}</div></div>'
     return f"""<div class="caps" style="margin-top:40px">Status, 22 December 2026</div>
 <h1 style="margin-top:8px">The proofs hold, and we match or beat libssz in {f + tie} of {n} comparisons</h1>
-<p class="lede">rattle-ssz is an SSZ library in Rattle, a dialect of Rust whose compiler checks proofs about the code. Still under way: hashing straight from received bytes, the Lighthouse trial, and a long fuzzing run. The final benchmark comes after them. <strong>Nothing is waiting for a decision from you.</strong></p>
+<p class="lede">rattle-ssz is an SSZ library in Rattle, a dialect of Rust whose compiler checks proofs about the code. The code is final and on the main branch. The last benchmark and the last fuzzing of it are still running. <strong>Nothing is waiting for a decision from you.</strong></p>
 <div class="keys">
  <div class="key"><div class="v num">{nnot} rejected</div><div class="d">of {ndecl:,} declarations, when the checker reads the whole proof</div></div>
  <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level within 3%, {slow} slower</div></div>
@@ -298,7 +300,7 @@ def index_page(t, libs, s):
 <div class="readers">
  <div class="reader"><h3>Kev: are the proofs real?</h3><p><span class="pill ok">Strong</span></p><p>Decoding, encoding and roots are proved equal to EthLib’s for every schema EthLib has. We planted {len(breaks)} bugs and the checks caught {caught}. An outside reader needs to read three files, not 30,000 declarations. <a href="proofs.html">See the proofs</a></p></div>
  <div class="reader"><h3>pk910: can it do what mine does?</h3><p><span class="pill ok">Yes, except Go</span></p><p>We have a counterpart for every dynamic-ssz feature we compared, except being callable from Go, which we decided against. <a href="adoption.html">See the comparison</a></p></div>
- <div class="reader"><h3>libssz’s team: is it faster?</h3><p><span class="pill part">Mostly</span></p><p>We win most decodes and state roots, and tie on small blocks. We lose a few encodes and small-state decodes by up to 10%. <a href="performance.html">See the numbers</a></p></div>
+ <div class="reader"><h3>libssz’s team: is it faster?</h3><p><span class="pill part">Mostly</span></p><p>We win most decodes and state roots, and tie on small blocks. {loss} <a href="performance.html">See the numbers</a></p></div>
 </div>
 
 <h2>Speed against libssz at a glance</h2>
@@ -311,9 +313,8 @@ def index_page(t, libs, s):
 <h2>Open topics</h2>
 {topics}
 
-<h2>Agreed: what happens after the final benchmark</h2>
-<p><strong>main gets everything.</strong> It is still the version from 20 December. Once the final benchmark is in, all of site-draft moves there.</p>
-<p><strong>Then Kev, pk910 and libssz’s team see this.</strong> Not before, because the all-libraries table still times an older version of our code.</p>
+<h2>Released on main</h2>
+<p>main now holds everything here: the code, the proofs and this site. The final benchmark still runs. It times this same code, so only numbers on the site can change. <strong>Kev, pk910 and libssz’s team see the site after that</strong>, when every chart comes from one version.</p>
 
 <h2>What changed since the last version of this site</h2>
 <p>The first four rows are our time over libssz’s, so below 1 we are faster. Back then our fast path returned a record without fields, and the path that did give you fields was slow. That gap is gone.</p>
@@ -340,9 +341,9 @@ FEATURES = [
 BLOCKERS = [
     ('A cached state root', 'ok', 'Done', 'It was the biggest one: the first trial needed 6.5 seconds after a block.'),
     ('Minimal-preset Deneb and Gloas v1.7.0', 'ok', 'Done', 'The first trial found that our minimal Deneb blocks followed an old limit.'),
-    ('Stable Rust', 'part', 'Next', 'We use one nightly feature, portable SIMD.'),
-    ('CPU detection at run time', 'part', 'Next', 'And SHA instructions for single hashes, in builds made by rustc.'),
-    ('Cheaper list access', 'part', 'Next', 'Writes walk down from the top of a mostly empty tree. This is why block processing is slower.'),
+    ('Stable Rust', 'part', 'Next version', 'Works on a branch.'),
+    ('CPU detection at run time', 'part', 'Next version', 'Works on a branch, SHA instructions included. That hashing code is tested against the proved one, not proved.'),
+    ('Cheaper scattered writes', 'part', 'Next', 'One changed validator makes us rehash the 16 that share its leaf.'),
     ('Traits and a derive macro', 'no', 'Large', 'So a client keeps its own types. Today blocks are copied both ways.'),
     ('Missing containers', 'no', 'Medium', '26 of Fulu’s 60 and 29 of Gloas’s 73, plus blinded blocks and forks before Deneb.'),
     ('Reading without decoding', 'ok', 'Done', 'Check a gossip message and read its fields before building anything.'),
@@ -355,15 +356,17 @@ def adoption_page():
     bl = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {k}">{esc(p)}</span></td><td>{esc(b)}</td></tr>' for a, k, p, b in BLOCKERS)
     ms = lambda v: f'{v:g} ms'
     lh = panels([
-        ('State root after the block', 'lower is better', hbars([('Lighthouse', 29.8), ('with ours', 13.5)], us=('with ours',), fmt=ms)),
-        ('Applying the block', 'reads and writes of the state', hbars([('Lighthouse', 24), ('with ours', 35.1)], us=('with ours',), fmt=ms)),
-        ('Whole block, signatures too', 'what an operator would notice', hbars([('Lighthouse', 79), ('with ours', 77)], us=('with ours',), fmt=ms))], 280)
-    return f"""<h1>We put it inside Lighthouse. It works, and it isn’t faster overall yet</h1>
+        ('State root after the block', 'lower is better', hbars([('Lighthouse', 31.6), ('with ours', 10.1)], us=('with ours',), fmt=ms)),
+        ('Applying the block', 'reads and writes of the state', hbars([('Lighthouse', 25.5), ('with ours', 19.0)], us=('with ours',), fmt=ms)),
+        ('Whole block, signatures too', 'what an operator would notice', hbars([('Lighthouse', 83.6), ('with ours', 54.4)], us=('with ours',), fmt=ms))], 280)
+    return f"""<h1>We put it inside Lighthouse, and a real block got a third faster</h1>
 <p class="lede">The best test of a library is a real client. Lighthouse v8.3.3 runs its Deneb, Electra and Fulu types through rattle-ssz, and its state holds our cached lists.</p>
 
 <h2 id="lighthouse">One real mainnet block through Lighthouse</h2>
-<div class="fig">{lh}<div class="cap">Early numbers: median of five runs, on a build made by ordinary rustc without our AVX-512 code, not pinned to a core. The full timing series is running.</div></div>
-<p>The state after the block is byte for byte the one Lighthouse computes. Every suite we reran passes: Lighthouse’s 341 type tests, its mainnet and minimal spec tests, and one group of the fork-choice compliance tests. We also ran both versions side by side on 8.4 million mutated inputs in the first trial, and they agreed on every one. We haven’t run a node.</p>
+<div class="fig">{lh}<div class="cap">Mainnet’s state and the block after it, both versions on one machine in one session. Ours is built by ordinary rustc, so it runs neither the proved machine code nor AVX-512 hashing.</div></div>
+<p>The state after the block is byte for byte the one Lighthouse computes. Every suite we reran passes: Lighthouse’s 341 type tests, its mainnet and minimal spec tests, and one group of the fork-choice compliance tests. We also ran both versions side by side on 8.4 million mutated inputs in the first trial and 2.2 million in this one, and they agreed on every one. </p>
+<p>We are also running it live. Two Lighthouse nodes follow the Hoodi testnet, one plain and one with our library, and their block and state roots have matched on all of the first 600 slots. Neither has validators, and the execution client is a stand-in. Lighthouse’s store and network tests pass. One beacon_chain test fails, because it expects writes to a list to wait before they apply and ours apply at once. It passes without that one check.</p>
+<p>Two things got slower. Asking for the root again when nothing changed takes 0.49 ms, up from 0.37. And after 75,000 scattered validator writes, our root takes 1.54 s where Lighthouse’s takes 0.61. The full report is on the <a href="https://github.com/parithosh/rattle-ssz/blob/client-swap/docs/client-swap.md">client-swap</a> branch.</p>
 <p>We didn’t try the same with Silver. It has no SSZ library to swap out: it reads fields straight from the received bytes.</p>
 
 <h2 id="blockers">What a client would still ask for</h2>
@@ -398,7 +401,7 @@ def appendix_page(t, libs, s):
         for label, rs, f in rows:
             d = raw(f)
             for c, r in rs:
-                row = d[(c, op)]; ours = next(k for k in ('0ebda3d-structs', 'ours-structs', 'structs') if k in row)
+                row = d[(c, op)]; ours = next(k for k in ('33277dc-structs', '0ebda3d-structs', 'ours-structs', 'structs') if k in row)
                 lib = min(med(list(row[k].values())) for k in row if k.startswith('libssz'))
                 pairs += f'<tr><td>{name}</td><td>{esc(c)}</td><td class="n">{fmt_ns(med(list(row[ours].values())))}</td><td class="n">{fmt_ns(lib)}</td><td class="n">{r:.3f}</td><td><code>{VERSION[f]}</code></td></tr>'
     raws = ''

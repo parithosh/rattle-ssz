@@ -57,7 +57,7 @@ def cached_section():
 <div class="fig">{panels(items, 250)}<div class="cap">One core, our AVX-512 build of commit c9f4b1d, Lighthouse v8.3.3, Silver 81d5b27. Lighthouse here is its own state type, timed outside the client. Silver’s memory wasn’t measured. Its times include the commit that makes a version readable.</div></div>
 <p>Silver keeps its hashes in flat pages. We took that idea into our tree, proved it, and went from 8.8 ms to 6.9 in the same session. The rest of the gap is mostly in the writes: ours take 2.9 ms and Silver’s 0.1, because a write to a state that shares its pages with an older one copies the page. That sharing also has a price in memory. Each further state costs 10.6 MB a block later, where Lighthouse’s costs 4.4.</p>""")
 
-HISTORY = '5a547b8 087f27a a696062 3057dac cdf29cb 41011f6 47594ad 000d5d5 cce7b00 89935d8 49e2648 f80370a bba4519 0ebda3d'.split()
+HISTORY = '5a547b8 087f27a a696062 3057dac cdf29cb 41011f6 47594ad 000d5d5 cce7b00 89935d8 49e2648 f80370a bba4519 0ebda3d 33277dc'.split()
 TRIED = [
     ('3057dac', 'An automated search: many short-lived agents, each keeping a change only if the proofs held and the benchmark improved. Gains found on other machines didn’t hold up on the reference one.'),
     ('000d5d5', 'A hand redesign after profiling, with the allocator as the main cost.'),
@@ -73,7 +73,9 @@ def history_section(s):
     then = load_samples(os.path.join(DATA, 'old-samples.csv'))
     lib = lambda src, c: min(med(v) for (l, _, cc, o), v in src.items() if l == 'libssz' and cc == c and o == 'HashTreeRoot')
     lean, ver, close = raw('lean-roots'), raw('versions'), raw('close')
+    fin = raw('final')
     def packed(sha, c):
+        if sha == '33277dc': return ratio(fin[(c, 'HashTreeRoot')], sha)
         for v in ('avx512', 'portable'):
             if (sha, c, v) in old: return med(old[(sha, c, v)]) / lib(then, c)
         if sha == '0ebda3d': return ratio(lean[(c, 'HashTreeRoot')], sha)
@@ -81,6 +83,7 @@ def history_section(s):
         if sha == 'bba4519': return ratio(close[(c, 'HashTreeRoot')], 'ours')
         return med(s[('rattle-ssz-packed', 'avx512', c, 'HashTreeRoot')]) / lib(s, c)
     def structs(sha, c):
+        if sha == '33277dc': return ratio(fin[(c, 'HashTreeRoot')], sha + '-structs')
         if sha == '0ebda3d': return ratio(lean[(c, 'HashTreeRoot')], sha + '-structs')
         if sha == 'bba4519': return ratio(close[(c, 'HashTreeRoot')], 'ours-structs') if c.startswith('block') else ratio(ver[(c, 'HashTreeRoot')], sha + '-structs')
         if sha == 'f80370a': return med(s[(US, 'avx512', c, 'HashTreeRoot')]) / lib(s, c)
@@ -110,14 +113,15 @@ def forks_section():
 <div class="cap">The states hold different data, so compare the two bars of a fork, not one fork with another. We have no large Electra state.</div>""")
 
 def packed_section():
-    l = raw('lean-roots')
-    rows = [(n, [(c, ratio(l[(c, o)], '0ebda3d')) for c, o in sorted(l) if c.startswith(p)]) for n, p in
+    l, fin = raw('lean-roots'), raw('final')
+    pick = lambda p: (l, '0ebda3d') if p.startswith('gloas') else (fin, '33277dc')
+    rows = [(n, [(c, ratio(pick(p)[0][(c, o)], pick(p)[1])) for c, o in sorted(pick(p)[0]) if c.startswith(p) and o == 'HashTreeRoot']) for n, p in
             (('Deneb block', 'block-mainnet'), ('Electra blocks', 'electra-block'), ('Gloas blocks', 'gloas-block'),
              ('Deneb states', 'state-'), ('Electra states', 'electra-state'), ('Gloas states', 'gloas-state'))]
-    return section('packed', 'For schemas chosen at run time, states are fast and small blocks trail by up to a fifth',
+    return section('packed', 'For schemas chosen at run time, states are fast, Electra blocks tie and Gloas blocks trail',
         f"""<p>Everything above uses native structs, generated ahead of time for each container. Our other path, the packed record, takes any schema at run time, as dynamic-ssz’s reflection does. It checks the bytes and keeps them, so it has no named fields, and we don’t compare its unpacking with anyone’s decoding. Its roots can be compared.</p>
 <div class="fig">{forest([('Root from the packed record', rows)])}</div>
-<p>These times are from commit 0ebda3d. A change merged since then brings Electra blocks level and Gloas blocks to about 1.06 to 1.09.</p>""")
+<p>The Gloas rows are from before the latest change to this path, which brought Gloas blocks to between 1.03 and 1.10 in our own test. The final run will confirm it.</p>""")
 
 def portable_section(s):
     t = {(v, c, o): med(x) for (l, v, c, o), x in s.items() if l == US}
@@ -131,15 +135,19 @@ def portable_section(s):
 <div class="fig">{st}<div class="cap">Both of our builds at commit f80370a. Proved builds run on x86-64 Linux only, the one target Rattle has. The same source passes its tests on ARM64 and RISC-V when ordinary rustc compiles it, but then rustc is trusted.</div></div>""")
 
 def page(t, libs, s):
+    fin = raw('final')
+    def after(op):
+        rs = sorted(ratio(fin[(c, op + 'AfterRoot')], '33277dc-structs', ('libssz-native-codec', 'libssz-noavx')) for c in ('state-mainnet', 'gloas-state-big'))
+        return f'{rs[0]:.2f} to {rs[1]:.2f}'
     g = against_libssz(); f, tie, sl = tally(g)
     slow = [f'{lab} ({name.lower()}, {med([r for _, r in rs]):.2f})' for name, rows in g for lab, rs, _ in rows if med([r for _, r in rs]) > 1.03]
     best = {(c, o): min((t[(l, c, o)], l) for l in libs if l != US and (l, c, o) in t) for c in CASES for o in OPS}
     n = lambda o: sum(t[(US, c, o)] < best[(c, o)][0] for c in CASES)
     return f"""<h1>We match or beat libssz in {f + tie} of {f + tie + sl} comparisons</h1>
 <p class="lede">libssz is the fastest rival in nearly everything we measured, so the page starts there. Every dot is one block or state. Left of the gray band we are faster, right of it libssz is. That makes {f} faster, {tie} level and {sl} slower. Both sides build or read a full native value, on a CPU with AVX-512.</p>
-<div class="fig">{forest(g)}<div class="cap">Median of 8 to 12 alternating rounds an input, our time over the faster of libssz’s two builds. Blocks and states come from the benchmark’s fixtures, the consensus test vectors and mainnet. Block encode and decode were timed at commit bba4519 or bc903aa, everything else at 0ebda3d.</div></div>
-<p>{'Where we still trail: ' + '; '.join(slow) + '. ' if slow else ''}In these cases both libraries mostly copy bytes, and libssz copies them a little faster.</p>
-<p><strong>One caveat on large states.</strong> These loops repeat one operation, so the CPU’s caches are warm. We also took a root before every call, as a client might. That slows both libraries down. Our decode still wins, at 0.81 of libssz’s time on the mainnet state and 0.86 on a 17 MB Gloas state. Our encode falls behind, at 1.19 and 1.37 times. We have since found the cause and merged a fix, which the final benchmark will time.</p>
+<div class="fig">{forest(g)}<div class="cap">Median of the alternating rounds of an input, our time over the faster of libssz’s two builds. Blocks and states come from the benchmark’s fixtures, the consensus test vectors and mainnet. Deneb and Electra come from the final run, on the released code. Fulu and Gloas are from versions of a few hours earlier, until the final run reaches them.</div></div>
+<p>{'Where we still trail: ' + '; '.join(slow) + '. ' if slow else ''}In these cases both libraries mostly copy bytes. We are testing whether part of the difference comes from how the runs warm up.</p>
+<p><strong>Large states, right after a root.</strong> These loops repeat one operation, so the CPU’s caches are warm. A client often takes a root first, which slows both libraries down. We stay ahead there too, with {after('Unmarshal')} of libssz’s time to decode and {after('Marshal')} to encode, on the mainnet state and a 17 MB Gloas state.</p>
 
 {section('all', 'Against every library, on the Deneb benchmark', f'''<p>pk910’s SSZ benchmark, with {len(libs)} libraries on one core of one machine: {sum(lang(l) == "Go" for l in libs)} in Go and {sum(lang(l) == "Rust" for l in libs)} in Rust. We are fastest in {n("Unmarshal")} of 3 decodes, {n("HashTreeRoot")} of 3 roots and {n("Marshal")} of 3 encodes. <strong>Our row is commit f80370a, from before the latest hashing work.</strong> The final run will replace it.</p>
 <p>Each cell is a library’s time over the best time in its column. 1.00 marks the winner, and darker is better.</p><div class="fig">{heat(t, libs)}</div>

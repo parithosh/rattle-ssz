@@ -153,6 +153,62 @@ fn old_minimal_block() -> Schema {
     deneb_block().resolve(&constants).unwrap()
 }
 
+fn view_check(b: &[u8], minimal: bool) -> bool { ssz::borrowed::fulu::BeaconBlockView::check(b, minimal).is_ok() }
+/// Received bytes to root: checked in place, then hashed from the bytes where they lie.
+fn view_root(b: &[u8], minimal: bool) -> Root { ssz::borrowed::fulu::BeaconBlockView::check(b, minimal).unwrap().hash_tree_root() }
+/// Received bytes to root through the struct: decoded, then hashed.
+fn decode_root(b: &[u8], minimal: bool) -> Root { ssz::structs::fulu::BeaconBlock::ssz_decode(b, minimal).unwrap().hash_tree_root(minimal).unwrap() }
+
+/// Swarm fuzz of the Fulu block view against `Schema::decode` and the struct decode: each mutation kind is
+/// in a run's set with probability 1/2, and every mismatch is logged with the set.
+fn view_fuzz(schema: &Schema, input: &[u8], runs: u64) {
+    use ssz::borrowed::fulu::BeaconBlockView;
+    use ssz::structs::fulu;
+    let mut seed = 0x9e3779b97f4a7c15u64;
+    let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+    let kinds = ["flip", "offset", "truncate", "extend", "nudge", "zero", "two", "swap"];
+    let (mut fails, mut struct_kind_diff, mut accepted) = (0u64, 0u64, 0u64);
+    for run in 0..runs {
+        let set: Vec<&str> = kinds.iter().copied().filter(|_| next() & 1 == 1).collect();
+        let mut b = input.to_vec();
+        let steps = 1 + next() % 3;
+        for _ in 0..steps {
+            for &k in &set {
+                if b.len() < 8 { break; }
+                let at = (next() as usize) % (b.len() - 4);
+                match k {
+                    "flip" => b[at] ^= 1 << (next() % 8),
+                    "offset" => { let v = (next() % (b.len() as u64 + 16)) as u32; b[at..at + 4].copy_from_slice(&v.to_le_bytes()); }
+                    "truncate" => { let n = b.len() - (next() as usize % 64).min(b.len() - 1); b.truncate(n); }
+                    "extend" => { for _ in 0..(1 + next() % 8) { b.push(next() as u8); } }
+                    "nudge" => { let v = u32::from_le_bytes(b[at..at + 4].try_into().unwrap()).wrapping_add((next() % 9) as u32).wrapping_sub(4); b[at..at + 4].copy_from_slice(&v.to_le_bytes()); }
+                    "zero" => { let n = (next() % 16) as usize; let end = (at + n).min(b.len()); for x in &mut b[at..end] { *x = 0; } }
+                    "two" => b[at] = 2,
+                    _ => { let o = (next() as usize) % (b.len() - 4); let (x, y) = (b[at..at + 4].to_vec(), b[o..o + 4].to_vec()); b[at..at + 4].copy_from_slice(&y); b[o..o + 4].copy_from_slice(&x); }
+                }
+            }
+        }
+        let v = BeaconBlockView::check(&b, false);
+        let d = schema.decode(&b);
+        let st = fulu::BeaconBlock::ssz_decode(&b, false);
+        let vk = format!("{:?}", v.as_ref().err());
+        let dk = format!("{:?}", d.as_ref().err());
+        if vk != dk || v.is_ok() != st.is_ok() {
+            fails += 1;
+            if fails <= 10 { println!("MISMATCH run {run} set {set:?}: view {vk} decode {dk} struct {:?}", st.as_ref().err()); }
+        }
+        if format!("{:?}", st.as_ref().err()) != dk { struct_kind_diff += 1; }
+        if let (Ok(v), Ok(s)) = (&v, &st) {
+            accepted += 1;
+            if v.to_struct() != *s || v.slot() != s.slot || v.body().execution_payload().transactions().len() != s.body.execution_payload.transactions.len() {
+                fails += 1;
+                println!("FIELD MISMATCH run {run} set {set:?}");
+            }
+        }
+    }
+    println!("ViewFuzz {runs} runs, {accepted} accepted, {fails} mismatches, {struct_kind_diff} where the struct decode's error differs from decode's");
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().unwrap();
@@ -243,6 +299,18 @@ fn main() {
                     let r = measure("Marshal", || black_box(&v).ssz_encode(minimal).unwrap());
                     assert_eq!(r, input);
                 }
+                Some("ViewCheck") => {
+                    let r = measure("ViewCheck", || view_check(black_box(&input), minimal));
+                    assert!(r);
+                }
+                Some("DecodeRoot") => {
+                    let r = measure("DecodeRoot", || decode_root(black_box(&input), minimal));
+                    assert_eq!(r, expected);
+                }
+                Some("ViewRoot") => {
+                    let r = measure("ViewRoot", || view_root(black_box(&input), minimal));
+                    assert_eq!(r, expected);
+                }
                 Some("StructHashTreeRoot") => {
                     let r = measure("HashTreeRoot", || root_of(black_box(&v)));
                     assert_eq!(r, expected);
@@ -263,6 +331,18 @@ fn main() {
         }};
     }
     use ssz::structs::{electra, fulu, gloas};
+    if case.starts_with("fulu-block") {
+        let v = ssz::borrowed::fulu::BeaconBlockView::check(&input, minimal).unwrap();
+        let s = fulu::BeaconBlock::ssz_decode(&input, minimal).unwrap();
+        assert_eq!(v.to_struct(), s);
+        assert_eq!(v.slot(), s.slot);
+        let p = v.body().execution_payload();
+        assert_eq!(p.transactions().len(), s.body.execution_payload.transactions.len());
+        for (i, t) in s.body.execution_payload.transactions.iter().enumerate() { assert_eq!(p.transactions().get(i).unwrap().as_bytes(), &t.0[..]); }
+        assert_eq!(p.withdrawals().len(), s.body.execution_payload.withdrawals.len());
+        assert_eq!(v.body().attestations().len(), s.body.attestations.len());
+        println!("{} views validated", case);
+    }
     let fork = case.strip_prefix("fork-").unwrap_or(case.split('-').next().unwrap());
     let kind = if case.starts_with("block-") || case.starts_with("state-") { "deneb" } else { fork };
     match (kind, case.contains("block-")) {
@@ -283,7 +363,8 @@ fn main() {
     }
     if let Some(operation) = operation {
         match operation.as_str() {
-            "StructUnmarshal" | "StructMarshal" | "StructHashTreeRoot" => {}
+            "StructUnmarshal" | "StructMarshal" | "StructHashTreeRoot" | "ViewCheck" | "ViewRoot" | "DecodeRoot" => {}
+            "ViewFuzz" => view_fuzz(&schema, &input, 200_000),
             "StructUnmarshalNoRoot" | "StructUnmarshalAfterRoot" | "StructMarshalNoRoot" | "StructMarshalAfterRoot" => {}
             // Where a Deneb state's encode goes: its biggest lists, item by item, and one copy of the whole.
             "StructParts" => {
