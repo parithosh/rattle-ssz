@@ -218,6 +218,14 @@ the loops to the mathematical recurrences.
   every container we generate, 17,826 cases of 139 types over both presets,
   byte for byte and with their expected roots: the native structs of all four
   forks, and the packed and recursive paths of every type with a constructor.
+- [Cached lists](src/cached.rt): `List`, `Vector` and `ProgressiveList` keep
+  their trees' hashes and share them with their clones, so a root after a
+  change hashes only what changed. Their contracts are a plain list's, and
+  `hash_tree_root` also promises that the value is unchanged. No node can hold
+  a hash that isn't its own: that is a type invariant. `cached::fulu` and the
+  other forks have a `BeaconState` made of them. The lists take any type that
+  implements `Item`. [docs/cached-lists.md](docs/cached-lists.md) says what
+  that asks of it.
 - [Defaults](src/defaults.rt): `default_value` returns the schema's default
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
   has none. A legacy union defaults to its first option's default. `is_zero`
@@ -434,6 +442,14 @@ These proofs establish functional correctness against the local model.
 They do not verify its transcription from Ethereum's specifications, the
 compiler or cryptographic security. [Rattle's totality checks](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL_DETAILS.md#L21-L27)
 allow resource exhaustion and do not bound physical memory or stack use.
+
+Two cases to know about, measured with `rustc` on x86-64. A schema nested
+tens of thousands deep overflows an 8 MiB stack in `decode` (near 45,000
+levels; near 2,700 on 512 KiB), so don't build schemas from untrusted
+input without a depth limit. A size expression with 2,000 open
+parentheses, the most `eval` accepts, needs about 0.7 MB of stack, so
+don't load configuration on a thread with less.
+
 `decoded_size_not_wire_only` proves why a decoded-size bound must account for
 the schema: arbitrarily many nested singleton containers still encode one
 boolean in one byte. For every successful `decode`, `decoded_node_bound`
