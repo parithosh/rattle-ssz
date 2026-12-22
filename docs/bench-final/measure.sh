@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Timing phases for docs/bench-final. Every sample runs pinned to CPU 1.
-# Usage: measure.sh [PHASE...]   (go rust rattle typed heldout ab gloas silver forks history; no argument runs them all)
+# Usage: measure.sh [PHASE...]   (go rust rattle typed heldout ab gloas silver afterroot forks history; no argument runs them all)
 # Paths: OUT (results), RES (pk910/ssz-benchmark res/), HELDOUT (held-out Electra/Fulu fixtures), BINS (rattle-ssz
 # bench binaries at one commit: main-avx512, main-portable), HIST (history binaries <commit>-<build>), RC (the Rust
 # competitor harness, built as target-native and target-noavx), SSZ_BENCH (the ssz-benchmark checkout).
@@ -146,7 +146,8 @@ phase_history() {
     for b in 5a547b8-portable 087f27a-portable a696062-portable 3057dac-portable cdf29cb-portable 41011f6-portable \
              47594ad-portable 000d5d5-portable cce7b00-portable 89935d8-portable 89935d8-avx512 0744c7e-avx512 49e2648-avx512 \
              a460880-avx512 226cb8a-avx512 bc0539e-avx512 94def69-avx512 5e893fe-portable 5e893fe-avx512 \
-             f80370a-portable f80370a-avx512 0ebda3d-portable 0ebda3d-avx512; do
+             f80370a-portable f80370a-avx512 aafe555-avx512 bba4519-portable bba4519-avx512 bc903aa-avx512 \
+             0ebda3d-portable 0ebda3d-avx512; do
         bin=$hist/$b; [ -x "$bin" ] || { log "history: no binary for $b"; continue; }
         log "history $b"
         for case in "${cases[@]}"; do
@@ -179,9 +180,19 @@ phase_silver() {
     pair silver 12 $codec,$roots,silver:Accept,silver:Root,silver:AcceptRoot,silver:Encode fulu-block-live fulu-block-{0,2,4} gloas-block-{0,2,4}
     pair silver 8 $codec,$roots,silver:LoadRoot,silver:LoadBlsRoot,silver:Encode,silver:CachedRoot,silver:Change1Root,silver:Change1,silver:ChangeSlotRoot,silver:ChangeSlot {fulu,gloas}-state-{100k,sanity}
 }
+# Large states decoded and encoded with each call timed alone: with no root, and right after the root of another copy.
+# main-avx512 must include bench-after-root.patch. libssz's native-codec hashes without AVX, off the clock (rust-build.sh).
+phase_afterroot() {
+    mkdir -p "$out/second-machine"
+    local o jobs=
+    for o in UnmarshalNoRoot UnmarshalAfterRoot MarshalNoRoot MarshalAfterRoot; do
+        jobs+=rattle-ssz:$o,libssz-native-codec:$o,libssz-noavx:$o,
+    done
+    pair afterroot 12 "${jobs%,}" state-mainnet gloas-state-big
+}
 
 failures=0
-phases=("$@"); [ ${#phases[@]} -eq 0 ] && phases=(go rust rattle typed heldout ab gloas silver forks history)
+phases=("$@"); [ ${#phases[@]} -eq 0 ] && phases=(go rust rattle typed heldout ab gloas silver afterroot forks history)
 for p in "${phases[@]}"; do declare -F "phase_$p" >/dev/null || { echo "unknown phase $p" >&2; exit 2; }; phase_$p; done
 log "phases done: ${phases[*]}; failed samples: $failures"
 [ $failures -eq 0 ]

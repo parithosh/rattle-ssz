@@ -1,0 +1,74 @@
+diff --git a/bench/src/main.rs b/bench/src/main.rs
+index 3544cfa..a3c923b 100644
+--- a/bench/src/main.rs
++++ b/bench/src/main.rs
+@@ -38,6 +38,25 @@ fn measure<T, F: FnMut() -> T>(name: &str, mut run: F) -> T {
+     }
+ }
+ 
++/// The median of 40 calls, each timed alone. `before` runs ahead of every call, and it and the drop of a result are
++/// off the clock.
++fn measure_alone<T, B: FnMut(), F: FnMut() -> T>(name: &str, mut before: B, mut run: F) -> T {
++    let mut times: Vec<u64> = Vec::new();
++    let mut last = None;
++    for call in 0..40 {
++        before();
++        let start = Instant::now();
++        let result = black_box(run());
++        times.push(start.elapsed().as_nanos() as u64);
++        if call == 39 {
++            last = Some(result);
++        }
++    }
++    times.sort();
++    println!("{} 40 {} ns/op", name, times[20]);
++    last.unwrap()
++}
++
+ // BeaconState field names, in order, from consensus-specs v1.7.0, the Gloas
+ // layout src/forks.rt was generated from. Electra and Fulu extend Deneb.
+ const DENEB_STATE: [&str; 28] = [
+@@ -196,8 +215,17 @@ fn main() {
+         (true, "Unmarshal") => "StructUnmarshal".to_string(),
+         (true, "Marshal") => "StructMarshal".to_string(),
+         (true, "HashTreeRoot") => "StructHashTreeRoot".to_string(),
++        // Decode and encode, each call alone: with no root, or right after the root of another copy.
++        (true, "UnmarshalNoRoot" | "UnmarshalAfterRoot" | "MarshalNoRoot" | "MarshalAfterRoot") => format!("Struct{}", o),
+         _ => o,
+     });
++    // Decode a fresh copy and root it, as a client does between two calls.
++    macro_rules! root_copy {
++        ($t:ty, $root_of:expr) => {{
++            let copy = <$t>::ssz_decode(black_box(&input), minimal).unwrap();
++            black_box($root_of(&copy));
++        }};
++    }
+     // The native structs agree with the fixture: they read it, write it back and root it; then the struct operation.
+     macro_rules! structs_case {
+         ($t:ty, $root:expr) => {{
+@@ -219,6 +247,17 @@ fn main() {
+                     let r = measure("HashTreeRoot", || root_of(black_box(&v)));
+                     assert_eq!(r, expected);
+                 }
++                Some(o @ ("StructUnmarshalNoRoot" | "StructUnmarshalAfterRoot")) => {
++                    let after = o == "StructUnmarshalAfterRoot";
++                    let r = measure_alone(&o[6..], || if after { root_copy!($t, root_of) }, || <$t>::ssz_decode(black_box(&input), minimal).unwrap());
++                    assert_eq!(r.ssz_encode(minimal).unwrap(), input);
++                    assert_eq!(root_of(&r), expected);
++                }
++                Some(o @ ("StructMarshalNoRoot" | "StructMarshalAfterRoot")) => {
++                    let after = o == "StructMarshalAfterRoot";
++                    let r = measure_alone(&o[6..], || if after { root_copy!($t, root_of) }, || black_box(&v).ssz_encode(minimal).unwrap());
++                    assert_eq!(r, input);
++                }
+                 _ => {}
+             }
+         }};
+@@ -245,6 +284,7 @@ fn main() {
+     if let Some(operation) = operation {
+         match operation.as_str() {
+             "StructUnmarshal" | "StructMarshal" | "StructHashTreeRoot" => {}
++            "StructUnmarshalNoRoot" | "StructUnmarshalAfterRoot" | "StructMarshalNoRoot" | "StructMarshalAfterRoot" => {}
+             // Where a Deneb state's encode goes: its biggest lists, item by item, and one copy of the whole.
+             "StructParts" => {
+                 use ssz::structs::Fixed;

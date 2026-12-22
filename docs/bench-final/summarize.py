@@ -180,6 +180,10 @@ def pairs(path):
                     compare('packed root', [P[R]], [rival(lib, R)], f'packed {v}')
                     compare('end to end', [S[D], S[R]], [rival(lib, D), rival(lib, R)], f'structs {v}: decode + root', f'{lib}: decode + root')
                     compare('end to end', [P[D], P[R]], [rival(lib, D), rival(lib, R)], f'packed {v}: unpack + root', f'{lib}: decode + root')
+                for kind, op in ((K.DECODE, D), (K.ENCODE, E)):
+                    for when, label in (('NoRoot', 'no root between'), ('AfterRoot', 'a root before each call')):
+                        for build in ('native-codec', 'noavx'):
+                            compare(f'{kind} alone', [(v, OURS, '', op + when)], [(None, 'libssz', build, op + when)], f'structs {v}: {label}', f'libssz {build}')
                 if P[D] in has:
                     tables[K.UNPACK].append([name, case, f'packed {v}', cell([t[P[D]] for t in rs])])
                 silver = lambda op: (None, 'silver', '-', op)
@@ -201,6 +205,8 @@ def pairs(path):
     text = {
         K.DECODE: ('decode', 'Both sides build every field.', ratio), K.ENCODE: ('encode', 'Both sides write every field of a value.', ratio),
         K.ROOT: ('root', 'Both sides hash a decoded value in full.', ratio),
+        f'{K.DECODE} alone': ('decode, with and without a root before each call', 'Each call is timed alone and a sample is the median of 40. The root is of another copy, off the clock. libssz native-codec hashes without AVX.', ratio),
+        f'{K.ENCODE} alone': ('encode, with and without a root before each call', 'Each call is timed alone and a sample is the median of 40. The root is of another copy, off the clock. libssz native-codec hashes without AVX.', ratio),
         'end to end': ('from bytes to root', 'Compared across kinds; both columns say what that side does.', ratio),
         'root, value against bytes': ('root, a decoded value against bytes', 'Silver hashes the received bytes; ours hash a value.', ratio),
         'encode of a state, value against columns': ('encode of a state', 'Silver writes from its columns; ours from a value.', ratio),

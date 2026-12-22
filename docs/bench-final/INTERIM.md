@@ -56,6 +56,11 @@ encode over 6 rounds (`after-libssz-builds.raw`), so differences of 4% between t
 native programs mean nothing. The after-root build of rattle-ssz has no proof checking and
 does not check its output in this mode; the root rounds, with the normal 0ebda3d binary, do.
 
+In the final run this is measure.sh's `afterroot` phase, written to `second-machine/pairs-afterroot.csv`. It needs
+rattle-ssz's normal binary built with `bench-after-root.patch`, and libssz built with `rust-after-root.patch`
+(rust-build.sh does that). Both check bytes and root before and after timing. The check runs first in the same process,
+so the heap is warmer than in the diagnosis above, and the two sets of ratios need not agree.
+
 ## Diagnosis files
 
 - `versions-ratios.txt`: 12 paired rounds of three versions and libssz, with

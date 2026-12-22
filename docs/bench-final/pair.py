@@ -10,11 +10,14 @@ H = os.path.expanduser('~'); RES, HELD = os.environ.get('RES', H + '/ssz-benchma
 B, RC = os.environ.get('BINS', H + '/bins'), os.environ.get('RC', H + '/rc')
 BIN = {'rattle-ssz': B + '/main-avx512', 'rattle-ssz-packed': B + '/main-avx512', 'dynamic-ssz': B + '/dynssz-gloas', 'silver': B + '/silver-bench',
        'libssz-native': RC + '/target-native/release/libssz', 'libssz-noavx': RC + '/target-noavx/release/libssz'}
+# The operations that time each call alone need a libssz built from rust-after-root.patch (rust-build.sh).
+AFTER = {'libssz-native-codec': B + '/libssz-after-native', 'libssz-noavx': B + '/libssz-after-noavx'}
 
 def call(n, d, case, root, op=None):
     env = {k: v for k, v in os.environ.items() if k != 'SSZ_STRUCTS'}
     if n == 'rattle-ssz' and op: env['SSZ_STRUCTS'] = '1'
-    out = subprocess.run(['taskset', '-c', '1', BIN[n], d, case, root] + ([op] if op else []), capture_output=True, text=True, env=env)
+    path = AFTER.get(n, BIN.get(n)) if op and op.endswith(('NoRoot', 'AfterRoot')) else BIN[n]
+    out = subprocess.run(['taskset', '-c', '1', path, d, case, root] + ([op] if op else []), capture_output=True, text=True, env=env)
     if out.returncode: raise SystemExit(f'FAILED {n} {case} {op}: {out.stderr[-400:]}')
     return out.stdout
 

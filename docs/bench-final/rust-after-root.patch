@@ -1,0 +1,52 @@
+--- a/harness/src/lib.rs
++++ b/harness/src/lib.rs
+@@ -72,6 +72,25 @@
+     }
+ }
+ 
++/// measure_alone from bench/src/main.rs: the median of 40 calls, each timed alone. `before` runs ahead of every
++/// call, and it and the drop of a result are off the clock.
++pub fn measure_alone<T, B: FnMut(), F: FnMut() -> T>(name: &str, mut before: B, mut run: F) -> T {
++    let mut times: Vec<u64> = Vec::new();
++    let mut last = None;
++    for call in 0..40 {
++        before();
++        let start = Instant::now();
++        let result = black_box(run());
++        times.push(start.elapsed().as_nanos() as u64);
++        if call == 39 {
++            last = Some(result);
++        }
++    }
++    times.sort();
++    println!("{} 40 {} ns/op", name, times[20]);
++    last.unwrap()
++}
++
+ /// How a library handles one fixture type.
+ pub struct Library<V, D, E, R> {
+     /// Bytes to the library's native value.
+@@ -131,6 +150,23 @@
+                 };
+                 assert_eq!(result, expected);
+             }
++            // Each call alone: with no root, or right after the root of another copy.
++            "UnmarshalNoRoot" | "UnmarshalAfterRoot" | "MarshalNoRoot" | "MarshalAfterRoot" => {
++                let before = || {
++                    if operation.ends_with("AfterRoot") {
++                        let copy = decode(black_box(&input));
++                        black_box(root(&copy));
++                    }
++                };
++                if operation.starts_with("Unmarshal") {
++                    let result = measure_alone(operation, before, || decode(black_box(&input)));
++                    assert_eq!(encode(&result), input);
++                    assert_eq!(root(&result), expected);
++                } else {
++                    let result = measure_alone(operation, before, || encode(black_box(&packed)));
++                    assert_eq!(result, input);
++                }
++            }
+             // One block's life on a node: decode it, root it, write it back out, in one loop.
+             "RoundTrip" => {
+                 drop(packed);

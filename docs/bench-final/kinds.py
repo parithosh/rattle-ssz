@@ -16,6 +16,10 @@ OTHER = {'Load': 'load', 'RoundTrip': 'round trip'}
 VALUE = {'Unmarshal': (DECODE, 'builds every field'), 'Marshal': (ENCODE, 'writes every field'),
          'HashTreeRoot': (ROOT, 'from a decoded value'), 'RoundTrip': ('round trip', 'decode, root, encode'),
          'UnmarshalReader': (DECODE, 'builds every field, from a stream'), 'MarshalWriter': (ENCODE, 'writes every field, to a stream')}
+# The same work with each call timed alone, so the state of caches and heap before it is known (pairs-afterroot.csv).
+for _op in ('Unmarshal', 'Marshal'):
+    for _when, _how in (('NoRoot', 'each call alone, no root between'), ('AfterRoot', 'each call right after the root of another copy')):
+        VALUE[_op + _when] = (VALUE[_op][0], VALUE[_op][1] + '; ' + _how)
 PACKED = {'Unmarshal': (UNPACK, 'schema-driven; keeps a copy of the bytes, no named fields'),
           'Marshal': (ENCODE, 'returns the bytes it kept, with new offsets'),
           'HashTreeRoot': (ROOT, 'from the packed record'), 'RoundTrip': ('packed round trip', 'packed unpack, root, encode')}
