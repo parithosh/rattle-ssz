@@ -130,3 +130,16 @@ fn multiproofs_under_any_hash() {
         assert!(!bad.verify_with(&indices, root, &Swapped));
     }
 }
+
+#[test]
+fn many_indices_hash_each_subtree_once() {
+    // Hashing the whole tree again for each index would be 2^25 pairs.
+    let schema = Schema::Vector(Box::new(Schema::ByteVector(32)), 4096);
+    let value = Value::Sequence((0..4096u32).map(|i| Value::Bytes([i.to_le_bytes(); 8].concat())).collect());
+    let tree = schema.tree(&value).unwrap();
+    let start = std::time::Instant::now();
+    let indices: Vec<u64> = (4096..8192).step_by(2).collect();
+    let proof = tree.prove_many_with(&indices, &Swapped).unwrap();
+    assert!(proof.verify_with(&indices, tree.root_with(&Swapped), &Swapped));
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
