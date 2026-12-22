@@ -17,7 +17,7 @@ import structs as S  # noqa: E402
 
 sys.argv = argv
 ROOT = S.ROOT
-FORKS = ['deneb', 'electra', 'fulu', 'gloas']
+FORKS = [*S.OLD, 'deneb', 'electra', 'fulu', 'gloas']
 
 
 def body(s):
@@ -90,7 +90,7 @@ def schema(s, m):
     if k == 'prog':
         return f'specs.progressive_of ({schema(s[1], m)}) []'
     if is_container(s):
-        return f'{S.SM}{S.F}_{s[1]} {m}'
+        return f'{"specs." if s[1] in S.SHARED else S.SM}{S.owner(s[1])}_{s[1]} {m}'
     raise ValueError(s)
 
 
@@ -338,7 +338,7 @@ from Prim.Native.Nat use ◌<◌
 
 
 def names():
-    return [n for n, t in S.SCHEMAS.items() if t[0] in ('container', 'pcontainer')]
+    return [n for n, t in S.SCHEMAS.items() if t[0] in ('container', 'pcontainer') and n not in S.SHARED]
 
 
 def generate(fork):
@@ -346,7 +346,10 @@ def generate(fork):
     body = ''.join('\n' + container(n) + '\n' for n in names())
     used = [u for u in ('Bytes', 'BitList', 'BitVector', 'ByteList', 'Cons', 'Decoded', 'Fields', 'List', 'Named', 'Nil', 'Prog', 'U256',
                         'Vector', 'View') if re.search(rf'\b{u}\b', body)]
-    text = HEAD.format(Fork=fork.capitalize(), fork=fork, uses=', '.join(used)) + body
+    text = HEAD.format(Fork=fork.capitalize(), fork=fork, uses=', '.join(used))
+    if S.SHARED:
+        text += f'pub use super::deneb::{{{", ".join(n + x for n in S.SHARED for x in ("Fields", "View"))}}};\n'
+    text += body
     (ROOT / f'src/borrowed/{fork}.rt').write_text(text)
     imports = ', '.join(f'{S.F}_{n}' for n in names())
     module = 'Rattle.ssz.specs' if S.SM == 'specs.' else 'Rattle.ssz.specs.Forks'
