@@ -1,0 +1,1271 @@
+-- `single`'s machine code meets its contract. Each stretch of code between two labels has a lemma, which takes the
+-- proof of the code after it.
+from RattleGenerated.Prelude use ThisTarget
+mod SinglePair {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use of_big_endian, rotate_right
+from RattleAssembly.Body use AreValid, Argument, Implements, array, passed, shared, unique, unsigned
+from RattleAssembly.Calls use Entry, Passed, found_in, registers_at, saved
+from RattleAssembly.Proofs.Filling use IsFilled, fills, unfilled
+from RattleAssembly.Proofs.Lanes use joined-bytes, joined-cong, joined-lanes, joined-lt, lane-first, lane-joined, lane-lane, lane-lt
+from RattleAssembly.Proofs.Running use Contents, From, Job, begin, job, run, stored, within
+from RattleAssembly.Scalar use reversed
+from RattleAssembly.State use Register, Registers, joined, lane, r10, r11, r12, r13, r14, r15, r8, r9, rax, rbp, rbx, rcx, rdi,
+    rdx, rsi, rsp, size32, size64, size8
+from RattleAssembly.Vector use align, in_blocks, look_up
+from RattleAssembly.Wide use by_table
+use Rattle.ssz.crate.assembly as assembly
+from Rattle.ssz.crate.proofs.SingleBits use differ_is, turned
+from Rattle.ssz.crate.proofs.WideBits use rotated17, rotated18, rotated19, rotated7, small_sigma
+from Rattle.ssz.crate.proofs.WideLanes use Lanes, Turns, crossed, down, mixed, read4, restated, small, turning, turns, up, word_in
+from Rattle.ssz.specs use at, constants, digest, expand, feed, iv, message, pad_block, pair, read32, rounds, schedule_word, step
+from Rattle.ssz.specs.Single use Table, iv_small, pad_sum, rounds_small, sum, sums, words
+from Rattle.ssz.specs.Wide use digest_at, digest_length, expand_early, expand_word, feed_at, feed_length, message_at,
+    message_length, rounds_next, rounds_zero, tab_at, tab_length
+from native.Bits use bit_xor_self
+from native.List use get_or
+from native.Nat use mod-eq_of_lt
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Vectors, by their first four lanes
+
+abbrev Four : (v : ℕ) → (ℕ → ℕ) → Type 0
+Four v f = (k : ℕ) → k < 4 → lane size32 k v ≡ f k
+
+own : (v : ℕ) → Lanes v λ k. lane size32 k v
+own v k lt = refl
+
+-- A lane of `vpalignr` by whole words: one of the second operand's, or past its end one of the first's.
+lane_of_bytes : (k u v : ℕ) (f : ℕ → ℕ) → k < 16 → ((t : ℕ) → t < 4 → f (4 * k + t) ≡ lane size8 (4 * u + t) v)
+    → lane size32 k (joined size8 64 f) ≡ lane size32 u v
+unfolding lane
+lane_of_bytes k u v f lt same =
+    let start : 8 * (4 * u) ≡ 32 * u = omega in
+    ap (lane size32 k) (joined-bytes size32 16 f)
+    ∙ lane-joined size32 k 16 _ lt
+    ∙ mod-eq_of_lt (joined-lt size8 4 _)
+    ∙ joined-cong size8 4 _ (λ t. lane size8 (4 * u + t) v) same
+    ∙ joined-lanes size8 (4 * u) 4 v ∙ rw start
+
+aligned_low : (a b k n : ℕ) → k + n < 4 → lane size32 k (joined size8 64 (in_blocks (align (4 * n)) a b)) ≡ lane size32 (k + n) b
+aligned_low a b k n lt = lane_of_bytes k (k + n) b _ omega λ t is.
+    let first : (4 * k + t) / 16 ≡ 0 = omega in let own' : (4 * k + t) % 16 ≡ 4 * k + t = omega in
+    let spot : 4 * k + t + 4 * n ≡ 4 * (k + n) + t = omega in let early : 4 * (k + n) + t < 16 = omega in
+    rw (first, own', spot) (grind_qf early)
+
+aligned_high : (a b k n : ℕ) → k < 4 → n < 4 → 4 ≤ k + n
+    → lane size32 k (joined size8 64 (in_blocks (align (4 * n)) a b)) ≡ lane size32 (k + n - 4) a
+aligned_high a b k n lt ln ge = lane_of_bytes k (k + n - 4) a _ omega λ t is.
+    let first : (4 * k + t) / 16 ≡ 0 = omega in let own' : (4 * k + t) % 16 ≡ 4 * k + t = omega in
+    let spot : 4 * k + t + 4 * n ≡ 4 * (k + n - 4) + t + 16 = omega in
+    let back : 4 * (k + n - 4) + t + 16 - 16 ≡ 4 * (k + n - 4) + t = omega in
+    let late : 4 * (k + n - 4) + t < 16 = omega in
+    rw (first, own', spot, back) (grind_qf late)
+
+-- A load of sixteen bytes, each word turned.
+loaded_words : (p : ℕ) (bytes : ℕ → ℕ) {mask : ℕ} → Turns mask → ((t : ℕ) → t < 16 → bytes (p + t) < 256)
+    → Four (joined size8 64 (in_blocks look_up (joined size8 16 λ t. bytes (p + t)) mask)) λ i. read4 bytes (p + 4 * i)
+loaded_words p bytes m fits i lt =
+    let x = joined size8 16 λ t. bytes (p + t) in
+    let byte : (u : ℕ) → u < 4 → lane size8 u (lane size32 i x) ≡ bytes (p + (4 * i + u)) = λ u is.
+      lane-lane size8 size32 4 u i x refl is ∙ lane-joined size8 (4 * i + u) 16 _ omega
+      ∙ mod-eq_of_lt (fits (4 * i + u) omega) in
+    turns (own x) m i omega
+    ∙ joined-cong size8 4 _ (λ t. bytes (p + (4 * i + (3 - t)))) (λ t is. byte (3 - t) omega)
+    ∙ word_in (λ u. bytes (p + (4 * i + u))) (fits (4 * i + 0) omega) (fits (4 * i + 1) omega) (fits (4 * i + 2) omega)
+        (fits (4 * i + 3) omega)
+    ∙ (let e0 : p + (4 * i + 0) ≡ p + 4 * i = omega in
+      let e1 : p + (4 * i + 1) ≡ p + 4 * i + 1 = omega in
+      let e2 : p + (4 * i + 2) ≡ p + 4 * i + 2 = omega in
+      let e3 : p + (4 * i + 3) ≡ p + 4 * i + 3 = omega in
+      λ t. of_big_endian [ bytes (e0 t), bytes (e1 t), bytes (e2 t), bytes (e3 t) ])
+
+
+-- What the instructions of `step` leave.
+abbrev slide : (n a b : ℕ) → ℕ
+slide n a b = joined size8 64 (in_blocks (align n) a b)
+
+abbrev plus : (x y : ℕ) → ℕ
+plus x y = joined size32 16 λ k. lane size32 k x + lane size32 k y
+
+abbrev right : (x n : ℕ) → ℕ
+right x n = joined size32 16 λ k. lane size32 k x / 2 ^ n
+
+abbrev left : (x n : ℕ) → ℕ
+left x n = joined size32 16 λ k. lane size32 k x * 2 ^ n % 2 ^ 32
+
+abbrev cross : (x y z : ℕ) → ℕ
+cross x y z = joined size32 16 λ k. by_table size32 0x96 8 (lane size32 k x) (lane size32 k y) (lane size32 k z)
+
+abbrev sigma : (p q n x : ℕ) → ℕ
+sigma p q n x = cross (cross (right x p) (left x (32 - p)) (right x q)) (left x (32 - q)) (right x n)
+
+abbrev started : (a b c d : ℕ) → ℕ
+started a b c d = plus (plus a (slide 4 d c)) (sigma 7 18 3 (slide 4 b a))
+
+abbrev halfway : (a b c d z : ℕ) → ℕ
+halfway a b c d z = plus (started a b c d) (sigma 17 19 10 (slide 8 z d))
+
+abbrev stepped : (a b c d z : ℕ) → ℕ
+stepped a b c d z = plus (halfway a b c d z) (sigma 17 19 10 (slide 8 (halfway a b c d z) z))
+
+plus_at : (x y k : ℕ) → k < 4 → lane size32 k (plus x y) ≡ (lane size32 k x + lane size32 k y) % 2 ^ 32
+plus_at x y k lt = lane-joined size32 k 16 _ omega
+
+abbrev small0 : ℕ → ℕ
+small0 x = bit_xor (bit_xor (rotate_right 32 x 7) (rotate_right 32 x 18)) (x / 2 ^ 3)
+
+abbrev small1 : ℕ → ℕ
+small1 x = bit_xor (bit_xor (rotate_right 32 x 17) (rotate_right 32 x 19)) (x / 2 ^ 10)
+
+sigma0_at : (x k : ℕ) → k < 4 → lane size32 k (sigma 7 18 3 x) ≡ small0 (lane size32 k x)
+sigma0_at x k lt =
+    let b = own x in
+    restated (mixed (mixed (down b 7) 0x96 (up b 25) (down b 18)) 0x96 (up b 14) (down b 3))
+      (λ k is. small_sigma _ 7 18 3 (small b k is) (rotated7 _ (small b k is)) (rotated18 _ (small b k is))) k omega
+
+sigma1_at : (x k : ℕ) → k < 4 → lane size32 k (sigma 17 19 10 x) ≡ small1 (lane size32 k x)
+sigma1_at x k lt =
+    let b = own x in
+    restated (mixed (mixed (down b 17) 0x96 (up b 15) (down b 19)) 0x96 (up b 13) (down b 10))
+      (λ k is. small_sigma _ 17 19 10 (small b k is) (rotated17 _ (small b k is)) (rotated19 _ (small b k is))) k omega
+
+-- Words p + 1 to p + 4, from the vectors of words p to p + 3 and p + 4 to p + 7.
+next_words : (f : ℕ → ℕ) (p a b : ℕ) → Four b (λ k. f (p + k)) → Four a (λ k. f (p + 4 + k)) → Four (slide 4 a b) λ k. f (p + 1 + k)
+next_words f p a b hb ha k lt =
+    let cases : (k + 1 < 4) ⊎ (4 ≤ k + 1) = omega in
+    elim cases [
+      | inl early ↦ aligned_low a b k 1 early ∙ hb (k + 1) early ∙ ap f omega
+      | inr late ↦ aligned_high a b k 1 lt omega late ∙ ha (k + 1 - 4) omega ∙ ap f omega ]
+
+-- FIPS 180-4, 6.2.2, step 1, for four words. The last two need the first two.
+mod _ (w : ℕ → ℕ) (p a b c d z : ℕ)
+    (next : (n : ℕ) → p ≤ n → n < p + 4 → w (16 + n) ≡ schedule_word (w n) (w (n + 1)) (w (n + 9)) (w (n + 14)))
+    (ha : Four a λ k. w (p + k)) (hb : Four b λ k. w (p + 4 + k)) (hc : Four c λ k. w (p + 8 + k))
+    (hd : Four d λ k. w (p + 12 + k)) (hz : Four z λ _. 0) where
+  begun : (k : ℕ) → k < 4
+      → lane size32 k (started a b c d) ≡ ((w (p + k) + w (p + k + 9)) % 2 ^ 32 + small0 (w (p + k + 1))) % 2 ^ 32
+  begun k lt =
+      let i9 : p + 8 + 1 + k ≡ p + k + 9 = omega in let i1 : p + 1 + k ≡ p + k + 1 = omega in
+      plus_at (plus a (slide 4 d c)) (sigma 7 18 3 (slide 4 b a)) k lt
+      ∙ rw (plus_at a (slide 4 d c) k lt, ha k lt, next_words w (p + 8) d c hc (λ j is. hd j is ∙ ap w omega) k lt, i9,
+          sigma0_at (slide 4 b a) k lt, next_words w p b a ha hb k lt, i1)
+
+  half_at : (k : ℕ) → k < 4
+      → lane size32 k (halfway a b c d z) ≡ (lane size32 k (started a b c d) + small1 (lane size32 k (slide 8 z d))) % 2 ^ 32
+  half_at k lt = plus_at (started a b c d) (sigma 17 19 10 (slide 8 z d)) k lt ∙ rw (sigma1_at (slide 8 z d) k lt)
+
+  last_at : (k : ℕ) → k < 4
+      → lane size32 k (stepped a b c d z)
+        ≡ (lane size32 k (halfway a b c d z) + small1 (lane size32 k (slide 8 (halfway a b c d z) z))) % 2 ^ 32
+  last_at k lt =
+      plus_at (halfway a b c d z) (sigma 17 19 10 (slide 8 (halfway a b c d z) z)) k lt
+      ∙ rw (sigma1_at (slide 8 (halfway a b c d z) z) k lt)
+
+  first_two : (k : ℕ) → k + 2 < 4 → lane size32 k (halfway a b c d z) ≡ w (16 + (p + k))
+  first_two k lt =
+      let i14 : p + 12 + (k + 2) ≡ p + k + 14 = omega in
+      let word : lane size32 k (slide 8 z d) ≡ w (p + k + 14) = aligned_low z d k 2 lt ∙ hd (k + 2) lt ∙ ap w i14 in
+      half_at k omega ∙ rw (begun k omega, word) omega ∙ sym (next (p + k) omega omega)
+
+  nothing : small1 0 ≡ 0
+  nothing = refl
+
+  four_more : Four (stepped a b c d z) λ k. w (p + 16 + k)
+  four_more k lt =
+      let spot : 16 + (p + k) ≡ p + 16 + k = omega in
+      let cases : (k + 2 < 4) ⊎ (4 ≤ k + 2) = omega in
+      elim cases [
+        | inl early ↦
+            let word = first_two k early in
+            let blank : lane size32 k (slide 8 (halfway a b c d z) z) ≡ 0 =
+              aligned_low (halfway a b c d z) z k 2 early ∙ hz (k + 2) early in
+            last_at k lt ∙ rw (blank, nothing) (omega (lane-lt size32 k (halfway a b c d z))) ∙ word ∙ ap w spot
+        | inr late ↦
+            let i14 : 16 + (p + (k + 2 - 4)) ≡ p + k + 14 = omega in
+            let word : lane size32 k (slide 8 (halfway a b c d z) z) ≡ w (p + k + 14) =
+              aligned_high (halfway a b c d z) z k 2 lt omega late ∙ first_two (k + 2 - 4) omega ∙ ap w i14 in
+            let blank : lane size32 k (slide 8 z d) ≡ 0 = aligned_high z d k 2 lt omega late ∙ hz (k + 2 - 4) omega in
+            last_at k lt ∙ rw (half_at k lt, blank, nothing, begun k lt, word) omega ∙ sym (next (p + k) omega omega)
+            ∙ ap w spot ]
+
+-- ## The registers and areas between stretches
+
+-- Eight registers hold a round's state, and a ninth b ^ c.
+record Held (ra rb rc rd re rf rg rh rs : Register) (v : List ℕ) (s : Registers) : Type 0 where
+  a : s.general ra ≡ at v 0
+  b : s.general rb ≡ at v 1
+  c : s.general rc ≡ at v 2
+  d : s.general rd ≡ at v 3
+  e : s.general re ≡ at v 4
+  f : s.general rf ≡ at v 5
+  g : s.general rg ≡ at v 6
+  h : s.general rh ≡ at v 7
+  same : s.general rs ≡ bit_xor (at v 1) (at v 2)
+
+moved : {ra rb rc rd re rf rg rh rs : Register} {v : List ℕ} {s t : Registers} → ((r : Register) → t.general r ≡ s.general r)
+    → Held ra rb rc rd re rf rg rh rs v s → Held ra rb rc rd re rf rg rh rs v t
+moved {ra = ra} {rb = rb} {rc = rc} {rd = rd} {re = re} {rf = rf} {rg = rg} {rh = rh} {rs = rs} same now = record {
+  a = same ra ∙ now.a; b = same rb ∙ now.b; c = same rc ∙ now.c; d = same rd ∙ now.d;
+  e = same re ∙ now.e; f = same rf ∙ now.f; g = same rg ∙ now.g; h = same rh ∙ now.h; same = same rs ∙ now.same;
+}
+
+-- Four vectors hold sixteen words of a schedule from word p on, and vector 8 zeros.
+record Window (w : ℕ → ℕ) (xa xb xc xd p : ℕ) (s : Registers) : Type 0 where
+  a : Four (s.vector xa) λ k. w (p + k)
+  b : Four (s.vector xb) λ k. w (p + 4 + k)
+  c : Four (s.vector xc) λ k. w (p + 8 + k)
+  d : Four (s.vector xd) λ k. w (p + 12 + k)
+  zeros : Four (s.vector 8) λ _. 0
+
+seen : {w : ℕ → ℕ} {xa xb xc xd p : ℕ} {s t : Registers} → ((x : ℕ) → t.vector x ≡ s.vector x)
+    → Window w xa xb xc xd p s → Window w xa xb xc xd p t
+seen {xa = xa} {xb = xb} {xc = xc} {xd = xd} same now = record {
+  a = λ k lt. ap (lane size32 k) (same xa) ∙ now.a k lt; b = λ k lt. ap (lane size32 k) (same xb) ∙ now.b k lt;
+  c = λ k lt. ap (lane size32 k) (same xc) ∙ now.c k lt; d = λ k lt. ap (lane size32 k) (same xd) ∙ now.d k lt;
+  zeros = λ k lt. ap (lane size32 k) (same 8) ∙ now.zeros k lt;
+}
+
+-- A store of one word of the frame, read back there and elsewhere.
+here : (i v : ℕ) (f : ℕ → ℕ) → v < 2 ^ 64 → stored size64 i 1 v f i ≡ v
+unfolding stored lane
+here i v f lt = grind_qf (lane-first size64 0 v omega, mod-eq_of_lt lt)
+
+past : (i j v x : ℕ) (f : ℕ → ℕ) → (j < i) ⊎ (i < j) → f j ≡ x → stored size64 i 1 v f j ≡ x
+unfolding stored
+past i j v x f ne was = grind_qf (ne, was)
+
+renamed : {m n : ℕ} {before after elements : ℕ → ℕ} → m ≡ n → IsFilled m before after elements → IsFilled n before after elements
+renamed {before = before} {after = after} {elements = elements} same filled =
+    subst (λ k. IsFilled k before after elements) same filled
+
+-- What the caller has in the registers that the code borrows, and where the digest goes.
+abbrev Frame : Entry → (ℕ → ℕ) → Type 0
+Frame entry f =
+    (f 127 ≡ entry.general rbx) × (f 126 ≡ entry.general rbp) × (f 125 ≡ entry.general r12) × (f 124 ≡ entry.general r13)
+    × (f 123 ≡ entry.general r14) × (f 122 ≡ entry.general r15) × (f 121 ≡ entry.general r8)
+
+-- A byte of a word that `bswap` has turned.
+turned_byte : (x t : ℕ) → t < 4 → lane size8 t (reversed 4 (x % 2 ^ 32) % 2 ^ 32) ≡ x % 2 ^ 32 / 2 ^ (8 * (3 - t)) % 256
+unfolding reversed lane
+turned_byte x zero lt = omega
+turned_byte x (suc zero) lt = omega
+turned_byte x (suc (suc zero)) lt = omega
+turned_byte x (suc (suc (suc zero))) lt = omega
+turned_byte x (suc (suc (suc (suc t)))) lt = absurd omega
+
+mod _ (l r kw table out : List ℕ) (table_is : Table table) where
+  abbrev pub arguments : List Argument
+  arguments = [ shared (array (unsigned size8) 32) l, shared (array (unsigned size8) 32) r,
+      unique (array (unsigned size32) 64) kw, shared (array (unsigned size32) 144) table,
+      unique (array (unsigned size8) 32) out ]
+
+  abbrev call : List Passed
+  call = passed arguments (sums l r, (pair l r, tt))
+
+  -- The state after i rounds of the pair's block, and of the padding block.
+  abbrev first : ℕ → List ℕ
+  first i = rounds iv constants (expand (message l r 8) 48) i
+
+  abbrev mid : List ℕ
+  mid = feed iv (first 64) 8
+
+  abbrev second : ℕ → List ℕ
+  second i = rounds mid constants (expand pad_block 48) i
+
+  first_small : (i j : ℕ) → j < 8 → at (first i) j < 2 ^ 32
+  first_small i = rounds_small iv constants (expand (message l r 8) 48) i iv_small
+
+  mid_at : (j : ℕ) → j < 8 → at mid j ≡ (at iv j + at (first 64) j) % 2 ^ 32
+  mid_at j lt = feed_at iv (first 64) 8 j lt omega
+
+  second_small : (i j : ℕ) → j < 8 → at (second i) j < 2 ^ 32
+  second_small i = rounds_small mid constants (expand pad_block 48) i λ j lt. rw (mid_at j lt) omega
+
+  record Kept (entry : Entry) (s : Registers) (c : Contents) : Type 0 where
+    stack : s.general rsp ≡ entry.general rsp
+    sums_at : s.general rsi ≡ entry.general rdx
+    table_at : s.general rdi ≡ entry.general rcx
+    frame : Frame entry (c 5)
+    tabled : (p : ℕ) → c 3 p ≡ get_or table p 0
+
+  abbrev Filled : (m : ℕ) → Contents → Type 0
+  Filled m c = IsFilled m (λ p. get_or kw p 0) (sum l r) (c 2)
+
+  -- The first state, between the blocks.
+  abbrev Middle : (ℕ → ℕ) → Type 0
+  Middle f =
+      (f 120 ≡ at mid 0) × (f 119 ≡ at mid 1) × (f 118 ≡ at mid 2) × (f 117 ≡ at mid 3)
+      × (f 116 ≡ at mid 4) × (f 115 ≡ at mid 5) × (f 114 ≡ at mid 6) × (f 113 ≡ at mid 7)
+
+  mod _ (valid : AreValid arguments) (entry : Entry)
+      (bounds : (entry.general rdi + 32 < 2 ^ 64) × (entry.general rsi + 32 < 2 ^ 64) × (entry.general rdx + 4 * 64 < 2 ^ 64)
+        × (entry.general rcx + 4 * 144 < 2 ^ 64) × (entry.general r8 + 32 < 2 ^ 64) × (1024 ≤ entry.general rsp)
+        × (entry.general rsp < 2 ^ 64)) where
+    abbrev this : Job
+    this = job (assembly.sha256-single-body {𝓁}).code call none entry
+
+    -- The constants in the table, as a load of four adds them.
+    added_constant : (c : Contents) → ((p : ℕ) → c 3 p ≡ get_or table p 0) → (m k : ℕ) → m + 4 ≤ 64 → k < 4
+        → (words l r (m + k) + lane size32 k (joined size32 4 λ k. c 3 (80 + m + k))) % 2 ^ 32 ≡ sum l r (m + k)
+    added_constant c tabled m k le lt =
+        let spot : 80 + m + k ≡ 80 + (m + k) = omega in
+        let word : lane size32 k (joined size32 4 λ k. c 3 (80 + m + k)) ≡ at constants (m + k) =
+          lane-joined size32 k 4 _ lt ∙ rw (spot, tabled (80 + (m + k))) (mod-eq_of_lt (valid.1.1.1.0.1 (80 + (m + k)) omega))
+          ∙ table_is.2 (m + k) omega in
+        rw word omega
+
+    at_1 : (p p' b : ℕ) (s : Registers) (c : Contents) → p' ≡ p + 4 → s.general rbp ≡ b → b + 64 ≡ 4 * (p + 16) → p + 4 ≤ 48
+        → Kept entry s c → Window (words l r) 0 1 2 3 p s → Filled (p + 16) c
+        → ((s' : Registers) (c' : Contents) → ((r : Register) → s'.general r ≡ s.general r) → Kept entry s' c'
+          → Window (words l r) 1 2 3 0 p' s' → Filled (p' + 16) c' → From this 2 s' c')
+        → From this 1 s c
+    at_1 p p' b s c later base spot lt kept now filled next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let next_is : (n : ℕ) → p ≤ n → n < p + 4 → words l r (16 + n) ≡ schedule_word (words l r n) (words l r (n + 1)) (words l r (n + 9)) (words l r (n + 14)) =
+          λ n ge is. expand_word (message l r 8) n omega (message_length l r 8) in
+        let four = four_more (words l r) p (s.vector 0) (s.vector 1) (s.vector 2) (s.vector 3) (s.vector 8) next_is now.a now.b now.c now.d now.zeros in
+        let more = fills {size = size32} {count = 4} filled λ k is.
+          lane-joined size32 k 4 (λ k. lane size32 k (stepped (s.vector 0) (s.vector 1) (s.vector 2) (s.vector 3) (s.vector 8))
+            + lane size32 k (joined size32 4 λ k. c 3 (80 + (p + 16) + k))) is ∙ rw (four k is) (added_constant c kept.tabled (p + 16) k omega is) in
+        let end : p + 16 + 4 ≡ p' + 16 = omega in
+        run (within 3 (80 + (p + 16)) omega (within 2 (p + 16) omega (next _ _ (λ r. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = λ k is. now.b k is ∙ ap (words l r) omega; b = λ k is. now.c k is ∙ ap (words l r) omega;
+            c = λ k is. now.d k is ∙ ap (words l r) omega; d = λ k is. four k is ∙ ap (words l r) omega; zeros = now.zeros;
+          })
+          (renamed end more))))
+
+    at_2 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 0 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r11 rax rbx rcx rdx r8 r9 r10 r15 (first i') s' → From this 3 s' c)
+        → From this 2 s c
+    at_2 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_3 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 4 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r11 rax rbx rcx rdx r8 r9 r10 r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r10 r11 rax rbx rcx rdx r8 r9 r14 (first i') s' → From this 4 s' c)
+        → From this 3 s c
+    at_3 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_4 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 8 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r10 r11 rax rbx rcx rdx r8 r9 r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r9 r10 r11 rax rbx rcx rdx r8 r15 (first i') s' → From this 5 s' c)
+        → From this 4 s c
+    at_4 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_5 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 12 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r9 r10 r11 rax rbx rcx rdx r8 r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r8 r9 r10 r11 rax rbx rcx rdx r14 (first i') s' → From this 6 s' c)
+        → From this 5 s c
+    at_5 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_6 : (p p' b : ℕ) (s : Registers) (c : Contents) → p' ≡ p + 4 → s.general rbp ≡ b → b + 80 ≡ 4 * (p + 16) → p + 4 ≤ 48
+        → Kept entry s c → Window (words l r) 1 2 3 0 p s → Filled (p + 16) c
+        → ((s' : Registers) (c' : Contents) → ((r : Register) → s'.general r ≡ s.general r) → Kept entry s' c'
+          → Window (words l r) 2 3 0 1 p' s' → Filled (p' + 16) c' → From this 7 s' c')
+        → From this 6 s c
+    at_6 p p' b s c later base spot lt kept now filled next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let next_is : (n : ℕ) → p ≤ n → n < p + 4 → words l r (16 + n) ≡ schedule_word (words l r n) (words l r (n + 1)) (words l r (n + 9)) (words l r (n + 14)) =
+          λ n ge is. expand_word (message l r 8) n omega (message_length l r 8) in
+        let four = four_more (words l r) p (s.vector 1) (s.vector 2) (s.vector 3) (s.vector 0) (s.vector 8) next_is now.a now.b now.c now.d now.zeros in
+        let more = fills {size = size32} {count = 4} filled λ k is.
+          lane-joined size32 k 4 (λ k. lane size32 k (stepped (s.vector 1) (s.vector 2) (s.vector 3) (s.vector 0) (s.vector 8))
+            + lane size32 k (joined size32 4 λ k. c 3 (80 + (p + 16) + k))) is ∙ rw (four k is) (added_constant c kept.tabled (p + 16) k omega is) in
+        let end : p + 16 + 4 ≡ p' + 16 = omega in
+        run (within 3 (80 + (p + 16)) omega (within 2 (p + 16) omega (next _ _ (λ r. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = λ k is. now.b k is ∙ ap (words l r) omega; b = λ k is. now.c k is ∙ ap (words l r) omega;
+            c = λ k is. now.d k is ∙ ap (words l r) omega; d = λ k is. four k is ∙ ap (words l r) omega; zeros = now.zeros;
+          })
+          (renamed end more))))
+
+    at_7 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 16 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r8 r9 r10 r11 rax rbx rcx rdx r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rdx r8 r9 r10 r11 rax rbx rcx r15 (first i') s' → From this 8 s' c)
+        → From this 7 s c
+    at_7 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_8 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 20 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rdx r8 r9 r10 r11 rax rbx rcx r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rcx rdx r8 r9 r10 r11 rax rbx r14 (first i') s' → From this 9 s' c)
+        → From this 8 s c
+    at_8 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_9 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 24 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rcx rdx r8 r9 r10 r11 rax rbx r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rbx rcx rdx r8 r9 r10 r11 rax r15 (first i') s' → From this 10 s' c)
+        → From this 9 s c
+    at_9 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_10 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 28 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rbx rcx rdx r8 r9 r10 r11 rax r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first i') s' → From this 11 s' c)
+        → From this 10 s c
+    at_10 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_11 : (p p' b : ℕ) (s : Registers) (c : Contents) → p' ≡ p + 4 → s.general rbp ≡ b → b + 96 ≡ 4 * (p + 16) → p + 4 ≤ 48
+        → Kept entry s c → Window (words l r) 2 3 0 1 p s → Filled (p + 16) c
+        → ((s' : Registers) (c' : Contents) → ((r : Register) → s'.general r ≡ s.general r) → Kept entry s' c'
+          → Window (words l r) 3 0 1 2 p' s' → Filled (p' + 16) c' → From this 12 s' c')
+        → From this 11 s c
+    at_11 p p' b s c later base spot lt kept now filled next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let next_is : (n : ℕ) → p ≤ n → n < p + 4 → words l r (16 + n) ≡ schedule_word (words l r n) (words l r (n + 1)) (words l r (n + 9)) (words l r (n + 14)) =
+          λ n ge is. expand_word (message l r 8) n omega (message_length l r 8) in
+        let four = four_more (words l r) p (s.vector 2) (s.vector 3) (s.vector 0) (s.vector 1) (s.vector 8) next_is now.a now.b now.c now.d now.zeros in
+        let more = fills {size = size32} {count = 4} filled λ k is.
+          lane-joined size32 k 4 (λ k. lane size32 k (stepped (s.vector 2) (s.vector 3) (s.vector 0) (s.vector 1) (s.vector 8))
+            + lane size32 k (joined size32 4 λ k. c 3 (80 + (p + 16) + k))) is ∙ rw (four k is) (added_constant c kept.tabled (p + 16) k omega is) in
+        let end : p + 16 + 4 ≡ p' + 16 = omega in
+        run (within 3 (80 + (p + 16)) omega (within 2 (p + 16) omega (next _ _ (λ r. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = λ k is. now.b k is ∙ ap (words l r) omega; b = λ k is. now.c k is ∙ ap (words l r) omega;
+            c = λ k is. now.d k is ∙ ap (words l r) omega; d = λ k is. four k is ∙ ap (words l r) omega; zeros = now.zeros;
+          })
+          (renamed end more))))
+
+    at_12 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 32 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r11 rax rbx rcx rdx r8 r9 r10 r15 (first i') s' → From this 13 s' c)
+        → From this 12 s c
+    at_12 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_13 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 36 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r11 rax rbx rcx rdx r8 r9 r10 r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r10 r11 rax rbx rcx rdx r8 r9 r14 (first i') s' → From this 14 s' c)
+        → From this 13 s c
+    at_13 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_14 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 40 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r10 r11 rax rbx rcx rdx r8 r9 r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r9 r10 r11 rax rbx rcx rdx r8 r15 (first i') s' → From this 15 s' c)
+        → From this 14 s c
+    at_14 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_15 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 44 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r9 r10 r11 rax rbx rcx rdx r8 r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r8 r9 r10 r11 rax rbx rcx rdx r14 (first i') s' → From this 16 s' c)
+        → From this 15 s c
+    at_15 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_16 : (p p' b : ℕ) (s : Registers) (c : Contents) → p' ≡ p + 4 → s.general rbp ≡ b → b + 112 ≡ 4 * (p + 16) → p + 4 ≤ 48
+        → Kept entry s c → Window (words l r) 3 0 1 2 p s → Filled (p + 16) c
+        → ((s' : Registers) (c' : Contents) → ((r : Register) → s'.general r ≡ s.general r) → Kept entry s' c'
+          → Window (words l r) 0 1 2 3 p' s' → Filled (p' + 16) c' → From this 17 s' c')
+        → From this 16 s c
+    at_16 p p' b s c later base spot lt kept now filled next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let next_is : (n : ℕ) → p ≤ n → n < p + 4 → words l r (16 + n) ≡ schedule_word (words l r n) (words l r (n + 1)) (words l r (n + 9)) (words l r (n + 14)) =
+          λ n ge is. expand_word (message l r 8) n omega (message_length l r 8) in
+        let four = four_more (words l r) p (s.vector 3) (s.vector 0) (s.vector 1) (s.vector 2) (s.vector 8) next_is now.a now.b now.c now.d now.zeros in
+        let more = fills {size = size32} {count = 4} filled λ k is.
+          lane-joined size32 k 4 (λ k. lane size32 k (stepped (s.vector 3) (s.vector 0) (s.vector 1) (s.vector 2) (s.vector 8))
+            + lane size32 k (joined size32 4 λ k. c 3 (80 + (p + 16) + k))) is ∙ rw (four k is) (added_constant c kept.tabled (p + 16) k omega is) in
+        let end : p + 16 + 4 ≡ p' + 16 = omega in
+        run (within 3 (80 + (p + 16)) omega (within 2 (p + 16) omega (next _ _ (λ r. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = λ k is. now.b k is ∙ ap (words l r) omega; b = λ k is. now.c k is ∙ ap (words l r) omega;
+            c = λ k is. now.d k is ∙ ap (words l r) omega; d = λ k is. four k is ∙ ap (words l r) omega; zeros = now.zeros;
+          })
+          (renamed end more))))
+
+    at_17 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 48 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r8 r9 r10 r11 rax rbx rcx rdx r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rdx r8 r9 r10 r11 rax rbx rcx r15 (first i') s' → From this 18 s' c)
+        → From this 17 s c
+    at_17 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_18 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 52 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rdx r8 r9 r10 r11 rax rbx rcx r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rcx rdx r8 r9 r10 r11 rax rbx r14 (first i') s' → From this 19 s' c)
+        → From this 18 s c
+    at_18 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_19 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 56 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rcx rdx r8 r9 r10 r11 rax rbx r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rbx rcx rdx r8 r9 r10 r11 rax r15 (first i') s' → From this 20 s' c)
+        → From this 19 s c
+    at_19 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_20 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 60 ≡ 4 * i → i < 64 → b < 192
+        → Kept entry s c → Held rbx rcx rdx r8 r9 r10 r11 rax r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b + 64 → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first i') s'
+          → (b + 64 < 192 → From this 1 s' c) × (192 ≤ b + 64 → From this 21 s' c))
+        → From this 20 s c
+    at_20 i i' b s c later base spot lt low kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        let both = next _ omega (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          }) in
+        run (within 2 i omega (λ more. both.0 grind_qf, λ done. both.1 grind_qf))
+
+    at_21 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 0 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r11 rax rbx rcx rdx r8 r9 r10 r15 (first i') s' → From this 22 s' c)
+        → From this 21 s c
+    at_21 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_22 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 4 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r11 rax rbx rcx rdx r8 r9 r10 r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r10 r11 rax rbx rcx rdx r8 r9 r14 (first i') s' → From this 23 s' c)
+        → From this 22 s c
+    at_22 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_23 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 8 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r10 r11 rax rbx rcx rdx r8 r9 r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r9 r10 r11 rax rbx rcx rdx r8 r15 (first i') s' → From this 24 s' c)
+        → From this 23 s c
+    at_23 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_24 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 12 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r9 r10 r11 rax rbx rcx rdx r8 r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r8 r9 r10 r11 rax rbx rcx rdx r14 (first i') s' → From this 25 s' c)
+        → From this 24 s c
+    at_24 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_25 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 16 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r8 r9 r10 r11 rax rbx rcx rdx r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rdx r8 r9 r10 r11 rax rbx rcx r15 (first i') s' → From this 26 s' c)
+        → From this 25 s c
+    at_25 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_26 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 20 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rdx r8 r9 r10 r11 rax rbx rcx r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rcx rdx r8 r9 r10 r11 rax rbx r14 (first i') s' → From this 27 s' c)
+        → From this 26 s c
+    at_26 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_27 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 24 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rcx rdx r8 r9 r10 r11 rax rbx r14 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rbx rcx rdx r8 r9 r10 r11 rax r15 (first i') s' → From this 28 s' c)
+        → From this 27 s c
+    at_27 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx)
+          (c 2 i) (s.general r14) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        run (within 2 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_28 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 28 ≡ 4 * i → i < 64 → b < 256
+        → Kept entry s c → Held rbx rcx rdx r8 r9 r10 r11 rax r15 (first i) s → c 2 i ≡ sum l r i
+        → ((s' : Registers) → s'.general rbp ≡ b + 32 → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first i') s'
+          → (b + 32 < 256 → From this 21 s' c) × (256 ≤ b + 32 → From this 29 s' c))
+        → From this 28 s c
+    at_28 i i' b s c later base spot lt low kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (first i) (sum l r i) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax)
+          (c 2 i) (s.general r15) (first_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : first i' ≡ step (first i) (sum l r i) = rw later (rounds_next iv constants (expand (message l r 8) 48) i) in
+        let both = next _ omega (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          }) in
+        run (within 2 i omega (λ more. both.0 grind_qf, λ done. both.1 grind_qf))
+
+    at_30 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 0 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (second i) s → c 3 i ≡ pad_sum i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r11 rax rbx rcx rdx r8 r9 r10 r15 (second i') s' → From this 31 s' c)
+        → From this 30 s c
+    at_30 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (second i) (pad_sum i) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11)
+          (c 3 i) (s.general r14) (second_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : second i' ≡ step (second i) (pad_sum i) = rw later (rounds_next mid constants (expand pad_block 48) i) in
+        run (within 3 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_31 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 4 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r11 rax rbx rcx rdx r8 r9 r10 r15 (second i) s → c 3 i ≡ pad_sum i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r10 r11 rax rbx rcx rdx r8 r9 r14 (second i') s' → From this 32 s' c)
+        → From this 31 s c
+    at_31 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (second i) (pad_sum i) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10)
+          (c 3 i) (s.general r15) (second_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : second i' ≡ step (second i) (pad_sum i) = rw later (rounds_next mid constants (expand pad_block 48) i) in
+        run (within 3 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_32 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 8 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r10 r11 rax rbx rcx rdx r8 r9 r14 (second i) s → c 3 i ≡ pad_sum i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r9 r10 r11 rax rbx rcx rdx r8 r15 (second i') s' → From this 33 s' c)
+        → From this 32 s c
+    at_32 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (second i) (pad_sum i) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9)
+          (c 3 i) (s.general r14) (second_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : second i' ≡ step (second i) (pad_sum i) = rw later (rounds_next mid constants (expand pad_block 48) i) in
+        run (within 3 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_33 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 12 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r9 r10 r11 rax rbx rcx rdx r8 r15 (second i) s → c 3 i ≡ pad_sum i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held r8 r9 r10 r11 rax rbx rcx rdx r14 (second i') s' → From this 34 s' c)
+        → From this 33 s c
+    at_33 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (second i) (pad_sum i) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8)
+          (c 3 i) (s.general r15) (second_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : second i' ≡ step (second i) (pad_sum i) = rw later (rounds_next mid constants (expand pad_block 48) i) in
+        run (within 3 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_34 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 16 ≡ 4 * i → i < 64
+        → Kept entry s c → Held r8 r9 r10 r11 rax rbx rcx rdx r14 (second i) s → c 3 i ≡ pad_sum i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rdx r8 r9 r10 r11 rax rbx rcx r15 (second i') s' → From this 35 s' c)
+        → From this 34 s c
+    at_34 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (second i) (pad_sum i) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx) (s.general rdx)
+          (c 3 i) (s.general r14) (second_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : second i' ≡ step (second i) (pad_sum i) = rw later (rounds_next mid constants (expand pad_block 48) i) in
+        run (within 3 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_35 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 20 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rdx r8 r9 r10 r11 rax rbx rcx r15 (second i) s → c 3 i ≡ pad_sum i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rcx rdx r8 r9 r10 r11 rax rbx r14 (second i') s' → From this 36 s' c)
+        → From this 35 s c
+    at_35 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (second i) (pad_sum i) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx) (s.general rcx)
+          (c 3 i) (s.general r15) (second_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : second i' ≡ step (second i) (pad_sum i) = rw later (rounds_next mid constants (expand pad_block 48) i) in
+        run (within 3 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_36 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 24 ≡ 4 * i → i < 64
+        → Kept entry s c → Held rcx rdx r8 r9 r10 r11 rax rbx r14 (second i) s → c 3 i ≡ pad_sum i
+        → ((s' : Registers) → s'.general rbp ≡ b → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rbx rcx rdx r8 r9 r10 r11 rax r15 (second i') s' → From this 37 s' c)
+        → From this 36 s c
+    at_36 i i' b s c later base spot lt kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (second i) (pad_sum i) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax) (s.general rbx)
+          (c 3 i) (s.general r14) (second_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : second i' ≡ step (second i) (pad_sum i) = rw later (rounds_next mid constants (expand pad_block 48) i) in
+        run (within 3 i omega (next _ base (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          })))
+
+    at_37 : (i i' b : ℕ) (s : Registers) (c : Contents) → i' ≡ i + 1 → s.general rbp ≡ b → b + 28 ≡ 4 * i → i < 64 → b < 256
+        → Kept entry s c → Held rbx rcx rdx r8 r9 r10 r11 rax r15 (second i) s → c 3 i ≡ pad_sum i
+        → ((s' : Registers) → s'.general rbp ≡ b + 32 → ((x : ℕ) → s'.vector x ≡ s.vector x) → Kept entry s' c
+          → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (second i') s'
+          → (b + 32 < 256 → From this 30 s' c) × (256 ≤ b + 32 → From this 38 s' c))
+        → From this 37 s c
+    at_37 i i' b s c later base spot lt low kept now load next =
+        let stack = kept.stack in let sums_at = kept.sums_at in let table_at = kept.table_at in
+        let t = turned (second i) (pad_sum i) (s.general rbx) (s.general rcx) (s.general rdx) (s.general r8) (s.general r9) (s.general r10) (s.general r11) (s.general rax)
+          (c 3 i) (s.general r15) (second_small i) now.a now.b now.c now.d now.e now.f now.g now.h load now.same in
+        let nx : second i' ≡ step (second i) (pad_sum i) = rw later (rounds_next mid constants (expand pad_block 48) i) in
+        let both = next _ omega (λ x. refl)
+          (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; frame = kept.frame; tabled = kept.tabled; })
+          (record {
+            a = t.0 ∙ ap (λ v. at v 0) (sym nx); b = now.a ∙ ap (λ v. at v 1) (sym nx); c = now.b ∙ ap (λ v. at v 2) (sym nx);
+            d = now.c ∙ ap (λ v. at v 3) (sym nx); e = t.1 ∙ ap (λ v. at v 4) (sym nx); f = now.e ∙ ap (λ v. at v 5) (sym nx);
+            g = now.f ∙ ap (λ v. at v 6) (sym nx); h = now.g ∙ ap (λ v. at v 7) (sym nx);
+            same = t.2 ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym nx);
+          }) in
+        run (within 3 i omega (λ more. both.0 grind_qf, λ done. both.1 grind_qf))
+
+    -- The feed-forward between the blocks.
+    at_29 : (s : Registers) (c : Contents) → Kept entry s c → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first 64) s → Filled 64 c
+        → ((s' : Registers) (c' : Contents) → s'.general rbp ≡ 0 → Kept entry s' c' → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (second 0) s'
+          → Middle (c' 5) → Filled 64 c' → From this 30 s' c')
+        → From this 29 s c
+    at_29 s c kept now filled next =
+        let stack = kept.stack in
+        let m0 : (s.general rax % 2 ^ 32 + 0x6a09e667) % 2 ^ 32 ≡ at mid 0 = rw (now.a) (omega (mid_at 0 omega, first_small 64 0 omega)) in
+        let m1 : (s.general rbx % 2 ^ 32 + 0xbb67ae85) % 2 ^ 32 ≡ at mid 1 = rw (now.b) (omega (mid_at 1 omega, first_small 64 1 omega)) in
+        let m2 : (s.general rcx % 2 ^ 32 + 0x3c6ef372) % 2 ^ 32 ≡ at mid 2 = rw (now.c) (omega (mid_at 2 omega, first_small 64 2 omega)) in
+        let m3 : (s.general rdx % 2 ^ 32 + 0xa54ff53a) % 2 ^ 32 ≡ at mid 3 = rw (now.d) (omega (mid_at 3 omega, first_small 64 3 omega)) in
+        let m4 : (s.general r8 % 2 ^ 32 + 0x510e527f) % 2 ^ 32 ≡ at mid 4 = rw (now.e) (omega (mid_at 4 omega, first_small 64 4 omega)) in
+        let m5 : (s.general r9 % 2 ^ 32 + 0x9b05688c) % 2 ^ 32 ≡ at mid 5 = rw (now.f) (omega (mid_at 5 omega, first_small 64 5 omega)) in
+        let m6 : (s.general r10 % 2 ^ 32 + 0x1f83d9ab) % 2 ^ 32 ≡ at mid 6 = rw (now.g) (omega (mid_at 6 omega, first_small 64 6 omega)) in
+        let m7 : (s.general r11 % 2 ^ 32 + 0x5be0cd19) % 2 ^ 32 ≡ at mid 7 = rw (now.h) (omega (mid_at 7 omega, first_small 64 7 omega)) in
+        let z = rounds_zero mid constants (expand pad_block 48) in
+        run (within 5 120 omega ( within 5 119 omega ( within 5 118 omega ( within 5 117 omega ( within 5 116 omega ( within 5 115 omega ( within 5 114 omega ( within 5 113 omega (
+          next _ _ refl
+            (record { stack = kept.stack; sums_at = kept.sums_at; table_at = kept.table_at; tabled = kept.tabled;
+              frame = (past 113 127 _ _ _ omega (past 114 127 _ _ _ omega (past 115 127 _ _ _ omega (past 116 127 _ _ _ omega (past 117 127 _ _ _ omega (past 118 127 _ _ _ omega (past 119 127 _ _ _ omega (past 120 127 _ _ _ omega (kept.frame.0)))))))),
+                past 113 126 _ _ _ omega (past 114 126 _ _ _ omega (past 115 126 _ _ _ omega (past 116 126 _ _ _ omega (past 117 126 _ _ _ omega (past 118 126 _ _ _ omega (past 119 126 _ _ _ omega (past 120 126 _ _ _ omega (kept.frame.1)))))))),
+                past 113 125 _ _ _ omega (past 114 125 _ _ _ omega (past 115 125 _ _ _ omega (past 116 125 _ _ _ omega (past 117 125 _ _ _ omega (past 118 125 _ _ _ omega (past 119 125 _ _ _ omega (past 120 125 _ _ _ omega (kept.frame.2)))))))),
+                past 113 124 _ _ _ omega (past 114 124 _ _ _ omega (past 115 124 _ _ _ omega (past 116 124 _ _ _ omega (past 117 124 _ _ _ omega (past 118 124 _ _ _ omega (past 119 124 _ _ _ omega (past 120 124 _ _ _ omega (kept.frame.3)))))))),
+                past 113 123 _ _ _ omega (past 114 123 _ _ _ omega (past 115 123 _ _ _ omega (past 116 123 _ _ _ omega (past 117 123 _ _ _ omega (past 118 123 _ _ _ omega (past 119 123 _ _ _ omega (past 120 123 _ _ _ omega (kept.frame.4)))))))),
+                past 113 122 _ _ _ omega (past 114 122 _ _ _ omega (past 115 122 _ _ _ omega (past 116 122 _ _ _ omega (past 117 122 _ _ _ omega (past 118 122 _ _ _ omega (past 119 122 _ _ _ omega (past 120 122 _ _ _ omega (kept.frame.5)))))))),
+                past 113 121 _ _ _ omega (past 114 121 _ _ _ omega (past 115 121 _ _ _ omega (past 116 121 _ _ _ omega (past 117 121 _ _ _ omega (past 118 121 _ _ _ omega (past 119 121 _ _ _ omega (past 120 121 _ _ _ omega (kept.frame.6))))))))); })
+            (record { a = m0 ∙ ap (λ v. at v 0) (sym z); b = m1 ∙ ap (λ v. at v 1) (sym z); c = m2 ∙ ap (λ v. at v 2) (sym z); d = m3 ∙ ap (λ v. at v 3) (sym z); e = m4 ∙ ap (λ v. at v 4) (sym z); f = m5 ∙ ap (λ v. at v 5) (sym z); g = m6 ∙ ap (λ v. at v 6) (sym z); h = m7 ∙ ap (λ v. at v 7) (sym z);
+              same = rw (m1, m2) (differ_is (at mid 1) (at mid 2) (rw (mid_at 1 omega) omega) (rw (mid_at 2 omega) omega))
+                ∙ ap (λ v. bit_xor (at v 1) (at v 2)) (sym z); })
+            (past 113 120 _ _ _ omega (past 114 120 _ _ _ omega (past 115 120 _ _ _ omega (past 116 120 _ _ _ omega (past 117 120 _ _ _ omega (past 118 120 _ _ _ omega (past 119 120 _ _ _ omega (here 120 _ _ omega ∙ m0))))))),
+              past 113 119 _ _ _ omega (past 114 119 _ _ _ omega (past 115 119 _ _ _ omega (past 116 119 _ _ _ omega (past 117 119 _ _ _ omega (past 118 119 _ _ _ omega (here 119 _ _ omega ∙ m1)))))),
+              past 113 118 _ _ _ omega (past 114 118 _ _ _ omega (past 115 118 _ _ _ omega (past 116 118 _ _ _ omega (past 117 118 _ _ _ omega (here 118 _ _ omega ∙ m2))))),
+              past 113 117 _ _ _ omega (past 114 117 _ _ _ omega (past 115 117 _ _ _ omega (past 116 117 _ _ _ omega (here 117 _ _ omega ∙ m3)))),
+              past 113 116 _ _ _ omega (past 114 116 _ _ _ omega (past 115 116 _ _ _ omega (here 116 _ _ omega ∙ m4))),
+              past 113 115 _ _ _ omega (past 114 115 _ _ _ omega (here 115 _ _ omega ∙ m5)),
+              past 113 114 _ _ _ omega (here 114 _ _ omega ∙ m6),
+              here 113 _ _ omega ∙ m7)
+            filled)))))))))
+
+    -- The digest, and the caller's registers.
+    at_38 : (s : Registers) (c : Contents) → Kept entry s c → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (second 64) s → Middle (c 5) → Filled 64 c → From this 38 s c
+    at_38 s c kept now middle filled =
+        let stack = kept.stack in let goes = kept.frame.6 in
+        let last = feed mid (second 64) 8 in
+        let filled0 : IsFilled 0 (c 4) (at (pair l r)) (c 4) = unfilled in
+        let x0 : (s.general rax + c 5 120) % 2 ^ 64 % 2 ^ 32 ≡ at last 0 =
+          rw (now.a, middle.0) (omega (feed_at mid (second 64) 8 0 omega (omega (feed_length iv (first 64) 8)), second_small 64 0 omega, mid_at 0 omega)) in
+        let filled1 = fills {size = size8} {count = 4} filled0 λ t is.
+          turned_byte ((s.general rax + c 5 120) % 2 ^ 64) t is ∙ rw (x0) (sym (digest_at last 8 0 t omega omega is)) in
+        let x1 : (s.general rbx + c 5 119) % 2 ^ 64 % 2 ^ 32 ≡ at last 1 =
+          rw (now.b, middle.1) (omega (feed_at mid (second 64) 8 1 omega (omega (feed_length iv (first 64) 8)), second_small 64 1 omega, mid_at 1 omega)) in
+        let filled2 = fills {size = size8} {count = 4} filled1 λ t is.
+          turned_byte ((s.general rbx + c 5 119) % 2 ^ 64) t is ∙ rw (x1) (sym (digest_at last 8 1 t omega omega is)) in
+        let x2 : (s.general rcx + c 5 118) % 2 ^ 64 % 2 ^ 32 ≡ at last 2 =
+          rw (now.c, middle.2) (omega (feed_at mid (second 64) 8 2 omega (omega (feed_length iv (first 64) 8)), second_small 64 2 omega, mid_at 2 omega)) in
+        let filled3 = fills {size = size8} {count = 4} filled2 λ t is.
+          turned_byte ((s.general rcx + c 5 118) % 2 ^ 64) t is ∙ rw (x2) (sym (digest_at last 8 2 t omega omega is)) in
+        let x3 : (s.general rdx + c 5 117) % 2 ^ 64 % 2 ^ 32 ≡ at last 3 =
+          rw (now.d, middle.3) (omega (feed_at mid (second 64) 8 3 omega (omega (feed_length iv (first 64) 8)), second_small 64 3 omega, mid_at 3 omega)) in
+        let filled4 = fills {size = size8} {count = 4} filled3 λ t is.
+          turned_byte ((s.general rdx + c 5 117) % 2 ^ 64) t is ∙ rw (x3) (sym (digest_at last 8 3 t omega omega is)) in
+        let x4 : (s.general r8 + c 5 116) % 2 ^ 64 % 2 ^ 32 ≡ at last 4 =
+          rw (now.e, middle.4) (omega (feed_at mid (second 64) 8 4 omega (omega (feed_length iv (first 64) 8)), second_small 64 4 omega, mid_at 4 omega)) in
+        let filled5 = fills {size = size8} {count = 4} filled4 λ t is.
+          turned_byte ((s.general r8 + c 5 116) % 2 ^ 64) t is ∙ rw (x4) (sym (digest_at last 8 4 t omega omega is)) in
+        let x5 : (s.general r9 + c 5 115) % 2 ^ 64 % 2 ^ 32 ≡ at last 5 =
+          rw (now.f, middle.5) (omega (feed_at mid (second 64) 8 5 omega (omega (feed_length iv (first 64) 8)), second_small 64 5 omega, mid_at 5 omega)) in
+        let filled6 = fills {size = size8} {count = 4} filled5 λ t is.
+          turned_byte ((s.general r9 + c 5 115) % 2 ^ 64) t is ∙ rw (x5) (sym (digest_at last 8 5 t omega omega is)) in
+        let x6 : (s.general r10 + c 5 114) % 2 ^ 64 % 2 ^ 32 ≡ at last 6 =
+          rw (now.g, middle.6) (omega (feed_at mid (second 64) 8 6 omega (omega (feed_length iv (first 64) 8)), second_small 64 6 omega, mid_at 6 omega)) in
+        let filled7 = fills {size = size8} {count = 4} filled6 λ t is.
+          turned_byte ((s.general r10 + c 5 114) % 2 ^ 64) t is ∙ rw (x6) (sym (digest_at last 8 6 t omega omega is)) in
+        let x7 : (s.general r11 + c 5 113) % 2 ^ 64 % 2 ^ 32 ≡ at last 7 =
+          rw (now.h, middle.7) (omega (feed_at mid (second 64) 8 7 omega (omega (feed_length iv (first 64) 8)), second_small 64 7 omega, mid_at 7 omega)) in
+        let filled8 = fills {size = size8} {count = 4} filled7 λ t is.
+          turned_byte ((s.general r11 + c 5 113) % 2 ^ 64) t is ∙ rw (x7) (sym (digest_at last 8 7 t omega omega is)) in
+        run (within 5 121 omega (within 5 120 omega (within 4 0 omega ( within 5 119 omega (within 4 4 omega ( within 5 118 omega (within 4 8 omega ( within 5 117 omega (within 4 12 omega ( within 5 116 omega (within 4 16 omega ( within 5 115 omega (within 4 20 omega ( within 5 114 omega (within 4 24 omega ( within 5 113 omega (within 4 28 omega (
+          within 5 127 omega ( within 5 126 omega ( within 5 125 omega ( within 5 124 omega ( within 5 123 omega ( within 5 122 omega (
+          (λ i. [ kept.stack i, kept.frame.0 i, kept.frame.1 i, kept.frame.2 i, kept.frame.3 i, kept.frame.4 i, kept.frame.5 i ]), tt,
+            (λ p lt. filled.below p lt ∙ sym (tab_at 64 (sum l r) p lt), ((λ p lt. filled8.below p lt), tt))))))))))))))))))))))))))
+
+    record AtC (n : ℕ) (s : Registers) (c : Contents) : Type 0 where
+      base : s.general rbp ≡ 32 * n
+      low : n < 8
+      kept : Kept entry s c
+      held : Held rax rbx rcx rdx r8 r9 r10 r11 r14 (second (8 * n)) s
+      middle : Middle (c 5)
+      filled : Filled 64 c
+
+    pad_at : (c : Contents) → ((p : ℕ) → c 3 p ≡ get_or table p 0) → (i : ℕ) → i < 64 → c 3 i ≡ pad_sum i
+    pad_at c tabled i lt = tabled i ∙ table_is.0 i lt
+
+    by_third : (left n : ℕ) (s : Registers) (c : Contents) → n + left ≡ 8 → AtC n s c → From this 30 s c
+    by_third zero n s c count now = absurd (omega (now.low))
+    by_third (suc left) n s0 c count now =
+        let low = now.low in let kept0 = now.kept in let h0 = now.held in let base0 = now.base in
+        let start : second (8 * n) ≡ second (8 * n + 0) = ap second omega in
+        at_30 (8 * n) (8 * n + 1) (32 * n) s0 c omega base0 omega omega kept0 h0 (pad_at c kept0.tabled (8 * n) omega) λ s1 base1 v1 kept1 h1.
+        at_31 (8 * n + 1) (8 * n + 2) (32 * n) s1 c omega base1 omega omega kept1 h1 (pad_at c kept1.tabled (8 * n + 1) omega) λ s2 base2 v2 kept2 h2.
+        at_32 (8 * n + 2) (8 * n + 3) (32 * n) s2 c omega base2 omega omega kept2 h2 (pad_at c kept2.tabled (8 * n + 2) omega) λ s3 base3 v3 kept3 h3.
+        at_33 (8 * n + 3) (8 * n + 4) (32 * n) s3 c omega base3 omega omega kept3 h3 (pad_at c kept3.tabled (8 * n + 3) omega) λ s4 base4 v4 kept4 h4.
+        at_34 (8 * n + 4) (8 * n + 5) (32 * n) s4 c omega base4 omega omega kept4 h4 (pad_at c kept4.tabled (8 * n + 4) omega) λ s5 base5 v5 kept5 h5.
+        at_35 (8 * n + 5) (8 * n + 6) (32 * n) s5 c omega base5 omega omega kept5 h5 (pad_at c kept5.tabled (8 * n + 5) omega) λ s6 base6 v6 kept6 h6.
+        at_36 (8 * n + 6) (8 * n + 7) (32 * n) s6 c omega base6 omega omega kept6 h6 (pad_at c kept6.tabled (8 * n + 6) omega) λ s7 base7 v7 kept7 h7.
+        at_37 (8 * n + 7) (8 * n + 8) (32 * n) s7 c omega base7 omega omega omega kept7 h7 (pad_at c kept7.tabled (8 * n + 7) omega) λ s8 base8 v8 kept8 h8.
+        ( (λ more. by_third left (n + 1) s8 c omega (record {
+            base = base8 ∙ omega; low = omega; kept = kept8; middle = now.middle; filled = now.filled;
+            held = subst (λ i. Held rax rbx rcx rdx r8 r9 r10 r11 r14 (second i) s8) omega h8; }))
+        , (λ done. at_38 s8 c kept8 (subst (λ i. Held rax rbx rcx rdx r8 r9 r10 r11 r14 (second i) s8) omega h8) now.middle now.filled) )
+
+    record AtB (n : ℕ) (s : Registers) (c : Contents) : Type 0 where
+      base : s.general rbp ≡ 32 * n
+      low : (6 ≤ n) × (n < 8)
+      kept : Kept entry s c
+      held : Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first (8 * n)) s
+      filled : Filled 64 c
+
+    by_second : (left n : ℕ) (s : Registers) (c : Contents) → n + left ≡ 8 → AtB n s c → From this 21 s c
+    by_second zero n s c count now = absurd (omega (now.low))
+    by_second (suc left) n s0 c count now =
+        let low = now.low in let kept0 = now.kept in let h0 = now.held in let base0 = now.base in
+        at_21 (8 * n) (8 * n + 1) (32 * n) s0 c omega base0 omega omega kept0 h0 (now.filled.below (8 * n) omega) λ s1 base1 v1 kept1 h1.
+        at_22 (8 * n + 1) (8 * n + 2) (32 * n) s1 c omega base1 omega omega kept1 h1 (now.filled.below (8 * n + 1) omega) λ s2 base2 v2 kept2 h2.
+        at_23 (8 * n + 2) (8 * n + 3) (32 * n) s2 c omega base2 omega omega kept2 h2 (now.filled.below (8 * n + 2) omega) λ s3 base3 v3 kept3 h3.
+        at_24 (8 * n + 3) (8 * n + 4) (32 * n) s3 c omega base3 omega omega kept3 h3 (now.filled.below (8 * n + 3) omega) λ s4 base4 v4 kept4 h4.
+        at_25 (8 * n + 4) (8 * n + 5) (32 * n) s4 c omega base4 omega omega kept4 h4 (now.filled.below (8 * n + 4) omega) λ s5 base5 v5 kept5 h5.
+        at_26 (8 * n + 5) (8 * n + 6) (32 * n) s5 c omega base5 omega omega kept5 h5 (now.filled.below (8 * n + 5) omega) λ s6 base6 v6 kept6 h6.
+        at_27 (8 * n + 6) (8 * n + 7) (32 * n) s6 c omega base6 omega omega kept6 h6 (now.filled.below (8 * n + 6) omega) λ s7 base7 v7 kept7 h7.
+        at_28 (8 * n + 7) (8 * n + 8) (32 * n) s7 c omega base7 omega omega omega kept7 h7 (now.filled.below (8 * n + 7) omega) λ s8 base8 v8 kept8 h8.
+        ( (λ more. by_second left (n + 1) s8 c omega (record {
+            base = base8 ∙ omega; low = omega; kept = kept8; filled = now.filled;
+            held = subst (λ i. Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first i) s8) omega h8; }))
+        , (λ done. at_29 s8 c kept8 (subst (λ i. Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first i) s8) omega h8) now.filled
+            λ s9 c9 base9 kept9 h9 middle9 filled9. by_third 8 0 s9 c9 omega (record {
+              base = base9; low = omega; kept = kept9; middle = middle9; filled = filled9; held = h9; })) )
+
+    record AtA (n : ℕ) (s : Registers) (c : Contents) : Type 0 where
+      base : s.general rbp ≡ 64 * n
+      low : n < 3
+      kept : Kept entry s c
+      held : Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first (16 * n)) s
+      window : Window (words l r) 0 1 2 3 (16 * n) s
+      filled : Filled (16 * n + 16) c
+
+    by_first : (left n : ℕ) (s : Registers) (c : Contents) → n + left ≡ 3 → AtA n s c → From this 1 s c
+    by_first zero n s c count now = absurd (omega (now.low))
+    by_first (suc left) n s0 c0 count now =
+        let low = now.low in
+        at_1 (16 * n) (16 * n + 4) (64 * n) s0 c0 omega (now.base) omega omega now.kept (now.window) now.filled λ t0 c1 g0 k0 w0 f0.
+        at_2 (16 * n) (16 * n + 1) (64 * n) t0 c1 omega (g0 rbp ∙ now.base) omega omega k0 (moved g0 now.held) (f0.below (16 * n) omega) λ s1 base1 v1 kept1 h1.
+        at_3 (16 * n + 1) (16 * n + 2) (64 * n) s1 c1 omega (base1) omega omega kept1 (h1) (f0.below (16 * n + 1) omega) λ s2 base2 v2 kept2 h2.
+        at_4 (16 * n + 2) (16 * n + 3) (64 * n) s2 c1 omega (base2) omega omega kept2 (h2) (f0.below (16 * n + 2) omega) λ s3 base3 v3 kept3 h3.
+        at_5 (16 * n + 3) (16 * n + 4) (64 * n) s3 c1 omega (base3) omega omega kept3 (h3) (f0.below (16 * n + 3) omega) λ s4 base4 v4 kept4 h4.
+        at_6 (16 * n + 4) (16 * n + 8) (64 * n) s4 c1 omega (base4) omega omega kept4 (seen (λ x. v4 x ∙ v3 x ∙ v2 x ∙ v1 x) w0) f0 λ t1 c2 g1 k1 w1 f1.
+        at_7 (16 * n + 4) (16 * n + 5) (64 * n) t1 c2 omega (g1 rbp ∙ base4) omega omega k1 (moved g1 h4) (f1.below (16 * n + 4) omega) λ s5 base5 v5 kept5 h5.
+        at_8 (16 * n + 5) (16 * n + 6) (64 * n) s5 c2 omega (base5) omega omega kept5 (h5) (f1.below (16 * n + 5) omega) λ s6 base6 v6 kept6 h6.
+        at_9 (16 * n + 6) (16 * n + 7) (64 * n) s6 c2 omega (base6) omega omega kept6 (h6) (f1.below (16 * n + 6) omega) λ s7 base7 v7 kept7 h7.
+        at_10 (16 * n + 7) (16 * n + 8) (64 * n) s7 c2 omega (base7) omega omega kept7 (h7) (f1.below (16 * n + 7) omega) λ s8 base8 v8 kept8 h8.
+        at_11 (16 * n + 8) (16 * n + 12) (64 * n) s8 c2 omega (base8) omega omega kept8 (seen (λ x. v8 x ∙ v7 x ∙ v6 x ∙ v5 x) w1) f1 λ t2 c3 g2 k2 w2 f2.
+        at_12 (16 * n + 8) (16 * n + 9) (64 * n) t2 c3 omega (g2 rbp ∙ base8) omega omega k2 (moved g2 h8) (f2.below (16 * n + 8) omega) λ s9 base9 v9 kept9 h9.
+        at_13 (16 * n + 9) (16 * n + 10) (64 * n) s9 c3 omega (base9) omega omega kept9 (h9) (f2.below (16 * n + 9) omega) λ s10 base10 v10 kept10 h10.
+        at_14 (16 * n + 10) (16 * n + 11) (64 * n) s10 c3 omega (base10) omega omega kept10 (h10) (f2.below (16 * n + 10) omega) λ s11 base11 v11 kept11 h11.
+        at_15 (16 * n + 11) (16 * n + 12) (64 * n) s11 c3 omega (base11) omega omega kept11 (h11) (f2.below (16 * n + 11) omega) λ s12 base12 v12 kept12 h12.
+        at_16 (16 * n + 12) (16 * n + 16) (64 * n) s12 c3 omega (base12) omega omega kept12 (seen (λ x. v12 x ∙ v11 x ∙ v10 x ∙ v9 x) w2) f2 λ t3 c4 g3 k3 w3 f3.
+        at_17 (16 * n + 12) (16 * n + 13) (64 * n) t3 c4 omega (g3 rbp ∙ base12) omega omega k3 (moved g3 h12) (f3.below (16 * n + 12) omega) λ s13 base13 v13 kept13 h13.
+        at_18 (16 * n + 13) (16 * n + 14) (64 * n) s13 c4 omega (base13) omega omega kept13 (h13) (f3.below (16 * n + 13) omega) λ s14 base14 v14 kept14 h14.
+        at_19 (16 * n + 14) (16 * n + 15) (64 * n) s14 c4 omega (base14) omega omega kept14 (h14) (f3.below (16 * n + 14) omega) λ s15 base15 v15 kept15 h15.
+        at_20 (16 * n + 15) (16 * n + 16) (64 * n) s15 c4 omega (base15) omega omega omega kept15 (h15) (f3.below (16 * n + 15) omega) λ s16 base16 v16 kept16 h16.
+        ( (λ more. by_first left (n + 1) s16 c4 omega (record {
+            base = base16 ∙ omega; low = omega; kept = kept16; filled = renamed omega f3;
+            held = subst (λ i. Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first i) s16) omega h16;
+            window = subst (λ p. Window (words l r) 0 1 2 3 p s16) omega (seen (λ x. v16 x ∙ v15 x ∙ v14 x ∙ v13 x) w3); }))
+        , (λ done. by_second 2 6 s16 c4 omega (record {
+            base = base16 ∙ omega; low = omega; kept = kept16; filled = renamed omega f3;
+            held = subst (λ i. Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first i) s16) omega h16; })) )
+
+  opened : {s : Registers} → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (iv) s → Held rax rbx rcx rdx r8 r9 r10 r11 r14 (first 0) s
+  opened {s = s} now = subst (λ v. Held rax rbx rcx rdx r8 r9 r10 r11 r14 (v) s) (sym (rounds_zero iv constants (expand (message l r 8) 48))) now
+
+  message_word : (i : ℕ) → i < 8 → (words l r i ≡ read32 l (4 * i)) × (words l r (8 + i) ≡ read32 r (4 * i))
+  message_word i lt =
+      let at_both = message_at l r 8 i lt omega in
+      let same : 8 + i ≡ i + 8 = omega in
+      (expand_early (message l r 8) i omega ∙ at_both.0, rw same (expand_early (message l r 8) (i + 8) omega ∙ at_both.1))
+
+  pub implements : AreValid arguments → Implements (assembly.sha256-single-body {𝓁}) arguments none
+      λ _ left. (left.0 ≡ sums l r) × (left.1.0 ≡ pair l r)
+  implements valid = record {
+    result = tt;
+    left = (sums l r, (pair l r, tt));
+    is_valid = (tt, ((tab_length 64 (sum l r), λ i lt. rw (tab_at 64 (sum l r) i lt) omega),
+      ((digest_length (feed mid (second 64) 8) 8, λ p lt.
+          let spot : p ≡ 4 * (p / 4) + p % 4 = omega in
+          rw spot (rw (digest_at (feed mid (second 64) 8) 8 (p / 4) (p % 4) omega omega omega) omega)), tt)));
+    is_allowed = (refl, refl);
+    is_only = λ _ _ _ same. (refl, λ i. (same.0 i, (same.1 i, tt)));
+    computes = begin omega λ entry known.
+        let passes = known.passes in let top = known.are_words rsp in
+        let c = found_in entry call in
+        let mask = turning (c 3) (λ i is. table_is.1 i is) in
+        let blank : Four _ λ _. 0 = λ k lt. crossed (own (entry.vector 8)) (own (entry.vector 8)) k omega ∙ bit_xor_self _ in
+        let w0 : Four _ λ k. words l r (0 + k) = λ k lt.
+          let spot : 0 + 4 * k ≡ 4 * (0 + k) = omega in let place : (0 + k) ≡ 0 + k = omega in
+          loaded_words 0 (c 0) mask (λ t is. valid.0.1 _ omega) k lt ∙ ap (read4 (c 0)) spot
+          ∙ sym (message_word (0 + k) omega).0 ∙ ap (words l r) place in
+        let w1 : Four _ λ k. words l r (4 + k) = λ k lt.
+          let spot : 16 + 4 * k ≡ 4 * (4 + k) = omega in let place : (4 + k) ≡ 4 + k = omega in
+          loaded_words 16 (c 0) mask (λ t is. valid.0.1 _ omega) k lt ∙ ap (read4 (c 0)) spot
+          ∙ sym (message_word (4 + k) omega).0 ∙ ap (words l r) place in
+        let w2 : Four _ λ k. words l r (8 + k) = λ k lt.
+          let spot : 0 + 4 * k ≡ 4 * (0 + k) = omega in let place : 8 + (0 + k) ≡ 8 + k = omega in
+          loaded_words 0 (c 1) mask (λ t is. valid.1.0.1 _ omega) k lt ∙ ap (read4 (c 1)) spot
+          ∙ sym (message_word (0 + k) omega).1 ∙ ap (words l r) place in
+        let w3 : Four _ λ k. words l r (12 + k) = λ k lt.
+          let spot : 16 + 4 * k ≡ 4 * (4 + k) = omega in let place : 8 + (4 + k) ≡ 12 + k = omega in
+          loaded_words 16 (c 1) mask (λ t is. valid.1.0.1 _ omega) k lt ∙ ap (read4 (c 1)) spot
+          ∙ sym (message_word (4 + k) omega).1 ∙ ap (words l r) place in
+        let filled0 : IsFilled 0 (λ p. get_or kw p 0) (sum l r) (c 2) = unfilled in
+        let filled1 = fills {size = size32} {count = 4} filled0 λ k is.
+          lane-joined size32 k 4 (λ k. lane size32 k _ + lane size32 k (joined size32 4 λ k. c 3 (80 + 0 + k))) is
+          ∙ rw (w0 k is) (added_constant valid entry (omega) c (λ p. refl) 0 k omega is) in
+        let filled2 = fills {size = size32} {count = 4} filled1 λ k is.
+          lane-joined size32 k 4 (λ k. lane size32 k _ + lane size32 k (joined size32 4 λ k. c 3 (80 + 4 + k))) is
+          ∙ rw (w1 k is) (added_constant valid entry (omega) c (λ p. refl) 4 k omega is) in
+        let filled3 = fills {size = size32} {count = 4} filled2 λ k is.
+          lane-joined size32 k 4 (λ k. lane size32 k _ + lane size32 k (joined size32 4 λ k. c 3 (80 + 8 + k))) is
+          ∙ rw (w2 k is) (added_constant valid entry (omega) c (λ p. refl) 8 k omega is) in
+        let filled4 = fills {size = size32} {count = 4} filled3 λ k is.
+          lane-joined size32 k 4 (λ k. lane size32 k _ + lane size32 k (joined size32 4 λ k. c 3 (80 + 12 + k))) is
+          ∙ rw (w3 k is) (added_constant valid entry (omega) c (λ p. refl) 12 k omega is) in
+        within 5 127 omega ( within 5 126 omega ( within 5 125 omega ( within 5 124 omega ( within 5 123 omega ( within 5 122 omega ( within 5 121 omega (within 3 64 omega (
+        within 0 0 omega (within 3 80 omega (within 2 0 omega ( within 0 16 omega (within 3 84 omega (within 2 4 omega ( within 1 0 omega (within 3 88 omega (within 2 8 omega ( within 1 16 omega (within 3 92 omega (within 2 12 omega (
+          by_first valid entry omega 3 0 _ _ omega (record {
+            base = refl; low = omega;
+            kept = record { stack = refl; sums_at = refl; table_at = refl; tabled = λ p. refl;
+              frame = (past 121 127 _ _ _ omega (past 122 127 _ _ _ omega (past 123 127 _ _ _ omega (past 124 127 _ _ _ omega (past 125 127 _ _ _ omega (past 126 127 _ _ _ omega (here 127 _ _ (known.are_words rbx))))))),
+                past 121 126 _ _ _ omega (past 122 126 _ _ _ omega (past 123 126 _ _ _ omega (past 124 126 _ _ _ omega (past 125 126 _ _ _ omega (here 126 _ _ (known.are_words rbp)))))),
+                past 121 125 _ _ _ omega (past 122 125 _ _ _ omega (past 123 125 _ _ _ omega (past 124 125 _ _ _ omega (here 125 _ _ (known.are_words r12))))),
+                past 121 124 _ _ _ omega (past 122 124 _ _ _ omega (past 123 124 _ _ _ omega (here 124 _ _ (known.are_words r13)))),
+                past 121 123 _ _ _ omega (past 122 123 _ _ _ omega (here 123 _ _ (known.are_words r14))),
+                past 121 122 _ _ _ omega (here 122 _ _ (known.are_words r15)),
+                here 121 _ _ (known.are_words r8)); };
+            held = opened (record { a = refl; b = refl; c = refl; d = refl; e = refl; f = refl; g = refl; h = refl; same = refl; });
+            window = record { a = w0; b = w1; c = w2; d = w3; zeros = blank; };
+            filled = filled4;
+          })))))))))))))))))))));
+  }

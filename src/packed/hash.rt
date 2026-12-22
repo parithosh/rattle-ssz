@@ -968,12 +968,14 @@ fn settle(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], k: usize, root: R
 }
 
 #[total]
-fn hash_one(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], k: usize)
+fn hash_one(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], k: usize, wide: bool, kw: &mut [u32; 64])
     ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
     if loaded(rows, ready, jobs, k) {
         let q = jobs[k];
-        settle(rows, ready, jobs, k, sha256::pair(rows[q.left], rows[q.right]));
+        let (left, right) = (&rows[q.left], &rows[q.right]);
+        let root = if wide { sha256::hash1(left, right, kw) } else { sha256::pair(*left, *right) };
+        settle(rows, ready, jobs, k, root);
     }
 }
 
@@ -1078,14 +1080,19 @@ fn hash_wide(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32],
 // A batch of up to sixteen jobs, through the kernel that suits its size.
 #[inline(always)]
 #[total]
-fn hash_batch(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32], wide: bool, lanes: &[core::simd::u32x8; 64], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512])
+fn hash_batch(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], batch: &[u32], wide: bool, lanes: &[core::simd::u32x8; 64], messages: &mut [u8; 1024], sched: &mut [u32; 1024], digests: &mut [u8; 512], kw: &mut [u32; 64])
     requires { (length batch.now ≤ 16) × ((wide ≡ false) → (j : ℕ) → j < 8 → specs.column lanes.now j ≡ specs.expand specs.pad_block 48) }
     ensures { (vs : specs.Table) → specs.InOrder 0 (length vs) jobs.now → specs.Partial vs jobs.now rows.old ready.old → specs.Partial vs jobs.now rows.new ready.new }
 {
-    if batch.len() == 1 {
-        hash_one(rows, ready, jobs, batch[0] as usize);
+    if batch.len() == 1 || wide && batch.len() == 2 {
+        // Two single hashes take less time than a wide batch.
+        let mut j = 0;
+        while j < batch.len() {
+            hash_one(rows, ready, jobs, batch[j] as usize, wide, kw);
+            j += 1;
+        }
     } else if wide {
-        // Even for two jobs: one wide batch takes less time than eight lanes do, or two single hashes.
+        // Even for three jobs: one wide batch takes less time than eight lanes do.
         hash_wide(rows, ready, jobs, batch, messages, sched, digests);
     } else if batch.len() <= 8 {
         hash_lanes(rows, ready, jobs, batch, lanes);
@@ -1136,6 +1143,7 @@ fn run(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], order: Order, wide: 
     let mut messages = [0; 1024];
     let mut sched = [0; 1024];
     let mut digests = [0; 512];
+    let mut kw = [0; 64];
     if order.on {
         let (slots, taken, done) = order.batches();
         let mut i = 0;
@@ -1144,7 +1152,7 @@ fn run(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], order: Order, wide: 
             if t < slots.len() && t < taken.len() {
                 let n = if taken[t] < 16 { taken[t] as usize } else { 16 };
                 let batch = slots[t].split_at(n).0;
-                hash_batch(rows, ready, jobs, batch, wide, &lanes, &mut messages, &mut sched, &mut digests);
+                hash_batch(rows, ready, jobs, batch, wide, &lanes, &mut messages, &mut sched, &mut digests, &mut kw);
             }
             i += 1;
         }
@@ -1158,7 +1166,7 @@ fn run(rows: &mut [Root], ready: &mut [bool], jobs: &[Job], order: Order, wide: 
             while t < taken.len() && t < slots.len() {
                 let n = if taken[t] < 16 { taken[t] as usize } else { 16 };
                 let batch = slots[t].split_at(n).0;
-                hash_batch(rows, ready, jobs, batch, wide, &lanes, &mut messages, &mut sched, &mut digests);
+                hash_batch(rows, ready, jobs, batch, wide, &lanes, &mut messages, &mut sched, &mut digests, &mut kw);
                 t += 1;
             }
             from += size;

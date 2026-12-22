@@ -1,6 +1,6 @@
 -- One pair hashed on its own, as fast as scalar code allows: the round constants are added to the schedule
 -- before the rounds, the padding block's sum is a table, and the rounds run eight at a time.
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌^◌, ◌%◌, bit_and, bit_xor
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌^◌, ◌%◌, ◌*◌, bit_and, bit_xor
 from std.List use List, [], ◌∷◌, ◌++◌
 from native.List use get_elem?
 from std.Option use some
@@ -8,7 +8,8 @@ from native.List use length, length-append, get_or-append, get_or-append_right, 
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
 from native.Bits use eq_of_test_bit-eq, digit_laws
-from package.Rattle.ssz.specs use step, rounds, at, expand, pad_block, constants
+from package.Rattle.ssz.specs use step, rounds, at, expand, iv, message, pad_block, constants
+from package.Rattle.ssz.specs.Wide use tab
 
 -- n rounds from round i, with `kw` holding each round's constant and schedule word already added.
 unfoldable pub run : List ℕ → List ℕ → ℕ → ℕ → List ℕ
@@ -107,3 +108,50 @@ run_eight_by v kw j r1 r2 r3 r4 r5 r6 r7 r8 x1 x2 x3 x4 x5 x6 x7 x8 k1 k2 k3 k4 
       e8 ∙ ap (λ u. step u x8) (e7 ∙ ap (λ u. step u x7) (e6 ∙ ap (λ u. step u x6) (e5 ∙ ap (λ u. step u x5)
         (e4 ∙ ap (λ u. step u x4) (e3 ∙ ap (λ u. step u x3) (e2 ∙ ap (λ u. step u x2) e1)))))) in
     chain ∙ sym (rw (← k1', ← k2, ← k3, ← k4, ← k5, ← k6, ← k7, ← k8) (run_eight v kw j))
+
+-- What the machine code of `single` reads: the sums of the padding block's rounds, then the order of a word's bytes, and
+-- then the constants.
+abbrev pub Table : List ℕ → Type 0
+Table t = ((i : ℕ) → i < 64 → at t i ≡ pad_sum i)
+    × ((i : ℕ) → i < 16 → at t (64 + i) ≡ 0x00010203 + 0x04040404 * (i % 4))
+    × ((i : ℕ) → i < 64 → at t (80 + i) ≡ at constants i)
+
+-- A pair's schedule, and its first block's sums: each round's constant and word.
+abbrev pub words : (l r : List ℕ) → ℕ → ℕ
+words l r i = at (expand (message l r 8) 48) i
+
+abbrev pub sum : (l r : List ℕ) → ℕ → ℕ
+sum l r i = (at constants i + words l r i) % 2 ^ 32
+
+abbrev pub sums : (l r : List ℕ) → List ℕ
+sums l r = tab 64 (sum l r)
+
+next_small : (v : List ℕ) (kw : ℕ) → ((j : ℕ) → j < 8 → at v j < 2 ^ 32) → (j : ℕ) → j < 8 → at (step v kw) j < 2 ^ 32
+next_small v kw small zero lt = omega
+next_small v kw small (suc zero) lt = small 0 omega
+next_small v kw small (suc (suc zero)) lt = small 1 omega
+next_small v kw small (suc (suc (suc zero))) lt = small 2 omega
+next_small v kw small (suc (suc (suc (suc zero)))) lt = omega
+next_small v kw small (suc (suc (suc (suc (suc zero))))) lt = small 4 omega
+next_small v kw small (suc (suc (suc (suc (suc (suc zero)))))) lt = small 5 omega
+next_small v kw small (suc (suc (suc (suc (suc (suc (suc zero))))))) lt = small 6 omega
+next_small v kw small (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) lt = absurd omega
+
+-- Rounds from words leave words.
+pub rounds_small : (s k w : List ℕ) (n : ℕ) → ((j : ℕ) → j < 8 → at s j < 2 ^ 32) →
+    (j : ℕ) → j < 8 → at (rounds s k w n) j < 2 ^ 32
+unfolding rounds
+rounds_small s k w zero small = small
+rounds_small s k w (suc n) small =
+    next_small (rounds s k w n) ((at k n + at w n) % 2 ^ 32) (rounds_small s k w n small)
+
+pub iv_small : (j : ℕ) → j < 8 → at iv j < 2 ^ 32
+iv_small zero lt = omega
+iv_small (suc zero) lt = omega
+iv_small (suc (suc zero)) lt = omega
+iv_small (suc (suc (suc zero))) lt = omega
+iv_small (suc (suc (suc (suc zero)))) lt = omega
+iv_small (suc (suc (suc (suc (suc zero))))) lt = omega
+iv_small (suc (suc (suc (suc (suc (suc zero)))))) lt = omega
+iv_small (suc (suc (suc (suc (suc (suc (suc zero))))))) lt = omega
+iv_small (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) lt = absurd omega
