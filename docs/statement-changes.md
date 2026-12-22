@@ -1,6 +1,6 @@
 # Statement changes
 
-## Gloas at consensus-specs v1.7.0 (branch gloas-1.7, base f80370a)
+## Gloas at consensus-specs v1.7.0 (branch gloas-1.7, base f80370a, approved and merged)
 
 The Gloas types changed in the specification, so our Gloas schemas did, and every theorem about them now speaks of the v1.7.0 types. `tools/theorems.py f80370a` lists 21 differences, all in Gloas. The types cause all of them:
 
@@ -14,7 +14,7 @@ New statements: the contracts of the new Gloas structs, `gloas_envelopes_covered
 
 `deneb_described`, `electra_described`, `fulu_described` and `gloas_described` (refine/Beacon.antt) are new. No statement changed for them. The translated EthLib library now holds EthLib's consensus containers too, still at pin 91199f4, so tools/check-spec.sh needs a tree from the current tools/gen-ethlib.sh. The translator named three EthLib lemmas differently in the larger tree, and refine/Gindex.antt and refine/Inherit.antt follow.
 
-## Deneb at consensus-specs v1.7.0 (branch gloas-1.7)
+## Deneb at consensus-specs v1.7.0 (branch gloas-1.7, approved and merged)
 
 This corrects a schema definition. `deneb_BeaconBlockBody true`, the minimal preset's block body, held at most 32 blob commitments, as consensus-specs v1.5.0 had it. From v1.6.0-beta.0 on the bound is 4096, as on mainnet. The old schema gave every minimal Deneb block a root that today's specification does not, and it refused bodies with 33 or more commitments.
 
@@ -97,7 +97,7 @@ Two behaviors change without a weaker or different contract. `ValueDecoder::feed
 
 # Statement change on hardening
 
-**Please approve this statement change.** A size expression may now have at most 2000 parentheses open at once. The parser recurses once for each, so a line of 36,000 used to overflow the stack.
+Approved and merged. A size expression may now have at most 2000 parentheses open at once. The parser recurses once for each, so a line of 36,000 used to overflow the stack.
 
 | Definition (specs/Expr.antt) | Old | New |
 | --- | --- | --- |
