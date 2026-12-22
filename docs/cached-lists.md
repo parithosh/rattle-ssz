@@ -69,3 +69,50 @@ An item must also have no way to change through a shared reference, such as a `C
 
 **In an ordinary `rustc` build, you trust them.** The annotations are stripped, so the compiler doesn't check them. A method that breaks its promise gives a wrong root or encoding, or a panic. It can't corrupt memory, since these lists and the hashing below them contain no `unsafe`. Test each type against the plain struct: write random items, and compare `ssz_encode` and `hash_tree_root` with those of the generic codec, as [src/cached_tests.rs](../src/cached_tests.rs) does.
 
+## How fast, and how to measure it
+
+All times are from one core of a 2.6 GHz Xeon with AVX-512, with the proved AVX-512 build of commit 552a508. Lighthouse is v8.3.3 (57c2abc1), and Silver is 81d5b27.
+
+**A real block.** Mainnet's finalized Fulu state at slot 15,925,280 has 2,425,626 validators. The next block changes 529 balances, 21,325 participation flags, three roots, one eth1 vote and the small fields.
+
+| | Ours | Silver | Lighthouse |
+|---|---|---|---|
+| The block's writes and the new root | 9.3 ms | 3.1 ms, with its commit | 81 ms |
+| The root when nothing changed | 0.012 ms | 0.032 ms | 0.33 ms |
+| Memory for the state and its hashes | 178 bytes a validator | not measured | 389 bytes a validator |
+| Memory for each further state, a block later | 3.8 MB | not measured | 4.4 MB |
+
+Our memory is what the process's resident memory grew by. Lighthouse's is what its allocator handed out.
+
+**A chain of ordinary slots.** Each slot sets the slot number, the latest header, two roots, one randao mix, 528 balances and the participation of 1/32 of the validators, all at random indices.
+
+| 100,000 validators | Ours | Silver, with its commit |
+|---|---|---|
+| Fulu: nothing changed, one balance, a slot | 12, 32, 1,521 µs | 24, 32, 523 µs |
+| Gloas: nothing changed, one balance, a slot | 18, 32, 1,536 µs | 65, 78, 626 µs |
+
+To measure again:
+
+1. **Get the state and the block.** Take a finalized state and the block after it from a beacon node, or from a public checkpoint provider that still has them. Ours was slot 15,925,280, with state root `4e31c63b…1bb6`. The block after it has state root `9fb9c6f4…30fb`, and the program below prints both roots, so you can compare them with the blocks' own.
+
+   ```sh
+   curl -H 'Accept: application/octet-stream' -o state.ssz "$NODE/eth/v2/debug/beacon/states/15925280"
+   curl -H 'Accept: application/octet-stream' -o block.ssz "$NODE/eth/v2/beacon/blocks/15925281"
+   ```
+
+2. **Apply the block** with Lighthouse's `lcli`, which gives `post.ssz`:
+
+   ```sh
+   lcli --network mainnet transition-blocks --pre-state-path state.ssz --block-path block.ssz --post-state-output-path post.ssz
+   ```
+
+3. **Build and run** the timing program on a quiet core. `slots` also takes a Gloas state. The 100,000-validator states come from the Silver harness: `bench_ssz gen DIR fulu-state-sanity 100000 OUT`, from the post state of the consensus-spec-tests' `full_random_operations_2`.
+
+   ```sh
+   bazel build --define=processor=avx512 //bench/cached
+   taskset -c 5 bazel-bin/bench/cached/cached block DIR        # DIR has state.ssz and post.ssz
+   taskset -c 5 bazel-bin/bench/cached/cached slots fulu STATE
+   taskset -c 5 bazel-bin/bench/cached/cached lists
+   ```
+
+4. **Run the others.** Their harnesses are in [bench/cached/peers](../bench/cached/peers), and they apply the same block. `silver-states.rs` is a crate in Silver's workspace, built with `--profile release-prod`: `bench_ssz DIR state any Block DIR/post.ssz`. `lighthouse.rs` needs a Lighthouse checkout beside it, and runs with `RAYON_NUM_THREADS=1`.
