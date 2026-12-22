@@ -1,0 +1,1588 @@
+#![dialect(Rust)]
+
+//! Lists that keep the hashes of their trees, and share what is unchanged with their clones.
+
+ghost { use Rattle.ssz.specs.Cached };
+ghost { use Rattle.ssz.specs.Structs };
+ghost { use Rattle.ssz.specs.StructsList };
+ghost { from std.List use map };
+ghost { from native.List use set, get_elem? };
+ghost { from native.Bool use ltb };
+
+pub mod deneb;
+pub mod electra;
+pub mod fulu;
+pub mod gloas;
+
+use std::sync::Arc;
+use crate::{Error, Root, Schema, append_bytes, merkle::padding};
+use crate::packed::hash::{Plan, Ref, finish, finish_rows, start};
+use crate::sha256::pair;
+use crate::structs::{Fixed, ZEROS, fit_depth, uint64_root};
+
+/// An SSZ type of one width, as an item of a list that keeps its hashes. Nothing here names a type that is private to
+/// this crate, so that a client can implement it for its own.
+pub trait Item: Sized {
+    ghost schema: { specs.Schema };
+    ghost value: { Self → specs.Value };
+    ghost width: { ℕ };
+
+    /// The bytes that an item writes. Whole basic items fill a chunk.
+    fn width() -> usize
+        ensures { (result ≡ width) × Cached.Item schema width × (width < 2 ^ 32) × (specs.fixed schema ≡ Some width) × specs.Valid schema }
+    ;
+
+    /// Whether the type is a number or a boolean, so that items share chunks.
+    fn basic() -> bool
+        ensures { result ≡ specs.basic schema }
+    ;
+
+    fn read(bytes: &[u8]) -> Result<Self, Error>
+        requires { length bytes.now ≡ width }
+        ensures { let r = specs.read_value schema bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ;
+
+    /// The item's bytes, into a slice of the width.
+    fn put(&self, out: &mut [u8])
+        requires { length out.old ≡ width }
+        ensures { out.new ≡ (specs.write_value schema (value self.now)).1 }
+    ;
+
+    /// The items' bytes one after another, if they lie in memory so.
+    #[total]
+    fn raw(_items: &[Self]) -> Option<&[u8]>
+        ensures { elim result [ None ↦ ⊤ | Some b ↦ let a = StructsList.uniform_writes schema (specs.values (map value _items.now)) in a.0 × StructsList.Widths width a.1 × (b.now ≡ StructsList.joined a.1) ] }
+    {
+        None
+    }
+
+    fn root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree schema (value self.now) false []) }
+    ;
+
+    /// The schemas of a record's fields, if they are a power of two. Runs of such records hash a column at a time,
+    /// and a field that equals the one before it is hashed once.
+    #[total]
+    fn parts() -> Option<Vec<Schema>>
+        ensures { elim result [ None ↦ ⊤ | Some fs ↦ (specs.container (specs.members fs) ≡ schema) × (2 ^ specs.depth (length fs) ≡ length fs) × specs.NativeSchema schema × specs.Packable schema ] }
+    {
+        None
+    }
+
+    /// The same items again: what `Clone` alone doesn't promise.
+    fn copies(items: &[Self]) -> Vec<Self>
+        ensures { result ≡ items.now }
+    ;
+
+    /// Whether the two are known to be equal: `true` lets a list skip a write that changes nothing.
+    #[total]
+    fn same(&self, _other: &Self) -> bool
+        ensures { result ≡ true → self.now ≡ _other.now }
+    {
+        false
+    }
+
+    /// Nothing at run time: every item writes, at the width.
+    fn valid(&self)
+        ensures { let w = specs.write_value schema (value self.now) in w.0 × (length w.1 ≡ width) × specs.NativeValue (value self.now) }
+    ;
+}
+
+/// The methods of `Item` for a type of this crate: `Fixed` has all but the copy.
+macro_rules! by_fixed {
+    ($basic:literal) => {
+        #[total]
+        fn width() -> usize { <Self as Fixed>::width() }
+
+        #[total]
+        fn basic() -> bool { $basic }
+
+        #[total]
+        fn read(bytes: &[u8]) -> Result<Self, Error> { <Self as Fixed>::read(bytes) }
+
+        #[total]
+        fn put(&self, out: &mut [u8]) { <Self as Fixed>::put(self, out) }
+
+        #[total]
+        fn root(&self) -> Root { <Self as Fixed>::root(self) }
+
+        #[total]
+        fn copies(items: &[Self]) -> Vec<Self> { items.to_vec() }
+
+        #[total]
+        fn valid(&self) { <Self as Fixed>::valid(self) }
+    };
+}
+
+impl Item for u8 {
+    ghost schema = { specs.unsigned 1 };
+    ghost value = { λ x. specs.number 1 x };
+    ghost width = { 1 };
+
+    by_fixed!(true);
+
+    #[total]
+    fn raw(items: &[u8]) -> Option<&[u8]> { Some(items) }
+
+    #[total]
+    fn same(&self, other: &u8) -> bool { *self == *other }
+}
+
+impl Item for u64 {
+    ghost schema = { specs.unsigned 8 };
+    ghost value = { λ x. specs.number 8 x };
+    ghost width = { 8 };
+
+    by_fixed!(true);
+
+    #[total]
+    fn same(&self, other: &u64) -> bool { *self == *other }
+}
+
+impl Item for bool {
+    ghost schema = { specs.boolean };
+    ghost value = { λ x. specs.truth x };
+    ghost width = { 1 };
+
+    by_fixed!(true);
+
+    #[total]
+    fn same(&self, other: &bool) -> bool { *self == *other }
+}
+
+impl Item for [u8; 32] {
+    ghost schema = { specs.byte_vector 32 };
+    ghost value = { λ x. specs.octets x };
+    ghost width = { 32 };
+
+    by_fixed!(false);
+
+    #[total]
+    fn same(&self, other: &[u8; 32]) -> bool { crate::equal_root(self, other) }
+}
+
+/// The items' bytes, appended one after another.
+#[total]
+fn write_run<T: Item>(mut items: &[T], out: &mut Vec<u8>)
+    ensures { let a = StructsList.uniform_writes T-Item.schema (specs.values (map T-Item.value items.now)) in a.0 × StructsList.Widths T-Item.width a.1 × (out.new ≡ out.old ++ StructsList.joined a.1) }
+{
+    if let Some(bytes) = T::raw(items) {
+        append_bytes(out, bytes);
+        return;
+    }
+    // Items of up to 128 bytes, 8 at a time: put into a stack buffer, then one append.
+    let w = T::width();
+    if w <= 128 {
+        while items.len() >= 8 {
+            let (x0, r1) = items.split_first().unwrap();
+            let (x1, r2) = r1.split_first().unwrap();
+            let (x2, r3) = r2.split_first().unwrap();
+            let (x3, r4) = r3.split_first().unwrap();
+            let (x4, r5) = r4.split_first().unwrap();
+            let (x5, r6) = r5.split_first().unwrap();
+            let (x6, r7) = r6.split_first().unwrap();
+            let (x7, rest) = r7.split_first().unwrap();
+            // Grow the output by the eight items' bytes and put them there, without a second copy.
+            let start = out.len();
+            append_bytes(out, ZEROS.split_at(8 * w).0);
+            let (_, used) = out.split_at_mut(start);
+            let (b0, s1) = used.split_at_mut(w);
+            x0.valid();
+            x0.put(b0);
+            let (b1, s2) = s1.split_at_mut(w);
+            x1.valid();
+            x1.put(b1);
+            let (b2, s3) = s2.split_at_mut(w);
+            x2.valid();
+            x2.put(b2);
+            let (b3, s4) = s3.split_at_mut(w);
+            x3.valid();
+            x3.put(b3);
+            let (b4, s5) = s4.split_at_mut(w);
+            x4.valid();
+            x4.put(b4);
+            let (b5, s6) = s5.split_at_mut(w);
+            x5.valid();
+            x5.put(b5);
+            let (b6, s7) = s6.split_at_mut(w);
+            x6.valid();
+            x6.put(b6);
+            x7.valid();
+            x7.put(s7);
+            items = rest;
+        }
+    }
+    while !items.is_empty() {
+        let (x, rest) = items.split_first().unwrap();
+        if w <= 2048 {
+            // Grow the output by the item's bytes and put it there.
+            let start = out.len();
+            append_bytes(out, ZEROS.split_at(w).0);
+            let (_, slot) = out.split_at_mut(start);
+            x.valid();
+            x.put(slot);
+        } else {
+            x.valid();
+            let mut slot = vec![0u8; w];
+            x.put(&mut slot);
+            append_bytes(out, &slot);
+        }
+        items = rest;
+    }
+}
+
+/// Whether two runs are known to be equal, item by item.
+#[total]
+fn same_run<T: Item>(mut a: &[T], mut b: &[T]) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    while !a.is_empty() {
+        if b.is_empty() { return false; }
+        let (x, xs) = a.split_first().unwrap();
+        let (y, ys) = b.split_first().unwrap();
+        if !x.same(y) { return false; }
+        a = xs;
+        b = ys;
+    }
+    b.is_empty()
+}
+
+/// Nothing at run time: every item writes, at the width.
+#[total]
+fn valid_run<T: Item>(items: &[T])
+    ensures { Cached.Sized T-Item.schema T-Item.width (map T-Item.value items.now) }
+{
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        x.valid();
+        rest = more;
+    }
+}
+
+/// The items' roots in a plan of hashes, one after another.
+#[total]
+fn run_roots<T: Item>(items: &[T], plan: &mut Plan) -> Vec<Ref>
+    requires { specs.Sound plan.old }
+    ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees T-Item.schema (map T-Item.value items.now)) }
+{
+    let mut refs = Vec::with_capacity(items.len());
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        let r = plan.leaf(x.root());
+        refs.push(r);
+        rest = more;
+    }
+    refs
+}
+
+/// A run of items under `depth` levels, as a node in a plan of hashes.
+#[total]
+fn plan_run<T: Item>(items: &[T], depth: u32, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × Cached.Good T-Item.schema T-Item.width (Cached.run depth items.now None) }
+    ensures built { specs.Builds plan.old plan.new result (specs.root (Cached.tree T-Item.schema T-Item.value (Cached.run depth items.now None))) }
+    ensures sized { Cached.Sized T-Item.schema T-Item.width (map T-Item.value items.now) }
+{
+    valid_run(items);
+    if items.is_empty() {
+        return plan.leaf(padding(depth));
+    }
+    let w = T::width();
+    if T::basic() {
+        let mut raw = Vec::with_capacity(1024);
+        write_run(items, &mut raw);
+        return plan.bytes(&raw, 1usize << depth);
+    }
+    if let Some(parts) = T::parts() {
+        let mut raw = Vec::with_capacity(items.len().saturating_mul(w));
+        write_run(items, &mut raw);
+        let refs = plan.row_roots(&parts, &raw, w);
+        return plan.reduce(&refs, 1usize << depth);
+    }
+    let refs = run_roots(items, plan);
+    plan.reduce(&refs, 1usize << depth)
+}
+
+/// The levels under a leaf node: 32 chunks of numbers, which fill one call of the wide hash kernel, or 16 records.
+#[total]
+fn leaf_depth<T: Item>() -> u32
+    ensures { result < 16 }
+{
+    if T::basic() { 5 } else { 4 }
+}
+
+/// How many of `n` items go under `depth` levels.
+#[total]
+fn room<T: Item>(depth: u32, n: usize) -> usize
+    requires { depth ≤ 64 }
+    ensures { let most = Cached.pack T-Item.schema T-Item.width * 2 ^ depth in result ≡ elim (ltb most n) [ true ↦ most | false ↦ n ] }
+{
+    let w = T::width();
+    let per = if T::basic() { 32 / w } else { 1 };
+    let most = (per as u128) << depth;
+    if most < n as u128 { most as usize } else { n }
+}
+
+/// A subtree of a list: a run of items or two halves, `depth` levels above the chunks, and its hash unless something
+/// in it changed since. No node can hold a hash that isn't its own.
+#[keyed_by(Item)]
+pub(crate) struct Node<T: Item> {
+    items: Vec<T>,
+    kids: Option<(Arc<Node<T>>, Arc<Node<T>>)>,
+    depth: u32,
+    /// How many items are under it.
+    len: usize,
+    hash: Option<Root>,
+    ghost fresh: { elim hash [ Some h ↦ (h ≡ specs.root (Cached.tree T-Item.schema T-Item.value (Cached.shape items kids depth (Some h)))) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items (Cached.shape items kids depth (Some h)))) | None ↦ ⊤ ] },
+    ghost counted: { len ≡ length (Cached.items (Cached.shape items kids depth None)) },
+}
+
+impl<T: Item> core::marker::Model for Node<T> {
+    ghost Value = { Cached.Shape T };
+    ghost Node = { λ items kids depth len hash. Cached.shape items kids depth hash };
+    ghost any = { Cached.run 0 [] None };
+}
+
+impl<T: Item> Drop for Node<T> {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl<T: Item> Clone for Node<T> {
+    ghost is_clone = { λ old copy. copy ≡ old };
+
+    #[total]
+    fn clone(&self) -> Node<T> {
+        let kids = match &self.kids { Some((l, r)) => Some((l.clone(), r.clone())), None => None };
+        Node { items: T::copies(&self.items), kids, depth: self.depth, len: self.len, hash: self.hash }
+    }
+}
+
+impl<T: Item> Node<T> {
+    /// A run of items as a node of its own.
+    #[total]
+    fn leaf(items: Vec<T>, depth: u32) -> Node<T>
+        ensures { result ≡ Cached.run depth items None }
+    {
+        let len = items.len();
+        Node { items, kids: None, depth, len, hash: None }
+    }
+
+    /// The items as a subtree of `depth` levels.
+    #[total]
+    fn build(items: &[T], depth: u32) -> Node<T>
+        requires { (length items.now ≤ Cached.pack T-Item.schema T-Item.width * 2 ^ depth) × (depth ≤ 64) }
+        ensures { (Cached.items result ≡ items.now) × (Cached.height result ≡ depth) × Cached.Good T-Item.schema T-Item.width result }
+    {
+        if items.is_empty() {
+            return Node::leaf(Vec::new(), depth);
+        }
+        if depth <= leaf_depth::<T>() {
+            return Node::leaf(T::copies(items), depth);
+        }
+        let cut = room::<T>(depth - 1, items.len());
+        let (a, b) = items.split_at(cut);
+        let l = Node::build(a, depth - 1);
+        let r = Node::build(b, depth - 1);
+        Node { items: Vec::new(), kids: Some((Arc::new(l), Arc::new(r))), depth, len: items.len(), hash: None }
+    }
+
+    /// The subtree with these items instead, or nothing if it has them already. What didn't change stays shared, with
+    /// its hashes.
+    #[total]
+    fn with(&self, items: &[T]) -> Option<Node<T>>
+        requires { Cached.Good T-Item.schema T-Item.width self.now × (length items.now ≡ length (Cached.items self.now)) }
+        ensures { elim result [ None ↦ Cached.items self.now ≡ items.now | Some it ↦ (Cached.items it ≡ items.now) × (Cached.height it ≡ Cached.height self.now) × Cached.Good T-Item.schema T-Item.width it ] }
+    {
+        match &self.kids {
+            None => if same_run(&self.items, items) { None } else { Some(Node::leaf(T::copies(items), self.depth)) },
+            Some((l, r)) => {
+                let (a, b) = items.split_at(l.len);
+                let left = l.with(a);
+                let right = r.with(b);
+                if left.is_none() && right.is_none() { return None; }
+                let l = match left { Some(x) => Arc::new(x), None => l.clone() };
+                let r = match right { Some(x) => Arc::new(x), None => r.clone() };
+                Some(Node { items: Vec::new(), kids: Some((l, r)), depth: self.depth, len: items.len(), hash: None })
+            }
+        }
+    }
+
+    /// The items, added to `out`.
+    #[total]
+    fn collect(&self, out: &mut Vec<T>)
+        ensures { out.new ≡ out.old ++ Cached.items self.now }
+    {
+        match &self.kids {
+            None => out.append(&mut T::copies(&self.items)),
+            Some((l, r)) => { l.collect(out); r.collect(out); }
+        }
+    }
+
+    #[total]
+    fn get(&self, i: usize) -> Option<&T>
+        ensures { elim result [ Some x ↦ get_elem? (Cached.items self.now) i ≡ Some x.now | None ↦ length (Cached.items self.now) ≤ i ] }
+    {
+        match &self.kids {
+            None => if i < self.items.len() { Some(&self.items[i]) } else { None },
+            Some((l, r)) => if i < l.len { l.get(i) } else { r.get(i - l.len) },
+        }
+    }
+
+    /// Lends one item for writing. Every node above it loses its hash, and is first copied if someone else holds it.
+    #[total]
+    fn slot(&mut self, i: usize) -> &mut T
+        requires { i < length (Cached.items self.old) }
+        ensures item { get_elem? (Cached.items self.old) i ≡ Some result.old }
+        ensures items { Cached.items self.new ≡ set (Cached.items self.old) i result.new }
+        ensures shape { (Cached.height self.new ≡ Cached.height self.old) × (Cached.Good T-Item.schema T-Item.width self.old → Cached.Good T-Item.schema T-Item.width self.new) }
+    {
+        self.hash = None;
+        match &mut self.kids {
+            None => &mut self.items[i],
+            Some((l, r)) => {
+                let left = l.len;
+                if i < left { Arc::make_mut(l).slot(i) } else { Arc::make_mut(r).slot(i - left) }
+            }
+        }
+    }
+
+    /// Adds an item at the end. `len` is the count with it.
+    #[total]
+    fn push(&mut self, x: T, len: usize)
+        requires { Cached.Good T-Item.schema T-Item.width self.old × (len ≡ length (Cached.items self.old) + 1) × (len ≤ Cached.pack T-Item.schema T-Item.width * 2 ^ Cached.height self.old) }
+        ensures { (Cached.items self.new ≡ Cached.items self.old ++ [ x ]) × (Cached.height self.new ≡ Cached.height self.old) × Cached.Good T-Item.schema T-Item.width self.new }
+    {
+        self.hash = None;
+        self.len = len;
+        if self.kids.is_none() && self.items.is_empty() && self.depth > leaf_depth::<T>() {
+            let below = self.depth - 1;
+            self.kids = Some((Arc::new(Node::leaf(Vec::new(), below)), Arc::new(Node::leaf(Vec::new(), below))));
+        }
+        match &mut self.kids {
+            None => self.items.push(x),
+            Some((l, r)) => {
+                let left = l.len;
+                // The left half takes it unless it is full.
+                if room::<T>(l.depth, len) > left {
+                    Arc::make_mut(l).push(x, left + 1);
+                } else {
+                    Arc::make_mut(r).push(x, len - left);
+                }
+            }
+        }
+    }
+
+    /// The items' bytes, appended one after another.
+    #[total]
+    fn write(&self, out: &mut Vec<u8>)
+        ensures { let a = StructsList.uniform_writes T-Item.schema (specs.values (map T-Item.value (Cached.items self.now))) in a.0 × StructsList.Widths T-Item.width a.1 × (out.new ≡ out.old ++ StructsList.joined a.1) }
+    {
+        match &self.kids {
+            None => write_run(&self.items, out),
+            Some((l, r)) => { l.write(out); r.write(out); }
+        }
+    }
+
+    /// Nothing at run time: every item writes, at the width.
+    #[total]
+    fn valid(&self)
+        ensures { Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.now)) }
+    {
+        // A node that keeps its hash has no need of the walk.
+        if self.hash.is_some() { return; }
+        match &self.kids {
+            None => valid_run(&self.items),
+            Some((l, r)) => { l.valid(); r.valid(); }
+        }
+    }
+
+    /// This subtree as a node in a plan of hashes. `refs` gets each node that keeps no hash, children first.
+    #[total]
+    fn plan(&self, plan: &mut Plan, refs: &mut Vec<Ref>) -> Ref
+        requires { specs.Sound plan.old × Cached.Good T-Item.schema T-Item.width self.now × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs.old ts) }
+        ensures planned { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs.old ts → Cached.Planned plan.old plan.new refs.new (ts ++ Cached.stale T-Item.schema T-Item.value self.now) result (Cached.tree T-Item.schema T-Item.value self.now) }
+        ensures sized { Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.now)) }
+    {
+        if let Some(h) = &self.hash {
+            return plan.leaf(*h);
+        }
+        T::width();
+        let node = match &self.kids {
+            None => plan_run(&self.items, self.depth, plan),
+            Some((l, r)) => {
+                let a = l.plan(plan, refs);
+                let b = r.plan(plan, refs);
+                plan.join(a, b)
+            }
+        };
+        refs.push(node);
+        node
+    }
+
+    /// Keeps the hashes that `plan` asked for, from the front of `roots`, and gives back the rest. The items are as
+    /// they were: a node that someone else holds is copied, not changed.
+    #[total]
+    fn store<'a>(&mut self, roots: &'a [Root]) -> &'a [Root]
+        requires { Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.old)) × ((rest : List (List ℕ)) × (roots.now ≡ map specs.root (Cached.stale T-Item.schema T-Item.value self.old) ++ rest)) }
+        ensures { (rest : List (List ℕ)) → roots.now ≡ map specs.root (Cached.stale T-Item.schema T-Item.value self.old) ++ rest → (result.now ≡ rest) × (self.new ≡ Cached.filled T-Item.schema T-Item.value self.old) }
+    {
+        if self.hash.is_some() {
+            return roots;
+        }
+        let roots = match &mut self.kids {
+            None => roots,
+            Some((l, r)) => {
+                let roots = if l.hash.is_some() { roots } else { Arc::make_mut(l).store(roots) };
+                if r.hash.is_some() { roots } else { Arc::make_mut(r).store(roots) }
+            }
+        };
+        let (h, rest) = roots.split_first().unwrap();
+        self.hash = Some(*h);
+        rest
+    }
+
+    /// About how many chunks a root would have to hash.
+    #[total]
+    fn stale(&self) -> usize {
+        if self.hash.is_some() {
+            return 0;
+        }
+        match &self.kids {
+            None => (self.items.len().saturating_mul(T::width()) / 32).saturating_add(1),
+            Some((l, r)) => l.stale().saturating_add(r.stale()).saturating_add(1),
+        }
+    }
+
+    /// The subtree's root. Every node then keeps its hash, and nothing else changes. A large subtree hashes its halves
+    /// first, so that no plan outgrows the cache.
+    #[total]
+    fn root(&mut self) -> Root
+        requires { Cached.Good T-Item.schema T-Item.width self.old }
+        ensures { (result ≡ specs.root (Cached.tree T-Item.schema T-Item.value self.old)) × Cached.Same T-Item.schema T-Item.width self.old self.new × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.old)) }
+    {
+        if let Some(h) = self.hash {
+            return h;
+        }
+        let size = self.stale();
+        if size > PART {
+            if let Some((l, r)) = &mut self.kids {
+                if l.hash.is_none() { Arc::make_mut(l).root(); }
+                if r.hash.is_none() { Arc::make_mut(r).root(); }
+            }
+        }
+        let mut plan = start(size.saturating_mul(32));
+        let mut refs = Vec::new();
+        self.plan(&mut plan, &mut refs);
+        let roots = finish_rows(plan, &refs);
+        self.store(&roots);
+        self.hash.unwrap()
+    }
+
+    /// The subtree's root, from the hashes that it keeps, without keeping any more.
+    #[total]
+    fn look(&self) -> Root
+        requires { Cached.Good T-Item.schema T-Item.width self.now }
+        ensures { (result ≡ specs.root (Cached.tree T-Item.schema T-Item.value self.now)) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.now)) }
+    {
+        if let Some(h) = self.hash { return h; }
+        let mut plan = start(self.stale().saturating_mul(32));
+        let mut refs = Vec::new();
+        let node = self.plan(&mut plan, &mut refs);
+        finish(plan, node, crate::lanes::WIDE)
+    }
+}
+
+/// The most chunks that one plan takes.
+const PART: usize = 1 << 15;
+
+/// The levels over the chunks of at most `limit` items.
+#[total]
+fn levels<T: Item>(limit: usize) -> u32
+    ensures { (result ≡ Cached.levels T-Item.schema T-Item.width limit) × (result ≤ 64) }
+{
+    let w = T::width();
+    let span = if T::basic() {
+        let per = 32 / w;
+        limit / per + (limit % per != 0) as usize
+    } else {
+        limit
+    };
+    fit_depth(span, 0)
+}
+
+/// Items read from their bytes, one after another.
+#[total]
+fn read_run<T: Item>(bytes: &[u8]) -> Result<Vec<T>, Error>
+    requires { length bytes.now % T-Item.width ≡ 0 }
+    ensures { let r = StructsList.uniform_reads T-Item.schema (StructsList.rows T-Item.width (length bytes.now / T-Item.width) bytes.now) in elim result [ Ok v ↦ r.0 × (map T-Item.value v ≡ r.1) × (length v ≡ length bytes.now / T-Item.width) | Err e ↦ (r.0 → ⊥) ] }
+{
+    let w = T::width();
+    let mut out = Vec::with_capacity(bytes.len() / w);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (item, more) = rest.split_at(w);
+        match T::read(item) {
+            Ok(v) => out.push(v),
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    Ok(out)
+}
+
+/// A list of at most `limit` items that keeps its tree's hashes. A clone shares all of the tree, and a change copies
+/// only the nodes above it.
+#[keyed_by(Item)]
+pub struct List<T: Item> {
+    node: Node<T>,
+    limit: usize,
+    ghost held: { Cached.Good T-Item.schema T-Item.width node × (Cached.height node ≡ Cached.levels T-Item.schema T-Item.width limit) × (length (Cached.items node) ≤ limit) },
+}
+
+impl<T: Item> core::marker::Model for List<T> {
+    ghost Value = { Cached.Listing T };
+    ghost List = { λ node limit. Cached.listing limit (Cached.items node) };
+}
+
+impl<T: Item> Clone for List<T> {
+    ghost is_clone = { λ old copy. copy ≡ old };
+
+    #[total]
+    fn clone(&self) -> List<T> {
+        List { node: self.node.clone(), limit: self.limit }
+    }
+}
+
+impl<T: Item> List<T> {
+    #[total]
+    pub fn new(limit: usize) -> List<T>
+        ensures { result ≡ Cached.listing limit [] }
+    {
+        List { node: Node::leaf(Vec::new(), levels::<T>(limit)), limit }
+    }
+
+    #[total]
+    pub fn from_slice(items: &[T], limit: usize) -> Result<List<T>, Error>
+        ensures { elim result [ Ok it ↦ it ≡ Cached.listing limit items.now | Err e ↦ limit < length items.now ] }
+    {
+        if items.len() > limit { return Err(Error::Length); }
+        T::width();
+        Ok(List { node: Node::build(items, levels::<T>(limit)), limit })
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length (Cached.entries self.now) }
+    {
+        self.node.len
+    }
+
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { elim result [ true ↦ length (Cached.entries self.now) ≡ 0 | false ↦ 0 < length (Cached.entries self.now) ] }
+    {
+        self.node.len == 0
+    }
+
+    #[total]
+    pub fn limit(&self) -> usize
+        ensures { result ≡ Cached.limit self.now }
+    {
+        self.limit
+    }
+
+    #[total]
+    pub fn get(&self, i: usize) -> Option<&T>
+        ensures { elim result [ Some x ↦ get_elem? (Cached.entries self.now) i ≡ Some x.now | None ↦ length (Cached.entries self.now) ≤ i ] }
+    {
+        self.node.get(i)
+    }
+
+    /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
+    #[total]
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
+        ensures { elim result [ Some x ↦ (get_elem? (Cached.entries self.old) i ≡ Some x.old) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x.new)) | None ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
+    {
+        if i < self.node.len { Some(self.node.slot(i)) } else { None }
+    }
+
+    /// Writes one item, if the list has it. A write of an equal item forgets no hash.
+    #[total]
+    pub fn set(&mut self, i: usize, x: T) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ (i < length (Cached.entries self.old)) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x)) | Err e ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
+    {
+        match self.node.get(i) {
+            None => return Err(Error::Length),
+            Some(y) => if y.same(&x) { return Ok(()); },
+        }
+        *self.node.slot(i) = x;
+        Ok(())
+    }
+
+    #[total]
+    pub fn to_vec(&self) -> Vec<T>
+        ensures { result ≡ Cached.entries self.now }
+    {
+        let mut out = Vec::with_capacity(self.node.len);
+        self.node.collect(&mut out);
+        out
+    }
+
+    /// Replaces every item, in one pass: faster than writing many of them. What didn't change stays shared, with its
+    /// hashes.
+    #[total]
+    pub fn assign(&mut self, items: &[T]) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) items.now | Err e ↦ (Cached.limit self.old < length items.now) × (self.new ≡ self.old) ] }
+    {
+        if items.len() > self.limit { return Err(Error::Length); }
+        if items.len() == self.node.len {
+            if let Some(node) = self.node.with(items) { self.node = node; }
+        } else {
+            T::width();
+            self.node = Node::build(items, levels::<T>(self.limit));
+        }
+        Ok(())
+    }
+
+    /// Adds an item at the end, unless the list is full.
+    #[total]
+    pub fn push(&mut self, x: T) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) (Cached.entries self.old ++ [ x ]) | Err e ↦ (Cached.limit self.old ≡ length (Cached.entries self.old)) × (self.new ≡ self.old) ] }
+    {
+        if self.node.len >= self.limit { return Err(Error::Length); }
+        T::width();
+        let len = self.node.len + 1;
+        self.node.push(x, len);
+        Ok(())
+    }
+
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], limit: usize) -> Result<List<T>, Error>
+        ensures { let r = specs.read_value (specs.list_of T-Item.schema limit) bytes.now in elim result [ Ok it ↦ r.0 × (Cached.seq T-Item.value (Cached.entries it) ≡ r.1) × (Cached.limit it ≡ limit) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let w = T::width();
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        if bytes.len() % w != 0 || bytes.len() / w > limit { return Err(Error::Length); }
+        match read_run::<T>(bytes) {
+            Ok(items) => Ok(List { node: Node::build(&items, levels::<T>(limit)), limit }),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[total]
+    pub fn ssz_encode(&self) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (specs.list_of T-Item.schema (Cached.limit self.now)) (Cached.seq T-Item.value (Cached.entries self.now)) in elim result [ Ok out ↦ w.0 × (out ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        T::width();
+        match encode_node(&self.node) {
+            Ok(out) => return Ok(out),
+            Err(e) => return Err(e),
+        }
+    }
+
+    /// The list's root. The tree then keeps every hash, and the next root costs only what changed.
+    #[total]
+    pub fn hash_tree_root(&mut self) -> Root
+        ensures { (result ≡ specs.root (specs.build_tree (specs.list_of T-Item.schema (Cached.limit self.old)) (Cached.seq T-Item.value (Cached.entries self.old)) false [])) × (self.new ≡ self.old) }
+    {
+        T::width();
+        let root = self.node.root();
+        pair(root, uint64_root(self.node.len as u64))
+    }
+
+    /// Finds and keeps every hash.
+    #[total]
+    pub(crate) fn settle(&mut self)
+        ensures { self.new ≡ self.old }
+    {
+        self.node.root();
+    }
+
+    /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
+    /// `hash_tree_root` before cloning or sharing.
+    #[total]
+    pub fn root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (specs.list_of T-Item.schema (Cached.limit self.now)) (Cached.seq T-Item.value (Cached.entries self.now)) false []) }
+    {
+        T::width();
+        pair(self.node.look(), uint64_root(self.node.len as u64))
+    }
+}
+
+/// A vector of items that keeps its tree's hashes, as `List` does. Its count is fixed when it is made.
+#[keyed_by(Item)]
+pub struct Vector<T: Item> {
+    node: Node<T>,
+    ghost held: { Cached.Good T-Item.schema T-Item.width node × (Cached.height node ≡ Cached.levels T-Item.schema T-Item.width (length (Cached.items node))) × (0 < length (Cached.items node)) },
+}
+
+impl<T: Item> core::marker::Model for Vector<T> {
+    ghost Value = { List T };
+    ghost Vector = { λ node. Cached.items node };
+}
+
+impl<T: Item> Clone for Vector<T> {
+    ghost is_clone = { λ old copy. copy ≡ old };
+
+    #[total]
+    fn clone(&self) -> Vector<T> {
+        Vector { node: self.node.clone() }
+    }
+}
+
+impl<T: Item> Vector<T> {
+    /// The items as a vector, unless there are none.
+    #[total]
+    pub fn from_slice(items: &[T]) -> Result<Vector<T>, Error>
+        ensures { elim result [ Ok it ↦ it ≡ items.now | Err e ↦ length items.now ≡ 0 ] }
+    {
+        if items.is_empty() { return Err(Error::Length); }
+        T::width();
+        Ok(Vector { node: Node::build(items, levels::<T>(items.len())) })
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.node.len
+    }
+
+    #[total]
+    pub fn get(&self, i: usize) -> Option<&T>
+        ensures { elim result [ Some x ↦ get_elem? self.now i ≡ Some x.now | None ↦ length self.now ≤ i ] }
+    {
+        self.node.get(i)
+    }
+
+    /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
+    #[total]
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
+        ensures { elim result [ Some x ↦ (get_elem? self.old i ≡ Some x.old) × (self.new ≡ set self.old i x.new) | None ↦ (length self.old ≤ i) × (self.new ≡ self.old) ] }
+    {
+        if i < self.node.len { Some(self.node.slot(i)) } else { None }
+    }
+
+    /// Writes one item, if the vector has it. A write of an equal item forgets no hash.
+    #[total]
+    pub fn set(&mut self, i: usize, x: T) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ (i < length self.old) × (self.new ≡ set self.old i x) | Err e ↦ (length self.old ≤ i) × (self.new ≡ self.old) ] }
+    {
+        match self.node.get(i) {
+            None => return Err(Error::Length),
+            Some(y) => if y.same(&x) { return Ok(()); },
+        }
+        *self.node.slot(i) = x;
+        Ok(())
+    }
+
+    #[total]
+    pub fn to_vec(&self) -> Vec<T>
+        ensures { result ≡ self.now }
+    {
+        let mut out = Vec::with_capacity(self.node.len);
+        self.node.collect(&mut out);
+        out
+    }
+
+    /// Replaces every item, in one pass: faster than writing many of them. What didn't change stays shared, with its
+    /// hashes.
+    #[total]
+    pub fn assign(&mut self, items: &[T]) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ self.new ≡ items.now | Err e ↦ (self.new ≡ self.old) × ((length items.now ≡ length self.old) → ⊥) ] }
+    {
+        if items.len() != self.node.len { return Err(Error::Length); }
+        if let Some(node) = self.node.with(items) { self.node = node; }
+        Ok(())
+    }
+
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], count: usize) -> Result<Vector<T>, Error>
+        ensures { let r = specs.read_value (specs.vector_of T-Item.schema count) bytes.now in elim result [ Ok it ↦ r.0 × (Cached.seq T-Item.value it ≡ r.1) × (length it ≡ count) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let w = T::width();
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        if count == 0 { return Err(Error::Schema); }
+        if bytes.len() % w != 0 || bytes.len() / w != count { return Err(Error::Length); }
+        match read_run::<T>(bytes) {
+            Ok(items) => Ok(Vector { node: Node::build(&items, levels::<T>(count)) }),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[total]
+    pub fn ssz_encode(&self) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (specs.vector_of T-Item.schema (length self.now)) (Cached.seq T-Item.value self.now) in elim result [ Ok out ↦ w.0 × (out ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        T::width();
+        match encode_node(&self.node) {
+            Ok(out) => return Ok(out),
+            Err(e) => return Err(e),
+        }
+    }
+
+    /// The vector's root. The tree then keeps every hash, and the next root costs only what changed.
+    #[total]
+    pub fn hash_tree_root(&mut self) -> Root
+        ensures { (result ≡ specs.root (specs.build_tree (specs.vector_of T-Item.schema (length self.old)) (Cached.seq T-Item.value self.old) false [])) × (self.new ≡ self.old) }
+    {
+        T::width();
+        self.node.root()
+    }
+
+    /// Finds and keeps every hash.
+    #[total]
+    pub(crate) fn settle(&mut self)
+        ensures { self.new ≡ self.old }
+    {
+        self.node.root();
+    }
+
+    /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
+    /// `hash_tree_root` before cloning or sharing.
+    #[total]
+    pub fn root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (specs.vector_of T-Item.schema (length self.now)) (Cached.seq T-Item.value self.now) false []) }
+    {
+        T::width();
+        self.node.look()
+    }
+}
+
+/// The items as subtrees of 1, 4, 16, … chunks, from `depth` on, added to `trees`.
+#[total]
+fn plant<T: Item>(items: &[T], depth: u32, trees: &mut Vec<Node<T>>)
+    requires { (depth % 2 ≡ 0) × ((items.now ≡ []) ⊎ (depth ≤ 64)) }
+    ensures { (ts : List (Cached.Shape T)) × (trees.new ≡ trees.old ++ ts) × Cached.Row T-Item.schema T-Item.width depth ts × (Cached.all ts ≡ items.now) }
+{
+    if items.is_empty() { return; }
+    T::width();
+    let cut = room::<T>(depth, items.len());
+    let (a, b) = items.split_at(cut);
+    trees.push(Node::build(a, depth));
+    plant(b, depth + 2, trees);
+}
+
+/// Item `i` of the subtrees.
+#[total]
+fn find<T: Item>(trees: &[Node<T>], i: usize) -> Option<&T>
+    ensures { elim result [ Some x ↦ get_elem? (Cached.all trees.now) i ≡ Some x.now | None ↦ length (Cached.all trees.now) ≤ i ] }
+{
+    match trees.split_first() {
+        None => None,
+        Some((t, rest)) => if i < t.len { t.get(i) } else { find(rest, i - t.len) },
+    }
+}
+
+/// Lends one item of the subtrees for writing.
+#[total]
+fn lend<T: Item>(trees: &mut [Node<T>], i: usize) -> &mut T
+    requires { i < length (Cached.all trees.old) }
+    ensures item { get_elem? (Cached.all trees.old) i ≡ Some result.old }
+    ensures items { Cached.all trees.new ≡ set (Cached.all trees.old) i result.new }
+    ensures row { (d : ℕ) → Cached.Row T-Item.schema T-Item.width d trees.old → Cached.Row T-Item.schema T-Item.width d trees.new }
+{
+    let (t, rest) = trees.split_first_mut().unwrap();
+    let here = t.len;
+    if i < here { t.slot(i) } else { lend(rest, i - here) }
+}
+
+/// Gives the subtrees these items instead. What didn't change stays shared, with its hashes.
+#[total]
+fn assign_all<T: Item>(trees: &mut [Node<T>], items: &[T])
+    requires { ((d : ℕ) × Cached.Row T-Item.schema T-Item.width d trees.old) × (length items.now ≡ length (Cached.all trees.old)) }
+    ensures all { Cached.all trees.new ≡ items.now }
+    ensures row { (d : ℕ) → Cached.Row T-Item.schema T-Item.width d trees.old → Cached.Row T-Item.schema T-Item.width d trees.new }
+{
+    if let Some((t, rest)) = trees.split_first_mut() {
+        let (a, b) = items.split_at(t.len);
+        if let Some(new) = t.with(a) { *t = new; }
+        assign_all(rest, b);
+    }
+}
+
+/// The subtrees' items, added to `out`.
+#[total]
+fn collect_all<T: Item>(trees: &[Node<T>], out: &mut Vec<T>)
+    ensures { out.new ≡ out.old ++ Cached.all trees.now }
+{
+    if let Some((t, rest)) = trees.split_first() {
+        t.collect(out);
+        collect_all(rest, out);
+    }
+}
+
+/// Adds an item to the last subtree, or gives it back if that is full. `len` is the count with it.
+#[total]
+fn add<T: Item>(trees: &mut [Node<T>], depth: u32, x: T, len: usize) -> Option<T>
+    requires { Cached.Row T-Item.schema T-Item.width depth trees.old × (len ≡ length (Cached.all trees.old) + 1) }
+    ensures { elim result [ None ↦ Cached.Row T-Item.schema T-Item.width depth trees.new × (Cached.all trees.new ≡ Cached.all trees.old ++ [ x ]) | Some y ↦ (y ≡ x) × (trees.new ≡ trees.old) × Cached.Full T-Item.schema T-Item.width depth trees.old ] }
+{
+    match trees.split_first_mut() {
+        None => Some(x),
+        Some((t, rest)) => {
+            let here = t.len;
+            if !rest.is_empty() { return add(rest, depth + 2, x, len - here); }
+            if room::<T>(depth, len) <= here { return Some(x); }
+            t.push(x, len);
+            None
+        }
+    }
+}
+
+/// The subtrees' bytes, appended one after another.
+#[total]
+fn write_all<T: Item>(trees: &[Node<T>], out: &mut Vec<u8>)
+    ensures { let a = StructsList.uniform_writes T-Item.schema (specs.values (map T-Item.value (Cached.all trees.now))) in a.0 × StructsList.Widths T-Item.width a.1 × (out.new ≡ out.old ++ StructsList.joined a.1) }
+{
+    if let Some((t, rest)) = trees.split_first() {
+        t.write(out);
+        write_all(rest, out);
+    }
+}
+
+/// Nothing at run time: every item writes, at the width.
+#[total]
+fn valid_all<T: Item>(trees: &[Node<T>])
+    ensures { Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.now)) }
+{
+    if let Some((t, rest)) = trees.split_first() {
+        t.valid();
+        valid_all(rest);
+    }
+}
+
+/// The root of the subtrees along EIP-7916's spine. Every node then keeps its hash, and nothing else changes.
+#[total]
+fn climb<T: Item>(trees: &mut [Node<T>], depth: u32) -> Root
+    requires { Cached.Row T-Item.schema T-Item.width depth trees.old }
+    ensures { (result ≡ Cached.climb T-Item.schema T-Item.value trees.old) × Cached.Row T-Item.schema T-Item.width depth trees.new × (Cached.all trees.new ≡ Cached.all trees.old) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.old)) }
+{
+    match trees.split_first_mut() {
+        None => padding(0),
+        Some((t, rest)) => {
+            let left = t.root();
+            let right = climb(rest, depth + 2);
+            pair(left, right)
+        }
+    }
+}
+
+/// The same root, from the hashes that the subtrees keep, without keeping any more.
+#[total]
+fn look_all<T: Item>(trees: &[Node<T>]) -> Root
+    requires { (d : ℕ) × Cached.Row T-Item.schema T-Item.width d trees.now }
+    ensures { (result ≡ Cached.climb T-Item.schema T-Item.value trees.now) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.now)) }
+{
+    match trees.split_first() {
+        None => padding(0),
+        Some((t, rest)) => {
+            let left = t.look();
+            pair(left, look_all(rest))
+        }
+    }
+}
+
+/// A progressive list (EIP-7916) of at most `limit` items that keeps its tree's hashes, as `List` does. The limit
+/// bounds what it takes and doesn't shape its root.
+#[keyed_by(Item)]
+pub struct ProgressiveList<T: Item> {
+    trees: Vec<Node<T>>,
+    len: usize,
+    limit: usize,
+    ghost held: { Cached.Row T-Item.schema T-Item.width 0 trees × (len ≡ length (Cached.all trees)) × (len ≤ limit) },
+}
+
+impl<T: Item> core::marker::Model for ProgressiveList<T> {
+    ghost Value = { Cached.Listing T };
+    ghost ProgressiveList = { λ trees len limit. Cached.listing limit (Cached.all trees) };
+}
+
+impl<T: Item> Clone for ProgressiveList<T> {
+    ghost is_clone = { λ old copy. copy ≡ old };
+
+    #[total]
+    fn clone(&self) -> ProgressiveList<T> {
+        let mut trees = Vec::with_capacity(self.trees.len());
+        copy_all(&self.trees, &mut trees);
+        ProgressiveList { trees, len: self.len, limit: self.limit }
+    }
+}
+
+/// The same subtrees again, added to `out`.
+#[total]
+fn copy_all<T: Item>(trees: &[Node<T>], out: &mut Vec<Node<T>>)
+    ensures { out.new ≡ out.old ++ trees.now }
+{
+    if let Some((t, rest)) = trees.split_first() {
+        out.push(t.clone());
+        copy_all(rest, out);
+    }
+}
+
+impl<T: Item> ProgressiveList<T> {
+    #[total]
+    pub fn new(limit: usize) -> ProgressiveList<T>
+        ensures { result ≡ Cached.listing limit [] }
+    {
+        ProgressiveList { trees: Vec::new(), len: 0, limit }
+    }
+
+    #[total]
+    pub fn from_slice(items: &[T], limit: usize) -> Result<ProgressiveList<T>, Error>
+        ensures { elim result [ Ok it ↦ it ≡ Cached.listing limit items.now | Err e ↦ limit < length items.now ] }
+    {
+        if items.len() > limit { return Err(Error::Length); }
+        let mut trees = Vec::new();
+        plant(items, 0, &mut trees);
+        Ok(ProgressiveList { trees, len: items.len(), limit })
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length (Cached.entries self.now) }
+    {
+        self.len
+    }
+
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { elim result [ true ↦ length (Cached.entries self.now) ≡ 0 | false ↦ 0 < length (Cached.entries self.now) ] }
+    {
+        self.len == 0
+    }
+
+    #[total]
+    pub fn limit(&self) -> usize
+        ensures { result ≡ Cached.limit self.now }
+    {
+        self.limit
+    }
+
+    #[total]
+    pub fn get(&self, i: usize) -> Option<&T>
+        ensures { elim result [ Some x ↦ get_elem? (Cached.entries self.now) i ≡ Some x.now | None ↦ length (Cached.entries self.now) ≤ i ] }
+    {
+        find(&self.trees, i)
+    }
+
+    /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
+    #[total]
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
+        ensures { elim result [ Some x ↦ (get_elem? (Cached.entries self.old) i ≡ Some x.old) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x.new)) | None ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
+    {
+        if i < self.len { Some(lend(&mut self.trees, i)) } else { None }
+    }
+
+    /// Writes one item, if the list has it. A write of an equal item forgets no hash.
+    #[total]
+    pub fn set(&mut self, i: usize, x: T) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ (i < length (Cached.entries self.old)) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x)) | Err e ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
+    {
+        match find(&self.trees, i) {
+            None => return Err(Error::Length),
+            Some(y) => if y.same(&x) { return Ok(()); },
+        }
+        *lend(&mut self.trees, i) = x;
+        Ok(())
+    }
+
+    #[total]
+    pub fn to_vec(&self) -> Vec<T>
+        ensures { result ≡ Cached.entries self.now }
+    {
+        let mut out = Vec::with_capacity(self.len);
+        collect_all(&self.trees, &mut out);
+        out
+    }
+
+    /// Replaces every item, in one pass: faster than writing many of them. What didn't change stays shared, with its
+    /// hashes.
+    #[total]
+    pub fn assign(&mut self, items: &[T]) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) items.now | Err e ↦ (Cached.limit self.old < length items.now) × (self.new ≡ self.old) ] }
+    {
+        if items.len() > self.limit { return Err(Error::Length); }
+        if items.len() == self.len {
+            assign_all(&mut self.trees, items);
+        } else {
+            let mut trees = Vec::new();
+            plant(items, 0, &mut trees);
+            self.trees = trees;
+            self.len = items.len();
+        }
+        Ok(())
+    }
+
+    /// Adds an item at the end, unless the list is full.
+    #[total]
+    pub fn push(&mut self, x: T) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) (Cached.entries self.old ++ [ x ]) | Err e ↦ (Cached.limit self.old ≡ length (Cached.entries self.old)) × (self.new ≡ self.old) ] }
+    {
+        if self.len >= self.limit { return Err(Error::Length); }
+        T::width();
+        let len = self.len + 1;
+        if let Some(x) = add(&mut self.trees, 0, x, len) {
+            // Every subtree is full: one more, four times the last.
+            let mut t = Node::leaf(Vec::new(), 2 * self.trees.len() as u32);
+            t.push(x, 1);
+            self.trees.push(t);
+        }
+        self.len = len;
+        Ok(())
+    }
+
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], limit: usize) -> Result<ProgressiveList<T>, Error>
+        ensures { let r = specs.read_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) bytes.now in elim result [ Ok it ↦ r.0 × (Cached.seq T-Item.value (Cached.entries it) ≡ r.1) × (Cached.limit it ≡ limit) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let w = T::width();
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        if bytes.len() % w != 0 || bytes.len() / w > limit { return Err(Error::Length); }
+        match read_run::<T>(bytes) {
+            Ok(items) => {
+                let mut trees = Vec::new();
+                plant(&items, 0, &mut trees);
+                Ok(ProgressiveList { trees, len: items.len(), limit })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    #[total]
+    pub fn ssz_encode(&self) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (specs.progressive_of (specs.list_of T-Item.schema (Cached.limit self.now)) []) (Cached.seq T-Item.value (Cached.entries self.now)) in elim result [ Ok out ↦ w.0 × (out ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        match crate::vector_size(T::width(), self.len) {
+            Ok(n) => {
+                let mut out = Vec::with_capacity(n);
+                write_all(&self.trees, &mut out);
+                return Ok(out);
+            }
+            Err(e) => {
+                valid_all(&self.trees);
+                return Err(e);
+            }
+        }
+    }
+
+    /// The list's root. The trees then keep every hash, and the next root costs only what changed.
+    #[total]
+    pub fn hash_tree_root(&mut self) -> Root
+        ensures { (result ≡ specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Item.schema (Cached.limit self.old)) []) (Cached.seq T-Item.value (Cached.entries self.old)) false [])) × (self.new ≡ self.old) }
+    {
+        T::width();
+        let root = climb(&mut self.trees, 0);
+        pair(root, uint64_root(self.len as u64))
+    }
+
+    /// Finds and keeps every hash.
+    #[total]
+    pub(crate) fn settle(&mut self)
+        ensures { self.new ≡ self.old }
+    {
+        climb(&mut self.trees, 0);
+    }
+
+    /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
+    /// `hash_tree_root` before cloning or sharing.
+    #[total]
+    pub fn root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Item.schema (Cached.limit self.now)) []) (Cached.seq T-Item.value (Cached.entries self.now)) false []) }
+    {
+        T::width();
+        pair(look_all(&self.trees), uint64_root(self.len as u64))
+    }
+}
+
+// ---- fields of a state that keeps its hashes: what src/structs.rt does for a `Vec`, with the same contracts
+
+/// The size of a list, if it writes.
+#[total]
+pub(crate) fn list_size<T: Item>(list: &List<T>, limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.list_of T-Item.schema limit) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now)))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if list.node.len > limit { return Err(Error::Length); }
+    list.node.valid();
+    match crate::vector_size(T::width(), list.node.len) {
+        Ok(n) => return Ok(n),
+        Err(e) => return Err(e),
+    }
+}
+
+#[total]
+pub(crate) fn write_list<T: Item>(list: &List<T>, limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.list_of T-Item.schema limit) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now))))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of T-Item.schema limit) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now))))).1 }
+{
+    T::width();
+    list.node.write(out);
+}
+
+#[total]
+pub(crate) fn read_list<T: Item>(bytes: &[u8], limit: usize) -> Result<List<T>, Error>
+    ensures { let r = specs.read_value (specs.list_of T-Item.schema limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    List::ssz_decode(bytes, limit)
+}
+
+/// A list's root as a node in a plan of hashes. A list made for another limit is hashed anew.
+#[total]
+pub(crate) fn plan_list<T: Item>(list: &List<T>, limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (length (Cached.entries list.now) ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of T-Item.schema limit) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now)))) false [])) }
+{
+    let root = if list.limit == limit { list.root() } else { List::from_slice(&list.to_vec(), limit).unwrap().root() };
+    plan.leaf(root)
+}
+
+#[total]
+pub(crate) fn vector_size<T: Item>(vector: &Vector<T>, count: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.vector_of T-Item.schema count) (specs.sequence (specs.values (map T-Item.value vector.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if vector.node.len != count { return Err(Error::Length); }
+    vector.node.valid();
+    match crate::vector_size(T::width(), vector.node.len) {
+        Ok(n) => return Ok(n),
+        Err(e) => return Err(e),
+    }
+}
+
+#[total]
+pub(crate) fn write_vector<T: Item>(vector: &Vector<T>, count: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.vector_of T-Item.schema count) (specs.sequence (specs.values (map T-Item.value vector.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.vector_of T-Item.schema count) (specs.sequence (specs.values (map T-Item.value vector.now)))).1 }
+{
+    T::width();
+    vector.node.write(out);
+}
+
+#[total]
+pub(crate) fn read_vector<T: Item>(bytes: &[u8], count: usize) -> Result<Vector<T>, Error>
+    ensures { let r = specs.read_value (specs.vector_of T-Item.schema count) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value it)) ≡ r.1) × (length it ≡ count) | Err e ↦ (r.0 → ⊥) ] }
+{
+    Vector::ssz_decode(bytes, count)
+}
+
+#[total]
+pub(crate) fn plan_vector<T: Item>(vector: &Vector<T>, count: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (length vector.now ≡ count) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of T-Item.schema count) (specs.sequence (specs.values (map T-Item.value vector.now))) false [])) }
+{
+    plan.leaf(vector.root())
+}
+
+/// The size of a progressive list, if it writes.
+#[total]
+pub(crate) fn progressive_list_size<T: Item>(list: &ProgressiveList<T>, limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now)))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if list.len > limit { return Err(Error::Length); }
+    valid_all(&list.trees);
+    match crate::vector_size(T::width(), list.len) {
+        Ok(n) => return Ok(n),
+        Err(e) => return Err(e),
+    }
+}
+
+#[total]
+pub(crate) fn progressive_write_list<T: Item>(list: &ProgressiveList<T>, limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now))))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now))))).1 }
+{
+    T::width();
+    write_all(&list.trees, out);
+}
+
+#[total]
+pub(crate) fn progressive_read_list<T: Item>(bytes: &[u8], limit: usize) -> Result<ProgressiveList<T>, Error>
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    ProgressiveList::ssz_decode(bytes, limit)
+}
+
+/// A progressive list's root as a node in a plan of hashes. Its limit doesn't shape the tree.
+#[total]
+pub(crate) fn progressive_plan_list<T: Item>(list: &ProgressiveList<T>, limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (length (Cached.entries list.now) ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now)))) false [])) }
+{
+    T::width();
+    let root = pair(look_all(&list.trees), uint64_root(list.len as u64));
+    plan.leaf(root)
+}
+
+/// The size of a byte list held as a list of uint8, if it writes.
+#[total]
+pub(crate) fn bytes_size(list: &List<u8>, limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.byte_list limit) (specs.octets (Cached.entries list.now)) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if list.node.len > limit || list.node.len > u32::MAX as usize { return Err(Error::Length); }
+    Ok(list.node.len)
+}
+
+#[total]
+pub(crate) fn write_bytes(list: &List<u8>, limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.byte_list limit) (specs.octets (Cached.entries list.now))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.byte_list limit) (specs.octets (Cached.entries list.now))).1 }
+{
+    list.node.valid();
+    list.node.write(out);
+}
+
+#[total]
+pub(crate) fn read_bytes(bytes: &[u8], limit: usize) -> Result<List<u8>, Error>
+    ensures { let r = specs.read_value (specs.byte_list limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.octets (Cached.entries it) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    if bytes.len() > limit || bytes.len() > u32::MAX as usize { return Err(Error::Length); }
+    match List::from_slice(bytes, limit) {
+        Ok(list) => return Ok(list),
+        Err(e) => return Err(e),
+    }
+}
+
+#[total]
+pub(crate) fn plan_bytes(list: &List<u8>, limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (length (Cached.entries list.now) ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.byte_list limit) (specs.octets (Cached.entries list.now)) false [])) }
+{
+    list.node.valid();
+    plan_list(list, limit, plan)
+}
+
+/// A type of this crate that a `Kept` can hold: any with a codec and a root for each preset.
+pub trait Keep: Sized {
+    ghost schema: { Bool → specs.Schema };
+    ghost value: { Self → specs.Value };
+
+    fn size(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (schema minimal) (value self.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    ;
+
+    fn write(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (schema minimal) (value self.now)).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (schema minimal) (value self.now)).1 }
+    ;
+
+    fn read(bytes: &[u8], minimal: bool) -> Result<Self, Error>
+        ensures { let r = specs.read_value (schema minimal) bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ;
+
+    fn root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (schema minimal) (value self.now)).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (schema minimal) (value self.now) false [])) | Err e ↦ (writes → ⊥) ] }
+    ;
+}
+
+/// A value that keeps its root until it is replaced, and shares both with its clones: for what a state seldom changes.
+#[keyed_by(Keep)]
+pub struct Kept<T: Keep> {
+    value: Arc<T>,
+    /// Its root in the minimal preset or in mainnet's.
+    hash: Option<(bool, Root)>,
+    ghost fresh: { Cached.Rooted T-Keep.schema T-Keep.value value hash },
+}
+
+impl<T: Keep> core::marker::Model for Kept<T> {
+    ghost Value = { T };
+    ghost Kept = { λ value hash. value };
+}
+
+impl<T: Keep> Clone for Kept<T> {
+    ghost is_clone = { λ old copy. copy ≡ old };
+
+    #[total]
+    fn clone(&self) -> Kept<T> {
+        Kept { value: self.value.clone(), hash: self.hash }
+    }
+}
+
+impl<T: Keep> Kept<T> {
+    #[total]
+    pub fn new(value: T) -> Kept<T>
+        ensures { result ≡ value }
+    {
+        Kept { value: Arc::new(value), hash: None }
+    }
+
+    #[total]
+    pub fn get(&self) -> &T
+        ensures { result.now ≡ self.now }
+    {
+        &self.value
+    }
+
+    /// Replaces the value, and forgets its root.
+    #[total]
+    pub fn set(&mut self, value: T)
+        ensures { self.new ≡ value }
+    {
+        self.value = Arc::new(value);
+        self.hash = None;
+    }
+
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (T-Keep.schema minimal) (T-Keep.value self.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        self.value.size(minimal)
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (T-Keep.schema minimal) (T-Keep.value self.now)).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (T-Keep.schema minimal) (T-Keep.value self.now)).1 }
+    {
+        self.value.write(minimal, out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<Kept<T>, Error>
+        ensures { let r = specs.read_value (T-Keep.schema minimal) bytes.now in elim result [ Ok v ↦ r.0 × (T-Keep.value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        match T::read(bytes, minimal) { Ok(v) => Ok(Kept::new(v)), Err(e) => Err(e) }
+    }
+
+    /// The value's node in a plan of hashes: a leaf, if it keeps its root.
+    #[total]
+    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (T-Keep.schema minimal) (T-Keep.value self.now)).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (T-Keep.schema minimal) (T-Keep.value self.now) false [])) }
+    {
+        if let Some((m, h)) = self.hash {
+            if m == minimal { return plan.leaf(h); }
+        }
+        let root = self.value.root(minimal).unwrap();
+        plan.leaf(root)
+    }
+
+    /// Finds the root and keeps it, if there is one and it isn't kept already.
+    #[total]
+    pub(crate) fn settle(&mut self, minimal: bool)
+        ensures { self.new ≡ self.old }
+    {
+        if let Some((m, _)) = self.hash {
+            if m == minimal { return; }
+        }
+        if let Ok(h) = self.value.root(minimal) { self.hash = Some((minimal, h)); }
+    }
+}
+
+/// The items' bytes, unless they are too many for an SSZ value.
+#[total]
+fn encode_node<T: Item>(node: &Node<T>) -> Result<Vec<u8>, Error>
+    ensures { let a = StructsList.uniform_writes T-Item.schema (specs.values (map T-Item.value (Cached.items node.now))) in a.0 × StructsList.Widths T-Item.width a.1 × elim result [ Ok out ↦ (out ≡ StructsList.joined a.1) × (length out < 2 ^ 32) | Err e ↦ 2 ^ 32 ≤ length (StructsList.joined a.1) ] }
+{
+    match crate::vector_size(T::width(), node.len) {
+        Ok(n) => {
+            let mut out = Vec::with_capacity(n);
+            node.write(&mut out);
+            Ok(out)
+        }
+        Err(e) => {
+            node.valid();
+            Err(e)
+        }
+    }
+}

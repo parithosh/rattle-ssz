@@ -21,6 +21,17 @@ from Rattle.ssz.crate.given use ext-lowered_fields-given, ext-lowered_values-giv
 from Rattle.ssz.crate.given use expr-hex_digits-given, expr-load_config-given
 from Rattle.std.contracts use collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
 from Rattle.ssz.crate.given use sha256-add_constants-given
+use Rattle.ssz.specs.Cached as Cached
+from Rattle.ssz.contracts use cached-Node-any, cached-Node-cases, cached-Node-read
+from RattleDescriptions.Function use no_ends
+from RattleDescriptions.Reader use Reader, list_reader, model_size, recursively, to_a_depth
+from native.List use length-map
+from RattleGenerated.Linking use no_declarations
+from RattleOwnership.Ends use Ends
+from RattleOwnership.Model use Model, left_of, number, pair, right_of
+from RattleOwnership.References use mut_now
+from RattleOwnership.Source use SourceType
+from std.Path use refl, ap₂, ◌≡◌, ◌∙◌, sym
 from Rattle.ssz.crate.given use hashing-reduce_with-given, hashing-impl-MultiProof-verify_with-given
 from Rattle.ssz.specs.Defaults use prefix
 from Rattle.ssz.crate.given use packed-repeat_width-given
@@ -37,7 +48,7 @@ use Rattle.ssz.specs.Json as J
 from RattleOwnership.References use RefValue
 from Prim.Native.Nat use ◌≤◌
 from Rattle.core.specs.Numbers.Bits use of_little_endian
-from Prim.Native.Nat use ℕ, suc, ◌-◌, ◌+◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌+◌, ◌<◌, ◌^◌
 from RattleOwnership.References use MutValue
 from Rattle.ssz.crate.given use packed-impl-Packed-write-given, packed-impl-Schema-pack_sequence-given, packed-impl-Schema-pack_list-given, packed-impl-Schema-three_kids-given
 from Rattle.ssz.crate.given use packed-impl-Schema-inline_refusal-given, packed-rows_accepted-given, packed-impl-Schema-valid_widths-given
@@ -2024,4 +2035,227 @@ sha256-add_constants = record {
     ((m : ℕ) → m < now.i → specs.at now.kw m ≡ (specs.at specs.constants m + specs.at now.args.w m) % 2 ^ 32) ×
     ((m : ℕ) → now.i ≤ m → specs.at now.kw m ≡ specs.at now.args.w m);
   loop-i-measure = λ now. 64 - now.i;
+}
+
+-- ---- lists that keep their hashes
+
+abbrev pub cached-write_run {𝓁} : (g : _) → given.cached-write_run-given {𝓁, _} g
+cached-write_run g = record {
+  loop-items = λ now. let F = g.T-Item in
+      (now.w ≡ F.width) × (now.w < 129) ×
+      Structs.WroteRows F.schema F.width (map F.value now.args.items.now) (map F.value now.items.now) now.args.out.old now.out.old;
+  loop-items-measure = λ now. length now.items;
+  loop-items-2 = λ now. let F = g.T-Item in
+      Structs.WroteRows F.schema F.width (map F.value now.args.items.now) (map F.value now.items.now) now.args.out.old now.out.old;
+  loop-items-2-measure = λ now. length now.items;
+}
+
+abbrev pub cached-run_roots {𝓁} : (g : _) → given.cached-run_roots-given {𝓁, _} g
+cached-run_roots g = record {
+  loop-rest = λ now. let I = g.T-Item in let u = Structs.uniform_trees I.schema (map I.value now.args.items.now) in
+      Grown now.args.plan.old now.plan.old now.refs (take (length now.refs) u) ×
+      (drop (length now.refs) u ≡ Structs.uniform_trees I.schema (map I.value now.rest.now));
+  loop-rest-measure = λ now. length now.rest;
+}
+
+-- A node's size doesn't depend on how its items are read.
+abbrev node_depth {𝓁} : (T : SourceType {𝓁}) → Ends → ℕ → Model → Cached.Shape T.Value
+node_depth T π = to_a_depth (cached-Node-any {𝓁} (no_declarations {𝓁}) T.Value π (T.decode π)) (cached-Node-cases {𝓁} (no_declarations {𝓁}) T.Value π (T.decode π))
+
+node_at_depth {𝓁} : (T : SourceType {𝓁}) (π : Ends) (d : ℕ) (m : Model) → Cached.size (node_depth {𝓁} T (no_ends {𝓁}) d m) ≡ Cached.size (node_depth {𝓁} T π d m)
+node_at_depth T π zero m = refl
+node_at_depth T π (suc d) (number n) = refl
+node_at_depth T π (suc d) (pair a (number n)) = refl
+node_at_depth T π (suc d) (pair a (pair xs (number n))) = refl
+node_at_depth T π (suc d) (pair a (pair xs (pair (number n) rest))) = refl
+node_at_depth T π (suc d) (pair a (pair xs (pair (pair (pair x y) lr) rest))) = refl
+node_at_depth T π (suc d) (pair a (pair xs (pair (pair (number zero) lr) rest))) = refl
+node_at_depth T π (suc d) (pair a (pair xs (pair (pair (number (suc n)) lr) rest))) =
+    ap₂ (λ x y. suc (x + y)) (node_at_depth T π d (left_of (right_of (left_of lr)))) (node_at_depth T π d (left_of (right_of (right_of (left_of lr)))))
+
+node_settled {𝓁} : (T : SourceType {𝓁}) (π : Ends) (m : Model) →
+    Cached.size (cached-Node-read {𝓁} (no_declarations {𝓁}) T.Value (no_ends {𝓁}) (T.decode (no_ends {𝓁})) m) ≡ Cached.size (cached-Node-read {𝓁} (no_declarations {𝓁}) T.Value π (T.decode π) m)
+unfolding recursively
+node_settled T π m = node_at_depth T π (suc (model_size m)) m
+
+abbrev pub cached-impl-Drop-for-Node-T-drop-size {𝓁} : given.cached-impl-Drop-for-Node-T-drop-size-type {𝓁}
+cached-impl-Drop-for-Node-T-drop-size _ _ _ _ self = Cached.size self
+
+pub cached-impl-Drop-for-Node-T-drop-size-settled {𝓁} : given.cached-impl-Drop-for-Node-T-drop-size-settled-goal {𝓁} cached-impl-Drop-for-Node-T-drop-size
+cached-impl-Drop-for-Node-T-drop-size-settled g π m = node_settled g.T π (left_of m)
+
+abbrev pub cached-impl-Node-T-plan-size {𝓁} : given.cached-impl-Node-T-plan-size-type {𝓁}
+cached-impl-Node-T-plan-size _ _ _ _ self plan refs = Cached.size self.now
+
+pub cached-impl-Node-T-plan-size-settled {𝓁} : given.cached-impl-Node-T-plan-size-settled-goal {𝓁} cached-impl-Node-T-plan-size
+cached-impl-Node-T-plan-size-settled g π m = node_settled g.T π (left_of m)
+
+abbrev pub cached-impl-Node-T-store-size {𝓁} : given.cached-impl-Node-T-store-size-type {𝓁}
+cached-impl-Node-T-store-size _ _ _ _ self roots = Cached.size self.old
+
+pub cached-impl-Node-T-store-size-settled {𝓁} : given.cached-impl-Node-T-store-size-settled-goal {𝓁} cached-impl-Node-T-store-size
+cached-impl-Node-T-store-size-settled g π m = node_settled g.T π (mut_now (left_of m))
+
+abbrev pub cached-impl-Node-T-get-size {𝓁} : given.cached-impl-Node-T-get-size-type {𝓁}
+cached-impl-Node-T-get-size _ _ _ _ self i = Cached.size self.now
+
+pub cached-impl-Node-T-get-size-settled {𝓁} : given.cached-impl-Node-T-get-size-settled-goal {𝓁} cached-impl-Node-T-get-size
+cached-impl-Node-T-get-size-settled g π m = node_settled g.T π (left_of m)
+
+abbrev pub cached-impl-Node-T-slot-size {𝓁} : given.cached-impl-Node-T-slot-size-type {𝓁}
+cached-impl-Node-T-slot-size _ _ _ _ self i = Cached.size self.old
+
+pub cached-impl-Node-T-slot-size-settled {𝓁} : given.cached-impl-Node-T-slot-size-settled-goal {𝓁} cached-impl-Node-T-slot-size
+cached-impl-Node-T-slot-size-settled g π m = node_settled g.T π (mut_now (left_of m))
+
+abbrev pub cached-impl-Node-T-push-size {𝓁} : given.cached-impl-Node-T-push-size-type {𝓁}
+cached-impl-Node-T-push-size _ _ _ _ self x len = Cached.height self.old
+
+-- Nor does its height.
+height_at_depth {𝓁} : (T : SourceType {𝓁}) (π : Ends) (d : ℕ) (m : Model) → Cached.height (node_depth T (no_ends {𝓁}) d m) ≡ Cached.height (node_depth T π d m)
+height_at_depth T π zero m = refl
+height_at_depth T π (suc d) (number n) = refl
+height_at_depth T π (suc d) (pair a (number n)) = refl
+height_at_depth T π (suc d) (pair a (pair xs (number n))) = refl
+height_at_depth T π (suc d) (pair a (pair xs (pair (number n) rest))) = refl
+height_at_depth T π (suc d) (pair a (pair xs (pair (pair (pair x y) lr) rest))) = refl
+height_at_depth T π (suc d) (pair a (pair xs (pair (pair (number zero) lr) rest))) = refl
+height_at_depth T π (suc d) (pair a (pair xs (pair (pair (number (suc n)) lr) rest))) = refl
+
+height_settled {𝓁} : (T : SourceType {𝓁}) (π : Ends) (m : Model) →
+    Cached.height (cached-Node-read {𝓁} (no_declarations {𝓁}) T.Value (no_ends {𝓁}) (T.decode (no_ends {𝓁})) m) ≡ Cached.height (cached-Node-read {𝓁} (no_declarations {𝓁}) T.Value π (T.decode π) m)
+unfolding recursively
+height_settled T π m = height_at_depth T π (suc (model_size m)) m
+
+pub cached-impl-Node-T-push-size-settled {𝓁} : given.cached-impl-Node-T-push-size-settled-goal {𝓁} cached-impl-Node-T-push-size
+cached-impl-Node-T-push-size-settled g π m = height_settled g.T π (mut_now (left_of m))
+
+abbrev pub cached-impl-Node-T-write-size {𝓁} : given.cached-impl-Node-T-write-size-type {𝓁}
+cached-impl-Node-T-write-size _ _ _ _ self out = Cached.size self.now
+
+pub cached-impl-Node-T-write-size-settled {𝓁} : given.cached-impl-Node-T-write-size-settled-goal {𝓁} cached-impl-Node-T-write-size
+cached-impl-Node-T-write-size-settled g π m = node_settled g.T π (left_of m)
+
+abbrev pub cached-impl-Node-T-stale-size {𝓁} : given.cached-impl-Node-T-stale-size-type {𝓁}
+cached-impl-Node-T-stale-size _ _ _ _ self = Cached.size self.now
+
+pub cached-impl-Node-T-stale-size-settled {𝓁} : given.cached-impl-Node-T-stale-size-settled-goal {𝓁} cached-impl-Node-T-stale-size
+cached-impl-Node-T-stale-size-settled g π m = node_settled g.T π (left_of m)
+
+abbrev pub cached-impl-Node-T-root-size {𝓁} : given.cached-impl-Node-T-root-size-type {𝓁}
+cached-impl-Node-T-root-size _ _ _ _ self = Cached.size self.old
+
+pub cached-impl-Node-T-root-size-settled {𝓁} : given.cached-impl-Node-T-root-size-settled-goal {𝓁} cached-impl-Node-T-root-size
+cached-impl-Node-T-root-size-settled g π m = node_settled g.T π (mut_now (left_of m))
+
+abbrev pub cached-impl-Node-T-build-size {𝓁} : given.cached-impl-Node-T-build-size-type {𝓁}
+cached-impl-Node-T-build-size _ _ _ _ items depth = depth
+
+abbrev pub cached-impl-Node-T-valid-size {𝓁} : given.cached-impl-Node-T-valid-size-type {𝓁}
+cached-impl-Node-T-valid-size _ _ _ _ self = Cached.size self.now
+
+pub cached-impl-Node-T-valid-size-settled {𝓁} : given.cached-impl-Node-T-valid-size-settled-goal {𝓁} cached-impl-Node-T-valid-size
+cached-impl-Node-T-valid-size-settled g π m = node_settled g.T π (left_of m)
+
+abbrev pub cached-valid_run {𝓁} : (g : _) → given.cached-valid_run-given {𝓁, _} g
+cached-valid_run g = record {
+  loop-rest = λ now. let I = g.T-Item in
+      Cached.Sized I.schema I.width (map I.value now.rest.now) → Cached.Sized I.schema I.width (map I.value now.args.items.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub cached-read_run {𝓁} : (g : _) → given.cached-read_run-given {𝓁, _} g
+cached-read_run g = record {
+  loop-rest = λ now. let I = g.T-Item in let b = now.args.bytes.now in
+      (now.w ≡ I.width) × (0 < now.w) × (length now.out + length now.rest.now / now.w ≡ length b / now.w) ×
+      Structs.ReadRows I.schema now.w b (map I.value now.out) now.rest.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+-- The functions over a row of subtrees recur on its tail, whose length doesn't depend on how it is read.
+run_settled : {A : Type 0} → (f h : Reader A) (m : Model) → length (list_reader f m) ≡ length (list_reader h m)
+run_settled f h m = length-map _ f ∙ sym (length-map _ h)
+
+abbrev pub cached-plant-size {𝓁} : given.cached-plant-size-type {𝓁}
+cached-plant-size _ _ _ _ items depth trees = length items.now
+
+pub cached-plant-size-settled {𝓁} : given.cached-plant-size-settled-goal {𝓁} cached-plant-size
+cached-plant-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-find-size {𝓁} : given.cached-find-size-type {𝓁}
+cached-find-size _ _ _ _ trees i = length trees.now
+
+pub cached-find-size-settled {𝓁} : given.cached-find-size-settled-goal {𝓁} cached-find-size
+cached-find-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-lend-size {𝓁} : given.cached-lend-size-type {𝓁}
+cached-lend-size _ _ _ _ trees i = length trees.old
+
+pub cached-lend-size-settled {𝓁} : given.cached-lend-size-settled-goal {𝓁} cached-lend-size
+cached-lend-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-add-size {𝓁} : given.cached-add-size-type {𝓁}
+cached-add-size _ _ _ _ trees depth x len = length trees.old
+
+pub cached-add-size-settled {𝓁} : given.cached-add-size-settled-goal {𝓁} cached-add-size
+cached-add-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-write_all-size {𝓁} : given.cached-write_all-size-type {𝓁}
+cached-write_all-size _ _ _ _ trees out = length trees.now
+
+pub cached-write_all-size-settled {𝓁} : given.cached-write_all-size-settled-goal {𝓁} cached-write_all-size
+cached-write_all-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-valid_all-size {𝓁} : given.cached-valid_all-size-type {𝓁}
+cached-valid_all-size _ _ _ _ trees = length trees.now
+
+pub cached-valid_all-size-settled {𝓁} : given.cached-valid_all-size-settled-goal {𝓁} cached-valid_all-size
+cached-valid_all-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-climb-size {𝓁} : given.cached-climb-size-type {𝓁}
+cached-climb-size _ _ _ _ trees depth = length trees.old
+
+pub cached-climb-size-settled {𝓁} : given.cached-climb-size-settled-goal {𝓁} cached-climb-size
+cached-climb-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-copy_all-size {𝓁} : given.cached-copy_all-size-type {𝓁}
+cached-copy_all-size _ _ _ _ trees out = length trees.now
+
+pub cached-copy_all-size-settled {𝓁} : given.cached-copy_all-size-settled-goal {𝓁} cached-copy_all-size
+cached-copy_all-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-look_all-size {𝓁} : given.cached-look_all-size-type {𝓁}
+cached-look_all-size _ _ _ _ trees = length trees.now
+
+pub cached-look_all-size-settled {𝓁} : given.cached-look_all-size-settled-goal {𝓁} cached-look_all-size
+cached-look_all-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-impl-Node-T-with-size {𝓁} : given.cached-impl-Node-T-with-size-type {𝓁}
+cached-impl-Node-T-with-size _ _ _ _ self items = Cached.size self.now
+
+pub cached-impl-Node-T-with-size-settled {𝓁} : given.cached-impl-Node-T-with-size-settled-goal {𝓁} cached-impl-Node-T-with-size
+cached-impl-Node-T-with-size-settled g π m = node_settled g.T π (left_of m)
+
+abbrev pub cached-impl-Node-T-collect-size {𝓁} : given.cached-impl-Node-T-collect-size-type {𝓁}
+cached-impl-Node-T-collect-size _ _ _ _ self out = Cached.size self.now
+
+pub cached-impl-Node-T-collect-size-settled {𝓁} : given.cached-impl-Node-T-collect-size-settled-goal {𝓁} cached-impl-Node-T-collect-size
+cached-impl-Node-T-collect-size-settled g π m = node_settled g.T π (left_of m)
+
+abbrev pub cached-assign_all-size {𝓁} : given.cached-assign_all-size-type {𝓁}
+cached-assign_all-size _ _ _ _ trees items = length trees.old
+
+pub cached-assign_all-size-settled {𝓁} : given.cached-assign_all-size-settled-goal {𝓁} cached-assign_all-size
+cached-assign_all-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-collect_all-size {𝓁} : given.cached-collect_all-size-type {𝓁}
+cached-collect_all-size _ _ _ _ trees out = length trees.now
+
+pub cached-collect_all-size-settled {𝓁} : given.cached-collect_all-size-settled-goal {𝓁} cached-collect_all-size
+cached-collect_all-size-settled g π m = run_settled _ _ _
+
+abbrev pub cached-same_run {𝓁} : (g : _) → given.cached-same_run-given {𝓁, _} g
+cached-same_run g = record {
+  loop-a = λ now. now.a.now ≡ now.b.now → now.args.a.now ≡ now.args.b.now;
+  loop-a-measure = λ now. length now.a;
 }

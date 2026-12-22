@@ -218,6 +218,14 @@ the loops to the mathematical recurrences.
   every container we generate, 17,826 cases of 139 types over both presets,
   byte for byte and with their expected roots: the native structs of all four
   forks, and the packed and recursive paths of every type with a constructor.
+- [Cached lists](src/cached.rt): `List`, `Vector` and `ProgressiveList` keep
+  their trees' hashes and share them with their clones, so a root after a
+  change hashes only what changed. Their contracts are a plain list's, and
+  `hash_tree_root` also promises that the value is unchanged. No node can hold
+  a hash that isn't its own: that is a type invariant. `cached::fulu` and the
+  other forks have a `BeaconState` made of them. The lists take any type that
+  implements `Item`. [docs/cached-lists.md](docs/cached-lists.md) says what
+  that asks of it.
 - [Defaults](src/defaults.rt): `default_value` returns the schema's default
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
   has none. A legacy union defaults to its first option's default. `is_zero`
