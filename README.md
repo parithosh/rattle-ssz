@@ -222,7 +222,8 @@ the loops to the mathematical recurrences.
   their trees' hashes and share them with their clones, so a root after a
   change hashes only what changed. Their contracts are a plain list's, and
   `hash_tree_root` also promises that the value is unchanged. No node can hold
-  a hash that isn't its own: that is a type invariant. They take any type that
+  a hash that isn't its own: that is a type invariant. `cached::fulu` and the
+  other forks have a `BeaconState` made of them. The lists take any type that
   implements `Item`. [docs/cached-lists.md](docs/cached-lists.md) says what
   that asks of it.
 - [Defaults](src/defaults.rt): `default_value` returns the schema's default

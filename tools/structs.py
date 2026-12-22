@@ -648,6 +648,8 @@ def num_sp(n, m):
 
 
 def rtype(s):
+    if CACHED and s[0] == 'prog':
+        return f'ProgressiveList<{rust_type(s[1][1])}>'
     s = inside(s)
     k = kind(s)
     if k == 'fixed':
@@ -660,6 +662,8 @@ def rtype(s):
         return f'{"List" if k in LISTS else "Vector"}<{rust_type(s[1])}>'
     if CACHED and k in ('bytes', 'checked'):
         return 'List<u8>' if k == 'bytes' else f'Kept<{s[1]}>'
+    if CACHED and k == 'vector_checked':
+        return f'Kept<Vec<{s[1][1]}>>'
     if k == 'bytes':
         return 'Vec<u8>'
     if k == 'txs':
@@ -744,7 +748,7 @@ def size_call(s, f, N):
         return f'var_list_size(&self.{f}, {lim(s[2])}, minimal)', 'var_list_size', True
     if k == 'list_checked':
         return f'checked_list_size(&self.{f}, {lim(s[2])}, minimal)', 'checked_list_size', True
-    if k == 'vector_checked':
+    if k == 'vector_checked' and not CACHED:
         return f'checked_vector_size(&self.{f}, {lim(s[2])}, minimal)', 'checked_vector_size', True
     return f'self.{f}.size_at(minimal)', 'size_at', False
 
@@ -780,7 +784,7 @@ def write_call(s, f):
         return f'write_var_list(&self.{f}, {lim(s[2])}, minimal, out)', 'write_var_list', True, False
     if k == 'list_checked':
         return f'write_checked_list(&self.{f}, {lim(s[2])}, minimal, out)', 'write_checked_list', True, False
-    if k == 'vector_checked':
+    if k == 'vector_checked' and not CACHED:
         return f'write_checked_vector(&self.{f}, {lim(s[2])}, minimal, out)', 'write_checked_vector', True, False
     return f'self.{f}.write_at(minimal, out)', 'write_at', False, False
 
@@ -795,8 +799,8 @@ def read_call(s, x):
     if CACHED and k in LISTS + VECTORS + ('bytes',):
         fn = f'read_{cached_name(k)}'
         return f'{fn}({x}, {lim(s[-1])})', fn
-    if CACHED and k == 'checked':
-        return f'Kept::<{s[1]}>::read_at({x}, minimal)', 'read_at'
+    if CACHED and k in ('checked', 'vector_checked'):
+        return f'{rtype(s).replace("Kept<", "Kept::<", 1)}::read_at({x}, minimal)', 'read_at'
     if k == 'bitvector':
         return f'Bitvector::read({x}, {lim(s[1])})', 'read'
     if k == 'bitlist':
@@ -864,7 +868,7 @@ def rspec(t):
 def plan_call(s, f):
     """The call that puts field `f` into the plan: (code, callee base)."""
     if s[0] == 'prog':
-        if s[1][0] == 'list_of' and s[1][1] == ('uint', 1):
+        if s[1][0] == 'list_of' and s[1][1] == ('uint', 1) and not CACHED:
             return f'progressive_plan_list_u8(&self.{f}, {num_rt(s[1][2])}, plan)', 'progressive_plan_list_u8'
         return progressive(plan_call(s[1], f))
     k = kind(s)
@@ -894,7 +898,7 @@ def plan_call(s, f):
         return f'plan_var_list(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_var_list'
     if k == 'list_checked':
         return f'plan_checked_list(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_checked_list'
-    if k == 'vector_checked':
+    if k == 'vector_checked' and not CACHED:
         return f'plan_checked_vector(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_checked_vector'
     return f'self.{f}.plan_at(minimal, plan)', 'plan_at'
 
@@ -1152,7 +1156,7 @@ def checked_type(name, variable_item, fixed_item=False):
     if direct or CACHED:
         del rt[codec_end:codec_plan]
     if CACHED:
-        rt.append(cached_public(name, names, fields, S))
+        rt.append(cached_public(name, names, fields, SP, direct))
     # nativeness: cached states drop it
     native_start = len(rt)
     # nativeness: the value reads back as itself
@@ -1650,13 +1654,36 @@ def checked_type(name, variable_item, fixed_item=False):
 
 # ---- states whose lists keep their hashes, for src/cached/
 
-def cached_public(name, names, fields, S):
-    """The operations of a cached state."""
-    keep = {'checked': 'settle(minimal)'}
+def cached_public(name, names, fields, S, direct):
+    """The operations of a cached state. A progressive container's codec is that of the container inside it."""
+    wrap = f"""    #[total]
+    fn size_@at(&self, minimal: bool) -> Result<usize, Error>
+        ensures {{ let w = specs.write_value ({S}) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }}
+    {{
+        self.size_fields(minimal)
+    }}
+
+    #[total]
+    fn write_@at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires {{ (specs.write_value ({S}) self.now).0 }}
+        ensures {{ out.new ≡ out.old ++ (specs.write_value ({S}) self.now).1 }}
+    {{
+        self.write_fields(minimal, out);
+    }}
+
+    #[total]
+    fn read_@at(bytes: &[u8], minimal: bool) -> Result<{name}, Error>
+        ensures {{ let r = specs.read_value ({S}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}
+    {{
+        {name}::read_fields(bytes, minimal)
+    }}
+
+""" if direct else ''
+    keep = {'checked': 'settle(minimal)', 'vector_checked': 'settle(minimal)'}
     settles = '\n'.join(f'        self.{f}.{keep.get(kind(s), "settle()")};' for f, s in zip(names, fields) if kind(s) not in ('fixed', 'bitvector'))
     writes = f'(specs.write_value ({S}) self.NOW).0'
     root = f'(specs.root (specs.build_tree ({S}) self.NOW false []))'
-    return f"""    /// The SSZ bytes of the state, if it has them.
+    return wrap + f"""    /// The SSZ bytes of the state, if it has them.
     #[total]
     pub fn ssz_encode(&self, minimal: bool) -> Result<Vec<u8>, Error>
         ensures {{ let w = specs.write_value ({S}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}
@@ -1781,6 +1808,34 @@ def cached_keep(name):
 """
 
 
+def cached_keep_vector(s):
+    """A vector of containers of one width as the value of a `Kept`."""
+    n = num_rt(s[2])
+    return f"""impl super::Keep for Vec<{s[1][1]}> {{
+    ghost schema = {{ λ m. {rspec(spec(s, 'm'))} }};
+    ghost value = {{ λ it. specs.sequence (specs.values (map (λ x. x) it)) }};
+
+    #[total]
+    fn size(&self, minimal: bool) -> Result<usize, Error> {{ checked_vector_size(self, {n}, minimal) }}
+
+    #[total]
+    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{ write_checked_vector(self, {n}, minimal, out); }}
+
+    #[total]
+    fn read(bytes: &[u8], minimal: bool) -> Result<Vec<{s[1][1]}>, Error> {{ read_checked_vector(bytes, {n}, minimal) }}
+
+    #[total]
+    fn root(&self, minimal: bool) -> Result<Root, Error> {{
+        let (items, count) = (self.as_slice(), {n});
+        let n = match checked_vector_size(items, count, minimal) {{ Ok(n) => n, Err(e) => return Err(e) }};
+        let mut plan = start(n);
+        let r = plan_checked_vector(items, count, minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
+    }}
+}}
+"""
+
+
 def cached_state(fork):
     """src/cached/FORK.rt and proofs/Cached{Fork}.antt: the fork's state, with lists that keep their hashes. Its schema
     lemmas are the plain state's."""
@@ -1796,17 +1851,34 @@ def cached_state(fork):
             items.append(s[1][1])
         if kind(s) == 'checked' and s[1] not in kept:
             kept.append(s[1])
-    types = [t for t in SCHEMAS if ('struct', t) in fields or t in items]
+    vectors = [s for s in fields if kind(s) == 'vector_checked']
+    items = [t for t in items if t not in [s[1][1] for s in vectors]]
+    types = [t for t in SCHEMAS if ('struct', t) in fields or t in items or t in [s[1][1] for s in vectors]]
+    direct = SCHEMAS['BeaconState'][0] == 'pcontainer'
+    T = 'BeaconStateFields' if direct else 'BeaconState'
     Fork = fork.capitalize()
     schema_file = 'Lib.antt' if fork == 'deneb' else 'Forks.antt'
     head = CACHED_HEAD.format(Fork=Fork, schema_file=schema_file, fork=fork, types=', '.join(types),
                               forks_use='' if fork == 'deneb' else 'ghost { use Rattle.ssz.specs.Forks };\n')
+    if direct:
+        head += ('use super::ProgressiveList;\nuse super::{progressive_list_size, progressive_write_list, progressive_read_list, progressive_plan_list};\n'
+                 'use crate::structs::{checked_vector_size, write_checked_vector, read_checked_vector, plan_checked_vector};\n')
     (ROOT / 'src/cached').mkdir(exist_ok=True)
-    (ROOT / f'src/cached/{fork}.rt').write_text(head + '\n' + '\n'.join([cached_item(t) for t in items] + [cached_keep(t) for t in kept] + [rt]))
-    lemmas = ', '.join(f'{F}_BeaconState_{k}' for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count') if f'{F}_BeaconState_{k}' in pf)
-    names = ', '.join(f'{F}_{t}' for t in types + ['BeaconState'])
+    (ROOT / f'src/cached/{fork}.rt').write_text(head + '\n' + '\n'.join([cached_item(t) for t in items] + [cached_keep(t) for t in kept] + [cached_keep_vector(s) for s in vectors] + [rt.replace('_@at', '_at')]))
+    lemmas = ', '.join(f'{F}_{T}_{k}' for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count') if f'{F}_{T}_{k}' in pf)
+    names = ', '.join(f'{F}_{t}' for t in types + ['BeaconState'] + ([T] if direct else []))
     proof = PROOF_HEAD.format(Fork=Fork, spec_module='specs' if fork == 'deneb' else 'specs.Forks', imports=names, lemmas=lemmas)
     proof = proof.replace(f'mod Structs{Fork} ', f'mod Cached{Fork} ') + 'use Rattle.ssz.specs.Cached as Cached\n'
+    for v in vectors:
+        g = f'cached-{F}-impl-super-Keep-for-Vec-{v[1][1]}-root-returns'
+        same = 'known.as_slice.ensures.value' + (', known.pick.ensures.value' if 'pick(' in num_rt(v[2]) else '')
+        pf += (f'\npub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n'
+               f'    let w = rw ({same}) at (rw (known.in-Ok.is) at known.checked_vector_size.ensures.value).0 in\n'
+               f'    let b = known.plan_checked_vector-r.ensures.value in let top = rw ({same}) at b.2.1 in\n'
+               '    (w, known.finish.ensures.value b.0 b.2.0 ∙ top)\n')
+    if direct:
+        proof += ('from Rattle.ssz.specs use progressive_of\nfrom std.Bool use true\nfrom Rattle.ssz.specs.Structs use grown_progressive\n'
+                  'from Rattle.ssz.specs.StructsExotic use progressive_write\n')
     (ROOT / f'proofs/Cached{Fork}.antt').write_text(proof + '\n' + pf)
 
 
@@ -2572,7 +2644,7 @@ def byte_widths():
 
 
 # The forks whose states also come with lists that keep their hashes.
-STATES = ('fulu',)
+STATES = ('deneb', 'electra', 'fulu', 'gloas')
 
 
 def main():

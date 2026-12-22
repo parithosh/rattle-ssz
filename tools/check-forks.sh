@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Behavior only: check the consensus-spec-tests ssz_static fixtures (v1.7.0) of every container we generate for
-# Deneb, Electra, Fulu and Gloas, both presets, through its native struct, and also through its schema where a
+# Deneb, Electra, Fulu and Gloas, both presets, through its native struct (a state also through the one that keeps its
+# hashes), and also through its schema where a
 # constructor builds one (Deneb's blocks and state, everything later): the packed record and the generic codec.
 #   tools/check-forks.sh /path/to/consensus-spec-tests
 set -euo pipefail
@@ -95,10 +96,17 @@ arms = []
 for fork, name in sorted(seen):
     p, fallible = structs[fork, name]
     m, u = ('minimal' if p else ''), ('.unwrap()' if fallible else '')
+    # The state that keeps its hashes: decoded, encoded and rooted twice, the second time from what it kept.
+    cached = f'''
+            let mut c = cached::{fork}::BeaconState::ssz_decode(input, minimal).unwrap_or_else(|e| panic!("cached decode {{line}}: {{e:?}}"));
+            assert_eq!(c.ssz_encode(minimal).unwrap(), input, "cached encode {{line}}");
+            assert_eq!(c.root(minimal).unwrap(), expected, "cached look {{line}}");
+            assert_eq!(c.hash_tree_root(minimal).unwrap(), expected, "cached root {{line}}");
+            assert_eq!(c.root(minimal).unwrap(), expected, "cached again {{line}}");''' if name == 'BeaconState' else ''
     arms.append(f'''        ("{fork}", "{name}") => {{
             let v = structs::{fork}::{name}::ssz_decode(input{", " + m if p else ""}).unwrap_or_else(|e| panic!("struct decode {{line}}: {{e:?}}"));
             assert_eq!(v.ssz_encode({m}){u}, input, "struct encode {{line}}");
-            assert_eq!(v.hash_tree_root({m}){u}, expected, "struct root {{line}}");
+            assert_eq!(v.hash_tree_root({m}){u}, expected, "struct root {{line}}");{cached}
         }}''')
 (out / 'structs_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(arms) + '\n        _ => panic!("unknown {fork} {typ}"),\n}\n')
 (out / 'schema_arms.rs').write_text('match (fork, typ) {\n' + ''.join(

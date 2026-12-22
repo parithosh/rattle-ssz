@@ -338,13 +338,16 @@ fn cached_decoding_refuses_what_the_codec_does() {
     }
 }
 
-/// A Fulu state beside the plain struct: the same random edits to both, and to clones of both.
-mod fulu {
+/// A fork's state beside the plain struct: the same random edits to both, and to clones of both. `extra` makes an edit
+/// that only the fork has.
+macro_rules! states {
+    ($fork:ident, $schema:path, $extra:expr) => {
+mod $fork {
     use super::*;
-    use cached::fulu::BeaconState as Cached;
-    use structs::fulu::{BeaconState as Plain, Eth1Data, PendingDeposit, SyncCommittee, Validator};
+    use cached::$fork::BeaconState as Cached;
+    use structs::$fork::{BeaconState as Plain, Eth1Data, SyncCommittee, Validator};
 
-    const OPS: [&str; 11] = ["slot", "balance", "validator", "roots", "flags", "votes", "committee", "deposit", "root", "fork", "recode"];
+    const OPS: [&str; 11] = ["slot", "balance", "validator", "roots", "flags", "votes", "committee", "extra", "root", "fork", "recode"];
 
     fn validator(r: &mut Rng) -> Validator {
         Validator {
@@ -370,7 +373,7 @@ mod fulu {
     fn run(seed: u64, steps: usize) {
         let mut r = Rng(seed);
         let ops: Vec<&str> = OPS.iter().copied().filter(|_| r.below(2) == 0).collect();
-        let schema = forks::fulu_beacon_state(true);
+        let schema = $schema(true);
         let empty = schema.encode(&schema.default_value().unwrap()).unwrap();
         let mut live = vec![(Cached::ssz_decode(&empty, true).unwrap_or_else(|e| panic!("{e:?}")), Plain::ssz_decode(&empty, true).unwrap())];
         for step in 0..steps {
@@ -423,10 +426,9 @@ mod fulu {
                     c.next_sync_committee.set(x.clone());
                     p.next_sync_committee = x;
                 }
-                "deposit" => {
-                    let x = PendingDeposit { pubkey: [3; 48], withdrawal_credentials: [4; 32], amount: r.next(), signature: [5; 96], slot: r.next() };
-                    c.pending_deposits.push(x).unwrap();
-                    p.pending_deposits.push(x);
+                "extra" => {
+                    let extra: fn(&mut Cached, &mut Plain, &mut Rng) = $extra;
+                    extra(c, p, &mut r);
                 }
                 "root" => { assert_eq!(c.hash_tree_root(true), p.hash_tree_root(true), "STATE-ROOT {at}"); }
                 "fork" => {
@@ -445,19 +447,53 @@ mod fulu {
     }
 
     #[test]
-    fn fulu_state_matches_the_plain_struct() {
+    fn state_matches_the_plain_struct() {
         for seed in 1..40 { run(seed * 0x9e37_79b9, 24); }
     }
 
     /// A state that breaks a limit has no encoding and no root, as the plain one.
     #[test]
-    fn fulu_state_refuses_what_the_plain_struct_does() {
-        let schema = forks::fulu_beacon_state(true);
+    fn state_refuses_what_the_plain_struct_does() {
+        let schema = $schema(true);
         let empty = schema.encode(&schema.default_value().unwrap()).unwrap();
         let mut c = Cached::ssz_decode(&empty, true).unwrap_or_else(|e| panic!("{e:?}"));
-        c.proposer_lookahead = Vector::from_slice(&[0u64; 15]).unwrap_or_else(|_| panic!("empty"));
+        c.slashings = Vector::from_slice(&[0u64; 63]).unwrap_or_else(|_| panic!("empty"));
         assert_eq!(c.hash_tree_root(true), Err(Error::Length));
         assert_eq!(c.ssz_encode(true), Err(Error::Length));
         assert!(Cached::ssz_decode(&empty, false).is_err());
     }
 }
+    };
+}
+
+states!(deneb, crate::deneb::state, |c, p, r| {
+    let x = structs::deneb::HistoricalSummary { block_summary_root: [r.next() as u8; 32], state_summary_root: [2; 32] };
+    c.historical_summaries.push(x).unwrap();
+    p.historical_summaries.push(x);
+});
+
+states!(electra, forks::electra_beacon_state, |c, p, r| {
+    let x = structs::electra::PendingDeposit { pubkey: [3; 48], withdrawal_credentials: [4; 32], amount: r.next(), signature: [5; 96], slot: r.next() };
+    c.pending_deposits.push(x).unwrap();
+    p.pending_deposits.push(x);
+});
+
+states!(fulu, forks::fulu_beacon_state, |c, p, r| {
+    let (i, x) = (r.below(16), r.next());
+    c.proposer_lookahead.set(i, x).unwrap();
+    p.proposer_lookahead[i] = x;
+});
+
+states!(gloas, forks::gloas_beacon_state, |c, p, r| {
+    let mut window = c.ptc_window.get().clone();
+    let k = window.len() - 1;
+    window.swap(0, k);
+    c.ptc_window.set(window.clone());
+    p.ptc_window = window;
+    let x = structs::gloas::PendingConsolidation { source_index: r.next(), target_index: 1 };
+    c.pending_consolidations.push(x).unwrap();
+    p.pending_consolidations.push(x);
+    let y = structs::gloas::BuilderPendingPayment::ssz_decode(&[r.next() as u8; 52]).unwrap();
+    *c.builder_pending_payments.get_mut(3).unwrap() = y;
+    p.builder_pending_payments[3] = y;
+});

@@ -9,14 +9,16 @@ ghost { from std.List use map };
 ghost { from native.List use set, get_elem? };
 ghost { from native.Bool use ltb };
 
+pub mod deneb;
+pub mod electra;
 pub mod fulu;
+pub mod gloas;
 
 use std::sync::Arc;
 use crate::{Error, Root, Schema, append_bytes, merkle::padding};
 use crate::packed::hash::{Plan, Ref, finish, finish_rows, start};
 use crate::sha256::pair;
-use crate::structs::deneb::Validator;
-use crate::structs::{Fixed, Rowed, ZEROS, fit_depth, uint64_root};
+use crate::structs::{Fixed, ZEROS, fit_depth, uint64_root};
 
 /// An SSZ type of one width, as an item of a list that keeps its hashes. Nothing here names a type that is private to
 /// this crate, so that a client can implement it for its own.
@@ -157,17 +159,6 @@ impl Item for [u8; 32] {
 
     #[total]
     fn same(&self, other: &[u8; 32]) -> bool { crate::equal_root(self, other) }
-}
-
-impl Item for Validator {
-    ghost schema = { specs.deneb_Validator false };
-    ghost value = { λ it. it };
-    ghost width = { 121 };
-
-    by_fixed!(false);
-
-    #[total]
-    fn parts() -> Option<Vec<Schema>> { Some(<Self as Rowed>::parts()) }
 }
 
 /// The items' bytes, appended one after another.
@@ -1287,6 +1278,14 @@ impl<T: Item> ProgressiveList<T> {
         pair(root, uint64_root(self.len as u64))
     }
 
+    /// Finds and keeps every hash.
+    #[total]
+    pub(crate) fn settle(&mut self)
+        ensures { self.new ≡ self.old }
+    {
+        climb(&mut self.trees, 0);
+    }
+
     /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
     /// `hash_tree_root` before cloning or sharing.
     #[total]
@@ -1373,6 +1372,46 @@ pub(crate) fn plan_vector<T: Item>(vector: &Vector<T>, count: usize, plan: &mut 
     ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of T-Item.schema count) (specs.sequence (specs.values (map T-Item.value vector.now))) false [])) }
 {
     plan.leaf(vector.root())
+}
+
+/// The size of a progressive list, if it writes.
+#[total]
+pub(crate) fn progressive_list_size<T: Item>(list: &ProgressiveList<T>, limit: usize) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now)))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if list.len > limit { return Err(Error::Length); }
+    valid_all(&list.trees);
+    match crate::vector_size(T::width(), list.len) {
+        Ok(n) => return Ok(n),
+        Err(e) => return Err(e),
+    }
+}
+
+#[total]
+pub(crate) fn progressive_write_list<T: Item>(list: &ProgressiveList<T>, limit: usize, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now))))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now))))).1 }
+{
+    T::width();
+    write_all(&list.trees, out);
+}
+
+#[total]
+pub(crate) fn progressive_read_list<T: Item>(bytes: &[u8], limit: usize) -> Result<ProgressiveList<T>, Error>
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    ProgressiveList::ssz_decode(bytes, limit)
+}
+
+/// A progressive list's root as a node in a plan of hashes. Its limit doesn't shape the tree.
+#[total]
+pub(crate) fn progressive_plan_list<T: Item>(list: &ProgressiveList<T>, limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (length (Cached.entries list.now) ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now)))) false [])) }
+{
+    T::width();
+    let root = pair(look_all(&list.trees), uint64_root(list.len as u64));
+    plan.leaf(root)
 }
 
 /// The size of a byte list held as a list of uint8, if it writes.
