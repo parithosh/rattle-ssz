@@ -374,6 +374,9 @@ def plain_type(name):
     if rowed(('struct', name)):
         parts = ', '.join(runtime_schema(f) for f in fields)
         rt.insert(0, f'impl Rowed for {name} {{\n    #[total]\n    fn parts() -> Vec<Schema> {{\n        vec![{parts}]\n    }}\n}}\n')
+    # A state's validators outgrow the cache, so the list's writer fetches them ahead.
+    if name == 'Validator' and fields[0][0] == 'byte_vector':
+        rt.append(f'    #[total]\n    fn place(&self) -> Option<&u8> {{ self.{names[0]}.first() }}\n')
     rt.append('    #[total]\n    fn put(&self, out: &mut [u8]) {')
     for i, f in enumerate(names[:-1]):
         src = 'out' if i == 0 else 'rest'
