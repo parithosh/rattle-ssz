@@ -329,6 +329,17 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   count a multiproof's helpers, from EthLib's helper-index theorems, and
   `helpers_run` bounds a run of `k` consecutive claims at depth `d` below by
   `d - log2 k` helpers.
+- At EthLib's own beacon types: the refinement theorems below speak of a
+  schema's type under a naming that knows only how many fields a container
+  has, so their types have made-up names, and a limit where EthLib's
+  progressive lists have none. `described_matches`
+  ([refine/Described.antt](refine/Described.antt)) proves that EthLib's
+  `serialize`, `deserialize` and `hashTreeRoot` read no field name, and that
+  a limit no value reaches changes nothing. So
+  [refine/Shipped.antt](refine/Shipped.antt) states, at EthLib's own
+  descriptions such as `E.deneb_mainnet_state`, what we write, read, refuse
+  and root, for every Deneb, Electra, Fulu and Gloas block, signed block and
+  state and Gloas's payload envelopes, at both presets.
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
 - Roots: `roots_all` proves that our tree root equals EthLib's
   `hash_tree_root` of the embedded value for every `Shared` schema that is
