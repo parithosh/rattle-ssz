@@ -63,9 +63,13 @@ pub trait Kind: Sized {
 
 /// A view made from checked bytes.
 pub trait At<'a>: Kind {
+    /// That a view holds the preset `m`: a view whose value the preset sets (a list's limit, a vector's or bitfield's
+    /// length) holds the one it was read under, so that its value and its root are the ones of that preset.
+    ghost holds: { Self → Bool → Type 0 };
+
     fn at(bytes: &'a [u8], minimal: bool) -> Self
         requires { (specs.read_value (Self-Kind.schema minimal) bytes.now).0 }
-        ensures { Self-Kind.model result ≡ (specs.read_value (Self-Kind.schema minimal) bytes.now).1 };
+        ensures { (Self-Kind.model result ≡ (specs.read_value (Self-Kind.schema minimal) bytes.now).1) × holds result minimal };
 }
 
 /// The offset written at `at`.
@@ -114,6 +118,8 @@ impl Kind for u64 {
 }
 
 impl<'a> At<'a> for u64 {
+    ghost holds = { λ x m. ⊤ };
+
     #[inline(always)]
     #[total]
     fn at(bytes: &'a [u8], _minimal: bool) -> u64 {
@@ -153,6 +159,8 @@ impl Kind for u8 {
 }
 
 impl<'a> At<'a> for u8 {
+    ghost holds = { λ x m. ⊤ };
+
     #[inline(always)]
     #[total]
     fn at(bytes: &'a [u8], _minimal: bool) -> u8 { bytes[0] }
@@ -191,6 +199,8 @@ impl Kind for bool {
 }
 
 impl<'a> At<'a> for bool {
+    ghost holds = { λ x m. ⊤ };
+
     #[inline(always)]
     #[total]
     fn at(bytes: &'a [u8], _minimal: bool) -> bool { bytes[0] == 1 }
@@ -228,6 +238,8 @@ impl<const N: usize> Kind for [u8; N] {
 }
 
 impl<'a, const N: usize> At<'a> for [u8; N] {
+    ghost holds = { λ x m. ⊤ };
+
     #[inline(always)]
     #[total]
     fn at(bytes: &'a [u8], _minimal: bool) -> [u8; N] {
@@ -242,9 +254,14 @@ pub struct U256<'a> {
 }
 
 impl<'a> U256<'a> {
+    /// Its 32 little-endian bytes, as checked.
     #[inline]
     #[total]
-    pub fn as_bytes(&self) -> &'a [u8] { self.bytes }
+    pub fn as_bytes(&self) -> &'a [u8]
+        ensures { result.now ≡ self.now.bytes.now }
+    {
+        self.bytes
+    }
 }
 
 impl<'a> Kind for U256<'a> {
@@ -281,6 +298,8 @@ impl<'a> Kind for U256<'a> {
 }
 
 impl<'a> At<'a> for U256<'a> {
+    ghost holds = { λ x m. ⊤ };
+
     #[inline(always)]
     #[total]
     fn at(bytes: &'a [u8], _minimal: bool) -> U256<'a> { U256 { bytes } }
@@ -300,10 +319,16 @@ macro_rules! leaf_view {
             /// The bytes, as checked.
             #[inline]
             #[total]
-            pub fn as_bytes(&self) -> &'a [u8] { self.bytes }
+            pub fn as_bytes(&self) -> &'a [u8]
+                ensures { result.now ≡ self.now.bytes.now }
+            {
+                self.bytes
+            }
         }
 
         impl<'a, const S: usize, const L: usize> At<'a> for $name<'a, S, L> {
+            ghost holds = { λ x m. x.minimal ≡ m };
+
             #[inline(always)]
             #[total]
             fn at(bytes: &'a [u8], minimal: bool) -> $name<'a, S, L> { $name { bytes, minimal } }
@@ -675,7 +700,7 @@ impl<'a, T: At<'a>, const S: usize, const L: usize> List<'a, T, S, L> {
     #[inline]
     #[total]
     pub fn get(&self, i: usize) -> Option<T>
-        ensures { let v = (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 in elim result [ None ↦ Borrowed.item_count v ≤ i | Some x ↦ (i < Borrowed.item_count v) × (T-Kind.model x ≡ Borrowed.item_value v i) ] }
+        ensures { let v = (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 in elim result [ None ↦ Borrowed.item_count v ≤ i | Some x ↦ (i < Borrowed.item_count v) × (T-Kind.model x ≡ Borrowed.item_value v i) × T-At.holds x self.now.minimal ] }
     {
         let n = self.len();
         if i >= n { return None; }
@@ -729,6 +754,8 @@ impl<'a, T: Kind, const S: usize, const L: usize> Kind for List<'a, T, S, L> {
 }
 
 impl<'a, T: Kind, const S: usize, const L: usize> At<'a> for List<'a, T, S, L> {
+    ghost holds = { λ x m. x.minimal ≡ m };
+
     #[inline(always)]
     #[total]
     fn at(bytes: &'a [u8], minimal: bool) -> List<'a, T, S, L> { List { bytes, minimal, item: PhantomData } }
@@ -828,7 +855,7 @@ impl<'a, T: At<'a>, const S: usize, const L: usize> Vector<'a, T, S, L> {
     #[inline]
     #[total]
     pub fn get(&self, i: usize) -> Option<T>
-        ensures { let v = (specs.read_value (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 in elim result [ None ↦ Borrowed.item_count v ≤ i | Some x ↦ (i < Borrowed.item_count v) × (T-Kind.model x ≡ Borrowed.item_value v i) ] }
+        ensures { let v = (specs.read_value (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 in elim result [ None ↦ Borrowed.item_count v ≤ i | Some x ↦ (i < Borrowed.item_count v) × (T-Kind.model x ≡ Borrowed.item_value v i) × T-At.holds x self.now.minimal ] }
     {
         let n = self.len();
         if i >= n { return None; }
@@ -889,6 +916,8 @@ impl<'a, T: Kind, const S: usize, const L: usize> Kind for Vector<'a, T, S, L> {
 }
 
 impl<'a, T: Kind, const S: usize, const L: usize> At<'a> for Vector<'a, T, S, L> {
+    ghost holds = { λ x m. x.minimal ≡ m };
+
     #[inline(always)]
     #[total]
     fn at(bytes: &'a [u8], minimal: bool) -> Vector<'a, T, S, L> { Vector { bytes, minimal, item: PhantomData } }
@@ -972,6 +1001,8 @@ impl<K: Listy> Kind for Prog<K> {
 }
 
 impl<'a, K: Listy + At<'a>> At<'a> for Prog<K> {
+    ghost holds = { λ x m. K-At.holds x.inner m };
+
     #[inline(always)]
     #[total]
     fn at(bytes: &'a [u8], minimal: bool) -> Prog<K> { Prog { inner: K::at(bytes, minimal) } }
@@ -981,7 +1012,11 @@ impl<K: Listy + Copy> Prog<K> {
     /// The list inside.
     #[inline]
     #[total]
-    pub fn inner(&self) -> K { self.inner }
+    pub fn inner(&self) -> K
+        ensures { result ≡ self.now.inner }
+    {
+        self.inner
+    }
 }
 
 /// The fields of a container, first to last: `Cons<A, Cons<B, Nil>>`.
@@ -1311,6 +1346,8 @@ impl<'a, F: Named> Kind for View<'a, F> {
 }
 
 impl<'a, F: Named> At<'a> for View<'a, F> {
+    ghost holds = { λ x m. x.minimal ≡ m };
+
     #[inline(always)]
     #[total]
     fn at(bytes: &'a [u8], minimal: bool) -> View<'a, F> { View { bytes, minimal, fields: PhantomData } }
@@ -1369,7 +1406,7 @@ impl<'a, F: Named> View<'a, F> {
     #[total]
     pub(crate) fn field<A: At<'a>>(&self, i: usize) -> A
         requires { get_elem? (F-Fields.members self.now.minimal) i ≡ Some (A-Kind.schema self.now.minimal) }
-        ensures { A-Kind.model result ≡ Borrowed.field_value (specs.read_value (F-Named.schema self.now.minimal) self.now.bytes.now).1 i }
+        ensures { (A-Kind.model result ≡ Borrowed.field_value (specs.read_value (F-Named.schema self.now.minimal) self.now.bytes.now).1 i) × A-At.holds result self.now.minimal }
     {
         A::at(F::part(self.bytes, 0, i, self.minimal), self.minimal)
     }

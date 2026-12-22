@@ -115,6 +115,23 @@ def model(s, x):
     raise ValueError(s)
 
 
+def preset(s, x):
+    """The preset `kind(s)`'s view `x` holds, if the preset can set its value: `x.minimal`, or none for a plain value."""
+    s = body(s)
+    k = s[0]
+    if k in ('uint', 'bool') or (k == 'byte_vector' and s[1][0] == s[1][1] and s[1][0] <= 32):
+        return None
+    if k == 'prog':
+        return preset(s[1], x + '.inner')
+    return x + '.minimal'
+
+
+def held(f, value):
+    """An accessor's promise: the field's value, and the preset of the view that holds it, the one this view was read under."""
+    p = preset(f, 'result')
+    return value if p is None else f'({value}) × ({p} ≡ self.now.minimal)'
+
+
 def fields_type(fs):
     out = 'Nil'
     for f in reversed(fs):
@@ -168,7 +185,7 @@ def container(name):
                 '    #[inline(always)]',
                 '    #[total]',
                 f'    pub fn {g}(&self) -> {t}',
-                f'        ensures {{ {model(f, "result")} ≡ Borrowed.field_value {whole} {i} }}',
+                f'        ensures {{ {held(f, model(f, "result") + " ≡ Borrowed.field_value " + whole + " " + str(i))} }}',
                 '    {',
                 f'        self.field::<{t}>({i})',
                 '    }']
