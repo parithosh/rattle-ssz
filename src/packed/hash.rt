@@ -134,6 +134,19 @@ fn next_field<'a, 's, 't>(parent: &'a Schema, index: usize, bytes: &'a [u8], fie
     }
 }
 
+// The fixed width of a list's or vector's items, from the list's plan.
+fn item_width(_list: &Schema, tab: Tab, item: &Schema) -> Option<usize>
+    requires { specs.Repeats _list.now item.now × elim tab [ None ↦ ⊤ | Some q ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 _list.now × specs.NativeSchema _list.now ] }
+    total_if { specs.Valid item.now }
+    panics_only_if { specs.Valid item.now → ⊥ }
+    ensures { (result ≡ specs.fixed item.now) × specs.Positive result × specs.NativeSchema item.now }
+{
+    match tab {
+        Some((t, p)) => super::planned(t, p + 1, item).0,
+        None => item.fixed().unwrap(),
+    }
+}
+
 fn row_spans(mut parts: &[Schema], _width: usize) -> Vec<(usize, usize)>
     total_if { specs.FixedRow parts.now _width }
     panics_only_if { specs.FixedRow parts.now _width → ⊥ }
@@ -523,13 +536,13 @@ impl Plan {
 
     // A progressive record keeps its inner schema's layout; only the tree shape differs.
     #[total]
-    fn progressive(&mut self, inner: &Schema, mask: &[bool], data: &[u8], fields: &[(usize, Packed<'_>)]) -> Ref
-        requires { specs.Sound self.old × specs.Visit (specs.progressive_of inner.now mask.now) «data».now (map (λ x. (x.0, x.1)) fields.now) }
+    fn progressive(&mut self, inner: &Schema, mask: &[bool], data: &[u8], fields: &[(usize, Packed<'_>)], tab: Tab) -> Ref
+        requires { specs.Sound self.old × specs.Visit (specs.progressive_of inner.now mask.now) «data».now (map (λ x. (x.0, x.1)) fields.now) × elim tab [ None ↦ ⊤ | Some q ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 inner.now × specs.NativeSchema inner.now ] }
         ensures { specs.Builds self.old self.new result (specs.root (specs.wire_tree (specs.progressive_of inner.now mask.now) (specs.packed_wire «data».now (map (λ x. (x.0, x.1)) fields.now)))) }
     {
         match inner {
             Schema::Container(parts) => {
-                let nodes = self.nodes(inner, data, fields, parts.len(), None);
+                let nodes = self.nodes(inner, data, fields, parts.len(), tab);
                 let zero = self.zero_at(0);
                 let spine = self.spine(&spread(mask, &nodes, zero), 0);
                 let mut bits = Vec::new();
@@ -543,7 +556,7 @@ impl Plan {
                     let node = self.spine(&nodes, 0);
                     return self.mix(node, data.len() / size);
                 }
-                let width = item.fixed().unwrap();
+                let width = item_width(inner, tab, item);
                 if let Some(width) = width {
                     if let Schema::Container(parts) = item.as_ref() {
                         let count = data.len() / width;
@@ -558,7 +571,7 @@ impl Plan {
                     Some(width) => data.len() / width,
                     None => fields.len(),
                 };
-                let nodes = self.nodes(inner, data, fields, count, None);
+                let nodes = self.nodes(inner, data, fields, count, tab);
                 let node = self.spine(&nodes, 0);
                 return self.mix(node, count);
             }
@@ -684,7 +697,7 @@ impl Plan {
             }
             Schema::Container(parts) => return self.children(schema, data, fields, parts.len(), parts.len(), tab),
             Schema::List(item, max) | Schema::Vector(item, max) => {
-                if let Some(width) = item.fixed().unwrap() {
+                if let Some(width) = item_width(schema, tab, item) {
                     let count = data.len() / width;
                     if let Some(size) = schema.basic_width() {
                         let node = self.bytes(data, ceil(*max, 32 / size));
@@ -716,7 +729,10 @@ impl Plan {
                 let node = self.bytes(&bytes, ceil(*n, 256));
                 return self.mix(node, len);
             }
-            Schema::Progressive(inner, mask) => return self.progressive(inner, mask, data, fields),
+            Schema::Progressive(inner, mask) => {
+                let below = match tab { Some((t, p)) => Some((t, p + 1)), None => None };
+                return self.progressive(inner, mask, data, fields, below);
+            }
             _ => self.bytes(data, ceil(data.len(), 32)),
         }
     }

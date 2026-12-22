@@ -4554,6 +4554,7 @@ plan_size no_fields = 0
 plan_size (field _ s ss) = plan_size s + plan_size ss
 plan_size (container ss) = suc (plan_size ss)
 plan_size (list_of s _) = suc (plan_size s)
+plan_size (progressive_of s _) = suc (plan_size s)
 plan_size (vector_of s _) = suc (plan_size s)
 plan_size _ = 1
 
@@ -4594,6 +4595,7 @@ PlanAt t i no_fields = Unit {0}
 PlanAt t i (field _ s ss) = NodeAt t i s × PlanAt t i s × PlanAt t (i + plan_size s) ss
 PlanAt t i (container ss) = NodeAt t i (container ss) × PlanAt t (suc i) ss
 PlanAt t i (list_of s n) = NodeAt t i (list_of s n) × NodeAt t (suc i) s × PlanAt t (suc i) s
+PlanAt t i (progressive_of s n) = NodeAt t i (progressive_of s n) × NodeAt t (suc i) s × PlanAt t (suc i) s
 PlanAt t i (vector_of s n) = NodeAt t i (vector_of s n) × NodeAt t (suc i) s × PlanAt t (suc i) s
 PlanAt t i s = NodeAt t i s
 
@@ -4618,6 +4620,8 @@ plan_prefix t t' i (field n s ss) pre h =
 plan_prefix t t' i (container ss) pre h = (node_prefix t t' i (container ss) pre h.0, plan_prefix t t' (suc i) ss pre h.1)
 plan_prefix t t' i (list_of s n) pre h =
     (node_prefix t t' i (list_of s n) pre h.0, node_prefix t t' (suc i) s pre h.1, plan_prefix t t' (suc i) s pre h.2)
+plan_prefix t t' i (progressive_of s n) pre h =
+    (node_prefix t t' i (progressive_of s n) pre h.0, node_prefix t t' (suc i) s pre h.1, plan_prefix t t' (suc i) s pre h.2)
 plan_prefix t t' i (vector_of s n) pre h =
     (node_prefix t t' i (vector_of s n) pre h.0, node_prefix t t' (suc i) s pre h.1, plan_prefix t t' (suc i) s pre h.2)
 plan_prefix t t' i s pre h = node_prefix t t' i s pre h
@@ -4634,6 +4638,8 @@ plan_set t j i x (field n s ss) lt h =
 plan_set t j i x (container ss) lt h = (node_set t j i x (container ss) lt h.0, plan_set t j (suc i) x ss (omega) h.1)
 plan_set t j i x (list_of s n) lt h =
     (node_set t j i x (list_of s n) lt h.0, node_set t j (suc i) x s (omega) h.1, plan_set t j (suc i) x s (omega) h.2)
+plan_set t j i x (progressive_of s n) lt h =
+    (node_set t j i x (progressive_of s n) lt h.0, node_set t j (suc i) x s (omega) h.1, plan_set t j (suc i) x s (omega) h.2)
 plan_set t j i x (vector_of s n) lt h =
     (node_set t j i x (vector_of s n) lt h.0, node_set t j (suc i) x s (omega) h.1, plan_set t j (suc i) x s (omega) h.2)
 plan_set t j i x s lt h = node_set t j i x s lt h
@@ -4642,6 +4648,7 @@ plan_set t j i x s lt h = node_set t j i x s lt h
 abbrev pub KidsPlanned : Plan → Plan → Schema → Type 0
 KidsPlanned t t' (container ss) = Planned t t' ss
 KidsPlanned t t' (list_of s _) = Planned t t' s × NodeAt t' (length t) s
+KidsPlanned t t' (progressive_of s _) = Planned t t' s × NodeAt t' (length t) s
 KidsPlanned t t' (vector_of s _) = Planned t t' s × NodeAt t' (length t) s
 KidsPlanned t t' no_fields = ⊥
 KidsPlanned t t' (field _ _ _) = ⊥
@@ -4704,6 +4711,7 @@ plan_bound t j (field n a b) h le =
     grind
 plan_bound t j (container ss) h le = grind (plan_bound t (suc j) ss h.1 (grind (h.0)))
 plan_bound t j (list_of a n) h le = grind (plan_bound t (suc j) a h.2 (grind (h.0)))
+plan_bound t j (progressive_of a n) h le = grind (plan_bound t (suc j) a h.2 (grind (h.0)))
 plan_bound t j (vector_of a n) h le = grind (plan_bound t (suc j) a h.2 (grind (h.0)))
 plan_bound t j s h le = grind (h)
 
@@ -4748,6 +4756,15 @@ cursor_child t p (list_of u n) i j c h hit = let same : c ≡ u = grind (hit) in
 cursor_child t p (vector_of u n) i j c h hit = let same : c ≡ u = grind (hit) in grind (h, same)
 cursor_child t p s i j c h hit = tt
 
+-- The schema whose wire format and layout a schema has.
+abbrev pub unwrapped : Schema → Schema
+unwrapped (progressive_of s _) = s
+unwrapped s = s
+
+-- A progressive schema's plan holds its inner schema's right after its own node.
+pub plan_inner : (t : Plan) (p : ℕ) (s : Schema) (m : List Bool) → PlanFor t p (progressive_of s m) → PlanFor t (suc p) s
+plan_inner t p s m h = (h.0.2, h.0.1)
+
 pub plan_item : (t : Plan) (p : ℕ) (s u : Schema) → Repeats s u → PlanFor t p s → PlanFor t (suc p) u
 plan_item t p (list_of a n) u same h = grind (h.0.2, h.0.1, same)
 plan_item t p (vector_of a n) u same h = grind (h.0.2, h.0.1, same)
@@ -4777,13 +4794,18 @@ Leaf no_fields = ⊥
 Leaf (field _ _ _) = ⊥
 Leaf _ = Unit {0}
 
-pub leaf_kids : (t : Plan) (s : Schema) → Leaf s → KidsPlanned t t s
-leaf_kids t (container _) bad = absurd bad
-leaf_kids t (list_of _ _) bad = absurd bad
-leaf_kids t (vector_of _ _) bad = absurd bad
-leaf_kids t no_fields bad = absurd bad
-leaf_kids t (field _ _ _) bad = absurd bad
-leaf_kids t s ok = refl
+abbrev pub wraps : Schema → Bool
+wraps (progressive_of _ _) = true
+wraps _ = false
+
+pub leaf_kids : (t : Plan) (s : Schema) → Leaf s → (wraps s ≡ false) → KidsPlanned t t s
+leaf_kids t (container _) bad _ = absurd bad
+leaf_kids t (list_of _ _) bad _ = absurd bad
+leaf_kids t (progressive_of _ _) ok bad = absurd grind
+leaf_kids t (vector_of _ _) bad _ = absurd bad
+leaf_kids t no_fields bad _ = absurd bad
+leaf_kids t (field _ _ _) bad _ = absurd bad
+leaf_kids t s ok _ = refl
 
 -- The node pushed before its children, set once they are planned, completes the plan of its subtree.
 pub plan_finish : (t t' : Plan) (s : Schema) (w f : ℕ) →
@@ -4808,6 +4830,16 @@ plan_finish t t' (list_of s m) w f kids pos fw ff =
     let pt = take-append_of_le i t [ (0, 0, 1) ] (omega) in let tl = take_left t [ (0, 0, 1) ] in
     let st = take-set_of_le i t' i x (omega) in
     let node : NodeAt (set t' i x) i (list_of s m) = grind (length-set t' i x, get_or-set_same t' i x (0, 0, 0) (grind)) in
+    let item = node_set t' i (suc i) x s (omega) (grind (kids.1)) in
+    let below = plan_set t' i (suc i) x s (omega) (grind (kids.0.2)) in
+    ((grind (length-set t' i x), grind, (node, item, below)), node)
+plan_finish t t' (progressive_of s m) w f kids pos fw ff =
+    let i = length t in let k = length t' - i in let x : ℕ × ℕ × ℕ = (w, f, k) in
+    let l1 = length-append t [ (0, 0, 1) ] in
+    let tk = take-take i (suc i) t' in
+    let pt = take-append_of_le i t [ (0, 0, 1) ] (omega) in let tl = take_left t [ (0, 0, 1) ] in
+    let st = take-set_of_le i t' i x (omega) in
+    let node : NodeAt (set t' i x) i (progressive_of s m) = grind (length-set t' i x, get_or-set_same t' i x (0, 0, 0) (grind)) in
     let item = node_set t' i (suc i) x s (omega) (grind (kids.1)) in
     let below = plan_set t' i (suc i) x s (omega) (grind (kids.0.2)) in
     ((grind (length-set t' i x), grind, (node, item, below)), node)
