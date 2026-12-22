@@ -108,7 +108,8 @@ for fork, name in sorted(seen):
     view = name in views.get(fork, ())
     check = (f'''
             let w = borrowed::{fork}::{name}View::check(input, minimal).unwrap_or_else(|e| panic!("view check {{line}}: {{e:?}}"));
-            assert!(w.as_bytes() == input && w.to_struct() == v, "view {{line}}");''' if view else '')
+            assert!(w.as_bytes() == input && w.to_struct() == v, "view {{line}}");
+            assert_eq!(w.hash_tree_root(), expected, "view root {{line}}");''' if view else '')
     arms.append(f'''        ("{fork}", "{name}") => {{
             let v = structs::{fork}::{name}::ssz_decode(input{", " + m if p else ""}).unwrap_or_else(|e| panic!("struct decode {{line}}: {{e:?}}"));
             assert_eq!(v.ssz_encode({m}){u}, input, "struct encode {{line}}");

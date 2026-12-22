@@ -114,3 +114,16 @@ No contract's text changed. The contracts of `eval`, `read_line`, `config_value`
 No theorem, contract or definition says less, and none says anything else.
 
 `Packed` has a new private field, `tab`: the plan of its schema, for its root to follow. The model of `Packed` takes one argument for each field, so its text changed from `λ schema fixed_bytes fields size. …` to `λ schema fixed_bytes fields size tab. …`. What follows is the same, and `tab` doesn't occur in it: a record still stands for the same schema and bytes. `tools/theorems.py` flags `model of Packed` for this alone.
+
+# Statement change on view-root
+
+No theorem, contract or definition says less, and none says anything else.
+
+To let the view root walk items of any `Kind`, the first impl block of `List` and `Vector` in src/borrowed.rt is now bounded by `T: Kind` instead of `T: At<'a>`. `At<'a>` extends `Kind`, so the bound is weaker: the same methods now apply to more item types. `get` moved to a second impl block that keeps `T: At<'a>`.
+
+| Function (src/borrowed.rt) | Old impl bound | New impl bound |
+| --- | --- | --- |
+| `List::len`, `List::is_empty`, `List::as_bytes` | `T: At<'a>` | `T: Kind` |
+| `Vector::len`, `Vector::as_bytes` | `T: At<'a>` | `T: Kind` |
+
+The signatures and contracts of these five are unchanged word for word. `tools/theorems.py` keys a contract by its impl header, so it lists all five as gone.
