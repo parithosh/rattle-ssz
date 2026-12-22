@@ -138,14 +138,18 @@ macro_rules! cached {
     };
 }
 
-fn by_runs<T: Item + Clone>(list: &List<T>) -> Vec<T> {
-    let mut out = Vec::new();
-    while !list.run(out.len()).is_empty() { out.extend_from_slice(list.run(out.len())); }
-    out
+macro_rules! by_runs {
+    ($list:ty) => {
+        |list: &$list| {
+            let mut out = Vec::new();
+            while !list.run(out.len()).is_empty() { out.extend_from_slice(list.run(out.len())); }
+            out
+        }
+    };
 }
 
-cached!(List, |list| list, by_runs);
-cached!(ProgressiveList, |list| Schema::Progressive(Box::new(list), vec![]), ProgressiveList::to_vec);
+cached!(List, |list| list, by_runs!(List<T>));
+cached!(ProgressiveList, |list| Schema::Progressive(Box::new(list), vec![]), by_runs!(ProgressiveList<T>));
 
 fn check_list<T: Sample, L: Cached<T>>(p: &Pair<L, T>, limit: usize, at: &str) {
     let schema = L::schema(T::schema(), limit);
@@ -306,6 +310,7 @@ fn check_vector<T: Sample>(p: &Pair<Vector<T>, T>, at: &str) {
     let value = sequence(&p.plain);
     assert_eq!(p.cached.len(), p.plain.len(), "VECTOR-LEN {at}");
     assert!((0..=p.plain.len()).all(|i| p.cached.get(i) == p.plain.get(i)), "VECTOR-ITEMS {at}");
+    assert_eq!(by_runs!(Vector<T>)(&p.cached), p.plain, "VECTOR-WALK {at}");
     assert_eq!(p.cached.ssz_encode(), schema.encode(&value), "VECTOR-WIRE {at}");
     let root = schema.hash_tree_root(&value);
     assert_eq!(Ok(p.cached.clone().hash_tree_root()), root, "VECTOR-ROOT {at}");

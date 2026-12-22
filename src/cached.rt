@@ -1196,6 +1196,15 @@ impl<T: Item> Vector<T> {
         self.node.get(i)
     }
 
+    /// The items from place `i` on that lie one after another in memory: at least one, unless `i` is past the end. A walk
+    /// a run at a time, `i += run.len()`, is faster than `get` for each item.
+    #[total]
+    pub fn run(&self, i: usize) -> &[T]
+        ensures { (result.now ≡ take (length result.now) (drop i self.now)) × (i < length self.now → 0 < length result.now) }
+    {
+        self.node.run(i)
+    }
+
     /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
     #[total]
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
@@ -1312,6 +1321,17 @@ fn find<T: Item>(trees: &[Node<T>], i: usize) -> Option<&T>
     match trees.split_first() {
         None => None,
         Some((t, rest)) => if i < t.len { t.get(i) } else { find(rest, i - t.len) },
+    }
+}
+
+/// The items of the subtrees from place `i` on that lie one after another in memory.
+#[total]
+fn run_of<T: Item>(trees: &[Node<T>], i: usize) -> &[T]
+    ensures { (result.now ≡ take (length result.now) (drop i (Cached.all trees.now))) × (i < length (Cached.all trees.now) → 0 < length result.now) }
+{
+    match trees.split_first() {
+        None => &[],
+        Some((t, rest)) => if i < t.len { t.run(i) } else { run_of(rest, i - t.len) },
     }
 }
 
@@ -1536,6 +1556,15 @@ impl<T: Item> ProgressiveList<T> {
         find(&self.trees, i)
     }
 
+    /// The items from place `i` on that lie one after another in memory: at least one, unless `i` is past the end. A walk
+    /// a run at a time, `i += run.len()`, is faster than `get` for each item.
+    #[total]
+    pub fn run(&self, i: usize) -> &[T]
+        ensures { (result.now ≡ take (length result.now) (drop i (Cached.entries self.now))) × (i < length (Cached.entries self.now) → 0 < length result.now) }
+    {
+        run_of(&self.trees, i)
+    }
+
     /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
     #[total]
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
@@ -1712,7 +1741,7 @@ pub(crate) fn write_list<T: Item>(list: &List<T>, limit: usize, out: &mut Vec<u8
 
 #[total]
 pub(crate) fn read_list<T: Item>(bytes: &[u8], limit: usize) -> Result<List<T>, Error>
-    ensures { let r = specs.read_value (specs.list_of T-Item.schema limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ensures { let r = specs.read_value (specs.list_of T-Item.schema limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) × (Cached.limit it ≡ limit) | Err e ↦ (r.0 → ⊥) ] }
 {
     List::ssz_decode(bytes, limit)
 }
@@ -1787,7 +1816,7 @@ pub(crate) fn progressive_write_list<T: Item>(list: &ProgressiveList<T>, limit: 
 
 #[total]
 pub(crate) fn progressive_read_list<T: Item>(bytes: &[u8], limit: usize) -> Result<ProgressiveList<T>, Error>
-    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) × (Cached.limit it ≡ limit) | Err e ↦ (r.0 → ⊥) ] }
 {
     ProgressiveList::ssz_decode(bytes, limit)
 }
@@ -1824,7 +1853,7 @@ pub(crate) fn write_bytes(list: &List<u8>, limit: usize, out: &mut Vec<u8>)
 
 #[total]
 pub(crate) fn read_bytes(bytes: &[u8], limit: usize) -> Result<List<u8>, Error>
-    ensures { let r = specs.read_value (specs.byte_list limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.octets (Cached.entries it) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ensures { let r = specs.read_value (specs.byte_list limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.octets (Cached.entries it) ≡ r.1) × (Cached.limit it ≡ limit) | Err e ↦ (r.0 → ⊥) ] }
 {
     if bytes.len() > limit || bytes.len() > u32::MAX as usize { return Err(Error::Length); }
     match List::from_slice(bytes, limit) {
