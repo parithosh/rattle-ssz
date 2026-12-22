@@ -420,6 +420,16 @@ impl<T: Item> Node<T> {
         }
     }
 
+    /// The subtree as the first half of one a level taller.
+    #[total]
+    fn taller(self) -> Node<T>
+        requires { Cached.Good T-Item.schema T-Item.width self × (Cached.height self < 64) }
+        ensures { (Cached.items result ≡ Cached.items self) × (Cached.height result ≡ Cached.height self + 1) × Cached.Good T-Item.schema T-Item.width result }
+    {
+        let (depth, len) = (self.depth, self.len);
+        Node { items: Vec::new(), kids: Some((Arc::new(self), Arc::new(Node::leaf(Vec::new(), depth)))), depth: depth + 1, len, hash: None }
+    }
+
     #[total]
     fn get(&self, i: usize) -> Option<&T>
         ensures { elim result [ Some x ↦ get_elem? (Cached.items self.now) i ≡ Some x.now | None ↦ length (Cached.items self.now) ≤ i ] }
@@ -580,6 +590,17 @@ impl<T: Item> Node<T> {
         self.hash.unwrap()
     }
 
+    /// The root of a tree of `to` levels with this one as its first subtree and nothing beside it.
+    #[total]
+    fn top(&self, to: u32) -> Root
+        requires { Cached.Good T-Item.schema T-Item.width self.now × (Cached.height self.now ≤ to) × (to ≤ 64) }
+        ensures { (result ≡ specs.root (specs.tree_root to (Cached.leaves T-Item.schema (map T-Item.value (Cached.items self.now))))) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.now)) }
+    {
+        T::width();
+        let own = self.look();
+        raise(own, self.depth, to)
+    }
+
     /// The subtree's root, from the hashes that it keeps, without keeping any more.
     #[total]
     fn look(&self) -> Root
@@ -612,6 +633,30 @@ fn levels<T: Item>(limit: usize) -> u32
     fit_depth(span, 0)
 }
 
+/// The levels for a tree of `n` items, of those that `limit` has.
+#[total]
+fn fit<T: Item>(n: usize, limit: usize) -> u32
+    ensures { (n ≤ limit → n ≤ Cached.pack T-Item.schema T-Item.width * 2 ^ result) × (result ≤ Cached.levels T-Item.schema T-Item.width limit) × (result ≤ 64) }
+{
+    T::width();
+    let most = levels::<T>(limit);
+    // A whole leaf at least, so that a list that grows from nothing has leaves of full size.
+    let leaf = leaf_depth::<T>();
+    let need = levels::<T>(n);
+    let need = if need < leaf { leaf } else { need };
+    if need < most { need } else { most }
+}
+
+/// The root of a tree of `to` levels whose items all lie under its first subtree of `from` levels.
+#[total]
+fn raise(root: Root, from: u32, to: u32) -> Root
+    requires { from ≤ to × (to ≤ 64) }
+    ensures { result ≡ Cached.raised root from (to - from) }
+{
+    if from == to { return root; }
+    raise(pair(root, padding(from)), from + 1, to)
+}
+
 /// Items read from their bytes, one after another.
 #[total]
 fn read_run<T: Item>(bytes: &[u8]) -> Result<Vec<T>, Error>
@@ -632,18 +677,35 @@ fn read_run<T: Item>(bytes: &[u8]) -> Result<Vec<T>, Error>
     Ok(out)
 }
 
+/// Makes a tree a level taller if it is full. `len` is the count with one more item.
+#[total]
+fn make_room<T: Item>(node: &mut Node<T>, len: usize)
+    requires { Cached.Good T-Item.schema T-Item.width node.old × (len ≡ length (Cached.items node.old) + 1) × ((e : ℕ) × (Cached.height node.old ≤ e) × (e ≤ 64) × (len ≤ Cached.pack T-Item.schema T-Item.width * 2 ^ e)) }
+    ensures { (Cached.items node.new ≡ Cached.items node.old) × Cached.Good T-Item.schema T-Item.width node.new × (len ≤ Cached.pack T-Item.schema T-Item.width * 2 ^ Cached.height node.new) × ((e : ℕ) → Cached.height node.old ≤ e → len ≤ Cached.pack T-Item.schema T-Item.width * 2 ^ e → Cached.height node.new ≤ e) }
+{
+    T::width();
+    if room::<T>(node.depth, len) < len {
+        let old = std::mem::replace(node, Node::leaf(Vec::new(), 0));
+        *node = old.taller();
+    }
+}
+
 /// A list of at most `limit` items that keeps its tree's hashes. A clone shares all of the tree, and a change copies
 /// only the nodes above it.
 #[keyed_by(Item)]
 pub struct List<T: Item> {
     node: Node<T>,
     limit: usize,
-    ghost held: { Cached.Good T-Item.schema T-Item.width node × (Cached.height node ≡ Cached.levels T-Item.schema T-Item.width limit) × (length (Cached.items node) ≤ limit) },
+    /// The root at the depth that the limit gives, unless something changed since. The tree itself is no taller than
+    /// its items need.
+    top: Option<Root>,
+    ghost fresh: { elim top [ Some h ↦ h ≡ specs.root (specs.tree_root (Cached.levels T-Item.schema T-Item.width limit) (Cached.leaves T-Item.schema (map T-Item.value (Cached.items node)))) | None ↦ ⊤ ] },
+    ghost held: { Cached.Good T-Item.schema T-Item.width node × (Cached.height node ≤ Cached.levels T-Item.schema T-Item.width limit) × (length (Cached.items node) ≤ limit) },
 }
 
 impl<T: Item> core::marker::Model for List<T> {
     ghost Value = { Cached.Listing T };
-    ghost List = { λ node limit. Cached.listing limit (Cached.items node) };
+    ghost List = { λ node limit top. Cached.listing limit (Cached.items node) };
 }
 
 impl<T: Item> Clone for List<T> {
@@ -651,7 +713,7 @@ impl<T: Item> Clone for List<T> {
 
     #[total]
     fn clone(&self) -> List<T> {
-        List { node: self.node.clone(), limit: self.limit }
+        List { node: self.node.clone(), limit: self.limit, top: self.top }
     }
 }
 
@@ -660,7 +722,7 @@ impl<T: Item> List<T> {
     pub fn new(limit: usize) -> List<T>
         ensures { result ≡ Cached.listing limit [] }
     {
-        List { node: Node::leaf(Vec::new(), levels::<T>(limit)), limit }
+        List { node: Node::leaf(Vec::new(), fit::<T>(0, limit)), limit, top: None }
     }
 
     #[total]
@@ -668,8 +730,7 @@ impl<T: Item> List<T> {
         ensures { elim result [ Ok it ↦ it ≡ Cached.listing limit items.now | Err e ↦ limit < length items.now ] }
     {
         if items.len() > limit { return Err(Error::Length); }
-        T::width();
-        Ok(List { node: Node::build(items, levels::<T>(limit)), limit })
+        Ok(List { node: Node::build(items, fit::<T>(items.len(), limit)), limit, top: None })
     }
 
     #[total]
@@ -705,7 +766,9 @@ impl<T: Item> List<T> {
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
         ensures { elim result [ Some x ↦ (get_elem? (Cached.entries self.old) i ≡ Some x.old) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x.new)) | None ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
     {
-        if i < self.node.len { Some(self.node.slot(i)) } else { None }
+        if i >= self.node.len { return None; }
+        self.top = None;
+        Some(self.node.slot(i))
     }
 
     /// Writes one item, if the list has it. A write of an equal item forgets no hash.
@@ -717,6 +780,7 @@ impl<T: Item> List<T> {
             None => return Err(Error::Length),
             Some(y) => if y.same(&x) { return Ok(()); },
         }
+        self.top = None;
         *self.node.slot(i) = x;
         Ok(())
     }
@@ -737,11 +801,11 @@ impl<T: Item> List<T> {
         ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) items.now | Err e ↦ (Cached.limit self.old < length items.now) × (self.new ≡ self.old) ] }
     {
         if items.len() > self.limit { return Err(Error::Length); }
+        self.top = None;
         if items.len() == self.node.len {
             if let Some(node) = self.node.with(items) { self.node = node; }
         } else {
-            T::width();
-            self.node = Node::build(items, levels::<T>(self.limit));
+            self.node = Node::build(items, fit::<T>(items.len(), self.limit));
         }
         Ok(())
     }
@@ -754,6 +818,8 @@ impl<T: Item> List<T> {
         if self.node.len >= self.limit { return Err(Error::Length); }
         T::width();
         let len = self.node.len + 1;
+        self.top = None;
+        make_room(&mut self.node, len);
         self.node.push(x, len);
         Ok(())
     }
@@ -766,7 +832,7 @@ impl<T: Item> List<T> {
         if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
         if bytes.len() % w != 0 || bytes.len() / w > limit { return Err(Error::Length); }
         match read_run::<T>(bytes) {
-            Ok(items) => Ok(List { node: Node::build(&items, levels::<T>(limit)), limit }),
+            Ok(items) => Ok(List { node: Node::build(&items, fit::<T>(items.len(), limit)), limit, top: None }),
             Err(e) => Err(e),
         }
     }
@@ -787,9 +853,8 @@ impl<T: Item> List<T> {
     pub fn hash_tree_root(&mut self) -> Root
         ensures { (result ≡ specs.root (specs.build_tree (specs.list_of T-Item.schema (Cached.limit self.old)) (Cached.seq T-Item.value (Cached.entries self.old)) false [])) × (self.new ≡ self.old) }
     {
-        T::width();
-        let root = self.node.root();
-        pair(root, uint64_root(self.node.len as u64))
+        self.settle();
+        self.root()
     }
 
     /// Finds and keeps every hash.
@@ -797,7 +862,10 @@ impl<T: Item> List<T> {
     pub(crate) fn settle(&mut self)
         ensures { self.new ≡ self.old }
     {
-        self.node.root();
+        if self.top.is_none() {
+            self.node.root();
+            self.top = Some(self.node.top(levels::<T>(self.limit)));
+        }
     }
 
     /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
@@ -807,7 +875,13 @@ impl<T: Item> List<T> {
         ensures { result ≡ specs.root (specs.build_tree (specs.list_of T-Item.schema (Cached.limit self.now)) (Cached.seq T-Item.value (Cached.entries self.now)) false []) }
     {
         T::width();
-        pair(self.node.look(), uint64_root(self.node.len as u64))
+        let top = match self.top {
+            Some(h) => h,
+            None => self.node.top(levels::<T>(self.limit)),
+        };
+        // Nothing at run time once the root is kept: every item writes.
+        self.node.valid();
+        pair(top, uint64_root(self.node.len as u64))
     }
 }
 
