@@ -1,9 +1,11 @@
-"""Turn the raw results in this directory into go.csv and the median tables in RESULTS.md.
+"""Turn the raw results in this directory into go.csv and the tables in RESULTS.md.
 
-Usage: python3 docs/bench-final/summarize.py   (from the repository root, or anywhere)
-Inputs: go-raw/*_results.txt (pk910/ssz-benchmark output), rust.csv, rattle.csv, roundtrip.csv,
-rattle-typed.csv, heldout.csv, rattle-forks.csv, rattle-history.csv, forks-validate.log,
-second-machine/heldout.raw (paired ab.py rounds).
+Usage: python3 docs/bench-final/summarize.py
+Inputs: go-raw/*_results.txt, rust.csv, rattle.csv, roundtrip.csv, rattle-typed.csv, heldout.csv, rattle-forks.csv,
+rattle-history.csv, rattle-history-structs.csv, forks-validate.log, second-machine/pairs-*.csv. Missing files are skipped.
+
+One rule shapes every table: operations that do different work never share a column, and never count as each other's win.
+kinds.py says what each operation does. `rattle-ssz` always means our native structs.
 """
 
 import csv
@@ -12,11 +14,17 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
+import kinds as K
+
 here = Path(__file__).resolve().parent
 CASES = {'BlockMainnet': 'block-mainnet', 'BlockMinimal': 'block-minimal',
          'StateMainnet': 'state-mainnet', 'StateMinimal': 'state-minimal'}
 ORDER = ['block-mainnet', 'block-minimal', 'state-mainnet', 'state-minimal']
-OPS = ['HashTreeRoot', 'Marshal', 'Unmarshal']
+OURS, PACKED, GENERIC = 'rattle-ssz', 'rattle-ssz-packed', 'rattle-ssz-generic'
+NATIVE = {K.DECODE: 'Unmarshal', K.ENCODE: 'Marshal', K.ROOT: 'HashTreeRoot'}
+BUILDS = ['avx512', 'portable']
+out = []
+med = statistics.median
 
 
 def go_csv():
@@ -26,262 +34,248 @@ def go_csv():
         for line in path.read_text().splitlines():
             m = re.match(r'Benchmark(\w+?)_(\w+?)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op', line)
             if m and m.group(1) in CASES:
-                rows.append((lib, 'go1.25.0', CASES[m.group(1)], m.group(2), m.group(3)))
+                rows.append((lib, 'go1.25.0', CASES[m.group(1)], m.group(2), m.group(3), *K.classify(lib, CASES[m.group(1)], m.group(2))))
     with open(here / 'go.csv', 'w', newline='') as f:
-        w = csv.writer(f)
-        w.writerow(['library', 'variant', 'case', 'op', 'sample_ns'])
+        w = csv.writer(f, lineterminator='\n')
+        w.writerow(['library', 'variant', 'case', 'op', 'sample_ns', 'kind', 'how'])
         w.writerows(rows)
 
 
 def load(name):
-    samples = defaultdict(list)
-    path = here / name
+    """(library, variant, case, op) -> samples. The kind column must agree with kinds.py, and every series be complete."""
+    samples, path = defaultdict(list), here / name
     if path.exists():
         for r in csv.DictReader(open(path)):
-            samples[(r['library'], r['variant'], r['case'], r['op'])].append(float(r['sample_ns']))
+            assert (r['kind'], r['how']) == K.classify(r['library'], r['case'], r['op']), (name, r)
+            samples[r['library'], r['variant'], r['case'], r['op']].append(float(r['sample_ns']))
+    short = [k for k, x in samples.items() if len(x) != max(map(len, samples.values()))]
+    assert not short, f'{name}: series with missing samples: {short[:5]}'
     return samples
 
 
-def med(xs):
-    return statistics.median(xs)
-
-
 def fmt(ns):
-    if ns >= 1e6:
-        return f'{ns / 1e6:.2f} ms'
-    if ns >= 1e3:
-        return f'{ns / 1e3:.1f} µs'
-    return f'{ns:.0f} ns'
+    return f'{ns / 1e6:.2f} ms' if ns >= 1e6 else f'{ns / 1e3:.1f} µs' if ns >= 1e3 else f'{ns:.0f} ns'
 
 
-def spread(xs):
-    """Relative spread (max - min) / median, as a noise indicator."""
-    return (max(xs) - min(xs)) / med(xs)
+def cell(xs):
+    return fmt(med(xs)) if xs else ''
+
+
+def table(title, note, head, rows, level='##'):
+    if rows:
+        out.extend([f'\n{level} {title}\n', note + '\n', '| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)])
+        out.extend('| ' + ' | '.join(map(str, r)) + ' |' for r in rows)
+
+
+def rivals_of(*sets):
+    """(case, op) -> [(median, library, variant)], one entry per library: the faster flag variant of a Rust library."""
+    best = {}
+    for data in sets:
+        for (lib, v, case, op), xs in data.items():
+            if not lib.startswith('rattle'):
+                m = (med(xs), lib, v)
+                best[lib, case, op] = min(best.get((lib, case, op), m), m)
+    r = defaultdict(list)
+    for (lib, case, op), m in best.items():
+        r[case, op].append(m)
+    return {k: sorted(v) for k, v in r.items()}
+
+
+def comparisons(ours, rivals, order, builds, title, level='##'):
+    """decode, encode and root of the native structs against native values, then the packed record on its own."""
+    wins, packed_wins, packed_rows = defaultdict(lambda: [0, 0]), defaultdict(lambda: [0, 0]), []
+    for kind, op in NATIVE.items():
+        rows = []
+        for case in order:
+            r = rivals.get((case, op))
+            if not r:
+                continue
+            xs = [ours.get((OURS, b, case, op)) for b in builds]
+            ratios = [med(x) / r[0][0] if x else None for x in xs]
+            for b, q in zip(builds, ratios):
+                if q is not None:
+                    wins[b, kind][0] += q < 1
+                    wins[b, kind][1] += 1
+            rows.append([case, *map(cell, xs), f'{r[0][1]} ({r[0][2]})', fmt(r[0][0]), *(f'{q:.3f}' if q else '' for q in ratios),
+                         f'{r[1][1]} {fmt(r[1][0])}' if len(r) > 1 else ''])
+        table(f'{title}: {kind}', {K.DECODE: 'Bytes to a native value with every field. Ours: the native structs. An empty cell: our structs '
+              'cannot hold that input (block-minimal uses an older limit of 32 blob commitments).',
+              K.ENCODE: 'A native value to new bytes, every field written.', K.ROOT: 'The full root of a decoded value, nothing cached.'}[kind]
+              + ' Ratio = our structs / best rival, below 1 is faster.',
+              ['case', *(f'structs {b}' for b in builds), 'best rival', 'rival median', *(f'{b} ratio' for b in builds), 'runner-up'], rows, level)
+    rows = []
+    for case in order:
+        r = [rivals.get((case, op)) for op in ('Unmarshal', 'HashTreeRoot')]
+        if not all(r):
+            continue
+        libs = {m[1] for m in r[0]} & {m[1] for m in r[1]}
+        total, lib = min((sum(m[0] for x in r for m in x if m[1] == l), l) for l in libs)
+        for path, what in ((OURS, 'decode + root'), (PACKED, 'packed unpack + root: builds no native fields')):
+            t = [[ours.get((path, b, case, op)) for op in ('Unmarshal', 'HashTreeRoot')] for b in builds]
+            if any(all(x) for x in t):
+                s = [sum(map(med, x)) if all(x) else None for x in t]
+                rows.append([case, what, *(fmt(x) if x else '' for x in s), f'{lib}, decode + root', fmt(total), *(f'{x / total:.3f}' if x else '' for x in s)])
+    table(f'{title}: from bytes to root', 'End to end: the only rows compared across kinds. Sums of medians. The second column says what our side does; '
+          'rivals always decode. Not counted as wins.', ['case', 'ours', *builds, 'best rival', 'rival', *(f'{b} ratio' for b in builds)], rows, level)
+    for case in order:
+        for op, how in (('Unmarshal', K.PACKED['Unmarshal']), ('Marshal', K.PACKED['Marshal']), ('HashTreeRoot', K.PACKED['HashTreeRoot'])):
+            xs, r, ratios = [ours.get((PACKED, b, case, op)) for b in builds], rivals.get((case, op)), []
+            if not any(xs):
+                continue
+            for b, x in zip(builds, xs):
+                q = med(x) / r[0][0] if x and r and how[0] != K.UNPACK else None
+                ratios.append(f'{q:.3f}' if q else 'not comparable')
+                if q:
+                    packed_wins[b, how[0]][0] += q < 1
+                    packed_wins[b, how[0]][1] += 1
+            packed_rows.append([case, *how, *map(cell, xs), *ratios])
+    table(f'{title}: our packed record', 'A different thing from a native value, so it has its own rows and its own count. `packed unpack` checks the bytes against a '
+          'schema and keeps a copy; no field has a name. It is never compared with a decode. The encode and root ratios are against the best '
+          'native-value rival, and its encode does less work.',
+          ['case', 'kind', 'what it does', *builds, *(f'{b} ratio' for b in builds)], packed_rows, level)
+    table(f'{title}: wins', 'Cases where our median is below the best rival\'s. The structs are the count to quote.',
+          ['path', 'build', 'decode', 'encode', 'root'],
+          [[name, b, *(f'{w[b, k][0]} of {w[b, k][1]}' if w[b, k][1] else 'not counted' for k in NATIVE)]
+           for name, w in (('native structs', wins), ('packed record, own count', packed_wins)) for b in builds if any(k[0] == b for k in list(w))], level)
+
+
+def pairs(path):
+    """Per-round ratios, one table per kind of work."""
+    data = defaultdict(lambda: defaultdict(dict))
+    for r in csv.DictReader(open(path)):
+        assert (r['kind'], r['how']) == K.classify(r['library'], r['case'], r['op']), (path, r)
+        ours = r['library'].startswith('rattle')
+        who = (r['library'], '' if ours else r['variant'])
+        data[r.get('set', path.stem)][r['case'], int(r['round'])][(r['variant'] if ours else None), *who, r['op']] = float(r['sample_ns'])
+    tables = defaultdict(list)
+
+    def stats(xs):
+        q = statistics.quantiles(xs, n=4)
+        word = 'faster' if q[2] < 1 else 'slower' if q[0] > 1 else 'tie'
+        return f'{med(xs):.3f} ({q[0]:.3f} to {q[2]:.3f})', f'{sum(x < 1 for x in xs)}/{len(xs)}', word
+
+    for name, rounds in data.items():
+        for case in dict.fromkeys(c for c, _ in rounds):
+            rs = [t for (c, _), t in rounds.items() if c == case]
+            has = set.intersection(*map(set, rs))
+            versions = sorted({k[0] for k in has if k[0]})
+
+            def rival(lib, op):
+                ks = [k for k in has if k[1] == lib and k[3] == op]
+                return min(ks, key=lambda k: med([t[k] for t in rs]), default=None)
+
+            def compare(kind, mine, theirs, label, what=''):
+                if None in mine or None in theirs or not set(mine + theirs) <= has:
+                    return
+                a, b = [[sum(t[k] for k in ks) for t in rs] for ks in (mine, theirs)]
+                tables[kind].append([name, case, label, fmt(med(a)), what or theirs[0][1], fmt(med(b)), *stats([x / y for x, y in zip(a, b)])])
+            for v in versions:
+                S = {op: (v, OURS, '', op) for op in NATIVE.values()}
+                P = {op: (v, PACKED, '', op) for op in NATIVE.values()}
+                D, E, R = NATIVE.values()
+                for lib in ('libssz', 'dynamic-ssz'):
+                    for kind, op in NATIVE.items():
+                        compare(kind, [S[op]], [rival(lib, op)], f'structs {v}')
+                    compare('packed encode', [P[E]], [rival(lib, E)], f'packed {v}')
+                    compare('packed root', [P[R]], [rival(lib, R)], f'packed {v}')
+                    compare('end to end', [S[D], S[R]], [rival(lib, D), rival(lib, R)], f'structs {v}: decode + root', f'{lib}: decode + root')
+                    compare('end to end', [P[D], P[R]], [rival(lib, D), rival(lib, R)], f'packed {v}: unpack + root', f'{lib}: decode + root')
+                if P[D] in has:
+                    tables[K.UNPACK].append([name, case, f'packed {v}', cell([t[P[D]] for t in rs])])
+                silver = lambda op: (None, 'silver', '-', op)
+                for what, ops in ((f'structs {v}', S), (f'packed {v}', P)):
+                    compare('root, value against bytes', [ops[R]], [silver('Root')], what, 'silver: root from bytes')
+                    act = 'decode' if ops is S else 'unpack'
+                    compare('end to end', [ops[D], ops[R]], [silver('AcceptRoot')], f'{what}: {act} + root', 'silver: check + root')
+                    compare('end to end', [ops[D], ops[R]], [silver('LoadRoot')], f'{what}: {act} + root', 'silver: load + root, also builds columns, key index, trees')
+                    if '-state-' in case:
+                        compare('encode of a state, value against columns', [ops[E]], [silver('Encode')], what, 'silver: from its columns')
+            for k in sorted((k for k in has if k[1] == 'silver'), key=str):
+                kind, how = K.classify('silver', case, k[3])
+                xs = [t[k] for t in rs]
+                q = statistics.quantiles(xs, n=4)
+                if kind in (K.CHECK, K.CHANGE) or 'joins' in how or 'BLS' in how:
+                    tables[f'alone: {kind}'].append([name, case, 'silver', how, f'{fmt(med(xs))} ({fmt(q[0])} to {fmt(q[2])})'])
+    ratio = ['set', 'case', 'ours', 'our median', 'against', 'its median', 'ratio (quartiles)', 'rounds won', 'verdict']
+    alone = ['set', 'case', 'library', 'what it does', 'median (quartiles)']
+    text = {
+        K.DECODE: ('decode', 'Both sides build every field.', ratio), K.ENCODE: ('encode', 'Both sides write every field of a value.', ratio),
+        K.ROOT: ('root', 'Both sides hash a decoded value in full.', ratio),
+        'end to end': ('from bytes to root', 'Compared across kinds; both columns say what that side does.', ratio),
+        'root, value against bytes': ('root, a decoded value against bytes', 'Silver hashes the received bytes; ours hash a value.', ratio),
+        'encode of a state, value against columns': ('encode of a state', 'Silver writes from its columns; ours from a value.', ratio),
+        'packed encode': ('our packed record: encode', 'It returns the bytes it kept, less work than the rival does.', ratio),
+        'packed root': ('our packed record: root', 'From the packed record against a decoded value.', ratio),
+        K.UNPACK: ('our packed record: packed unpack', 'Never compared with a decode.', ['set', 'case', 'ours', 'median']),
+        f'alone: {K.CHECK}': ('check', 'Validates the bytes and builds nothing. Never compared with a decode.', alone),
+        f'alone: {K.ENCODE}': ('encode by joining', 'Joins parts that are already encoded. Never compared with writing a value.', alone),
+        f'alone: {K.LOAD_ROOT}': ('load with BLS keys', 'Decompresses every validator key, which is not SSZ work.', alone),
+        f'alone: {K.CHANGE}': ('root after a change', 'Cached. Never compared with a full root.', alone)}
+    assert set(tables) <= set(text), set(tables) - set(text)
+    if tables:
+        out.append(f'\n## Paired rounds: {path.name}\n\nEach round ran every contestant once, in rotating order. Ratios are per round, against the better libssz '
+                   'build. Verdict: tie when the quartiles include 1. These settle any difference below about 10%.')
+    for k, (title, note, head) in text.items():
+        table(title, note, head, tables.get(k), '###')
 
 
 def main():
     go_csv()
-    go, rust, ours = load('go.csv'), load('rust.csv'), load('rattle.csv')
-    out = []
+    go, rust, ours, typed = load('go.csv'), load('rust.csv'), load('rattle.csv'), load('rattle-typed.csv')
+    if (here / 'INTERIM.md').exists():
+        out.append('> **INTERIM, not the final results.** The timings come from several rattle-ssz versions. See [INTERIM.md](INTERIM.md).\n')
+    out.append('Operations that do different work never share a column here, and never count as each other\'s win. `rattle-ssz` or "structs" is '
+               'our native structs; "packed" is our packed record, which has its own tables. [kinds.py](kinds.py) defines the kinds.\n')
+    rivals = rivals_of(go, rust)
+    comparisons(ours, rivals, ORDER, BUILDS, 'Deneb')
 
-    # Rust: the faster RUSTFLAGS variant per library, case and op.
-    out.append('## Rust flag variant chosen per library, case and op\n')
-    out.append('native = `-C target-cpu=native`; noavx = `-C target-cpu=native -C target-feature=-avx`. '
-               'Medians of 10; the faster one counts.\n')
-    out.append('| library | case | op | native | noavx | kept |')
-    out.append('|---|---|---|---|---|---|')
-    best_rust = {}
-    for lib in ['lighthouse', 'ssz-rs', 'grandine', 'libssz']:
-        for case in ORDER:
-            for op in OPS:
-                n, a = rust.get((lib, 'native', case, op)), rust.get((lib, 'noavx', case, op))
-                if not n and not a:
-                    continue
-                cands = [(med(x), v, x) for v, x in (('native', n), ('noavx', a)) if x]
-                m, v, x = min(cands)
-                best_rust[(lib, case, op)] = (m, v, x)
-                out.append(f'| {lib} | {case} | {op} | {fmt(med(n)) if n else "-"} | {fmt(med(a)) if a else "-"} | {v} |')
+    for kind, op in NATIVE.items():
+        libs = defaultdict(dict)
+        for data in (go, rust, ours):
+            for (lib, v, case, o), xs in data.items():
+                if o == op and lib != PACKED:
+                    libs[lib, v][case] = xs
+        table(f'All libraries: {kind}', 'Medians of 10. Every library here ' + {K.DECODE: 'builds every field of a native value.', K.ENCODE: 'writes every field.',
+              K.ROOT: 'hashes a decoded value in full.'}[kind] + (' Lighthouse and Grandine keep keys and signatures as bytes, and build their caches empty.' if kind == K.DECODE else ''),
+              ['library', 'variant', *ORDER], [[l, v, *(cell(c.get(x)) for x in ORDER)] for (l, v), c in sorted(libs.items())])
 
-    # Every rival's median per case and op.
-    rivals = defaultdict(list)
-    for (lib, v, case, op), xs in go.items():
-        rivals[(case, op)].append((med(xs), lib, v, xs))
-    for (lib, case, op), (m, v, xs) in best_rust.items():
-        rivals[(case, op)].append((m, lib, v, xs))
-
-    out.append('\n## rattle-ssz main vs the best rival\n')
-    out.append('Medians of 10 samples, one core. Ratio = ours / best rival (below 1 is faster).\n')
-    out.append('| case | op | rattle avx512 | rattle portable | best rival | rival median | avx512 ratio | portable ratio | runner-up |')
-    out.append('|---|---|---|---|---|---|---|---|---|')
-    for case in ORDER:
-        for op in OPS:
-            r = sorted(rivals[(case, op)], key=lambda t: t[0])
-            a = ours.get(('rattle-ssz', 'avx512', case, op))
-            p = ours.get(('rattle-ssz', 'portable', case, op))
-            if not r or not a or not p:
-                continue
-            best, second = r[0], r[1] if len(r) > 1 else None
-            out.append(f'| {case} | {op} | {fmt(med(a))} | {fmt(med(p))} | {best[1]} ({best[2]}) | {fmt(best[0])} | '
-                       f'{med(a) / best[0]:.3f} | {med(p) / best[0]:.3f} | '
-                       f'{(second[1] + " " + fmt(second[0])) if second else "-"} |')
-
-    out.append('\n## All libraries, medians\n')
-    out.append('| library | variant | ' + ' | '.join(f'{c} {o}' for c in ORDER for o in OPS) + ' |')
-    out.append('|---|---|' + '---|' * 12)
-    table = defaultdict(dict)
-    for (lib, v, case, op), xs in list(go.items()) + list(rust.items()) + list(ours.items()):
-        table[(lib, v)][(case, op)] = med(xs)
-    for (lib, v), cells in sorted(table.items()):
-        out.append(f'| {lib} | {v} | ' + ' | '.join(fmt(cells[(c, o)]) if (c, o) in cells else '-' for c in ORDER for o in OPS) + ' |')
+    rows = [[lib, case, op, *map(cell, xs), min((med(x), v) for x, v in zip(xs, ('native', 'noavx')) if x)[1]]
+            for lib in ('lighthouse', 'ssz-rs', 'grandine', 'libssz') for case in ORDER for op in NATIVE.values()
+            if any(xs := [rust.get((lib, v, case, op)) for v in ('native', 'noavx')])]
+    table('Rust flag variant chosen per library, case and op', 'native = `-C target-cpu=native`; noavx = the same with `-C target-feature=-avx`. The faster one counts.',
+          ['library', 'case', 'op', 'native', 'noavx', 'kept'], rows)
 
     rt = load('roundtrip.csv')
-    if rt:
-        out.append('\n## RoundTrip (decode, root, encode in one loop)\n')
-        out.append('The Go suite has no RoundTrip benchmark. Rust: faster flag variant. Medians of 10; '
-                   'ratio = rattle avx512 / best rival.\n')
-        libs = ['lighthouse', 'ssz-rs', 'grandine', 'libssz']
-        out.append('| case | rattle avx512 | rattle portable | ' + ' | '.join(libs) + ' | best rival | avx512 ratio | portable ratio |')
-        out.append('|---|---|---|' + '---|' * len(libs) + '---|---|---|')
-        for case in ORDER:
-            a = rt.get(('rattle-ssz', 'avx512', case, 'RoundTrip'))
-            p = rt.get(('rattle-ssz', 'portable', case, 'RoundTrip'))
-            cells, best = [], None
-            for lib in libs:
-                c = [(med(x), v) for v in ('native', 'noavx') if (x := rt.get((lib, v, case, 'RoundTrip')))]
-                if c:
-                    m, v = min(c)
-                    cells.append(f'{fmt(m)} ({v})')
-                    best = min(best, (m, lib)) if best else (m, lib)
-                else:
-                    cells.append('-')
-            if a and p and best:
-                out.append(f'| {case} | {fmt(med(a))} | {fmt(med(p))} | ' + ' | '.join(cells) +
-                           f' | {best[1]} | {med(a) / best[0]:.3f} | {med(p) / best[0]:.3f} |')
-
-    typed = load('rattle-typed.csv')
-    if typed:
-        out.append('\n## Packed, native structs and the generic Value path (rattle-ssz f80370a)\n')
-        out.append('All from one binary per build. Struct* = the generated native structs '
-                   '(`ssz_decode`, `ssz_encode`, `hash_tree_root`); Typed* = `schema.decode`/`encode`/'
-                   '`hash_tree_root` on the generic `Value`. Medians of 10.\n')
-        tops = ['Unmarshal', 'StructUnmarshal', 'TypedUnmarshal', 'Expand', 'Marshal', 'StructMarshal', 'TypedMarshal',
-                'HashTreeRoot', 'StructHashTreeRoot', 'TypedHashTreeRoot']
-        out.append('| build | case | ' + ' | '.join(tops) + ' |')
-        out.append('|---|---|' + '---|' * len(tops))
-        for v in ['avx512', 'portable']:
-            for case in ORDER:
-                out.append(f'| {v} | {case} | ' + ' | '.join(
-                    fmt(med(typed[k])) if (k := ('rattle-ssz', v, case, op)) in typed else '-' for op in tops) + ' |')
-
-        out.append('\n## Native structs vs the best rival\n')
-        out.append('Struct medians from rattle-typed.csv; rivals as in the main table. Ratio below 1 is faster.\n')
-        out.append('| case | op | structs avx512 | structs portable | best rival | rival median | avx512 ratio | portable ratio |')
-        out.append('|---|---|---|---|---|---|---|---|')
-        for case in ORDER:
-            for op in OPS:
-                r = sorted(rivals[(case, op)], key=lambda t: t[0])
-                a = typed.get(('rattle-ssz', 'avx512', case, 'Struct' + op))
-                p = typed.get(('rattle-ssz', 'portable', case, 'Struct' + op))
-                if r and a and p:
-                    out.append(f'| {case} | {op} | {fmt(med(a))} | {fmt(med(p))} | {r[0][1]} ({r[0][2]}) | {fmt(r[0][0])} | '
-                               f'{med(a) / r[0][0]:.3f} | {med(p) / r[0][0]:.3f} |')
+    rr = rivals_of({k: v for k, v in rt.items()})
+    table('Round trip in one loop', 'Ours exists for the packed record only (packed unpack, root, encode), and rivals decode, root and encode a native value. '
+          'Different work, so no ratio and no win.', ['case', *(f'packed {b}' for b in BUILDS), 'fastest native-value library', 'its median'],
+          [[c, *(cell(rt.get((PACKED, b, c, 'RoundTrip'))) for b in BUILDS), r[0][1], fmt(r[0][0])] for c in ORDER if (r := rr.get((c, 'RoundTrip')))])
+    ops = ['TypedUnmarshal', 'Expand', 'TypedMarshal', 'TypedHashTreeRoot']
+    table('The old generic path, for reference', 'A schema-driven tree of values without named fields.', ['build', 'case', *ops],
+          [[b, c, *(cell(typed.get((GENERIC, b, c, o))) for o in ops)] for b in BUILDS for c in ORDER if (GENERIC, b, c, ops[0]) in typed])
 
     held = load('heldout.csv')
-    if held:
-        hcases = sorted({k[2] for k in held}, key=lambda c: (c.split('-')[1], c.split('-')[0], c))
-        hops = ['HashTreeRoot', 'Marshal', 'Unmarshal', 'RoundTrip']
-        out.append('\n## Held-out Electra/Fulu inputs, medians of 10\n')
-        out.append('consensus-specs mainnet ssz_static random cases; fulu-block-N are the electra-block-N bytes decoded as '
-                   'Fulu blocks. libssz = the faster of its two builds per case and op. Ratio = ours / libssz.\n')
-        out.append('| case | op | packed avx512 | structs avx512 | libssz | packed ratio | structs ratio |')
-        out.append('|---|---|---|---|---|---|---|')
-        summary = defaultdict(list)
-        for case in hcases:
-            for op in hops:
-                ls = [(med(x), v) for v in ('native', 'noavx') if (x := held.get(('libssz', v, case, op)))]
-                if not ls:
-                    continue
-                lm, lv = min(ls)
-                cells, ratios = [], []
-                for v in ('avx512',):
-                    for o in (op, 'Struct' + op):
-                        x = held.get(('rattle-ssz', v, case, o))
-                        cells.append(fmt(med(x)) if x else '-')
-                        ratios.append(f'{med(x) / lm:.3f}' if x else '-')
-                        if x:
-                            summary[(case.rsplit('-', 1)[0], op, v, o.startswith('Struct'))].append(med(x) / lm)
-                out.append(f'| {case} | {op} | ' + ' | '.join(cells) + f' | {fmt(lm)} ({lv}) | ' + ' | '.join(ratios) + ' |')
-        out.append('\n### Held-out ratios, median over the five cases of each kind\n')
-        out.append('| kind | op | packed avx512 | structs avx512 |')
-        out.append('|---|---|---|---|')
-        for kind in ('electra-block', 'fulu-block', 'electra-state'):
-            for op in hops:
-                cells = [f'{med(xs):.3f}' if (xs := summary.get((kind, op, v, s))) else '-'
-                         for v in ('avx512',) for s in (False, True)]
-                out.append(f'| {kind} | {op} | ' + ' | '.join(cells) + ' |')
+    order = sorted({k[2] for k in held}, key=lambda c: (c.split('-')[1], c))
+    comparisons(held, rivals_of(held), order, ['avx512'], 'Held-out Electra and Fulu inputs, libssz only')
+    for path in sorted((here / 'second-machine').glob('pairs-*.csv')):
+        pairs(path)
 
-    raw = here / 'second-machine' / 'heldout.raw'
-    if raw.exists():
-        rounds = defaultdict(dict)
-        for line in raw.read_text().splitlines():
-            n, c, o, r, ns = line.split(',')
-            rounds[(c, o, r)][n] = float(ns)
-        paired = defaultdict(list)
-        for (c, o, r), t in rounds.items():
-            lib = min(t[n] for n in ('libssz-native', 'libssz-noavx') if n in t)
-            for n in ('ours', 'ours-structs'):
-                if n in t:
-                    paired[(c.rsplit('-', 1)[0], o, n)].append(t[n] / lib)
-        out.append('\n### Held-out paired ratios (ab.py, interleaved, 5 rounds per case)\n')
-        out.append('Per round: ours / the faster libssz build in that round; median over all rounds of the five cases. '
-                   'AVX-512 build. Per-case tables in second-machine/heldout.txt.\n')
-        out.append('| kind | op | packed | structs |')
-        out.append('|---|---|---|---|')
-        for kind in ('electra-block', 'fulu-block', 'electra-state'):
-            for op in ('HashTreeRoot', 'Marshal', 'Unmarshal', 'RoundTrip'):
-                cells = [f'{med(xs):.3f}' if (xs := paired.get((kind, op, n))) else '-' for n in ('ours', 'ours-structs')]
-                out.append(f'| {kind} | {op} | ' + ' | '.join(cells) + ' |')
+    forks, sizes = load('rattle-forks.csv'), {}
+    if (log := here / 'forks-validate.log').exists():
+        sizes = dict(re.findall(r'(fork-\w+) validated (\d+) bytes', log.read_text()))
+    hist, hs = load('rattle-history.csv'), load('rattle-history-structs.csv')
+    D, E, R = NATIVE.values()
+    for lib, name, first in ((OURS, 'native structs', 'decode'), (PACKED, 'packed record', 'packed unpack')):
+        table(f'Fork progression: {name}', 'The Deneb mainnet state carried into each fork.', ['build', 'fork', 'bytes', 'root', 'encode', first],
+              [[b, f, sizes.get(f'fork-{f}', ''), *(cell(forks[lib, b, f'fork-{f}', o]) for o in (R, E, D))]
+               for b in BUILDS for f in ('deneb', 'electra', 'fulu', 'gloas') if (lib, b, f'fork-{f}', R) in forks])
+        h = hs if lib == OURS else hist
+        table(f'History: {name}', 'Medians of 5.', ['build@commit', *(f'{c} {k}' for c in ORDER for k in ('root', 'encode', first))],
+              [[v, *(cell(h.get((lib, v, c, o))) for c in ORDER for o in (R, E, D))] for v in dict.fromkeys(k[1] for k in h)])
 
-    raw = here / 'second-machine' / 'ties.raw'
-    if raw.exists():
-        rounds = defaultdict(dict)
-        for line in raw.read_text().splitlines():
-            n, c, o, r, ns = line.split(',')
-            rounds[(c, o, r)][n] = float(ns)
-        out.append('\n## Close cases, 20 paired rounds each\n')
-        out.append('The cases that were near a tie with libssz on the development machine, chosen before this run. Per round: ours / '
-                   'the faster libssz build in that round. "wins" counts rounds below 1.\n')
-        out.append('| case | op | path | median ratio | quartiles | wins |')
-        out.append('|---|---|---|---|---|---|')
-        for c, o in dict.fromkeys((c, o) for c, o, _ in rounds):
-            for n, name in (('ours', 'packed'), ('ours-structs', 'structs')):
-                xs = [t[n] / min(t['libssz-native'], t['libssz-noavx']) for (c2, o2, _), t in rounds.items() if (c2, o2) == (c, o)]
-                q = statistics.quantiles(xs, n=4)
-                out.append(f'| {c} | {o} | {name} | {med(xs):.3f} | {q[0]:.3f} to {q[2]:.3f} | {sum(x < 1 for x in xs)}/{len(xs)} |')
-
-    forks = load('rattle-forks.csv')
-    if forks:
-        sizes = {}
-        sp = here / 'forks-validate.log'
-        if sp.exists():
-            for line in sp.read_text().splitlines():
-                m = re.match(r'(fork-\w+) validated (\d+) bytes', line)
-                if m:
-                    sizes[m.group(1)] = int(m.group(2))
-        out.append('\n## Fork progression, mainnet BeaconState from the Deneb fixture\n')
-        out.append('| build | fork | bytes | HashTreeRoot | Marshal | Unmarshal |')
-        out.append('|---|---|---|---|---|---|')
-        for v in ['avx512', 'portable']:
-            for fork in ['deneb', 'electra', 'fulu', 'gloas']:
-                c = f'fork-{fork}'
-                out.append(f'| {v} | {fork} | {sizes.get(c, "-")} | ' + ' | '.join(
-                    fmt(med(forks[k])) if (k := ('rattle-ssz', v, c, op)) in forks else '-' for op in OPS) + ' |')
-
-    hist = load('rattle-history.csv')
-    if hist:
-        out.append('\n## History of main, medians of 5\n')
-        out.append('| build@commit | ' + ' | '.join(f'{c} {o}' for c in ORDER for o in OPS) + ' |')
-        out.append('|---|' + '---|' * 12)
-        seen = []
-        for (lib, v, case, op) in hist:
-            if v not in seen:
-                seen.append(v)
-        for v in seen:
-            out.append(f'| {v} | ' + ' | '.join(
-                fmt(med(hist[k])) if (k := ('rattle-ssz', v, c, o)) in hist else '-' for c in ORDER for o in OPS) + ' |')
-
-    noisy = []
-    for name, data in (('go', go), ('rust', rust), ('rattle', ours), ('roundtrip', rt), ('typed', typed),
-                       ('heldout', held), ('forks', forks)):
-        for k, xs in data.items():
-            if len(xs) > 2 and spread(xs) > 0.10:
-                noisy.append(f'| {name} | {" ".join(k)} | {spread(xs):.0%} | {len(xs)} |')
-    out.append('\n## Series with spread above 10%\n')
-    out.append('Spread = (max - min) / median.\n')
-    out.append('| set | series | spread | n |')
-    out.append('|---|---|---|---|')
-    out.extend(noisy or ['| - | none | - | - |'])
-
+    noisy = [[n, ' '.join(k), f'{(max(x) - min(x)) / med(x):.0%}', len(x)] for n, d in (('go', go), ('rust', rust), ('rattle', ours), ('roundtrip', rt),
+             ('generic', typed), ('heldout', held), ('forks', forks)) for k, x in d.items() if len(x) > 2 and max(x) - min(x) > 0.10 * med(x)]
+    table('Series with spread above 10%', 'Spread = (max - min) / median.', ['set', 'series', 'spread', 'n'], noisy)
     (here / 'RESULTS.md').write_text('# Results (generated by summarize.py)\n\n' + '\n'.join(out) + '\n')
 
 

@@ -66,6 +66,28 @@ CSVs by [summarize.py](summarize.py). The machine and versions are in
 Each CSV row is `library,variant,case,op,sample_ns`; `*.raw` rows are
 `name,case,op,round,ns`. The tables use the median.
 
+## Kinds of work
+
+Operations that do different work never share a column, and never count as each other's win. Every row in the CSVs has
+a `kind` and a `how`, set by [kinds.py](kinds.py) alone; `summarize.py` refuses a file that disagrees with it.
+
+| kind | what it does | who |
+|---|---|---|
+| `decode` | builds a native value with every field | our structs (`rattle-ssz`), libssz, dynamic-ssz, Lighthouse, Grandine, ssz_rs, the Go libraries |
+| `check` | validates the bytes and builds nothing; no ratio against a decode | Silver's accept; our borrowed view when it exists |
+| `packed unpack` | checks the bytes against a schema and keeps a copy, without named fields; its own rows, never a decode win | our packed record (`rattle-ssz-packed`) |
+| `encode` | `how` says whether it writes every field, joins parts already encoded (Silver's blocks), or returns the bytes it kept (packed) | all |
+| `root` | `how` says whether it hashes a decoded value, the packed record, or received bytes (Silver) | all |
+| `check + root`, `decode + root`, `packed unpack + root`, `load + root` | end to end; the only rows compared across kinds, with the difference stated | all |
+| `root after a change` | cached; never beside a full root | Silver |
+
+The operation names in the CSVs stay those of the benchmarks (`Unmarshal`, `Marshal`, `HashTreeRoot`); the library and the kind tell the work apart.
+Every library's decoded value gives the fixture's root, so none of them leaves a field out. Lighthouse and Grandine
+keep public keys and signatures as bytes and start with empty caches.
+
+Win counts use our structs. The packed record has its own count, for encode and root. Our structs cannot hold
+block-minimal, whose fixture uses an older limit of 32 blob commitments, so those cells stay empty.
+
 ## What each operation times
 
 Fixture bytes and expected roots for the Deneb cases come from

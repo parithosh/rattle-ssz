@@ -9,7 +9,7 @@ places; where they disagree with this file, this file is right.
 
 | data | rattle-ssz version |
 |---|---|
-| rattle.csv, rattle-typed.csv, rattle rows of roundtrip.csv | f80370a |
+| rattle.csv, rattle-typed.csv, our rows of roundtrip.csv | f80370a |
 | heldout.csv | aafe555 |
 | second-machine/gloas.*, close.*, paired-bba4519.txt | bba4519 |
 | second-machine/versions.* | bba4519, aafe555 and f80370a |
@@ -20,6 +20,10 @@ places; where they disagree with this file, this file is right.
 | second-machine/deneb-blocks.* | f80370a |
 | second-machine/roots-aafe555.* | aafe555 |
 | go.csv, rust.csv | no rattle-ssz; stay valid on this machine |
+
+`second-machine/pairs-interim.csv` holds every paired round so far in one file, with the version and the kind of work.
+In the CSVs `rattle-ssz` now means the native structs; until 2026-12-22 the same name meant the packed record.
+f80370a's structs could still hold block-minimal; those rows are in `discarded.csv`, because no later version can.
 
 Forks, history and the original ab phase have not run. The machine's speed
 drifts by up to about 10% between runs, so use the paired rounds for any
