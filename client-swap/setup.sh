@@ -12,6 +12,8 @@ fetch() { # name, repository, revision
     git -C "$1" apply "$here/$1.patch"
 }
 fetch lighthouse https://github.com/sigp/lighthouse 57c2abc13078bf949e4d19df6178a644b064c32c
+# The same revision unmodified, for compare/baseline.
+git -C lighthouse worktree add -q ../lighthouse-upstream FETCH_HEAD
 fetch ssz_types https://github.com/sigp/ssz_types 8955d22edc7633f26fe3b5ac933facb5121d717a
 "$here/../tools/package-crate.sh" rattle-ssz
 # ethereum_ssz, tree_hash and their derives by name; the code is rattle-ssz's client crate.
