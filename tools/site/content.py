@@ -295,8 +295,8 @@ def index_page(t, libs, s):
 <h2>Where we stand with each of the three</h2>
 <div class="readers">
  <div class="reader"><h3>Kev: are the proofs real?</h3><p><span class="pill ok">Strong</span></p><p>Decoding, encoding and roots are proved equal to EthLib’s for every schema EthLib has. We planted {len(breaks)} bugs and the checks caught {caught}. An outside reader needs to read three files, not 30,000 declarations. <a href="proofs.html">See the proofs</a></p></div>
- <div class="reader"><h3>pk910: can it do what mine does?</h3><p><span class="pill ok">Yes, except Go</span></p><p>We have a counterpart for every dynamic-ssz feature we compared, except being callable from Go, which we decided against. On Gloas we encode and decode in 0.13 to 0.68 of its time. <a href="adoption.html">See the comparison</a></p></div>
- <div class="reader"><h3>libssz’s team: is it faster?</h3><p><span class="pill part">Mostly</span></p><p>We win most decodes and state roots, and tie on small blocks. We lose a few encodes and small-state decodes by up to 10%, and all hashing on CPUs without AVX-512. <a href="performance.html">See the numbers</a></p></div>
+ <div class="reader"><h3>pk910: can it do what mine does?</h3><p><span class="pill ok">Yes, except Go</span></p><p>We have a counterpart for every dynamic-ssz feature we compared, except being callable from Go, which we decided against. <a href="adoption.html">See the comparison</a></p></div>
+ <div class="reader"><h3>libssz’s team: is it faster?</h3><p><span class="pill part">Mostly</span></p><p>We win most decodes and state roots, and tie on small blocks. We lose a few encodes and small-state decodes by up to 10%. <a href="performance.html">See the numbers</a></p></div>
 </div>
 
 <h2>Speed against libssz at a glance</h2>
@@ -309,9 +309,9 @@ def index_page(t, libs, s):
 <h2>Open topics</h2>
 {topics}
 
-<h2>Decisions that will reach you</h2>
-<p><strong>When to replace main.</strong> The main branch is still the version from 20 December. Everything since then is on site-draft. I’d move it over after the final benchmark.</p>
-<p><strong>When to show this to Kev, pk910 and libssz’s team.</strong> I’d wait for the final benchmark there too, because the all-libraries table still times an older version of our code.</p>
+<h2>Agreed: what happens after the final benchmark</h2>
+<p><strong>main gets everything.</strong> It is still the version from 20 December. Once the final benchmark is in, all of site-draft moves there.</p>
+<p><strong>Then Kev, pk910 and libssz’s team see this.</strong> Not before, because the all-libraries table still times an older version of our code.</p>
 
 <h2>What changed since the last version of this site</h2>
 <p>The first four rows are our time over libssz’s, so below 1 we are faster. Back then our fast path returned a record without fields, and the path that did give you fields was slow. That gap is gone.</p>
