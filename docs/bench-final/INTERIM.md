@@ -13,6 +13,8 @@ places; where they disagree with this file, this file is right.
 | heldout.csv | aafe555 |
 | second-machine/gloas.*, close.*, paired-bba4519.txt | bba4519 |
 | second-machine/versions.* | bba4519, aafe555 and f80370a |
+| second-machine/lean-roots.raw, lean-codec.raw | 0ebda3d and bc903aa |
+| second-machine/after-root* | 0ebda3d and bc903aa, diagnostic builds without proof checking |
 | second-machine/silver-roots.raw | 0ebda3d, beside Silver 81d5b27 |
 | second-machine/silver-blocks.raw, silver-states.raw | bc903aa, beside Silver 81d5b27; see silver/README.md |
 | second-machine/bc903aa* | bc903aa and f80370a |

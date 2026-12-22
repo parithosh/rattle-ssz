@@ -457,6 +457,20 @@ Both sides build every field.
 | silver-roots | gloas-state-100k | structs 0ebda3d | 1.51 ms | libssz | 2.03 ms | 0.720 (0.696 to 0.791) | 8/8 | faster |
 | silver-roots | fulu-state-sanity | structs 0ebda3d | 206.9 µs | libssz | 209.4 µs | 1.004 (0.980 to 1.025) | 4/8 | tie |
 | silver-roots | gloas-state-sanity | structs 0ebda3d | 238.4 µs | libssz | 245.8 µs | 0.964 (0.892 to 1.005) | 6/8 | tie |
+| lean-codec | state-mainnet | structs 0ebda3d | 1.42 ms | libssz | 1.87 ms | 0.772 (0.748 to 0.791) | 12/12 | faster |
+| lean-codec | state-mainnet | structs bc903aa | 1.43 ms | libssz | 1.87 ms | 0.771 (0.746 to 0.800) | 12/12 | faster |
+| lean-codec | state-minimal | structs 0ebda3d | 1.18 ms | libssz | 1.58 ms | 0.739 (0.713 to 0.764) | 12/12 | faster |
+| lean-codec | state-minimal | structs bc903aa | 1.16 ms | libssz | 1.58 ms | 0.726 (0.689 to 0.752) | 12/12 | faster |
+| lean-codec | electra-state-0 | structs 0ebda3d | 193.4 µs | libssz | 181.8 µs | 1.061 (1.018 to 1.144) | 1/12 | slower |
+| lean-codec | electra-state-0 | structs bc903aa | 189.3 µs | libssz | 181.8 µs | 1.070 (0.974 to 1.132) | 4/12 | tie |
+| lean-codec | electra-state-1 | structs 0ebda3d | 203.4 µs | libssz | 189.7 µs | 1.069 (1.045 to 1.104) | 0/12 | slower |
+| lean-codec | electra-state-1 | structs bc903aa | 202.7 µs | libssz | 189.7 µs | 1.055 (1.008 to 1.127) | 2/12 | slower |
+| lean-codec | gloas-state-0 | structs 0ebda3d | 231.7 µs | libssz | 217.9 µs | 1.091 (1.021 to 1.173) | 0/12 | slower |
+| lean-codec | gloas-state-0 | structs bc903aa | 231.2 µs | libssz | 217.9 µs | 1.059 (0.975 to 1.136) | 4/12 | tie |
+| lean-codec | gloas-state-1 | structs 0ebda3d | 232.4 µs | libssz | 218.0 µs | 1.069 (1.019 to 1.100) | 1/12 | slower |
+| lean-codec | gloas-state-1 | structs bc903aa | 228.2 µs | libssz | 218.0 µs | 1.048 (0.996 to 1.109) | 4/12 | tie |
+| lean-codec | gloas-state-big | structs 0ebda3d | 1.63 ms | libssz | 2.04 ms | 0.801 (0.745 to 0.819) | 12/12 | faster |
+| lean-codec | gloas-state-big | structs bc903aa | 1.52 ms | libssz | 2.04 ms | 0.748 (0.737 to 0.783) | 12/12 | faster |
 
 ### encode
 
@@ -505,6 +519,20 @@ Both sides write every field of a value.
 | silver-states | gloas-state-100k | structs bc903aa | 1.57 ms | libssz | 1.55 ms | 1.032 (1.020 to 1.095) | 1/8 | slower |
 | silver-states | fulu-state-sanity | structs bc903aa | 209.7 µs | libssz | 303.5 µs | 0.693 (0.682 to 0.699) | 8/8 | faster |
 | silver-states | gloas-state-sanity | structs bc903aa | 262.6 µs | libssz | 350.3 µs | 0.752 (0.719 to 0.771) | 8/8 | faster |
+| lean-codec | state-mainnet | structs 0ebda3d | 1.53 ms | libssz | 1.54 ms | 0.982 (0.971 to 1.067) | 7/12 | tie |
+| lean-codec | state-mainnet | structs bc903aa | 1.53 ms | libssz | 1.54 ms | 1.005 (0.978 to 1.026) | 6/12 | tie |
+| lean-codec | state-minimal | structs 0ebda3d | 1.34 ms | libssz | 1.20 ms | 1.097 (1.047 to 1.182) | 1/12 | slower |
+| lean-codec | state-minimal | structs bc903aa | 1.30 ms | libssz | 1.20 ms | 1.085 (1.030 to 1.106) | 1/12 | slower |
+| lean-codec | electra-state-0 | structs 0ebda3d | 210.7 µs | libssz | 310.9 µs | 0.669 (0.660 to 0.689) | 12/12 | faster |
+| lean-codec | electra-state-0 | structs bc903aa | 202.7 µs | libssz | 310.9 µs | 0.648 (0.639 to 0.659) | 12/12 | faster |
+| lean-codec | electra-state-1 | structs 0ebda3d | 207.5 µs | libssz | 309.4 µs | 0.666 (0.649 to 0.679) | 12/12 | faster |
+| lean-codec | electra-state-1 | structs bc903aa | 201.8 µs | libssz | 309.4 µs | 0.651 (0.634 to 0.668) | 12/12 | faster |
+| lean-codec | gloas-state-0 | structs 0ebda3d | 261.5 µs | libssz | 351.2 µs | 0.745 (0.728 to 0.756) | 12/12 | faster |
+| lean-codec | gloas-state-0 | structs bc903aa | 261.6 µs | libssz | 351.2 µs | 0.744 (0.718 to 0.768) | 12/12 | faster |
+| lean-codec | gloas-state-1 | structs 0ebda3d | 258.2 µs | libssz | 347.0 µs | 0.742 (0.734 to 0.755) | 12/12 | faster |
+| lean-codec | gloas-state-1 | structs bc903aa | 257.9 µs | libssz | 347.0 µs | 0.748 (0.728 to 0.770) | 12/12 | faster |
+| lean-codec | gloas-state-big | structs 0ebda3d | 1.61 ms | libssz | 1.64 ms | 0.980 (0.967 to 1.067) | 7/12 | tie |
+| lean-codec | gloas-state-big | structs bc903aa | 1.59 ms | libssz | 1.64 ms | 0.971 (0.928 to 1.014) | 8/12 | tie |
 
 ### root
 
@@ -586,6 +614,48 @@ Both sides hash a decoded value in full.
 | silver-roots | gloas-state-100k | structs 0ebda3d | 56.71 ms | libssz | 78.19 ms | 0.720 (0.709 to 0.749) | 8/8 | faster |
 | silver-roots | fulu-state-sanity | structs 0ebda3d | 5.15 ms | libssz | 6.37 ms | 0.820 (0.793 to 0.832) | 8/8 | faster |
 | silver-roots | gloas-state-sanity | structs 0ebda3d | 5.62 ms | libssz | 7.15 ms | 0.792 (0.783 to 0.813) | 8/8 | faster |
+| lean-roots | state-mainnet | structs 0ebda3d | 52.99 ms | libssz | 73.42 ms | 0.715 (0.703 to 0.729) | 12/12 | faster |
+| lean-roots | state-mainnet | structs bc903aa | 64.96 ms | libssz | 73.42 ms | 0.869 (0.848 to 0.898) | 12/12 | faster |
+| lean-roots | state-minimal | structs 0ebda3d | 48.90 ms | libssz | 67.94 ms | 0.720 (0.704 to 0.730) | 12/12 | faster |
+| lean-roots | state-minimal | structs bc903aa | 52.91 ms | libssz | 67.94 ms | 0.794 (0.752 to 0.826) | 12/12 | faster |
+| lean-roots | block-mainnet | structs 0ebda3d | 660.3 µs | libssz | 694.4 µs | 0.948 (0.928 to 0.962) | 10/12 | faster |
+| lean-roots | block-mainnet | structs bc903aa | 679.7 µs | libssz | 694.4 µs | 0.974 (0.948 to 0.991) | 10/12 | faster |
+| lean-roots | electra-block-0 | structs 0ebda3d | 95.9 µs | libssz | 100.0 µs | 0.958 (0.946 to 0.977) | 12/12 | faster |
+| lean-roots | electra-block-0 | structs bc903aa | 99.5 µs | libssz | 100.0 µs | 0.991 (0.970 to 1.005) | 9/12 | tie |
+| lean-roots | electra-block-1 | structs 0ebda3d | 73.6 µs | libssz | 77.4 µs | 0.954 (0.938 to 0.990) | 11/12 | faster |
+| lean-roots | electra-block-1 | structs bc903aa | 76.6 µs | libssz | 77.4 µs | 1.006 (0.974 to 1.015) | 5/12 | tie |
+| lean-roots | electra-block-2 | structs 0ebda3d | 88.3 µs | libssz | 93.9 µs | 0.944 (0.927 to 0.966) | 11/12 | faster |
+| lean-roots | electra-block-2 | structs bc903aa | 94.4 µs | libssz | 93.9 µs | 1.013 (0.987 to 1.033) | 4/12 | tie |
+| lean-roots | electra-block-3 | structs 0ebda3d | 84.8 µs | libssz | 87.2 µs | 0.980 (0.955 to 0.987) | 11/12 | faster |
+| lean-roots | electra-block-3 | structs bc903aa | 89.6 µs | libssz | 87.2 µs | 1.024 (1.013 to 1.091) | 2/12 | slower |
+| lean-roots | electra-block-4 | structs 0ebda3d | 65.3 µs | libssz | 66.9 µs | 0.990 (0.946 to 1.012) | 7/12 | tie |
+| lean-roots | electra-block-4 | structs bc903aa | 69.5 µs | libssz | 66.9 µs | 1.044 (1.017 to 1.061) | 1/12 | slower |
+| lean-roots | electra-state-0 | structs 0ebda3d | 4.94 ms | libssz | 5.98 ms | 0.831 (0.802 to 0.853) | 12/12 | faster |
+| lean-roots | electra-state-0 | structs bc903aa | 6.57 ms | libssz | 5.98 ms | 1.103 (1.065 to 1.133) | 0/12 | slower |
+| lean-roots | electra-state-1 | structs 0ebda3d | 4.97 ms | libssz | 6.10 ms | 0.827 (0.806 to 0.839) | 12/12 | faster |
+| lean-roots | electra-state-1 | structs bc903aa | 6.69 ms | libssz | 6.10 ms | 1.095 (1.085 to 1.148) | 0/12 | slower |
+| lean-roots | gloas-block-0 | structs 0ebda3d | 38.6 µs | libssz | 38.0 µs | 1.026 (1.001 to 1.059) | 3/12 | slower |
+| lean-roots | gloas-block-0 | structs bc903aa | 42.1 µs | libssz | 38.0 µs | 1.108 (1.078 to 1.128) | 0/12 | slower |
+| lean-roots | gloas-block-1 | structs 0ebda3d | 55.1 µs | libssz | 54.7 µs | 0.996 (0.977 to 1.020) | 7/12 | tie |
+| lean-roots | gloas-block-1 | structs bc903aa | 57.1 µs | libssz | 54.7 µs | 1.047 (1.029 to 1.056) | 1/12 | slower |
+| lean-roots | gloas-block-2 | structs 0ebda3d | 51.1 µs | libssz | 50.0 µs | 1.007 (0.982 to 1.053) | 6/12 | tie |
+| lean-roots | gloas-block-2 | structs bc903aa | 53.3 µs | libssz | 50.0 µs | 1.067 (1.035 to 1.083) | 1/12 | slower |
+| lean-roots | gloas-block-3 | structs 0ebda3d | 42.8 µs | libssz | 42.9 µs | 1.007 (0.990 to 1.030) | 5/12 | tie |
+| lean-roots | gloas-block-3 | structs bc903aa | 45.6 µs | libssz | 42.9 µs | 1.068 (1.053 to 1.084) | 0/12 | slower |
+| lean-roots | gloas-block-4 | structs 0ebda3d | 53.0 µs | libssz | 54.0 µs | 0.991 (0.972 to 1.008) | 7/12 | tie |
+| lean-roots | gloas-block-4 | structs bc903aa | 56.6 µs | libssz | 54.0 µs | 1.054 (1.046 to 1.066) | 0/12 | slower |
+| lean-roots | gloas-state-0 | structs 0ebda3d | 6.17 ms | libssz | 7.33 ms | 0.827 (0.799 to 0.865) | 12/12 | faster |
+| lean-roots | gloas-state-0 | structs bc903aa | 8.09 ms | libssz | 7.33 ms | 1.107 (1.083 to 1.154) | 0/12 | slower |
+| lean-roots | gloas-state-1 | structs 0ebda3d | 6.05 ms | libssz | 7.34 ms | 0.827 (0.817 to 0.840) | 12/12 | faster |
+| lean-roots | gloas-state-1 | structs bc903aa | 7.98 ms | libssz | 7.34 ms | 1.093 (1.077 to 1.104) | 0/12 | slower |
+| lean-roots | gloas-state-2 | structs 0ebda3d | 5.99 ms | libssz | 7.27 ms | 0.835 (0.813 to 0.844) | 12/12 | faster |
+| lean-roots | gloas-state-2 | structs bc903aa | 7.89 ms | libssz | 7.27 ms | 1.090 (1.062 to 1.102) | 0/12 | slower |
+| lean-roots | gloas-state-3 | structs 0ebda3d | 6.20 ms | libssz | 7.52 ms | 0.835 (0.760 to 0.863) | 12/12 | faster |
+| lean-roots | gloas-state-3 | structs bc903aa | 8.16 ms | libssz | 7.52 ms | 1.110 (1.066 to 1.176) | 1/12 | slower |
+| lean-roots | gloas-state-4 | structs 0ebda3d | 6.04 ms | libssz | 7.38 ms | 0.815 (0.790 to 0.860) | 12/12 | faster |
+| lean-roots | gloas-state-4 | structs bc903aa | 8.03 ms | libssz | 7.38 ms | 1.090 (1.026 to 1.115) | 2/12 | slower |
+| lean-roots | gloas-state-big | structs 0ebda3d | 55.16 ms | libssz | 75.02 ms | 0.741 (0.729 to 0.751) | 12/12 | faster |
+| lean-roots | gloas-state-big | structs bc903aa | 66.47 ms | libssz | 75.02 ms | 0.883 (0.815 to 0.903) | 12/12 | faster |
 
 ### from bytes to root
 
@@ -817,6 +887,20 @@ It returns the bytes it kept, less work than the rival does.
 | silver-states | gloas-state-100k | packed bc903aa | 1.27 ms | libssz | 1.55 ms | 0.814 (0.809 to 0.848) | 7/8 | faster |
 | silver-states | fulu-state-sanity | packed bc903aa | 188.0 µs | libssz | 303.5 µs | 0.625 (0.601 to 0.640) | 8/8 | faster |
 | silver-states | gloas-state-sanity | packed bc903aa | 218.9 µs | libssz | 350.3 µs | 0.617 (0.600 to 0.645) | 8/8 | faster |
+| lean-codec | state-mainnet | packed 0ebda3d | 1.29 ms | libssz | 1.54 ms | 0.830 (0.806 to 0.845) | 12/12 | faster |
+| lean-codec | state-mainnet | packed bc903aa | 1.28 ms | libssz | 1.54 ms | 0.838 (0.801 to 0.860) | 12/12 | faster |
+| lean-codec | state-minimal | packed 0ebda3d | 1.05 ms | libssz | 1.20 ms | 0.870 (0.831 to 0.891) | 11/12 | faster |
+| lean-codec | state-minimal | packed bc903aa | 1.05 ms | libssz | 1.20 ms | 0.858 (0.820 to 0.893) | 12/12 | faster |
+| lean-codec | electra-state-0 | packed 0ebda3d | 187.7 µs | libssz | 310.9 µs | 0.601 (0.588 to 0.615) | 12/12 | faster |
+| lean-codec | electra-state-0 | packed bc903aa | 185.5 µs | libssz | 310.9 µs | 0.591 (0.575 to 0.602) | 12/12 | faster |
+| lean-codec | electra-state-1 | packed 0ebda3d | 189.4 µs | libssz | 309.4 µs | 0.612 (0.584 to 0.644) | 12/12 | faster |
+| lean-codec | electra-state-1 | packed bc903aa | 184.0 µs | libssz | 309.4 µs | 0.594 (0.574 to 0.613) | 12/12 | faster |
+| lean-codec | gloas-state-0 | packed 0ebda3d | 223.8 µs | libssz | 351.2 µs | 0.639 (0.614 to 0.654) | 12/12 | faster |
+| lean-codec | gloas-state-0 | packed bc903aa | 212.1 µs | libssz | 351.2 µs | 0.610 (0.575 to 0.631) | 12/12 | faster |
+| lean-codec | gloas-state-1 | packed 0ebda3d | 225.7 µs | libssz | 347.0 µs | 0.651 (0.624 to 0.661) | 12/12 | faster |
+| lean-codec | gloas-state-1 | packed bc903aa | 218.5 µs | libssz | 347.0 µs | 0.630 (0.603 to 0.636) | 12/12 | faster |
+| lean-codec | gloas-state-big | packed 0ebda3d | 1.30 ms | libssz | 1.64 ms | 0.803 (0.757 to 0.844) | 12/12 | faster |
+| lean-codec | gloas-state-big | packed bc903aa | 1.32 ms | libssz | 1.64 ms | 0.806 (0.792 to 0.832) | 12/12 | faster |
 
 ### our packed record: root
 
@@ -899,6 +983,48 @@ From the packed record against a decoded value.
 | silver-roots | gloas-state-100k | packed 0ebda3d | 54.77 ms | libssz | 78.19 ms | 0.679 (0.669 to 0.756) | 8/8 | faster |
 | silver-roots | fulu-state-sanity | packed 0ebda3d | 5.30 ms | libssz | 6.37 ms | 0.832 (0.798 to 0.864) | 8/8 | faster |
 | silver-roots | gloas-state-sanity | packed 0ebda3d | 5.66 ms | libssz | 7.15 ms | 0.788 (0.761 to 0.801) | 8/8 | faster |
+| lean-roots | state-mainnet | packed 0ebda3d | 50.85 ms | libssz | 73.42 ms | 0.695 (0.665 to 0.708) | 12/12 | faster |
+| lean-roots | state-mainnet | packed bc903aa | 64.69 ms | libssz | 73.42 ms | 0.866 (0.815 to 0.900) | 12/12 | faster |
+| lean-roots | state-minimal | packed 0ebda3d | 45.84 ms | libssz | 67.94 ms | 0.674 (0.656 to 0.679) | 12/12 | faster |
+| lean-roots | state-minimal | packed bc903aa | 51.62 ms | libssz | 67.94 ms | 0.764 (0.727 to 0.798) | 12/12 | faster |
+| lean-roots | block-mainnet | packed 0ebda3d | 704.5 µs | libssz | 694.4 µs | 0.998 (0.988 to 1.044) | 7/12 | tie |
+| lean-roots | block-mainnet | packed bc903aa | 719.7 µs | libssz | 694.4 µs | 1.017 (1.009 to 1.051) | 1/12 | slower |
+| lean-roots | electra-block-0 | packed 0ebda3d | 100.7 µs | libssz | 100.0 µs | 1.002 (0.973 to 1.026) | 6/12 | tie |
+| lean-roots | electra-block-0 | packed bc903aa | 105.9 µs | libssz | 100.0 µs | 1.057 (1.044 to 1.112) | 0/12 | slower |
+| lean-roots | electra-block-1 | packed 0ebda3d | 81.6 µs | libssz | 77.4 µs | 1.051 (1.038 to 1.092) | 1/12 | slower |
+| lean-roots | electra-block-1 | packed bc903aa | 86.8 µs | libssz | 77.4 µs | 1.127 (1.091 to 1.159) | 0/12 | slower |
+| lean-roots | electra-block-2 | packed 0ebda3d | 95.7 µs | libssz | 93.9 µs | 0.997 (0.986 to 1.024) | 7/12 | tie |
+| lean-roots | electra-block-2 | packed bc903aa | 99.9 µs | libssz | 93.9 µs | 1.065 (1.044 to 1.103) | 0/12 | slower |
+| lean-roots | electra-block-3 | packed 0ebda3d | 91.8 µs | libssz | 87.2 µs | 1.055 (1.043 to 1.094) | 0/12 | slower |
+| lean-roots | electra-block-3 | packed bc903aa | 98.2 µs | libssz | 87.2 µs | 1.131 (1.090 to 1.163) | 0/12 | slower |
+| lean-roots | electra-block-4 | packed 0ebda3d | 72.6 µs | libssz | 66.9 µs | 1.086 (1.062 to 1.126) | 0/12 | slower |
+| lean-roots | electra-block-4 | packed bc903aa | 76.7 µs | libssz | 66.9 µs | 1.149 (1.124 to 1.200) | 0/12 | slower |
+| lean-roots | electra-state-0 | packed 0ebda3d | 4.99 ms | libssz | 5.98 ms | 0.827 (0.816 to 0.852) | 12/12 | faster |
+| lean-roots | electra-state-0 | packed bc903aa | 6.65 ms | libssz | 5.98 ms | 1.119 (1.107 to 1.128) | 0/12 | slower |
+| lean-roots | electra-state-1 | packed 0ebda3d | 4.99 ms | libssz | 6.10 ms | 0.810 (0.796 to 0.834) | 12/12 | faster |
+| lean-roots | electra-state-1 | packed bc903aa | 6.78 ms | libssz | 6.10 ms | 1.105 (1.084 to 1.144) | 0/12 | slower |
+| lean-roots | gloas-block-0 | packed 0ebda3d | 44.8 µs | libssz | 38.0 µs | 1.189 (1.162 to 1.239) | 0/12 | slower |
+| lean-roots | gloas-block-0 | packed bc903aa | 49.9 µs | libssz | 38.0 µs | 1.322 (1.283 to 1.337) | 0/12 | slower |
+| lean-roots | gloas-block-1 | packed 0ebda3d | 63.8 µs | libssz | 54.7 µs | 1.161 (1.137 to 1.184) | 0/12 | slower |
+| lean-roots | gloas-block-1 | packed bc903aa | 69.1 µs | libssz | 54.7 µs | 1.261 (1.232 to 1.304) | 0/12 | slower |
+| lean-roots | gloas-block-2 | packed 0ebda3d | 57.5 µs | libssz | 50.0 µs | 1.147 (1.118 to 1.160) | 0/12 | slower |
+| lean-roots | gloas-block-2 | packed bc903aa | 66.0 µs | libssz | 50.0 µs | 1.318 (1.271 to 1.371) | 0/12 | slower |
+| lean-roots | gloas-block-3 | packed 0ebda3d | 48.6 µs | libssz | 42.9 µs | 1.134 (1.129 to 1.160) | 0/12 | slower |
+| lean-roots | gloas-block-3 | packed bc903aa | 55.9 µs | libssz | 42.9 µs | 1.305 (1.286 to 1.328) | 0/12 | slower |
+| lean-roots | gloas-block-4 | packed 0ebda3d | 61.8 µs | libssz | 54.0 µs | 1.145 (1.136 to 1.161) | 0/12 | slower |
+| lean-roots | gloas-block-4 | packed bc903aa | 68.2 µs | libssz | 54.0 µs | 1.261 (1.241 to 1.298) | 0/12 | slower |
+| lean-roots | gloas-state-0 | packed 0ebda3d | 5.94 ms | libssz | 7.33 ms | 0.811 (0.800 to 0.826) | 12/12 | faster |
+| lean-roots | gloas-state-0 | packed bc903aa | 8.08 ms | libssz | 7.33 ms | 1.109 (1.059 to 1.126) | 1/12 | slower |
+| lean-roots | gloas-state-1 | packed 0ebda3d | 5.97 ms | libssz | 7.34 ms | 0.811 (0.806 to 0.829) | 12/12 | faster |
+| lean-roots | gloas-state-1 | packed bc903aa | 8.10 ms | libssz | 7.34 ms | 1.104 (1.081 to 1.126) | 0/12 | slower |
+| lean-roots | gloas-state-2 | packed 0ebda3d | 5.94 ms | libssz | 7.27 ms | 0.818 (0.804 to 0.836) | 12/12 | faster |
+| lean-roots | gloas-state-2 | packed bc903aa | 8.06 ms | libssz | 7.27 ms | 1.113 (1.096 to 1.134) | 0/12 | slower |
+| lean-roots | gloas-state-3 | packed 0ebda3d | 6.17 ms | libssz | 7.52 ms | 0.826 (0.779 to 0.844) | 12/12 | faster |
+| lean-roots | gloas-state-3 | packed bc903aa | 8.46 ms | libssz | 7.52 ms | 1.121 (1.094 to 1.175) | 1/12 | slower |
+| lean-roots | gloas-state-4 | packed 0ebda3d | 6.04 ms | libssz | 7.38 ms | 0.828 (0.775 to 0.841) | 12/12 | faster |
+| lean-roots | gloas-state-4 | packed bc903aa | 8.17 ms | libssz | 7.38 ms | 1.124 (1.099 to 1.161) | 2/12 | slower |
+| lean-roots | gloas-state-big | packed 0ebda3d | 54.48 ms | libssz | 75.02 ms | 0.712 (0.699 to 0.736) | 12/12 | faster |
+| lean-roots | gloas-state-big | packed bc903aa | 64.26 ms | libssz | 75.02 ms | 0.854 (0.837 to 0.895) | 12/12 | faster |
 
 ### our packed record: packed unpack
 
@@ -943,6 +1069,20 @@ Never compared with a decode.
 | silver-roots | gloas-state-100k | packed 0ebda3d | 1.63 ms |
 | silver-roots | fulu-state-sanity | packed 0ebda3d | 203.2 µs |
 | silver-roots | gloas-state-sanity | packed 0ebda3d | 227.1 µs |
+| lean-codec | state-mainnet | packed 0ebda3d | 1.61 ms |
+| lean-codec | state-mainnet | packed bc903aa | 1.62 ms |
+| lean-codec | state-minimal | packed 0ebda3d | 1.36 ms |
+| lean-codec | state-minimal | packed bc903aa | 1.36 ms |
+| lean-codec | electra-state-0 | packed 0ebda3d | 195.9 µs |
+| lean-codec | electra-state-0 | packed bc903aa | 192.2 µs |
+| lean-codec | electra-state-1 | packed 0ebda3d | 206.5 µs |
+| lean-codec | electra-state-1 | packed bc903aa | 198.5 µs |
+| lean-codec | gloas-state-0 | packed 0ebda3d | 241.1 µs |
+| lean-codec | gloas-state-0 | packed bc903aa | 232.2 µs |
+| lean-codec | gloas-state-1 | packed 0ebda3d | 238.6 µs |
+| lean-codec | gloas-state-1 | packed bc903aa | 228.0 µs |
+| lean-codec | gloas-state-big | packed 0ebda3d | 1.67 ms |
+| lean-codec | gloas-state-big | packed bc903aa | 1.68 ms |
 
 ### check
 
