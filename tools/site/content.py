@@ -236,12 +236,12 @@ DONE = [
     ('Gloas at v1.7.0', 'Checked against the official vectors and against EthLib’s own descriptions.'),
     ('Cached states', 'Proved lists and beacon states for all four forks, now with hashes kept in pages.'),
     ('Reading without decoding', 'Check a received block and read its fields in place, proved for all 139 container types.'),
+    ('Lighthouse on our cached lists', 'All rerun tests pass, and a real mainnet block takes a third less time.'),
     ('dynamic-ssz features', 'Streaming, views, extended types, spec expressions, unions, progressive types.'),
     ('Pruned, and guarded', 'About 13,000 lines went, and a script now stops any theorem from changing unnoticed.'),
 ]
 NOW = [
     ('Hashing from received bytes', 'Checking and reading a block without decoding it is proved. Hashing it in place is next.'),
-    ('Lighthouse on our cached lists', 'Works, all rerun tests pass. Careful timings are running.'),
     ('Fuzzing on ffuzz.ai', 'A six-hour run is under way. About $7 of the $30 is spent, and it has found nothing new so far.'),
 ]
 LATER = [
@@ -260,8 +260,8 @@ TOPICS = [
      'When a client took a root first, we needed 1.2 to 1.4 times libssz’s time to encode. The root had pushed the state out of the CPU’s cache, and our writer waited for it line by line. It now asks for memory ahead of time, and that code is proved. In the prototype it beat libssz.',
      'Next: the final benchmark measures the proved version.'),
     ('Would a client really use us?', 'Open', 'part',
-     'Lighthouse runs on our code and passes every test we reran. In early timings, applying a real mainnet block costs the same in total: 77 ms against 79. Our root is twice as fast, but reading and writing our lists is slower than theirs, which eats the gain.',
-     'Next: cheaper list access, then the blockers on the <a href="adoption.html#blockers">Using it</a> page.'),
+     'Lighthouse runs on our code and passes every test we reran. A real mainnet block takes it 54 ms with our lists and 84 without. What still stands in the way is packaging: we need nightly Rust, you pick the CPU when you compile, and a client can’t bring its own types.',
+     'Next: the blockers on the <a href="adoption.html#blockers">Using it</a> page.'),
     ('CPUs without AVX-512', 'Accepted', 'no',
      'libssz hashes 1.2 to 1.6 times faster there, because it uses SHA instructions that Rattle’s verified assembly doesn’t have. You ruled out changing Rattle, so this is a limit to state plainly to libssz’s team, not one to fix.',
      'Next: nothing, unless you change your mind.'),
@@ -286,7 +286,7 @@ def index_page(t, libs, s):
     def meter(a, v, m, lab): return f'<div>{esc(a)}</div><div style="display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:10px;align-items:center"><div class="b"><i style="width:{100 * v / m:.1f}%"></i></div><div class="num">{lab}</div></div>'
     return f"""<div class="caps" style="margin-top:40px">Status, 22 December 2026</div>
 <h1 style="margin-top:8px">The proofs hold, and we match or beat libssz in {f + tie} of {n} comparisons</h1>
-<p class="lede">rattle-ssz is an SSZ library in Rattle, a dialect of Rust whose compiler checks proofs about the code. Still under way: hashing straight from received bytes, the Lighthouse trial, and a long fuzzing run. The final benchmark comes after them. <strong>Nothing is waiting for a decision from you.</strong></p>
+<p class="lede">rattle-ssz is an SSZ library in Rattle, a dialect of Rust whose compiler checks proofs about the code. Still under way: hashing straight from received bytes, and the last fuzzing. The final benchmark comes after them. <strong>Nothing is waiting for a decision from you.</strong></p>
 <div class="keys">
  <div class="key"><div class="v num">{nnot} rejected</div><div class="d">of {ndecl:,} declarations, when the checker reads the whole proof</div></div>
  <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level within 3%, {slow} slower</div></div>
@@ -342,7 +342,7 @@ BLOCKERS = [
     ('Minimal-preset Deneb and Gloas v1.7.0', 'ok', 'Done', 'The first trial found that our minimal Deneb blocks followed an old limit.'),
     ('Stable Rust', 'part', 'Next', 'We use one nightly feature, portable SIMD.'),
     ('CPU detection at run time', 'part', 'Next', 'And SHA instructions for single hashes, in builds made by rustc.'),
-    ('Cheaper list access', 'part', 'Next', 'Writes walk down from the top of a mostly empty tree. This is why block processing is slower.'),
+    ('Cheaper scattered writes', 'part', 'Next', 'One changed validator makes us rehash the 16 that share its leaf.'),
     ('Traits and a derive macro', 'no', 'Large', 'So a client keeps its own types. Today blocks are copied both ways.'),
     ('Missing containers', 'no', 'Medium', '26 of Fulu’s 60 and 29 of Gloas’s 73, plus blinded blocks and forks before Deneb.'),
     ('Reading without decoding', 'ok', 'Done', 'Check a gossip message and read its fields before building anything.'),
@@ -355,15 +355,16 @@ def adoption_page():
     bl = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {k}">{esc(p)}</span></td><td>{esc(b)}</td></tr>' for a, k, p, b in BLOCKERS)
     ms = lambda v: f'{v:g} ms'
     lh = panels([
-        ('State root after the block', 'lower is better', hbars([('Lighthouse', 29.8), ('with ours', 13.5)], us=('with ours',), fmt=ms)),
-        ('Applying the block', 'reads and writes of the state', hbars([('Lighthouse', 24), ('with ours', 35.1)], us=('with ours',), fmt=ms)),
-        ('Whole block, signatures too', 'what an operator would notice', hbars([('Lighthouse', 79), ('with ours', 77)], us=('with ours',), fmt=ms))], 280)
-    return f"""<h1>We put it inside Lighthouse. It works, and it isn’t faster overall yet</h1>
+        ('State root after the block', 'lower is better', hbars([('Lighthouse', 31.6), ('with ours', 10.1)], us=('with ours',), fmt=ms)),
+        ('Applying the block', 'reads and writes of the state', hbars([('Lighthouse', 25.5), ('with ours', 19.0)], us=('with ours',), fmt=ms)),
+        ('Whole block, signatures too', 'what an operator would notice', hbars([('Lighthouse', 83.6), ('with ours', 54.4)], us=('with ours',), fmt=ms))], 280)
+    return f"""<h1>We put it inside Lighthouse, and a real block got a third faster</h1>
 <p class="lede">The best test of a library is a real client. Lighthouse v8.3.3 runs its Deneb, Electra and Fulu types through rattle-ssz, and its state holds our cached lists.</p>
 
 <h2 id="lighthouse">One real mainnet block through Lighthouse</h2>
-<div class="fig">{lh}<div class="cap">Early numbers: median of five runs, on a build made by ordinary rustc without our AVX-512 code, not pinned to a core. The full timing series is running.</div></div>
-<p>The state after the block is byte for byte the one Lighthouse computes. Every suite we reran passes: Lighthouse’s 341 type tests, its mainnet and minimal spec tests, and one group of the fork-choice compliance tests. We also ran both versions side by side on 8.4 million mutated inputs in the first trial, and they agreed on every one. We haven’t run a node.</p>
+<div class="fig">{lh}<div class="cap">Mainnet’s state and the block after it, both versions on one machine in one session. Ours is built by ordinary rustc, so it runs neither the proved machine code nor AVX-512 hashing.</div></div>
+<p>The state after the block is byte for byte the one Lighthouse computes. Every suite we reran passes: Lighthouse’s 341 type tests, its mainnet and minimal spec tests, and one group of the fork-choice compliance tests. We also ran both versions side by side on 8.4 million mutated inputs in the first trial and 2.2 million in this one, and they agreed on every one. We haven’t run a node.</p>
+<p>Two things got slower. Asking for the root again when nothing changed takes 0.49 ms, up from 0.37. And after 75,000 scattered validator writes, our root takes 1.54 s where Lighthouse’s takes 0.61. The full report is on the <a href="https://github.com/parithosh/rattle-ssz/blob/client-swap/docs/client-swap.md">client-swap</a> branch.</p>
 <p>We didn’t try the same with Silver. It has no SSZ library to swap out: it reads fields straight from the received bytes.</p>
 
 <h2 id="blockers">What a client would still ask for</h2>
