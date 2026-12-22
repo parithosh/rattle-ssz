@@ -405,6 +405,9 @@ def plain_type(name):
     rt.append(f'    #[total]\n    pub fn ssz_encode(&self) -> Vec<u8>\n'
               f'        ensures {{ let w = specs.write_value ({S}) self.now in w.0 × (result ≡ w.1) }}\n    {{\n'
               f'        let mut out = Vec::with_capacity({total});\n        self.write(&mut out);\n        out\n    }}\n')
+    rt.append(f'    /// The same bytes, added to the end of `out`.\n    #[total]\n    pub fn ssz_append(&self, out: &mut Vec<u8>)\n'
+              f'        ensures {{ let w = specs.write_value ({S}) self.now in w.0 × (out.new ≡ out.old ++ w.1) }}\n    {{\n'
+              f'        self.write(out);\n    }}\n')
     rt.append(f'    #[total]\n    pub fn hash_tree_root(&self) -> Root\n'
               f'        ensures {{ result ≡ specs.root (specs.build_tree ({S}) self.now false []) }}\n    {{\n        self.root()\n    }}\n')
     vals = ', '.join(to_value(s, f'self.{f}') for f, s in zip(names, fields))
@@ -1193,6 +1196,10 @@ def checked_type(name, variable_item, fixed_item=False):
               f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
               f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
               f'        let mut out = Vec::with_capacity(n);\n        self.write_at({ma}, &mut out);\n        Ok(out)\n    }}\n')
+    rt.append(f'    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.\n    #[total]\n    pub fn ssz_append(&self{", " + mp if mp else ""}, out: &mut Vec<u8>) -> Result<(), Error>\n'
+              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}\n    {{\n'
+              f'        match self.size_at({ma}) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}\n'
+              f'        self.write_at({ma}, out);\n        Ok(())\n    }}\n')
     rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
               f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
               f'        {name}::read_at(bytes, {ma})\n    }}\n')
@@ -1697,6 +1704,16 @@ def cached_public(name, names, fields, S, direct):
         Ok(out)
     }}
 
+    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.
+    #[total]
+    pub fn ssz_append(&self, minimal: bool, out: &mut Vec<u8>) -> Result<(), Error>
+        ensures {{ let w = specs.write_value ({S}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}
+    {{
+        match self.size_at(minimal) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}
+        self.write_at(minimal, out);
+        Ok(())
+    }}
+
     /// The state whose SSZ bytes these are, if they are one.
     #[total]
     pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<{name}, Error>
@@ -1780,9 +1797,29 @@ def cached_item(name):
     fn copies(items: &[Self]) -> Vec<Self> { items.to_vec() }
 
     #[total]
+    fn same(&self, other: &Self) -> bool {
+        SAME
+    }
+
+    #[total]
     fn valid(&self) { <Self as Fixed>::valid(self) }
 }
 """
+    tests = []
+
+    def compare(t, at):
+        for f, x in zip(FIELDS[t[1]], SCHEMAS[t[1]][1]):
+            if x[0] == 'struct':
+                compare(x, f'{at}.{f}')
+            elif x[0] == 'byte_vector':
+                tests.append(f'super::equal_bytes(&self{at}.{f}, &other{at}.{f})')
+            else:
+                assert x[0] in ('uint', 'bool'), x
+                tests.append(f'self{at}.{f} == other{at}.{f}')
+    compare(ty, '')
+    # The numbers first: they are what changes.
+    tests.sort(key=lambda t: t.startswith('super'))
+    methods = methods.replace('SAME', '\n            && '.join(tests))
     return (f'impl super::Item for {name} {{\n    ghost schema = {{ {SM}{F}_{name} false }};\n    ghost value = {{ λ it. it }};\n'
             f'    ghost width = {{ {fixed_size(ty)} }};\n\n' + methods)
 
@@ -2115,6 +2152,10 @@ def exotic_type(name, variable_item, fixed_item=False):
               f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
               f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
               f'        let mut out = Vec::with_capacity(n);\n        self.write_at({ma}, &mut out);\n        Ok(out)\n    }}\n')
+    rt.append(f'    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.\n    #[total]\n    pub fn ssz_append(&self{", " + mp if mp else ""}, out: &mut Vec<u8>) -> Result<(), Error>\n'
+              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}\n    {{\n'
+              f'        match self.size_at({ma}) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}\n'
+              f'        self.write_at({ma}, out);\n        Ok(())\n    }}\n')
     rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
               f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
               f'        {name}::read_at(bytes, {ma})\n    }}\n')

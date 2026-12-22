@@ -7,7 +7,7 @@ ghost { use Rattle.ssz.specs.CachedPages as Pages };
 ghost { use Rattle.ssz.specs.Structs };
 ghost { use Rattle.ssz.specs.StructsList };
 ghost { from std.List use map };
-ghost { from native.List use set, get_elem? };
+ghost { from native.List use set, get_elem?, take, drop };
 ghost { from native.Bool use ltb };
 
 pub mod deneb;
@@ -161,7 +161,7 @@ impl Item for [u8; 32] {
     by_fixed!(false);
 
     #[total]
-    fn same(&self, other: &[u8; 32]) -> bool { crate::equal_root(self, other) }
+    fn same(&self, other: &[u8; 32]) -> bool { equal_bytes(self, other) }
 }
 
 /// The items' bytes, appended one after another.
@@ -232,6 +232,21 @@ fn write_run<T: Item>(mut items: &[T], out: &mut Vec<u8>)
         }
         items = rest;
     }
+}
+
+/// Whether two runs of bytes are equal, a word at a time.
+#[total]
+pub(crate) fn equal_bytes(mut a: &[u8], mut b: &[u8]) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    while a.len() >= 8 && b.len() >= 8 {
+        let (x, more) = a.split_at(8);
+        let (y, rest) = b.split_at(8);
+        if crate::structs::read_u64(x) != crate::structs::read_u64(y) { return false; }
+        a = more;
+        b = rest;
+    }
+    crate::equal_root(a, b)
 }
 
 /// Whether two runs are known to be equal, item by item.
@@ -452,6 +467,27 @@ impl<T: Item> Node<T> {
         }
     }
 
+    /// The first `n` items, in a subtree as tall. What lies before the last of them stays shared, with its hashes.
+    #[total]
+    fn cut(&self, n: usize) -> Node<T>
+        requires { Cached.Good T-Item.schema T-Item.width self.now × (n ≤ length (Cached.items self.now)) }
+        ensures { (Cached.items result ≡ take n (Cached.items self.now)) × (Cached.height result ≡ Cached.height self.now) × Cached.Good T-Item.schema T-Item.width result }
+    {
+        if n == self.len { return self.clone(); }
+        match &self.kids {
+            None => Node::leaf(T::copies(self.items.items().split_at(n).0), self.depth),
+            Some((l, r)) => {
+                if n <= l.len {
+                    let a = l.cut(n);
+                    Node { items: Page::new(Vec::new(), false), kids: Some((Arc::new(a), Arc::new(Node::leaf(Vec::new(), r.depth)))), depth: self.depth, len: n, hash: None }
+                } else {
+                    let b = r.cut(n - l.len);
+                    Node { items: Page::new(Vec::new(), false), kids: Some((l.clone(), Arc::new(b))), depth: self.depth, len: n, hash: None }
+                }
+            }
+        }
+    }
+
     /// The items, added to `out`.
     #[total]
     fn collect(&self, out: &mut Vec<T>)
@@ -480,6 +516,17 @@ impl<T: Item> Node<T> {
         match &self.kids {
             None => { let items = self.items.items(); if i < items.len() { Some(&items[i]) } else { None } }
             Some((l, r)) => if i < l.len { l.get(i) } else { r.get(i - l.len) },
+        }
+    }
+
+    /// The items from place `i` on that lie one after another in memory: at least one, unless `i` is past the end.
+    #[total]
+    fn run(&self, i: usize) -> &[T]
+        ensures { (result.now ≡ take (length result.now) (drop i (Cached.items self.now))) × (i < length (Cached.items self.now) → 0 < length result.now) }
+    {
+        match &self.kids {
+            None => { let items = self.items.items(); items.split_at(if i < items.len() { i } else { items.len() }).1 }
+            Some((l, r)) => if i < l.len { l.run(i) } else { r.run(i - l.len) },
         }
     }
 
@@ -898,6 +945,14 @@ impl<T: Item> List<T> {
         Ok(List { node: Node::build(items, fit::<T>(items.len(), limit)), limit, top: None })
     }
 
+    /// The same from a vector. Each leaf has its own memory, so this copies the items too.
+    #[total]
+    pub fn from_vec(items: Vec<T>, limit: usize) -> Result<List<T>, Error>
+        ensures { elim result [ Ok it ↦ it ≡ Cached.listing limit items | Err e ↦ limit < length items ] }
+    {
+        List::from_slice(&items, limit)
+    }
+
     #[total]
     pub fn len(&self) -> usize
         ensures { result ≡ length (Cached.entries self.now) }
@@ -924,6 +979,15 @@ impl<T: Item> List<T> {
         ensures { elim result [ Some x ↦ get_elem? (Cached.entries self.now) i ≡ Some x.now | None ↦ length (Cached.entries self.now) ≤ i ] }
     {
         self.node.get(i)
+    }
+
+    /// The items from place `i` on that lie one after another in memory: at least one, unless `i` is past the end. A walk
+    /// over the list a run at a time, `i += run.len()`, is faster than `get` for each item.
+    #[total]
+    pub fn run(&self, i: usize) -> &[T]
+        ensures { (result.now ≡ take (length result.now) (drop i (Cached.entries self.now))) × (i < length (Cached.entries self.now) → 0 < length result.now) }
+    {
+        self.node.run(i)
     }
 
     /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
@@ -960,7 +1024,7 @@ impl<T: Item> List<T> {
     }
 
     /// Replaces every item, in one pass: faster than writing many of them. What didn't change stays shared, with its
-    /// hashes.
+    /// hashes, and so it does if items were taken off the end or a few were added there.
     #[total]
     pub fn assign(&mut self, items: &[T]) -> Result<(), Error>
         ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) items.now | Err e ↦ (Cached.limit self.old < length items.now) × (self.new ≡ self.old) ] }
@@ -969,9 +1033,45 @@ impl<T: Item> List<T> {
         self.top = None;
         if items.len() == self.node.len {
             if let Some(node) = self.node.with(items) { self.node = node; }
+        } else if items.len() < self.node.len {
+            let node = self.node.cut(items.len());
+            let next = node.with(items);
+            self.node = match next { Some(x) => x, None => node };
+        } else if items.len() - self.node.len <= self.node.len / 4 {
+            let (front, more) = items.split_at(self.node.len);
+            if let Some(node) = self.node.with(front) { self.node = node; }
+            self.extend(more);
         } else {
             self.node = Node::build(items, fit::<T>(items.len(), self.limit));
         }
+        Ok(())
+    }
+
+    /// Adds these items at the end, for which there is room.
+    #[total]
+    fn extend(&mut self, items: &[T])
+        requires { length (Cached.entries self.old) + length items.now ≤ Cached.limit self.old }
+        ensures { self.new ≡ Cached.listing (Cached.limit self.old) (Cached.entries self.old ++ items.now) }
+    {
+        let mut rest = items;
+        while !rest.is_empty() {
+            let (one, more) = rest.split_at(1);
+            let mut one = T::copies(one);
+            if let Some(x) = one.pop() { let _ = self.push(x); }
+            rest = more;
+        }
+    }
+
+    /// Takes the first `n` items off, unless the list has fewer. Every other item moves, so all of the tree is new.
+    #[total]
+    pub fn pop_front(&mut self, n: usize) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ (n ≤ length (Cached.entries self.old)) × (self.new ≡ Cached.listing (Cached.limit self.old) (drop n (Cached.entries self.old))) | Err e ↦ (length (Cached.entries self.old) < n) × (self.new ≡ self.old) ] }
+    {
+        if n > self.node.len { return Err(Error::Length); }
+        let items = self.to_vec();
+        let rest = items.split_at(n).1;
+        self.top = None;
+        self.node = Node::build(rest, fit::<T>(rest.len(), self.limit));
         Ok(())
     }
 
@@ -1400,6 +1500,14 @@ impl<T: Item> ProgressiveList<T> {
         Ok(ProgressiveList { trees, len: items.len(), limit, top: None })
     }
 
+    /// The same from a vector. Each leaf has its own memory, so this copies the items too.
+    #[total]
+    pub fn from_vec(items: Vec<T>, limit: usize) -> Result<ProgressiveList<T>, Error>
+        ensures { elim result [ Ok it ↦ it ≡ Cached.listing limit items | Err e ↦ limit < length items ] }
+    {
+        ProgressiveList::from_slice(&items, limit)
+    }
+
     #[total]
     pub fn len(&self) -> usize
         ensures { result ≡ length (Cached.entries self.now) }
@@ -1477,6 +1585,22 @@ impl<T: Item> ProgressiveList<T> {
             self.trees = trees;
             self.len = items.len();
         }
+        Ok(())
+    }
+
+    /// Takes the first `n` items off, unless the list has fewer. Every other item moves, so all of the tree is new.
+    #[total]
+    pub fn pop_front(&mut self, n: usize) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ (n ≤ length (Cached.entries self.old)) × (self.new ≡ Cached.listing (Cached.limit self.old) (drop n (Cached.entries self.old))) | Err e ↦ (length (Cached.entries self.old) < n) × (self.new ≡ self.old) ] }
+    {
+        if n > self.len { return Err(Error::Length); }
+        let items = self.to_vec();
+        let rest = items.split_at(n).1;
+        self.top = None;
+        let mut trees = Vec::new();
+        plant(rest, 0, &mut trees);
+        self.trees = trees;
+        self.len = rest.len();
         Ok(())
     }
 
@@ -1786,6 +1910,28 @@ impl<T: Keep> Kept<T> {
     {
         self.value = Arc::new(value);
         self.hash = None;
+    }
+
+    /// The value's root, if it has one: the kept one, if there is one for this preset.
+    #[total]
+    pub fn root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (T-Keep.schema minimal) (T-Keep.value self.now)).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (T-Keep.schema minimal) (T-Keep.value self.now) false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        if let Some((m, h)) = self.hash {
+            if m == minimal {
+                return match self.value.size(minimal) { Ok(_) => Ok(h), Err(e) => Err(e) };
+            }
+        }
+        self.value.root(minimal)
+    }
+
+    /// The same root, which the value then keeps.
+    #[total]
+    pub fn hash_tree_root(&mut self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (T-Keep.schema minimal) (T-Keep.value self.old)).0 in (self.new ≡ self.old) × elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (T-Keep.schema minimal) (T-Keep.value self.old) false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        self.settle(minimal);
+        self.root(minimal)
     }
 
     #[total]

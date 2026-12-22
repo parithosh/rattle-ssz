@@ -87,7 +87,7 @@ struct Pair<C, T> {
     plain: Vec<T>,
 }
 
-const OPS: [&str; 8] = ["set", "lend", "assign", "push", "root", "fork", "drop", "recode"];
+const OPS: [&str; 10] = ["set", "lend", "assign", "resize", "push", "pop", "root", "fork", "drop", "recode"];
 
 /// The operations of a run, each with even odds.
 fn pick_ops(r: &mut Rng) -> Vec<&'static str> {
@@ -105,6 +105,9 @@ trait Cached<T>: Sized {
     fn lend(&mut self, i: usize) -> Option<&mut T>;
     fn put(&mut self, i: usize, x: T) -> bool;
     fn items(&self) -> Vec<T>;
+    /// The items by a walk over the list.
+    fn walk(&self) -> Vec<T>;
+    fn pop(&mut self, n: usize) -> bool;
     fn fill(&mut self, xs: &[T]) -> bool;
     fn add(&mut self, x: T) -> bool;
     fn root(&mut self) -> Root;
@@ -113,8 +116,8 @@ trait Cached<T>: Sized {
 }
 
 macro_rules! cached {
-    ($list:ident, $schema:expr) => {
-        impl<T: Item> Cached<T> for $list<T> {
+    ($list:ident, $schema:expr, $walk:expr) => {
+        impl<T: Item + Clone> Cached<T> for $list<T> {
             fn schema(item: Schema, limit: usize) -> Schema { $schema(Schema::List(Box::new(item), limit)) }
             fn start(items: &[T], limit: usize) -> Option<Self> { $list::from_slice(items, limit).ok() }
             fn decode(wire: &[u8], limit: usize) -> Option<Self> { $list::ssz_decode(wire, limit).ok() }
@@ -124,6 +127,8 @@ macro_rules! cached {
             fn lend(&mut self, i: usize) -> Option<&mut T> { self.get_mut(i) }
             fn put(&mut self, i: usize, x: T) -> bool { self.set(i, x).is_ok() }
             fn items(&self) -> Vec<T> { self.to_vec() }
+            fn walk(&self) -> Vec<T> { $walk(self) }
+            fn pop(&mut self, n: usize) -> bool { self.pop_front(n).is_ok() }
             fn fill(&mut self, xs: &[T]) -> bool { self.assign(xs).is_ok() }
             fn add(&mut self, x: T) -> bool { self.push(x).is_ok() }
             fn root(&mut self) -> Root { self.hash_tree_root() }
@@ -133,14 +138,21 @@ macro_rules! cached {
     };
 }
 
-cached!(List, |list| list);
-cached!(ProgressiveList, |list| Schema::Progressive(Box::new(list), vec![]));
+fn by_runs<T: Item + Clone>(list: &List<T>) -> Vec<T> {
+    let mut out = Vec::new();
+    while !list.run(out.len()).is_empty() { out.extend_from_slice(list.run(out.len())); }
+    out
+}
+
+cached!(List, |list| list, by_runs);
+cached!(ProgressiveList, |list| Schema::Progressive(Box::new(list), vec![]), ProgressiveList::to_vec);
 
 fn check_list<T: Sample, L: Cached<T>>(p: &Pair<L, T>, limit: usize, at: &str) {
     let schema = L::schema(T::schema(), limit);
     let value = sequence(&p.plain);
     assert_eq!(p.cached.size(), (p.plain.len(), limit), "LIST-LEN {at}");
     assert!((0..=p.plain.len()).all(|i| p.cached.at(i) == p.plain.get(i)), "LIST-ITEMS {at}");
+    assert_eq!(p.cached.walk(), p.plain, "LIST-WALK {at}");
     assert_eq!(p.cached.encode(), schema.encode(&value), "LIST-WIRE {at}");
     // A clone's root, so that the list itself stays as stale as it was.
     let root = schema.hash_tree_root(&value);
@@ -189,6 +201,20 @@ fn list_run<T: Sample, L: Cached<T>>(seed: u64, limit: usize, start: usize, step
                 for _ in 0..r.below(3) { if !xs.is_empty() { let i = r.below(xs.len()); xs[i] = T::random(&mut r); } }
                 assert_eq!(p.cached.fill(&xs), xs.len() <= limit, "LIST-ASSIGN {at}");
                 if xs.len() <= limit { p.plain = xs; }
+            }
+            "resize" => {
+                // Fewer items or some more, and at times one of the others changed.
+                let mut xs = p.plain.clone();
+                if r.below(2) == 0 { xs.truncate(r.below(xs.len() + 1)); } else { let n = r.below(xs.len() / 3 + 2); xs.extend(items::<T>(&mut r, n)); }
+                if r.below(2) == 0 && !xs.is_empty() { let i = r.below(xs.len()); xs[i] = T::random(&mut r); }
+                assert_eq!(p.cached.fill(&xs), xs.len() <= limit, "LIST-ASSIGN {at}");
+                if xs.len() <= limit { p.plain = xs; }
+            }
+            "pop" => {
+                let n = r.below(p.plain.len() + 2);
+                let fits = n <= p.plain.len();
+                assert_eq!(p.cached.pop(n), fits, "LIST-POP {at}");
+                if fits { p.plain.drain(..n); }
             }
             "push" => {
                 let x = T::random(&mut r);
@@ -387,6 +413,9 @@ mod $fork {
     fn check(c: &Cached, p: &Plain, at: &str) {
         let wire = p.ssz_encode(true);
         assert_eq!(c.ssz_encode(true), wire, "STATE-WIRE {at}");
+        let mut out = vec![7];
+        assert_eq!(c.ssz_append(true, &mut out), Ok(()), "STATE-WIRE {at}");
+        assert!(out[0] == 7 && out[1..] == wire.as_ref().unwrap()[..], "STATE-WIRE {at}");
         let root = p.hash_tree_root(true);
         assert_eq!(c.root(true), root, "STATE-LOOK {at}");
         assert_eq!(c.clone().hash_tree_root(true), root, "STATE-ROOT {at}");
