@@ -7,7 +7,7 @@ and env.txt of branch bench-final (docs/bench-final and its second-machine/), an
 old-history.csv, old-samples.csv and old-typed.csv: the clean run of 21 December, for the comparison
 with then. Pages are static HTML in the Stone theme.
 """
-import csv, html, json, math, os, re, statistics, sys
+import csv, html, json, math, os, re, shutil, statistics, sys
 from collections import defaultdict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -24,7 +24,7 @@ ONAME = {'HashTreeRoot': 'Root', 'Marshal': 'Encode', 'Unmarshal': 'Decode'}
 US = 'rattle-ssz'
 
 PAGES = [('index.html', 'Overview'), ('proofs.html', 'Proofs'), ('performance.html', 'Performance'),
-         ('adoption.html', 'Using it'), ('appendix.html', 'Appendix')]
+         ('network.html', 'Live networks'), ('adoption.html', 'Using it'), ('appendix.html', 'Appendix')]
 
 CSS = """
 html{background:var(--bg);color:var(--fg)}
@@ -73,6 +73,8 @@ footer{margin-top:80px;padding-top:16px;border-top:1px solid var(--line);font-si
 .hm td{width:44px;height:30px;text-align:center;font-variant-numeric:tabular-nums;border-radius:2px}
 .hm td.na{color:var(--fg-muted);background:transparent}
 .hm tr.u th{color:var(--signal);font-weight:600}
+.hm.fork{width:100%;max-width:900px;table-layout:fixed}.hm.fork td{width:auto;height:54px;font-size:16px}.hm.fork th{text-align:center}.hm.fork tr>th:first-child{width:64px;text-align:left;font-size:14px;color:var(--fg)}
+.hm.wide td{width:auto;min-width:52px;padding:0 8px}.hm.wide td.n{text-align:left;white-space:nowrap;color:var(--fg-muted)}.hm.wide tr>th:first-child{font-size:14px;color:var(--fg);font-weight:400}
 /* stacked */
 .st{display:grid;grid-template-columns:118px minmax(0,1fr) 84px;align-items:center;gap:0 10px;font-size:12px;line-height:20px}
 .st .l{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg-muted)} .st.u .l{color:var(--signal);font-weight:600}
@@ -89,6 +91,13 @@ svg text{font-family:inherit}
 .d-f{background:var(--accent)}.d-t{background:var(--fg-muted)}.d-s{background:var(--highlight)}
 .c-f{color:var(--accent)}.c-t{color:var(--fg-muted)}.c-s{color:var(--highlight)}
 .legend b{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+/* proof wheel */
+.wheel{position:relative;max-width:1000px;margin:0 auto}.wheel canvas{display:block;cursor:crosshair}
+#wheel-tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--radius-md,6px);padding:8px 10px;font-size:13px;line-height:1.35;max-width:250px;overflow-wrap:anywhere}
+#wheel-tip b{display:block;font-weight:600}#wheel-tip span{color:var(--fg-muted)}
+#wheel-heads{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}#wheel-heads button{font:inherit;font-size:13px;color:var(--fg);background:transparent;border:1px solid var(--line-strong);border-radius:var(--radius-sm,3px);padding:5px 11px;cursor:pointer}
+#wheel-heads button:hover{border-color:var(--accent)}#wheel-heads button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+#wheel-heads button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}#wheel-say{min-height:1.6em}
 /* status board */
 .board{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:28px 32px;margin:20px 0}
 .board h3{margin:0 0 4px;padding-bottom:8px;border-bottom:2px solid var(--line-strong);font-size:16px}
@@ -141,10 +150,10 @@ COMMIT = os.environ.get('SITE_COMMIT', 'unknown')
 def raw(name):
     """{(case, op): {version: {round: ns}}} of one *.raw file."""
     d = defaultdict(dict)
-    if name == 'final':  # the final run's paired rounds
-        for f in ('deneb', 'heldout', 'afterroot'):
+    if name.startswith('final'):  # the final run's paired rounds; Silver's phase repeats three Gloas blocks, so it stays apart
+        for f in ('deneb', 'heldout', 'afterroot', 'gloas') if name == 'final' else ('silver',):
             for r in csv.DictReader(open(os.path.join(DATA, f'pairs-{f}.csv'))):
-                v = {US: r['variant'] + '-structs', US + '-packed': r['variant']}.get(r['library'], r['library'] + '-' + r['variant'])
+                v = {US: r['variant'] + '-structs', US + '-packed': r['variant']}.get(r['library'], r['library'] + ('' if r['variant'] == '-' else '-' + r['variant']))
                 d[(r['case'], r['op'])].setdefault(v, {})[int(r['round'])] = float(r['sample_ns'])
         return d
     for line in open(os.path.join(DATA, name + '.raw')):
@@ -165,19 +174,19 @@ def time_of(rows, *names):
 # Where each fork's newest paired rounds against libssz are: (group, op) -> (file, case prefix, our version's name)
 HEAD = [
     ('Decode', 'Unmarshal', [('Deneb block', 'final', 'block-mainnet', '33277dc-structs'), ('Electra blocks', 'final', 'electra-block', '33277dc-structs'),
-        ('Fulu blocks', 'silver-blocks', 'fulu-block', 'structs'), ('Gloas blocks', 'gloas', 'gloas-block', 'ours-structs'),
+        ('Fulu blocks', 'final-silver', 'fulu-block', '33277dc-structs'), ('Gloas blocks', 'final', 'gloas-block', '33277dc-structs'),
         ('Deneb states', 'final', 'state-', '33277dc-structs'), ('Electra states', 'final', 'electra-state', '33277dc-structs'),
-        ('Fulu states', 'silver-states', 'fulu-state', 'structs'), ('Gloas states', 'lean-codec', 'gloas-state', '0ebda3d-structs')]),
+        ('Fulu states', 'final-silver', 'fulu-state', '33277dc-structs'), ('Gloas states', 'final', 'gloas-state', '33277dc-structs')]),
     ('Encode', 'Marshal', [('Deneb block', 'final', 'block-mainnet', '33277dc-structs'), ('Electra blocks', 'final', 'electra-block', '33277dc-structs'),
-        ('Fulu blocks', 'silver-blocks', 'fulu-block', 'structs'), ('Gloas blocks', 'gloas', 'gloas-block', 'ours-structs'),
+        ('Fulu blocks', 'final-silver', 'fulu-block', '33277dc-structs'), ('Gloas blocks', 'final', 'gloas-block', '33277dc-structs'),
         ('Deneb states', 'final', 'state-', '33277dc-structs'), ('Electra states', 'final', 'electra-state', '33277dc-structs'),
-        ('Fulu states', 'silver-states', 'fulu-state', 'structs'), ('Gloas states', 'lean-codec', 'gloas-state', '0ebda3d-structs')]),
+        ('Fulu states', 'final-silver', 'fulu-state', '33277dc-structs'), ('Gloas states', 'final', 'gloas-state', '33277dc-structs')]),
     ('Root', 'HashTreeRoot', [('Deneb block', 'final', 'block-mainnet', '33277dc-structs'), ('Electra blocks', 'final', 'electra-block', '33277dc-structs'),
-        ('Fulu blocks', 'silver-roots', 'fulu-block', '0ebda3d-structs'), ('Gloas blocks', 'lean-roots', 'gloas-block', '0ebda3d-structs'),
+        ('Fulu blocks', 'final-silver', 'fulu-block', '33277dc-structs'), ('Gloas blocks', 'final', 'gloas-block', '33277dc-structs'),
         ('Deneb states', 'final', 'state-', '33277dc-structs'), ('Electra states', 'final', 'electra-state', '33277dc-structs'),
-        ('Fulu states', 'silver-roots', 'fulu-state', '0ebda3d-structs'), ('Gloas states', 'lean-roots', 'gloas-state', '0ebda3d-structs')]),
+        ('Fulu states', 'final-silver', 'fulu-state', '33277dc-structs'), ('Gloas states', 'final', 'gloas-state', '33277dc-structs')]),
 ]
-VERSION = {'final': '33277dc', 'close': 'bba4519', 'gloas': 'bba4519', 'silver-blocks': 'bc903aa', 'silver-states': 'bc903aa', 'lean-codec': '0ebda3d',
+VERSION = {'final': '33277dc', 'final-silver': '33277dc', 'close': 'bba4519', 'gloas': 'bba4519', 'silver-blocks': 'bc903aa', 'silver-states': 'bc903aa', 'lean-codec': '0ebda3d',
            'lean-roots': '0ebda3d', 'silver-roots': '0ebda3d'}
 
 def against_libssz():
@@ -218,6 +227,22 @@ def forest(groups, lo=0.6, hi=1.25, versus='libssz'):
     legend = (f'<div class="legend"><span><b class="d-f"></b>we are faster</span><span><b class="d-t"></b>level, within 3%</span>'
               f'<span><b class="d-s"></b>{versus} is faster</span></div>')
     return legend + f'<div class="fo">{out}</div>'
+
+def forkheat(groups):
+    """Our median ratio by fork, block or state, and operation."""
+    kinds = [(f, k) for k in ('block', 'state') for f in ('Deneb', 'Electra', 'Fulu', 'Gloas')]
+    head = '<tr><th></th>' + ''.join(f'<th colspan="4">{k.title()}s</th>' for k in ('block', 'state')) + '</tr><tr><th></th>' + ''.join(f'<th>{f}</th>' for f, _ in kinds) + '</tr>'
+    out = ''
+    for name, rows in groups:
+        cells = ''
+        for f, k in kinds:
+            rs = next((rs for lab, rs, _ in rows if lab.startswith(f'{f} {k}')), [])
+            if not rs: cells += '<td class="na">·</td>'; continue
+            r = med([x for _, x in rs]); c = 'var(--accent)' if r < 0.97 else 'var(--highlight)' if r > 1.03 else 'var(--line)'
+            a = min(92, 240 * (1 - r) + 14) if r < 0.97 else min(80, 300 * (r - 1) + 10) if r > 1.03 else 70
+            cells += f'<td title="{len(rs)} inputs, {min(x for _, x in rs):.2f} to {max(x for _, x in rs):.2f}" style="background:color-mix(in srgb,{c} {a:.0f}%,var(--bg));color:{"var(--on-accent)" if a > 55 and c != "var(--line)" else "var(--fg)"}">{r:.2f}</td>'
+        out += f'<tr><th>{name}</th>{cells}</tr>'
+    return f'<div class="scroll"><table class="hm fork">{head}{out}</table></div>'
 
 def hbars(rows, us=(US,), fmt=None, cap=None):
     """[(name, value)] as horizontal bars, best first; bars past cap times the best are cut."""
@@ -355,10 +380,12 @@ def main():
     for f in ('go.csv', 'rust.csv', 'rattle.csv'): s.update(load_samples(os.path.join(DATA, f)))
     t, _ = best_variant({k: v for k, v in s.items() if not k[0].startswith('rattle') or k[:2] == (US, 'avx512')})
     libs = sorted({l for (l, c, o) in t if all((l, cc, oo) in t for cc in ('block-mainnet', 'state-mainnet') for oo in OPS)})
-    import content, performance
+    import content, network, performance
     os.makedirs(SITE, exist_ok=True)
     pages = content.pages(t, libs, s)
+    pages['network.html'] = ('Live networks', network.page())
     pages['performance.html'] = ('Performance', performance.page(t, libs, s))
+    shutil.copy(os.path.join(ROOT, 'tools/site/js/wheel-view.js'), os.path.join(SITE, 'assets'))
     for f, (title, body) in pages.items():
         open(os.path.join(SITE, f), 'w').write(page(f, title, body))
         print('wrote', f)
