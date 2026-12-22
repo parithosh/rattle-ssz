@@ -37,6 +37,13 @@ fn pick(tape: &mut Tape, on: u32, n: usize) -> Option<Op> {
     if ops.is_empty() { None } else { Some(tape.pick(&ops)) }
 }
 
+/// Whether to find the hashes just before an operation, so that there are some for it to leave stale.
+fn eager(tape: &mut Tape, on: u32) -> bool {
+    let root = on >> Op::root as u32 & 1 == 1 && tape.chance(40);
+    if root { note(|| "(root first)".into()); }
+    root
+}
+
 fn names(on: u32, n: usize) -> String {
     OPS[..n].iter().enumerate().filter(|(i, _)| on >> i & 1 == 1).map(|(_, o)| o.1).collect::<Vec<_>>().join(",")
 }
@@ -352,6 +359,7 @@ fn list<X: Sample, C: Kind<X>>(tape: &mut Tape, on: u32, name: &str) {
         note(|| format!("\n  {} on {k}:", OPS[op as usize].1));
         let count = live.len();
         let it = &mut live[k];
+        if eager(tape, on) { it.c.root(); }
         match op {
             Op::fork if count < 4 => { let copy = Pair::new(it.c.clone(), it.p.clone()); live.push(copy); }
             Op::fork => {}
@@ -503,6 +511,7 @@ macro_rules! state {
                     let Some(op) = pick(tape, on, OPS.len()) else { break };
                     let k = tape.below(live.len());
                     note(|| format!("\n  {} on {k}:", OPS[op as usize].1));
+                    if eager(tape, on) { let _ = live[k].c.hash_tree_root(m); }
                     step(tape, op, &mut live, k, m, &other);
                     if !matches!(op, Op::root | Op::drop | Op::recode) && k < live.len() { live[k].expect(m); }
                     for it in &live { it.check(m); }
