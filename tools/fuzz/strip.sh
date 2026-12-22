@@ -5,13 +5,13 @@
 # makes above 1 MiB, and the hash planner's windows, parts and order of a large plan's jobs. It also takes the
 # way that a build for AVX-512 takes.
 set -euo pipefail
-mkdir -p "${1:?output directory}/src/structs" "$1/src/packed"
+mkdir -p "${1:?output directory}/src/structs" "$1/src/packed" "$1/src/cached"
 root=$(realpath "$1"); out=$root/src
 cd "$(dirname "$0")/../../src"
 # The one definition of the stripping rules is check-host.sh's.
 eval "$(sed -n '/^strip_contracts() {$/,/^}$/p' ../tools/check-host.sh)"
 strip() { strip_contracts "$1" | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/'; }
-for f in *.rt packed/*.rt structs/*.rt; do strip "$f" > "$out/${f%.rt}.rs"; done
+for f in *.rt packed/*.rt structs/*.rt cached/*.rt; do strip "$f" > "$out/${f%.rt}.rs"; done
 cp ./*.rs "$out/"
 { echo '#![feature(portable_simd)]'; cat "$out/lib.rs"; } > "$out/lib.tmp"
 mv "$out/lib.tmp" "$out/lib.rs"
@@ -38,6 +38,7 @@ packed/hash.rs LARGE 1\ <<\ 16 512
 packed/hash.rs LEVELS 256 9
 packed/hash.rs PART 1\ <<\ 16 64
 packed/hash.rs ROWS 4096 3
+cached.rs PART 1\ <<\ 15 8
 TABLE
     # And the code for the wide kernels, whose bodies are plain Rust here.
     sed -i 's/^pub(crate) const WIDE: bool = false;$/pub(crate) const WIDE: bool = true;/' "$out/lanes.rs"

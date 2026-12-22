@@ -16,7 +16,7 @@ cargo run --profile cost --example cost          # time, heap and stack as hosti
 ```
 
 `SMALL=1 ./strip.sh ssz` shrinks the library's size thresholds, so that small inputs reach the code for large ones:
-the copy that `unpack` makes, and the hash planner's windows, parts and order. It also takes the way that a build for
+the copy that `unpack` makes, the hash planner's windows, parts and order, and the parts in which a cached list is hashed. It also takes the way that a build for
 AVX-512 takes, with its kernels' plain Rust bodies. Fuzz both builds.
 
 The library is safe Rust, so `-s none` loses nothing and runs about five times faster than AddressSanitizer.
@@ -28,6 +28,7 @@ The library is safe Rust, so `-s none` loses nothing and runs about five times f
 | `wire` | the same on raw bytes: the first byte picks one of 62 types, without states, and the rest is its wire. A fuzzer that solves for its input does best here. Build it without `--no-trace-compares`, and seed it with `cargo run --release --example seeds -- corpus/wire` |
 | `extras` | expressions, presets and configs, extended types, and views, each against a second implementation |
 | `proofs` | generalized indices, and proofs and multiproofs that no tree has to have made |
+| `cached` | the cached lists, vectors and four beacon states: random edits spread over up to four live clones, which often have stale hashes, with every clone's items, encoding and both roots checked after every step. Lists are checked against the model, states against the plain structs. The invariants are those of [docs/cached-lists.md](../../docs/cached-lists.md) |
 | `hostile` | wire bytes of up to 64 KiB that repeat a pattern, under a budget of heap and a 640 KiB stack |
 
 The model is written from simple-serialize.md, EIP-7495, EIP-7916 and EIP-8016, and shares no code with the
@@ -75,12 +76,13 @@ therefore keep them apart.
 | `TYPED-*` | `Rooted::set` leaves the tree of the changed value |
 | `REF-*`, `NATIVE-*` | libssz and the native structs agree with the model |
 | `EXPR-*`, `PRESET-*`, `EXT-*`, `VIEW-*` | expressions, presets, extended types and views agree with the second implementation |
+| `LIST-*`, `STATE-*`, `ITEM-*` | a cached value is the plain one after the same edits; `LIST-*` covers vectors too |
 | `HEAP-*` | heap stays within the budgets in `src/hostile.rs`, which are ours: the library states none |
 
 ## Check the harnesses
 
-`./plant.sh` plants 28 bugs in the stripped library, one at a time, and checks that the right target reports each
-as the invariant expected. Run it after changing a harness or the generator. `ONLY_DEEP=1 ./plant.sh` plants three others
+`./plant.sh` plants 38 bugs in the stripped library, one at a time, and checks that the right target reports each
+as the invariant expected. Run it after changing a harness or the generator. `ONLY_DEEP=1 ./plant.sh` plants two others
 that random mutation seldom reaches.
 
 ## Run them on ffuzz.ai

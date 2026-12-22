@@ -9,10 +9,12 @@ cd "$SRC/fuzz"
 for t in $(cat targets); do
     # The input of `wire` is the bytes that the library compares, so its comparisons are traced. That of the others is a
     # tape of choices.
-    flags=(--target-dir target/tape --no-trace-compares) len=512
-    [ "$t" != wire ] || { flags=(--target-dir target/wire); len=2048; }
-    cargo fuzz build --fuzz-dir . -O "${flags[@]}" "$t"
-    cp "${flags[1]}/x86_64-unknown-linux-gnu/release/$t" "$OUT/"
+    compares=--no-trace-compares len=512
+    [ "$t" != wire ] || { compares= len=2048; }
+    # In the environment, because OSS-Fuzz's own `cargo`, which stands in for a coverage build, drops the flag.
+    export CARGO_TARGET_DIR="$PWD/target/$len"
+    cargo fuzz build --fuzz-dir . -O $compares "$t"
+    cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/$t" "$OUT/"
     printf '[libfuzzer]\nmax_len = %s\nlen_control = 0\ntimeout = 60\n[asan]\nquarantine_size_mb = 1\nmalloc_context_size = 0\ndetect_leaks = 0\n' "$len" > "$OUT/$t.options"
     [ ! -d "corpus/$t" ] || (cd "corpus/$t" && find . -type f | zip -q -@ "$OUT/${t}_seed_corpus.zip")
 done

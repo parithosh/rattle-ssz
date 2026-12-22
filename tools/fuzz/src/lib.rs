@@ -3,6 +3,7 @@
 #![feature(core_intrinsics)]
 #![allow(internal_features)]
 
+pub mod cached;
 pub mod checks;
 pub mod consensus;
 pub mod extras;
@@ -28,6 +29,12 @@ pub fn describe(f: impl FnOnce() -> String) {
     let case = f();
     if *TRACE { eprintln!("case: {case}"); }
     CASE.with(|c| *c.borrow_mut() = case);
+}
+
+/// Adds to the case's description.
+pub fn note(f: impl FnOnce() -> String) {
+    let text = f();
+    CASE.with(|c| { let mut c = c.borrow_mut(); c.push(' '); c.push_str(&text); });
 }
 
 pub fn report(id: &str, detail: String) {
@@ -80,7 +87,10 @@ panics! {
     "gindex.rs" panic_in_gindex "hashing.rs" panic_in_hashing "typed.rs" panic_in_typed "views.rs" panic_in_views
     "ext.rs" panic_in_ext "structs.rs" panic_in_structs "sha256.rs" panic_in_sha256
     "structs/deneb.rs" panic_in_deneb "structs/electra.rs" panic_in_electra "structs/fulu.rs" panic_in_fulu
-    "structs/gloas.rs" panic_in_gloas "structs/examples.rs" panic_in_examples
+    "structs/gloas.rs" panic_in_gloas "cached.rs" panic_in_cached
+    "cached/deneb.rs" panic_in_cached_deneb "cached/electra.rs" panic_in_cached_electra
+    "cached/fulu.rs" panic_in_cached_fulu "cached/gloas.rs" panic_in_cached_gloas
+    "structs/examples.rs" panic_in_examples
 }
 
 pub fn hex(bytes: &[u8]) -> String {

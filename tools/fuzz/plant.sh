@@ -36,12 +36,21 @@ held-window|schema|STREAM-(BYTES\|LEFT)|streaming.rs|append_window(out, &self.ah
 small-stretch|schema|PACK-(ROOT\|CHILD)\|ROOT-VALUE|packed/hash.rs|self.chain(top, high + 1, depth)|self.chain(top, high, depth)
 small-parts|schema|PACK-(ROOT\|CHILD)\|ROOT-VALUE|packed/hash.rs|nodes.push(self.leaf(rows[refs[i].index]));|nodes.push(self.leaf(rows[refs[0].index]));
 wire-bits|wire|DEC-VERDICT\|REF-VERDICT\|PANIC|lib.rs|if size == 0 \|\| size > u32::MAX as usize \|\| last == 0 {|if size == 0 \|\| size > u32::MAX as usize {
+wire-selector|wire|DEC-VERDICT\|PACK-(VERDICT\|ERROR)|codec.rs|let option = match self.option(id) { Ok(s) => s, Err(e) => return Err(e) };\n                match option.decode_valid(tail) {\n                    Ok(v) => Ok(Value::CompatibleSelected|let option = match self.option(if id == 86 { 2 } else { id }) { Ok(s) => s, Err(e) => return Err(e) };\n                match option.decode_valid(tail) {\n                    Ok(v) => Ok(Value::CompatibleSelected
+cached-slot|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|self.hash = None;\n        match &mut self.kids {\n            None => &mut self.items[i],|match &mut self.kids {\n            None => &mut self.items[i],
+cached-halves|cached|(LIST\|STATE)-[A-Z]+\|PANIC|cached.rs|if room::<T>(l.depth, len) > left {|if room::<T>(l.depth, len) >= left {
+cached-with|cached|LIST-[A-Z]+\|STATE-[A-Z]+|cached.rs|if left.is_none() && right.is_none() { return None; }|if left.is_none() { return None; }
+cached-kept-order|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|let a = l.plan(plan, refs);\n                let b = r.plan(plan, refs);|let b = r.plan(plan, refs);\n                let a = l.plan(plan, refs);
+cached-spine|cached|(LIST\|STATE)-(LOOK\|ROOT)\|PANIC|cached.rs|let mut t = Node::leaf(Vec::new(), 2 * self.trees.len() as u32);|let mut t = Node::leaf(Vec::new(), 2 * self.trees.len().min(2) as u32);
+cached-relimit|cached|STATE-(LOOK\|ROOT)|cached.rs|let root = if list.limit == limit {|let root = if list.limit >= limit {
+cached-committee|cached|STATE-(LOOK\|ROOT)|cached.rs|self.value = Arc::new(value);\n        self.hash = None;|self.value = Arc::new(value);
+cached-share|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|let l = match left { Some(x) => Arc::new(x), None => l.clone() };|let l = match left { Some(mut x) => { x.hash = l.hash; Arc::new(x) } None => l.clone() };
+small-cached|cached|(LIST\|STATE)-(LOOK\|ROOT)|cached.rs|if l.hash.is_none() { Arc::make_mut(l).root(); }|if l.hash.is_none() { Arc::make_mut(l).root(); Arc::make_mut(l).hash = Some([1; 32]); }
 TABLE
 )
-# Three that take luck or a fuzzer that solves for its input: one selector that no option has, one word out of 2^64,
-# and offsets that stand in one relation. ONLY_DEEP=1 plants them instead.
+# Two that take luck or a fuzzer that solves for its input: one word out of 2^64, and offsets that stand in one
+# relation. Ten minutes of local fuzzing find neither. ONLY_DEEP=1 plants them instead.
 deep=$(cat <<'TABLE'
-deep-selector|wire|DEC-VERDICT|codec.rs|let option = match self.option(id) { Ok(s) => s, Err(e) => return Err(e) };\n                match option.decode_valid(tail) {\n                    Ok(v) => Ok(Value::CompatibleSelected|let option = match self.option(if id == 86 { 2 } else { id }) { Ok(s) => s, Err(e) => return Err(e) };\n                match option.decode_valid(tail) {\n                    Ok(v) => Ok(Value::CompatibleSelected
 deep-word|wire|PACK-(ROOT\|CHILD)\|ROOT-VALUE|packed/hash.rs|        let index = self.rows.len();\n        self.rows.push(data);|        let index = self.rows.len();\n        let data = if u64::from_le_bytes(data[..8].try_into().unwrap()) == 0x9e3779b97f4a7c15 { [1; 32] } else { data };\n        self.rows.push(data);
 deep-offsets|wire|DEC-VERDICT|codec.rs|        let parts = match crate::parse_fields(&widths, bytes)|        if let Self::List(_, _) = self {\n            let at = \|i: usize\| crate::offset(bytes, 4 * i).unwrap_or(0);\n            if count == 5 && at(1) - at(0).min(at(1)) == 13 && at(2) == at(1) && at(4) - at(3).min(at(4)) == 6 { return Err(Error::Offset); }\n        }\n        let parts = match crate::parse_fields(&widths, bytes)
 TABLE

@@ -7,7 +7,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 out=$(realpath "${1:?output file}")
 shift
 cd "$(dirname "$0")"
-[ $# -gt 0 ] || set -- schema consensus extras proofs hostile wire
+rm -f "$out"
+[ -d ssz ] || ./strip.sh ssz
+[ $# -gt 0 ] || set -- schema consensus extras proofs hostile wire cached
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp service/* "$work/"
