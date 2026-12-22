@@ -112,6 +112,8 @@ the loops to the mathematical recurrences.
   that the recursive decoder accepts the original bytes, the decoded value
   re-encodes identically, and the packed root equals `build_tree`'s root for
   that value. This also covers empty lists whose item type is never visited.
+  A record of up to 1 MiB keeps the plan of its schema that `unpack` made, and
+  `walk` follows it to the same root in less time.
 - The [tree contracts](src/merkle.rt) show that `tree` and `hash_tree_root`
   accept exactly what `encode` accepts and match `build_tree`. This covers
   basic packing, composite children, selector and length mixing, zero padding,
@@ -530,7 +532,10 @@ unsupported cases, never zero time.
 
 Compare mean ns/op on the same core, as the suite does. Unmarshal produces a packed record,
 not an expanded `Value` or Go struct. Marshal allocates a fresh output. Hashing
-starts from the decoded record and recomputes the root on every call. The
+starts from the decoded record and recomputes the root on every call. Encoding a
+full mainnet state (16.8 MB) right after hashing it takes about twice as long as
+encoding it alone, and so does a plain copy of its bytes: the root pushes them out
+of the CPU's cache. The
 [published charts](https://pk910.github.io/ssz-benchmark/) run Go benchmarks
 on separate hardware. Their parser requires `B/op` and `allocs/op`, which the
 Rattle runner does not measure. This runner neither uploads nor ranks results there.

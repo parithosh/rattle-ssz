@@ -1,0 +1,547 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Planned ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.ssz.crate.needs as needs
+from Prim.Native.Nat use ℕ, suc, zero, log2, ◌-◌, ◌+◌, ◌*◌, ◌<◌, ◌≤◌, ◌/◌
+from std.Path use ◌≡◌, ◌∙◌, refl, sym, ap, subst
+from std.Logic use ◌⊎◌, inl, inr
+from std.Bool use Bool, true, false, cond
+from std.Option use some, none
+from std.List use List, map, ◌++◌, ◌∷◌, [], append_assoc, append-nil
+from native.List use length, take, drop, replicate, length-map, length-append, length-drop, length-take, take_of_length-le, drop_of_length-le,
+    length-eq-zero_iff, take-take, drop-drop, take-suc, get_or
+from Rattle.ssz.specs use members_at, InlineChildren, Schema, Tree, Record, Id, Table, Schedule, table, root, pair, tip, padded, positions, chunks, chunk_at, chunk_roots,
+    chunk_count, chunks_length, short_root, double_root, reduce_nodes, progressive, packed_wire, wire_children, wire_tree, wire_count, Visit,
+    Visiting, Collection, Cursor, PlanFor, PlanAt, Plan, NativeSchema, child, container, list_of, vector_of, fixed, fields_from, cursor_init,
+    cursor_child, native_child, child_smaller, schema_size, next_tree, advance_visit, visit_sequence, visit_inline, unpacked_inline, inline_step,
+    bytes_cut, byte_range, visit_direct, visit_rows, visit_bit_list, fixed_wire_count, variable_wire_count, byte32_wire_root, members_length,
+    typed_canonical, Forest, Holds, Extends, Sound, Builds, forest_length, forest_keep, forest_push, finish_pair, Walk, vector_wire_length,
+    pop_marker, strip_marker, at, length_chunk, basic_width, is_list, max_items, Bytes
+from Rattle.ssz.specs.Progressive use visit_inner, progressive_walk, chain_mix, progressive_byte_list, progressive_bit_list
+
+-- ---- The stack: what was there, then the nodes that an open sequence has put on it.
+
+drop_onto : (xs ys : List Id) → drop (length xs) (xs ++ ys) ≡ ys
+drop_onto [] ys = refl
+drop_onto (x ∷ xs) ys = drop_onto xs ys
+
+take_onto : (xs ys : List Id) → take (length xs) (xs ++ ys) ≡ xs
+take_onto [] ys = grind
+take_onto (x ∷ xs) ys = ap (λ r. x ∷ r) (take_onto xs ys)
+
+-- The nodes that a sequence put on the stack are those from its base on.
+onto_top : (vs : Table) (old now ids : List Id) (base : ℕ) (ts : List Tree) → base ≡ length old → now ≡ old ++ ids → Forest vs ids ts →
+    (base ≤ length now) × Forest vs (drop base now) ts × (take base now ≡ old)
+onto_top vs old now ids base ts at eq ok =
+    (grind (length-append old ids), rw (at, eq, drop_onto old ids) ok, rw (at, eq) (take_onto old ids))
+
+-- ---- A mask with every field.
+
+pub packed-hash-full-loop-rest-preserved {𝓁} : needs.packed-hash-full-loop-rest-preserved-goal {𝓁}
+packed-hash-full-loop-rest-preserved known =
+    let l = known.loop-rest in let k = l.invariant.0 in let m = known.args.mask.now in let more = known.unwrap-active.result.1.now in
+    let head : l.rest.now ≡ true ∷ more = grind in
+    (suc k, grind, λ ts rest size.
+        let here = next_tree ts k grind in
+        l.invariant.2 ts (rw (head, here) (ap (λ r. get_or ts k (padded 0) ∷ r) rest)) size)
+
+-- ---- A leaf of up to two chunks.
+
+front_chunk : (b : List ℕ) (i : ℕ) → 32 ≤ length (drop (32 * i) b) → take 32 (drop (32 * i) b) ≡ chunk_at b i
+unfolding replicate
+front_chunk b i long =
+    let part = take 32 (drop (32 * i) b) in
+    let none_left : 0 ≡ 32 - length part = omega only (length-take 32 (drop (32 * i) b), long) in
+    sym (append-nil part) ∙ ap (λ n. part ++ replicate n 0) none_left
+
+pub packed-hash-impl-Plan-2-small-returns-then-len-eq32 {𝓁} : needs.packed-hash-impl-Plan-2-small-returns-then-len-eq32-goal {𝓁}
+packed-hash-impl-Plan-2-small-returns-then-len-eq32 known =
+    let b = known.args.part.now in let made = known.put.ensures.value known.requires.0 in
+    let size : length b ≡ 32 = omega only (known.if-len-eq32.is, known.len.ensures.value) in
+    let all : known.unwrap.result ≡ b = grind only (known.unwrap.ensures.value, known.try_into.ensures.value) in
+    let same : known.unwrap.result ≡ root (reduce_nodes (chunk_roots b) (chunk_count (length b))) =
+        all ∙ sym (take_of_length-le b {i = 32} (omega only size)) ∙ front_chunk b 0 (omega only size) ∙ sym (short_root b (chunk_count (length b)) (omega only size) (omega only size)) in
+    (made.0, made.1, subst (λ x. Holds (table known.args.self.new) known.put.result x) same made.3)
+
+pub packed-hash-impl-Plan-2-small-returns-then-len-lt32 {𝓁} : needs.packed-hash-impl-Plan-2-small-returns-then-len-lt32-goal {𝓁}
+packed-hash-impl-Plan-2-small-returns-then-len-lt32 known =
+    let b = known.args.part.now in
+    grind (known.put-then-len-lt32.ensures.value known.requires.0, short_root b (chunk_count (length b)) grind grind)
+
+pub packed-hash-impl-Plan-2-small-join-allowed {𝓁} : needs.packed-hash-impl-Plan-2-small-join-allowed-goal {𝓁}
+packed-hash-impl-Plan-2-small-join-allowed known = λ bad.
+    let a = known.put-a.ensures.value known.requires.0 in let b = known.put-b.ensures.value a.0 in
+    absurd (bad b.0 (b.1 known.put-a.result known.unwrap-2.result a.3).0 b.3.0)
+
+pub packed-hash-impl-Plan-2-small-returns {𝓁} : needs.packed-hash-impl-Plan-2-small-returns-goal {𝓁}
+packed-hash-impl-Plan-2-small-returns known =
+    let d = known.args.part.now in
+    let a = known.put-a.ensures.value known.requires.0 in let b = known.put-b.ensures.value a.0 in
+    let hit = b.1 known.put-a.result known.unwrap-2.result a.3 in
+    let add = known.join.ensures.value b.0 hit.0 b.3.0 in
+    let two : chunk_count (length d) ≡ 2 = grind in
+    let left : known.unwrap-2.result ≡ chunk_at (take 32 d) 0 =
+        let half : known.unwrap-2.result ≡ take 32 d = grind only (known.unwrap-2.ensures.value, known.try_into-2.ensures.value, known.split_at-left.ensures.front) in
+        let size : length (take 32 d) ≡ 32 = omega only (length-take 32 d, known.if-len-lt32.is, known.len-2.ensures.value) in
+        half ∙ sym (take_of_length-le (take 32 d) {i = 32} (omega only size)) ∙ front_chunk (take 32 d) 0 (omega only size) in
+    (add.0, (λ i h prev. add.1 i h (b.1 i h (a.1 i h prev))), grind (double_root d grind grind))
+
+-- ---- A run of chunks on the stack.
+
+pub packed-hash-impl-Plan-2-chunks_onto-loop-rest-init {𝓁} : needs.packed-hash-impl-Plan-2-chunks_onto-loop-rest-init-goal {𝓁}
+unfolding chunks
+packed-hash-impl-Plan-2-chunks_onto-loop-rest-init known =
+    (0, omega, refl, known.requires, (λ i h hit. hit), ([], sym (append-nil known.args.stack.old), refl))
+
+-- The next chunk of the data goes on the stack.
+chunk_step : (b : List ℕ) (i : ℕ) (p q r : Schedule) (old now after ids : List Id) (node : Id) (block : List ℕ) →
+    block ≡ chunk_at b i → Extends (table p) (table q) → now ≡ old ++ ids → Forest (table q) ids (chunks b i) →
+    Builds q r node block → after ≡ now ++ [ node ] →
+    Sound r × Extends (table p) (table r) × ((all : List Id) × (after ≡ old ++ all) × Forest (table r) all (chunks b (suc i)))
+unfolding chunks
+chunk_step b i p q r old now after ids node block same ext eq ok built push =
+    let kept = forest_keep (table q) (table r) ids (chunks b i) built.1 ok in
+    (built.0, (λ j h hit. built.1 j h (ext j h hit)),
+     (ids ++ [ node ], push ∙ ap (λ x. x ++ [ node ]) eq ∙ append_assoc old ids [ node ],
+      forest_push (table r) ids (chunks b i) node (tip (chunk_at b i) 0) kept (rw (← same) built.2)))
+
+pub packed-hash-impl-Plan-2-chunks_onto-loop-rest-preserved {𝓁} : needs.packed-hash-impl-Plan-2-chunks_onto-loop-rest-preserved-goal {𝓁}
+packed-hash-impl-Plan-2-chunks_onto-loop-rest-preserved known =
+    let a = known.args in let b = a.«data».now in let l = known.loop-rest in let v = l.invariant in let i = v.0 in
+    let add = known.put-node.ensures.value v.3 in
+    let long : 32 ≤ length (drop (32 * i) b) = grind in
+    let same : known.unwrap.result ≡ chunk_at b i = 
+        grind only (known.unwrap.ensures.value, known.try_into.ensures.value, known.split_at-block.ensures.front, v.2) ∙ front_chunk b i long in
+    let past : known.split_at-block.result.1.now ≡ drop (32 * suc i) b =
+        known.split_at-block.ensures.rest ∙ ap (λ x. drop 32 x) v.2 ∙ drop-drop 32 (32 * i) b ∙ ap (λ k. drop k b) omega in
+    let done = chunk_step b i a.self.old l.self known.borrow-put.new a.stack.old l.stack known.borrow-push.new v.5.0 known.put-node.result
+        known.unwrap.result same v.4 v.5.1 v.5.2 (add.0, add.1, add.3) known.push.ensures.value in
+    (suc i, grind (length-drop (32 * i) b), past, done.0, done.1, done.2)
+
+pub packed-hash-impl-Plan-2-chunks_onto-returns {𝓁} : needs.packed-hash-impl-Plan-2-chunks_onto-returns-goal {𝓁}
+packed-hash-impl-Plan-2-chunks_onto-returns known =
+    let a = known.args in let b = a.«data».now in let l = known.loop-rest in let v = l.invariant in let i = v.0 in
+    let size : length l.rest.now ≡ length b - 32 * i = grind (length-drop (32 * i) b) in
+    elim known.if-not-is_empty.branch [
+        inl way ↦
+          let add = way.put-node-then-not-is_empty.ensures.value v.3 in
+          let short : take 32 l.rest.now ≡ l.rest.now = take_of_length-le l.rest.now {i = 32} grind in
+          let same : way.chunk.result ≡ chunk_at b i = grind in
+          let count : chunk_count (length b) ≡ suc i = grind in
+          let done = chunk_step b i a.self.old l.self a.self.new a.stack.old l.stack a.stack.new v.5.0 way.put-node-then-not-is_empty.result
+              way.chunk.result same v.4 v.5.1 v.5.2 (add.0, add.1, add.3) way.push-then-not-is_empty.ensures.value in
+          rw (count) done
+      | inr way ↦
+          let count : chunk_count (length b) ≡ i = grind in
+          rw (count, way.end-self, way.end-stack) (v.3, v.4, v.5) ]
+
+pub packed-hash-impl-Plan-2-run_of-close-requires {𝓁} : needs.packed-hash-impl-Plan-2-run_of-close-requires-goal {𝓁}
+packed-hash-impl-Plan-2-run_of-close-requires known =
+    let e = known.chunks_onto.ensures.value in let ts = chunk_roots known.args.«data».now in
+    let top = onto_top (table known.borrow-chunks_onto-2.new) known.args.stack.old known.borrow-chunks_onto.new e.2.0 known.len-base.result ts
+        known.len-base.ensures.value e.2.1 e.2.2 in
+    (e.0, top.0, (ts, top.1))
+
+pub packed-hash-impl-Plan-2-run_of-returns {𝓁} : needs.packed-hash-impl-Plan-2-run_of-returns-goal {𝓁}
+packed-hash-impl-Plan-2-run_of-returns known =
+    let e = known.chunks_onto.ensures.value in let ts = chunk_roots known.args.«data».now in
+    let top = onto_top (table known.borrow-chunks_onto-2.new) known.args.stack.old known.borrow-chunks_onto.new e.2.0 known.len-base.result ts
+        known.len-base.ensures.value e.2.1 e.2.2 in
+    let c = known.close.ensures.value in let made = c.1 ts top.1 in
+    (c.0 ∙ top.2, (made.0, (λ i h hit. made.1 i h (e.1 i h hit)), made.2))
+
+-- ---- One child of a sequence.
+
+-- What a child in place reads.
+inline_child : (p : Schema) (i : ℕ) (s : Schema) (b : List ℕ) (fs : List (ℕ × Record)) (w : ℕ) (n : Tree) (ts : List Tree) →
+    child p i ≡ some s → fixed s ≡ some w → NativeSchema s → Bytes b → ((v : ℕ) → fixed s ≡ some v → Rattle.ssz.specs.Packable s) →
+    Walk p i b fs (n ∷ ts) →
+    Visit s (take w b) [] × Rattle.ssz.specs.Unpacked s (take w b) [] × (n ≡ wire_tree s (packed_wire (take w b) [])) × Walk p (suc i) (drop w b) fs ts
+inline_child p i s b fs w n ts hit width native valid ready walk =
+    let step = inline_step p i s b fs w n ts hit width native valid walk in
+    (visit_inline s (take w b) w width (bytes_cut w b valid).0 step.2 step.3 ready, unpacked_inline s (take w b) w width step.2 ready, step.4, step.5)
+
+pub packed-hash-impl-Plan-2-next_node-walk-requires {𝓁} : needs.packed-hash-impl-Plan-2-next_node-walk-requires-goal {𝓁}
+packed-hash-impl-Plan-2-next_node-walk-requires known =
+    let a = known.args in let b = a.bytes.now in let q = known.requires in let w = known.in-Some.field-0 in
+    let c = inline_child a._parent.now a._index a.child.now b (map (λ x. (x.0, x.1)) a.fields.now) w q.5.0 q.5.1 q.1 (grind (known.planned.ensures.value.0)) q.4
+        (byte_range b known.ranges.bytes-items) q.2 q.5.2 in
+    grind (c.0, c.1, q.0, q.3, q.4)
+
+pub packed-hash-impl-Plan-2-next_node-returns-then-is_leaf {𝓁} : needs.packed-hash-impl-Plan-2-next_node-returns-then-is_leaf-goal {𝓁}
+packed-hash-impl-Plan-2-next_node-returns-then-is_leaf known =
+    let a = known.args in let b = a.bytes.now in let q = known.requires in let w = known.in-Some.field-0 in let s = a.child.now in
+    let made = known.small.ensures.value in
+    (grind, λ n ts walk.
+        let c = inline_child a._parent.now a._index s b (map (λ x. (x.0, x.1)) a.fields.now) w n ts q.1 (grind (known.planned.ensures.value.0)) q.4
+            (byte_range b known.ranges.bytes-items) q.2 walk in
+        let flat : packed_wire (take w b) [] ≡ take w b = grind (append-nil (take w b)) in
+        let same = visit_direct s (take w b) (grind (known.is_leaf.ensures.value)) (rw (flat) at c.0.0) (rw (flat) at c.0.1) in
+        (grind (made, same, flat, c.2), grind (c.3)))
+
+pub packed-hash-impl-Plan-2-next_node-returns-in-Some {𝓁} : needs.packed-hash-impl-Plan-2-next_node-returns-in-Some-goal {𝓁}
+packed-hash-impl-Plan-2-next_node-returns-in-Some known =
+    let a = known.args in let b = a.bytes.now in let q = known.requires in let w = known.in-Some.field-0 in
+    let made = known.walk.ensures.value in
+    (made.0, λ n ts walk.
+        let c = inline_child a._parent.now a._index a.child.now b (map (λ x. (x.0, x.1)) a.fields.now) w n ts q.1 (grind (known.planned.ensures.value.0)) q.4
+            (byte_range b known.ranges.bytes-items) q.2 walk in
+        (grind (made.1, c.2), grind (c.3)))
+
+-- ---- The children of a sequence.
+
+boxy : Schema → Bool
+boxy (container _) = true
+boxy _ = false
+
+-- The plan of child `i`: a container's cursor is at it, and a list's or vector's item has the plan after its parent's.
+plan_here : (t : Plan) (p : ℕ) (s : Schema) (i j : ℕ) (c : Schema) → Collection s → Cursor t p s i j → (boxy s ≡ false → j ≡ suc p) →
+    child s i ≡ some c → PlanFor t j c
+unfolding boxy
+plan_here t p (container ss) i j c coll h flat hit = (cursor_child t p (container ss) i j c h hit).0
+plan_here t p (list_of u n) i j c coll h flat hit =
+    subst (λ k. PlanFor t k c) (sym (flat refl)) (cursor_child t p (list_of u n) i j c h hit)
+plan_here t p (vector_of u n) i j c coll h flat hit =
+    subst (λ k. PlanFor t k c) (sym (flat refl)) (cursor_child t p (vector_of u n) i j c h hit)
+plan_here t p s i j c coll h flat hit = absurd (grind (coll))
+
+-- A list's or vector's cursor holds for each of its items.
+cursor_flat : (t : Plan) (p : ℕ) (s : Schema) (i k j : ℕ) → Collection s → boxy s ≡ false → Cursor t p s i j → Cursor t p s k j
+unfolding boxy
+cursor_flat t p (container ss) i k j coll flat h = absurd (grind (flat))
+cursor_flat t p (list_of u n) i k j coll flat h = h
+cursor_flat t p (vector_of u n) i k j coll flat h = h
+cursor_flat t p s i k j coll flat h = absurd (grind (coll))
+
+pub packed-hash-impl-Plan-2-over-loop-i-init {𝓁} : needs.packed-hash-impl-Plan-2-over-loop-i-init-goal {𝓁}
+packed-hash-impl-Plan-2-over-loop-i-init known =
+    let a = known.args in let q = known.requires in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in
+    let walk = visit_sequence a.schema.now a.bytes.now fs q.2 q.1 in
+    let T : Plan = map (λ x. (x.0, x.1, x.2)) a.t.now in
+    (grind, subst (λ k. Cursor T a.p a.schema.now 0 k) (grind) (cursor_init T a.p a.schema.now q.4.0), (λ l. grind),
+     ([], sym (append-nil a.stack.old), refl, (q.0, (λ j h hit. hit), grind, grind, grind (walk.0))))
+
+-- The visit of the rest of a list, as one that starts at the plan so far.
+visit_here : (p : Schema) (ts : List Tree) (start cur : Schedule) (ids : List Id) (bs : List ℕ) (fs : List (ℕ × Record)) →
+    Visiting p ts start cur ids bs fs → Visiting p ts cur cur ids bs fs
+visit_here p ts start cur ids bs fs v = (v.0, (λ j h hit. hit), v.2, v.3, v.4)
+
+pub packed-hash-impl-Plan-2-over-parts-all-requires {𝓁} : needs.packed-hash-impl-Plan-2-over-parts-all-requires-goal {𝓁}
+packed-hash-impl-Plan-2-over-parts-all-requires known =
+    let a = known.args in let q = known.requires in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in
+    let p = a.schema.now in let ts = wire_children p (packed_wire a.bytes.now fs) in let l = known.loop-i in let v = l.invariant in let ids = v.3.0 in
+    let T : Plan = map (λ x. (x.0, x.1, x.2)) a.t.now in
+    let mine : known.split_off-nodes.result ≡ ids = known.split_off-nodes.ensures.rest ∙ rw (known.len-base.ensures.value, v.3.1) (drop_onto a.stack.old ids) in
+    let at : l.i ≡ length known.split_off-nodes.result = grind (mine, v.3.2) in
+    let kids : InlineChildren p a.count = subst (λ n. InlineChildren p n) (sym q.3) q.1.3.1 in
+    (kids, (subst (λ k. Cursor T a.p p k l.cursor) at v.1, q.5),
+     (ts, v.0, rw (mine) (visit_here p ts a.self.old l.self ids l.bytes.now (map (λ x. (x.0, x.1)) l.fields.now) v.3.3)))
+
+pub packed-hash-impl-Plan-2-over-returns-then-crowded {𝓁} : needs.packed-hash-impl-Plan-2-over-returns-then-crowded-goal {𝓁}
+packed-hash-impl-Plan-2-over-returns-then-crowded known =
+    let a = known.args in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in
+    let p = a.schema.now in let ts = wire_children p (packed_wire a.bytes.now fs) in let l = known.loop-i in let v = l.invariant in let ids = v.3.0 in
+    let mine : known.split_off-nodes.result ≡ ids = known.split_off-nodes.ensures.rest ∙ rw (known.len-base.ensures.value, v.3.1) (drop_onto a.stack.old ids) in
+    let below : known.borrow-split_off.new ≡ a.stack.old = known.split_off-nodes.ensures.front ∙ rw (known.len-base.ensures.value, v.3.1) (take_onto a.stack.old ids) in
+    let made = known.parts-all.ensures.value ts v.0 (rw (mine) (visit_here p ts a.self.old l.self ids l.bytes.now (map (λ x. (x.0, x.1)) l.fields.now) v.3.3)) in
+    (made.0, (λ j h hit. made.1 j h (v.3.3.1 j h hit)),
+     (known.parts-all.result, known.append.ensures.elements ∙ ap (λ x. x ++ known.parts-all.result) below, made.2))
+
+-- A walk with a child left has that child in the schema.
+walk_child : (p : Schema) (i : ℕ) (bs : List ℕ) (fs : List (ℕ × Record)) (t : Tree) (ts : List Tree) → child p i ≡ none → Walk p i bs fs (t ∷ ts) → ⊥
+walk_child p i bs fs t ts miss walk = grind
+
+pub packed-hash-impl-Plan-2-over-unwrap-child-ends {𝓁} : needs.packed-hash-impl-Plan-2-over-unwrap-child-ends-goal {𝓁}
+packed-hash-impl-Plan-2-over-unwrap-child-ends known = λ total.
+    let l = known.loop-i in let v = l.invariant in let p = known.args.schema.now in
+    let ts = wire_children p (packed_wire known.args.bytes.now (map (λ x. (x.0, x.1)) known.args.fields.now)) in
+    let here = next_tree ts l.i omega in
+    let walk : Walk p l.i l.bytes.now (map (λ x. (x.0, x.1)) l.fields.now) (get_or ts l.i (padded 0) ∷ drop (suc l.i) ts) = grind (v.3.3.4, v.3.2, here) in
+    let e = known.child.ensures.value in grind
+
+pub packed-hash-impl-Plan-2-over-unwrap-child-allowed {𝓁} : needs.packed-hash-impl-Plan-2-over-unwrap-child-allowed-goal {𝓁}
+packed-hash-impl-Plan-2-over-unwrap-child-allowed known = λ bad.
+    let l = known.loop-i in let v = l.invariant in let p = known.args.schema.now in
+    let ts = wire_children p (packed_wire known.args.bytes.now (map (λ x. (x.0, x.1)) known.args.fields.now)) in
+    let here = next_tree ts l.i omega in
+    let walk : Walk p l.i l.bytes.now (map (λ x. (x.0, x.1)) l.fields.now) (get_or ts l.i (padded 0) ∷ drop (suc l.i) ts) = grind (v.3.3.4, v.3.2, here) in
+    absurd (walk_child p l.i l.bytes.now (map (λ x. (x.0, x.1)) l.fields.now) (get_or ts l.i (padded 0)) (drop (suc l.i) ts) (grind (known.child.ensures.value, bad)) walk)
+
+pub packed-hash-impl-Plan-2-over-next_node-node-requires {𝓁} : needs.packed-hash-impl-Plan-2-over-next_node-node-requires-goal {𝓁}
+unfolding boxy
+packed-hash-impl-Plan-2-over-next_node-node-requires known =
+    let a = known.args in let q = known.requires in let l = known.loop-i in let v = l.invariant in let p = a.schema.now in let i = l.i in
+    let c = known.after-match-schema.child.now in let T : Plan = map (λ x. (x.0, x.1, x.2)) a.t.now in
+    let ts = wire_children p (packed_wire a.bytes.now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let hit : child p i ≡ some c = elim known.after-match-schema.branch [
+        inl way ↦ grind (members_at way.in-Container.field-0 i)
+      | inr rest ↦ elim rest [ inl way ↦ elim way.after-match-schema-else-schema-2.branch [ inl one ↦ grind | inr two ↦ grind ] | inr way ↦ grind ] ] in
+    let flat : boxy p ≡ false → l.cursor ≡ suc a.p = λ no. v.2 (elim known.matches!match-schema.branch [ inl way ↦ absurd (grind) | inr way ↦ grind ]) ∙ omega in
+    let here = next_tree ts i omega in
+    let walk : Walk p i l.bytes.now (map (λ x. (x.0, x.1)) l.fields.now) (get_or ts i (padded 0) ∷ drop (suc i) ts) = grind (v.3.3.4, v.3.2, here) in
+    (v.3.3.0, hit, q.1.3.1 i (grind) c hit, plan_here T a.p p i l.cursor c q.2 v.1 flat hit, (native_child p i c q.5 hit).1, (get_or ts i (padded 0), drop (suc i) ts, walk))
+
+pub packed-hash-impl-Plan-2-over-next_node-node-smaller {𝓁} : needs.packed-hash-impl-Plan-2-over-next_node-node-smaller-goal {𝓁}
+packed-hash-impl-Plan-2-over-next_node-node-smaller known = λ total.
+    let i = known.loop-i.i in let p = known.args.schema.now in let c = known.after-match-schema.child.now in
+    let hit : child p i ≡ some c = elim known.after-match-schema.branch [
+        inl way ↦ grind (members_at way.in-Container.field-0 i)
+      | inr rest ↦ elim rest [ inl way ↦ elim way.after-match-schema-else-schema-2.branch [ inl one ↦ grind | inr two ↦ grind ] | inr way ↦ grind ] ] in
+    omega only (child_smaller p i c hit)
+
+pub packed-hash-impl-Plan-2-over-plan_next-cursor-requires {𝓁} : needs.packed-hash-impl-Plan-2-over-plan_next-cursor-requires-goal {𝓁}
+packed-hash-impl-Plan-2-over-plan_next-cursor-requires known =
+    let i = known.loop-i.i in let p = known.args.schema.now in let c = known.after-match-schema.child.now in
+    let hit : child p i ≡ some c = elim known.after-match-schema.branch [
+        inl way ↦ grind (members_at way.in-Container.field-0 i)
+      | inr rest ↦ elim rest [ inl way ↦ elim way.after-match-schema-else-schema-2.branch [ inl one ↦ grind | inr two ↦ grind ] | inr way ↦ grind ] ] in
+    (known.loop-i.invariant.1, hit)
+
+pub packed-hash-impl-Plan-2-over-loop-i-preserved {𝓁} : needs.packed-hash-impl-Plan-2-over-loop-i-preserved-goal {𝓁}
+unfolding boxy
+packed-hash-impl-Plan-2-over-loop-i-preserved known =
+    let a = known.args in let q = known.requires in let l = known.loop-i in let v = l.invariant in let p = a.schema.now in let i = l.i in
+    let T : Plan = map (λ x. (x.0, x.1, x.2)) a.t.now in let ids = v.3.0 in let r = known.next_node-node.result in
+    let ts = wire_children p (packed_wire a.bytes.now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let n = get_or ts i (padded 0) in
+    let here = next_tree ts i omega in
+    let walk : Walk p i l.bytes.now (map (λ x. (x.0, x.1)) l.fields.now) (n ∷ drop (suc i) ts) = grind (v.3.3.4, v.3.2, here) in
+    let e = known.next_node-node.ensures.value in let made = e.1 n (drop (suc i) ts) walk in
+    let next : known.i.result ≡ suc i = grind in let one : i + 1 ≡ suc i = omega in
+    let cursor : Cursor T a.p p (suc i) known.if-not-listed.cursor × (known.listed.result ≡ true → known.if-not-listed.cursor ≡ a.p + 1) =
+        elim known.if-not-listed.branch [
+          inl way ↦ (rw (way.cursor-is, ← one) way.plan_next-cursor.ensures.value, λ yes. absurd (grind (yes, way.if-not-listed.is)))
+        | inr way ↦
+            let no : boxy p ≡ false = elim known.matches!match-schema.branch [ inl m ↦ absurd (grind (m, way.if-not-listed.is, known.listed.is)) | inr m ↦ grind (m) ] in
+            (rw (way.cursor-is) (cursor_flat T a.p p i (suc i) l.cursor q.2 no v.1), λ yes. way.cursor-is ∙ v.2 yes) ] in
+    let after = advance_visit p ts a.self.old l.self known.borrow-next_node-2.new ids l.bytes.now (map (λ x. (x.0, x.1)) l.fields.now)
+        r.1.now (map (λ x. (x.0, x.1)) r.2.now) r.0 v.3.3 (grind) (grind (made.1, v.3.2)) (grind (made.0, v.3.2)) in
+    rw (next) (v.0, cursor.0, cursor.1,
+     (ids ++ [ r.0 ], known.push.ensures.value ∙ ap (λ x. x ++ [ r.0 ]) (e.0 ∙ v.3.1) ∙ append_assoc a.stack.old ids [ r.0 ],
+      grind (length-append ids [ r.0 ], v.3.2), after))
+
+pub packed-hash-impl-Plan-2-over-returns {𝓁} : needs.packed-hash-impl-Plan-2-over-returns-goal {𝓁}
+packed-hash-impl-Plan-2-over-returns known =
+    let a = known.args in let l = known.loop-i in let v = l.invariant in let w = v.3.3 in
+    let ts = wire_children a.schema.now (packed_wire a.bytes.now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let all : take (length v.3.0) ts ≡ ts = take_of_length-le ts grind in
+    rw (known.end-self, known.end-stack) (w.0, w.1, (v.3.0, v.3.1, rw (all) at w.3))
+
+-- A sequence opened and then closed: its root from its nodes, and the stack as it was.
+closed : (p q r : Schedule) (old now ids after : List Id) (base : ℕ) (ts : List Tree) (node : Id) (f : List Tree → List ℕ) → base ≡ length old →
+    Extends (table p) (table q) → now ≡ old ++ ids → Forest (table q) ids ts → after ≡ take base now →
+    ((us : List Tree) → Forest (table q) (drop base now) us → Builds q r node (f us)) → (after ≡ old) × Builds p r node (f ts)
+closed p q r old now ids after base ts node f at ext eq ok off made =
+    let top = onto_top (table q) old now ids base ts at eq ok in let done = made ts top.1 in
+    (off ∙ top.2, (done.0, (λ i h hit. done.1 i h (ext i h hit)), done.2))
+
+-- ---- A schema with a plan.
+
+pub packed-hash-impl-Plan-2-walk-over-requires {𝓁} : needs.packed-hash-impl-Plan-2-walk-over-requires-goal {𝓁}
+packed-hash-impl-Plan-2-walk-over-requires known = grind (members_length, known.requires.0, known.requires.1, known.requires.3, known.requires.4)
+
+pub packed-hash-impl-Plan-2-walk-close-requires {𝓁} : needs.packed-hash-impl-Plan-2-walk-close-requires-goal {𝓁}
+packed-hash-impl-Plan-2-walk-close-requires known =
+    let a = known.args in let e = known.over.ensures.value in
+    let ts = wire_children a.schema.now (packed_wire a.«data».now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let top = onto_top (table known.borrow-over-in-Container.new) a.stack.old known.borrow-over.new e.2.0 known.len-base.result ts
+        known.len-base.ensures.value e.2.1 e.2.2 in
+    (e.0, top.0, (ts, top.1))
+
+pub packed-hash-impl-Plan-2-walk-returns-in-Some {𝓁} : needs.packed-hash-impl-Plan-2-walk-returns-in-Some-goal {𝓁}
+packed-hash-impl-Plan-2-walk-returns-in-Some known =
+    let a = known.args in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in
+    let b = packed_wire a.«data».now fs in let v = known.requires.1 in
+    let walk = visit_sequence a.schema.now a.«data».now fs grind v in
+    let count = fixed_wire_count a.schema.now known.deref-item.result.now b known.in-Some.field-0 grind grind v.0 v.1 in
+    let first = known.run_of-node.ensures.value in let last = known.sequence.ensures.value in
+    (first.0, (last.0, (λ j h hit. last.1 j h (first.1.1 j h hit)), grind))
+
+pub packed-hash-impl-Plan-2-walk-returns-then-matches {𝓁} : needs.packed-hash-impl-Plan-2-walk-returns-then-matches-goal {𝓁}
+packed-hash-impl-Plan-2-walk-returns-then-matches known =
+    let a = known.args in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in
+    let b = packed_wire a.«data».now fs in let v = known.requires.1 in
+    let walk = visit_sequence a.schema.now a.«data».now fs grind v in
+    let count = fixed_wire_count a.schema.now known.deref-item.result.now b 32 grind grind v.0 v.1 in
+    let eq = byte32_wire_root a.schema.now b known.after-match-schema-in-Vector-2.max.now grind v.0 v.1 in
+    let first = known.run_of-node-then-matches.ensures.value in let last = known.sequence-then-matches.ensures.value in
+    (first.0, (last.0, (λ j h hit. last.1 j h (first.1.1 j h hit)), grind))
+
+pub packed-hash-impl-Plan-2-walk-over-in-Vector-requires {𝓁} : needs.packed-hash-impl-Plan-2-walk-over-in-Vector-requires-goal {𝓁}
+packed-hash-impl-Plan-2-walk-over-in-Vector-requires known =
+    let a = known.args in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in
+    let b = packed_wire a.«data».now fs in let v = known.requires.1 in let item = known.deref-item.result.now in
+    let count : known.match-w.count ≡ wire_count a.schema.now b = elim known.match-w.branch [
+        inl way ↦ grind (fixed_wire_count a.schema.now item b way.in-Some-w.field-0 grind grind v.0 v.1)
+      | inr way ↦ grind (variable_wire_count a.schema.now item b grind grind v.0 v.1, length-map {B = ℕ × Record} a.fields.now (λ x. (x.0, x.1))) ] in
+    (known.requires.0, v, grind, count, known.requires.3, known.requires.4)
+
+pub packed-hash-impl-Plan-2-walk-close-node-requires {𝓁} : needs.packed-hash-impl-Plan-2-walk-close-node-requires-goal {𝓁}
+packed-hash-impl-Plan-2-walk-close-node-requires known =
+    let a = known.args in let e = known.over-in-Vector.ensures.value in
+    let ts = wire_children a.schema.now (packed_wire a.«data».now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let top = onto_top (table known.borrow-over-in-Vector-2.new) a.stack.old known.borrow-over-in-Vector.new e.2.0 known.len-base.result ts
+        known.len-base.ensures.value e.2.1 e.2.2 in
+    (e.0, top.0, (ts, top.1))
+
+pub packed-hash-impl-Plan-2-walk-sequence-in-Vector-requires {𝓁} : needs.packed-hash-impl-Plan-2-walk-sequence-in-Vector-requires-goal {𝓁}
+packed-hash-impl-Plan-2-walk-sequence-in-Vector-requires known =
+    let a = known.args in let e = known.over-in-Vector.ensures.value in
+    let ts = wire_children a.schema.now (packed_wire a.«data».now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let top = onto_top (table known.borrow-over-in-Vector-2.new) a.stack.old known.borrow-over-in-Vector.new e.2.0 known.len-base.result ts
+        known.len-base.ensures.value e.2.1 e.2.2 in
+    let made = known.close-node.ensures.value.1 ts top.1 in (made.0, made.2.0)
+
+pub packed-hash-impl-Plan-2-walk-returns {𝓁} : needs.packed-hash-impl-Plan-2-walk-returns-goal {𝓁}
+packed-hash-impl-Plan-2-walk-returns known =
+    let a = known.args in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in let d = a.«data».now in
+    let b = packed_wire d fs in let v = known.requires.1 in let s = a.schema.now in let ts = wire_children s b in
+    elim known.after-match-schema.branch [
+        inl way ↦
+          let e = way.over.ensures.value in let c = way.close.ensures.value in
+          let done = closed a.self.old way.borrow-over-in-Container.new a.self.new a.stack.old way.borrow-over.new e.2.0 a.stack.new known.len-base.result ts
+              way.close.result (λ us. root (reduce_nodes us way.len-in-Container.result)) known.len-base.ensures.value e.1 e.2.1 e.2.2 c.0 c.1 in
+          rw (way.value-is) (done.0, (done.1.0, done.1.1, grind (done.1.2, visit_sequence s d fs grind v, members_length)))
+      | inr (inl way) ↦
+          let e = way.over-in-Vector.ensures.value in let c = way.close-node.ensures.value in let item = way.deref-item.result.now in
+          let done = closed a.self.old way.borrow-over-in-Vector-2.new way.borrow-close-in-Vector-2.new a.stack.old way.borrow-over-in-Vector.new e.2.0 a.stack.new
+              known.len-base.result ts way.close-node.result (λ us. root (reduce_nodes us way.after-match-schema-in-Vector-2.max.now)) known.len-base.ensures.value
+              e.1 e.2.1 e.2.2 c.0 c.1 in
+          let last = way.sequence-in-Vector.ensures.value in
+          let count : way.match-w.count ≡ wire_count s b = elim way.match-w.branch [
+              inl w ↦ grind (fixed_wire_count s item b w.in-Some-w.field-0 grind grind v.0 v.1)
+            | inr w ↦ grind (variable_wire_count s item b grind grind v.0 v.1, length-map {B = ℕ × Record} a.fields.now (λ x. (x.0, x.1))) ] in
+          rw (way.value-is) (done.0, (last.0, (λ j h hit. last.1 j h (done.1.1 j h hit)), grind (last.2, done.1.2, count, visit_sequence s d fs grind v)))
+      | inr (inr (inl way)) ↦
+          let first = way.run_of-node-in-ByteList.ensures.value in let last = way.mix.ensures.value first.1.0 first.1.2.0 in
+          rw (way.value-is) (first.0, (last.0, (λ j h hit. last.1 j h (first.1.1 j h hit)), grind (typed_canonical s b v.0 v.1)))
+      | inr (inr (inr (inl way))) ↦
+          let n = length d in let x = at d (n - 1) in let pre = take (n - 1) d in let top = log2 x in
+          let split : d ≡ pre ++ [ x ] = pop_marker d grind in let stripped = way.strip_marker-bytes.ensures.value in
+          let eq = visit_bit_list way.in-BitList.field-0 d pre x top grind grind split refl in
+          let first = way.run_of-node-in-BitList.ensures.value in let last = way.mix-in-BitList.ensures.value first.1.0 first.1.2.0 in
+          rw (way.value-is) (first.0, (last.0, (λ j h hit. last.1 j h (first.1.1 j h hit)), grind (stripped, eq)))
+      | inr (inr (inr (inr (inl way)))) ↦ grind (way.grow.ensures.value)
+      | inr (inr (inr (inr (inr (inl way))))) ↦ grind (way.visit-in-Union.ensures.value)
+      | inr (inr (inr (inr (inr (inr way))))) ↦
+          let first = way.run_of.ensures.value in
+          rw (way.value-is) (first.0, (first.1.0, first.1.1, grind (visit_direct s b grind v.0 v.1))) ]
+
+-- ---- A progressive schema with a plan.
+
+pub packed-hash-impl-Plan-2-grow-over-requires {𝓁} : needs.packed-hash-impl-Plan-2-grow-over-requires-goal {𝓁}
+packed-hash-impl-Plan-2-grow-over-requires known =
+    let a = known.args in let q = known.requires in
+    let v = visit_inner a.inner.now a.mask.now a.«data».now (map (λ x. (x.0, x.1)) a.fields.now) q.1 in
+    grind (members_length, v, q.0, q.2, q.3)
+
+pub packed-hash-impl-Plan-2-grow-close-spine-requires {𝓁} : needs.packed-hash-impl-Plan-2-grow-close-spine-requires-goal {𝓁}
+packed-hash-impl-Plan-2-grow-close-spine-requires known =
+    let a = known.args in let e = known.over.ensures.value in
+    let ts = wire_children a.inner.now (packed_wire a.«data».now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let top = onto_top (table known.borrow-over-then-full.new) a.stack.old known.borrow-over.new e.2.0 known.len-base.result ts
+        known.len-base.ensures.value e.2.1 e.2.2 in
+    (e.0, top.0, (ts, top.1))
+
+pub packed-hash-impl-Plan-2-grow-chunk-requires {𝓁} : needs.packed-hash-impl-Plan-2-grow-chunk-requires-goal {𝓁}
+packed-hash-impl-Plan-2-grow-chunk-requires known = grind (vector_wire_length known.args.mask.now, known.requires.1.1)
+
+pub packed-hash-impl-Plan-2-grow-put-word-allowed {𝓁} : needs.packed-hash-impl-Plan-2-grow-put-word-allowed-goal {𝓁}
+packed-hash-impl-Plan-2-grow-put-word-allowed known = λ bad.
+    let a = known.args in let e = known.over.ensures.value in
+    let ts = wire_children a.inner.now (packed_wire a.«data».now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let top = onto_top (table known.borrow-over-then-full.new) a.stack.old known.borrow-over.new e.2.0 known.len-base.result ts
+        known.len-base.ensures.value e.2.1 e.2.2 in
+    absurd (bad (known.close-spine.ensures.value.1 ts top.1).0)
+
+pub packed-hash-impl-Plan-2-grow-join-allowed {𝓁} : needs.packed-hash-impl-Plan-2-grow-join-allowed-goal {𝓁}
+packed-hash-impl-Plan-2-grow-join-allowed known = λ bad.
+    let a = known.args in let e = known.over.ensures.value in
+    let ts = wire_children a.inner.now (packed_wire a.«data».now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let top = onto_top (table known.borrow-over-then-full.new) a.stack.old known.borrow-over.new e.2.0 known.len-base.result ts
+        known.len-base.ensures.value e.2.1 e.2.2 in
+    let sp = known.close-spine.ensures.value.1 ts top.1 in let leaf = known.put-word.ensures.value sp.0 in
+    absurd (bad leaf.0 (leaf.1 known.close-spine.result (root (progressive 0 ts)) sp.2).0 leaf.3.0)
+
+pub packed-hash-impl-Plan-2-grow-returns-in-Some {𝓁} : needs.packed-hash-impl-Plan-2-grow-returns-in-Some-goal {𝓁}
+packed-hash-impl-Plan-2-grow-returns-in-Some known =
+    let a = known.args in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in
+    let v = visit_inner a.inner.now a.mask.now a.«data».now fs known.requires.1 in
+    let b = packed_wire a.«data».now fs in let w = known.in-Some.field-0 in
+    let item : (t : Schema) × (a.inner.now ≡ list_of t (max_items a.inner.now 0)) = grind in
+    let count = fixed_wire_count a.inner.now item.0 b w grind grind v.0 v.1 in
+    let first = known.run_of-node.ensures.value in let last = known.mix.ensures.value first.1.0 first.1.2.0 in
+    let walk = progressive_walk a.inner.now a.mask.now b grind known.requires.1.0 known.requires.1.1 in
+    (first.0, (last.0, (λ j h hit. last.1 j h (first.1.1 j h hit)), grind (last.3, first.1.2, walk.2, count, known.requires.1.1)))
+
+pub packed-hash-impl-Plan-2-grow-over-in-List-requires {𝓁} : needs.packed-hash-impl-Plan-2-grow-over-in-List-requires-goal {𝓁}
+packed-hash-impl-Plan-2-grow-over-in-List-requires known =
+    let a = known.args in let q = known.requires in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in
+    let v = visit_inner a.inner.now a.mask.now a.«data».now fs q.1 in
+    let b = packed_wire a.«data».now fs in let item = known.deref-item.result.now in
+    let count : known.match-w.count ≡ wire_count a.inner.now b = elim known.match-w.branch [
+        inl way ↦ grind (fixed_wire_count a.inner.now item b way.in-Some-w.field-0 grind grind v.0 v.1)
+      | inr way ↦ grind (variable_wire_count a.inner.now item b grind grind v.0 v.1, length-map {B = ℕ × Record} a.fields.now (λ x. (x.0, x.1))) ] in
+    (q.0, v, grind, count, q.2, q.3)
+
+pub packed-hash-impl-Plan-2-grow-close-node-requires {𝓁} : needs.packed-hash-impl-Plan-2-grow-close-node-requires-goal {𝓁}
+packed-hash-impl-Plan-2-grow-close-node-requires known =
+    let a = known.args in let e = known.over-in-List.ensures.value in
+    let ts = wire_children a.inner.now (packed_wire a.«data».now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let top = onto_top (table known.borrow-over-in-List-2.new) a.stack.old known.borrow-over-in-List.new e.2.0 known.len-base.result ts
+        known.len-base.ensures.value e.2.1 e.2.2 in
+    (e.0, top.0, (ts, top.1))
+
+pub packed-hash-impl-Plan-2-grow-mix-in-List-allowed {𝓁} : needs.packed-hash-impl-Plan-2-grow-mix-in-List-allowed-goal {𝓁}
+packed-hash-impl-Plan-2-grow-mix-in-List-allowed known = λ bad.
+    let a = known.args in let e = known.over-in-List.ensures.value in
+    let ts = wire_children a.inner.now (packed_wire a.«data».now (map (λ x. (x.0, x.1)) a.fields.now)) in
+    let top = onto_top (table known.borrow-over-in-List-2.new) a.stack.old known.borrow-over-in-List.new e.2.0 known.len-base.result ts
+        known.len-base.ensures.value e.2.1 e.2.2 in
+    let made = known.close-node.ensures.value.1 ts top.1 in absurd (bad made.0 made.2.0)
+
+pub packed-hash-impl-Plan-2-grow-returns {𝓁} : needs.packed-hash-impl-Plan-2-grow-returns-goal {𝓁}
+packed-hash-impl-Plan-2-grow-returns known =
+    let a = known.args in let fs : List (ℕ × Record) = map (λ x. (x.0, x.1)) a.fields.now in let d = a.«data».now in let s = a.inner.now in
+    let b = packed_wire d fs in let ok = known.requires.1 in let v = visit_inner s a.mask.now d fs ok in let ts = wire_children s b in
+    elim known.after-match-inner.branch [
+        inl way ↦
+          let e = way.over.ensures.value in let c = way.close-spine.ensures.value in
+          let done = closed a.self.old way.borrow-over-then-full.new way.borrow-close-then-full.new a.stack.old way.borrow-over.new e.2.0 a.stack.new
+              known.len-base.result ts way.close-spine.result (λ us. root (progressive 0 us)) known.len-base.ensures.value e.1 e.2.1 e.2.2 c.0 c.1 in
+          let leaf = way.put-word.ensures.value done.1.0 in let x = root (progressive 0 ts) in
+          let joined = way.join.ensures.value leaf.0 (leaf.1 way.close-spine.result x done.1.2).0 leaf.3.0 in
+          let both = finish_pair a.self.old way.borrow-close-then-full.new way.borrow-put.new a.self.new
+              way.close-spine.result way.put-word.result way.join.result x way.chunk.result done.1 (leaf.0, leaf.1, leaf.3) joined in
+          let walk = progressive_walk s a.mask.now b grind ok.0 ok.1 in
+          let every = way.full.ensures.value way.if-full.is in
+          let same : positions a.mask.now ts ≡ ts = every.1 ts (grind (walk.1, members_length)) in
+          rw (way.value-is) (done.0, (both.0, both.1, grind (both.2, walk.2, same, ok.1)))
+      | inr (inl way) ↦
+          let e = way.over-in-List.ensures.value in let c = way.close-node.ensures.value in let item = way.deref-item.result.now in
+          let done = closed a.self.old way.borrow-over-in-List-2.new way.borrow-close-in-List-2.new a.stack.old way.borrow-over-in-List.new e.2.0 a.stack.new
+              known.len-base.result ts way.close-node.result (λ us. root (progressive 0 us)) known.len-base.ensures.value e.1 e.2.1 e.2.2 c.0 c.1 in
+          let last = way.mix-in-List.ensures.value done.1.0 done.1.2.0 in
+          let count : way.match-w.count ≡ wire_count s b = elim way.match-w.branch [
+              inl w ↦ grind (fixed_wire_count s item b w.in-Some-w.field-0 grind grind v.0 v.1)
+            | inr w ↦ grind (variable_wire_count s item b grind grind v.0 v.1, length-map {B = ℕ × Record} a.fields.now (λ x. (x.0, x.1))) ] in
+          let walk = progressive_walk s a.mask.now b grind ok.0 ok.1 in
+          rw (way.value-is) (done.0, (last.0, (λ j h hit. last.1 j h (done.1.1 j h hit)), grind (last.3, done.1.2, walk.2, count, ok.1)))
+      | inr (inr (inl way)) ↦
+          let first = way.run_of-node-in-ByteList.ensures.value in let last = way.mix-in-ByteList.ensures.value first.1.0 first.1.2.0 in
+          let eq = progressive_byte_list way.in-ByteList.field-0 a.mask.now b ok.0 (grind (ok.1)) in
+          rw (way.value-is) (first.0, (last.0, (λ j h hit. last.1 j h (first.1.1 j h hit)), grind (last.3, first.1.2, eq, ok.2)))
+      | inr (inr (inr (inl way))) ↦
+          let n = length d in let x = at d (n - 1) in let pre = take (n - 1) d in let top = log2 x in
+          let split : d ≡ pre ++ [ x ] = pop_marker d (grind (ok.1)) in let stripped = way.strip_marker-bytes.ensures.value in
+          let eq = progressive_bit_list way.in-BitList.field-0 a.mask.now d pre x top (grind (ok.0)) (grind (ok.1)) split refl in
+          let first = way.run_of-node-in-BitList.ensures.value in let last = way.mix-in-BitList.ensures.value first.1.0 first.1.2.0 in
+          rw (way.value-is) (first.0, (last.0, (λ j h hit. last.1 j h (first.1.1 j h hit)), grind (last.3, first.1.2, eq, stripped)))
+      | inr (inr (inr (inr way))) ↦ grind (way.progressive-2.ensures.value) ]
+
+-- ---- The root of a record that keeps its plan.
+
+pub packed-hash-impl-Packed-root_with-returns-in-Some {𝓁} : needs.packed-hash-impl-Packed-root_with-returns-in-Some-goal {𝓁}
+packed-hash-impl-Packed-root_with-returns-in-Some known =
+    let r = known.args.self.now in
+    grind (typed_canonical r.kind r.wire grind grind, known.walk-answer.ensures.value, known.finish.ensures.value)

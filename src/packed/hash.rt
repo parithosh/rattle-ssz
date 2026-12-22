@@ -218,6 +218,16 @@ impl Plan {
         panics_only_if { specs.Sound self.old → ⊥ }
         ensures { specs.Sound self.old → specs.Adds self.old self.new result «data» }
     {
+        self.put(data)
+    }
+
+    // `leaf`, for `walk` to have in place: a call apiece is faster for the records of a large list.
+    #[inline(always)]
+    fn put(&mut self, data: Root) -> Ref
+        total_if { ⊤ }
+        panics_only_if { specs.Sound self.old → ⊥ }
+        ensures { specs.Sound self.old → specs.Adds self.old self.new result «data» }
+    {
         if crate::equal_root(&data, &[0; 32]) {
             return self.zeros[0];
         }
@@ -734,6 +744,233 @@ impl Plan {
                 return self.progressive(inner, mask, data, fields, below);
             }
             _ => self.bytes(data, ceil(data.len(), 32)),
+        }
+    }
+}
+
+// ---- The root of a value whose schema is planned. It hashes the same tree as `visit`, in less time: the plan that
+// `unpack` made tells each field's width and whether it is a leaf, and one stack holds the nodes of every sequence
+// that is still open.
+
+// How many records of a list `walk` takes itself. `rows` takes longer lists, where equal fields often repeat.
+const FEW: usize = 256;
+
+// Whether a schema of a fixed width holds plain bytes alone.
+#[inline(always)]
+#[total]
+fn is_leaf(schema: &Schema) -> bool
+    ensures { result ≡ true → specs.DirectLeaf schema.now }
+{
+    matches!(schema, Schema::Bool | Schema::Uint8 | Schema::Uint16 | Schema::Uint32 | Schema::Uint64 | Schema::Uint128
+        | Schema::Uint256 | Schema::ByteVector(_) | Schema::BitVector(_))
+}
+
+// Whether a mask has all of `n` fields.
+#[inline(always)]
+#[total]
+fn full(mask: &[bool], n: usize) -> bool
+    ensures { result ≡ true → (length mask.now ≡ n) × ((ts : List specs.Tree) → length ts ≡ n → specs.positions mask.now ts ≡ ts) }
+{
+    let mut rest = mask;
+    while !rest.is_empty() {
+        let (active, more) = rest.split_first().unwrap();
+        if !*active { return false; }
+        rest = more;
+    }
+    mask.len() == n
+}
+
+impl Plan {
+    // A leaf's node, or the pair of a leaf of two chunks.
+    #[inline(always)]
+    #[total]
+    fn small(&mut self, part: &[u8]) -> Ref
+        requires { specs.Sound self.old × (length part.now ≤ 64) }
+        ensures { specs.Builds self.old self.new result (specs.root (specs.reduce_nodes (specs.chunk_roots part.now) (specs.chunk_count (length part.now)))) }
+    {
+        if part.len() == 32 { return self.put(part.try_into().unwrap()); }
+        if part.len() < 32 { return self.put(chunk(part)); }
+        let (left, right) = part.split_at(32);
+        let a = self.put(left.try_into().unwrap());
+        let b = self.put(chunk(right));
+        self.join(a, b)
+    }
+
+    // The root of the nodes on the stack from `base` on, which it takes off.
+    #[inline(always)]
+    #[total]
+    fn close(&mut self, base: usize, limit: usize, grows: bool, stack: &mut Vec<Ref>) -> Ref
+        requires { specs.Sound self.old × (base ≤ length stack.old) × ((ts : List specs.Tree) × specs.Forest (specs.table self.old) (drop base stack.old) ts) }
+        ensures { (stack.new ≡ take base stack.old) × ((ts : List specs.Tree) → specs.Forest (specs.table self.old) (drop base stack.old) ts → specs.Builds self.old self.new result (cond grows (specs.root (specs.progressive 0 ts)) (specs.root (specs.reduce_nodes ts limit)))) }
+    {
+        let nodes = stack.as_slice().split_at(base).1;
+        let node = if grows { self.spine(nodes, 0) } else { self.reduce(nodes, limit) };
+        stack.truncate(base);
+        node
+    }
+
+    // Puts the data's chunks on the stack.
+    #[total]
+    fn chunks_onto(&mut self, data: &[u8], stack: &mut Vec<Ref>)
+        requires { specs.Sound self.old }
+        ensures { specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × ((ids : List specs.Id) × (stack.new ≡ stack.old ++ ids) × specs.Forest (specs.table self.new) ids (specs.chunk_roots «data».now)) }
+    {
+        let mut rest = data;
+        while rest.len() >= 32 {
+            let (block, tail) = rest.split_at(32);
+            let node = self.put(block.try_into().unwrap());
+            stack.push(node);
+            rest = tail;
+        }
+        if !rest.is_empty() {
+            let node = self.put(chunk(rest));
+            stack.push(node);
+        }
+    }
+
+    // The root of the data's chunks. `bytes` takes long data, where it saves hashes.
+    #[total]
+    fn run_of(&mut self, data: &[u8], limit: usize, grows: bool, stack: &mut Vec<Ref>) -> Ref
+        requires { specs.Sound self.old }
+        ensures { (stack.new ≡ stack.old) × specs.Builds self.old self.new result (cond grows (specs.root (specs.progressive 0 (specs.chunk_roots «data».now))) (specs.root (specs.reduce_nodes (specs.chunk_roots «data».now) limit))) }
+    {
+        if data.len() >= 512 && !grows { return self.bytes(data, limit); }
+        let base = stack.len();
+        self.chunks_onto(data, stack);
+        self.close(base, limit, grows, stack)
+    }
+
+    // The node of child `_index` of a sequence, whose plan is at `k`, and what the children after it read.
+    #[inline(always)]
+    #[total]
+    fn next_node<'a, 's>(&mut self, _parent: &Schema, _index: usize, child: &Schema, bytes: &'a [u8], fields: &'a [(usize, Packed<'s>)], t: &[(usize, usize, usize)], k: usize, stack: &mut Vec<Ref>)
+        -> (Ref, &'a [u8], &'a [(usize, Packed<'s>)])
+        requires { specs.Sound self.old × (specs.child _parent.now _index ≡ Some child.now) × ((w : ℕ) → specs.fixed child.now ≡ Some w → specs.Packable child.now) × specs.PlanFor (map (λ x. (x.0, x.1, x.2)) t.now) k child.now × specs.NativeSchema child.now × ((n : specs.Tree) × (ts : List specs.Tree) × specs.Walk _parent.now _index bytes.now (map (λ x. (x.0, x.1)) fields.now) (n ∷ ts)) }
+        ensures { (stack.new ≡ stack.old) × ((n : specs.Tree) (ts : List specs.Tree) → specs.Walk _parent.now _index bytes.now (map (λ x. (x.0, x.1)) fields.now) (n ∷ ts) → specs.Builds self.old self.new result.0 (specs.root n) × specs.Walk _parent.now (_index + 1) result.1.now (map (λ x. (x.0, x.1)) result.2.now) ts) }
+    {
+        if let Some(width) = super::planned(t, k, child).0 {
+            let (part, rest) = bytes.split_at(width);
+            if width <= 64 && is_leaf(child) { return (self.small(part), rest, fields); }
+            return (self.walk(child, part, &[], t, k, stack), rest, fields);
+        }
+        let (entry, more) = fields.split_first().unwrap();
+        let value = &entry.1;
+        (self.walk(child, value.fixed_bytes.as_slice(), value.fields.as_slice(), t, k, stack), bytes, more)
+    }
+
+    // Puts the nodes of a sequence's children on the stack. `parts` takes over a list that crowds the plan.
+    #[total]
+    fn over<'a, 's>(&mut self, schema: &'a Schema, mut bytes: &'a [u8], mut fields: &'a [(usize, Packed<'s>)], count: usize, t: &[(usize, usize, usize)], p: usize, stack: &mut Vec<Ref>)
+        requires { let fs : specs.Inserts = (map (λ x. (x.0, x.1)) fields.now) in let b = specs.packed_wire bytes.now fs in specs.Sound self.old × specs.Visit schema.now bytes.now fs × specs.Collection schema.now × (count ≡ specs.wire_count schema.now b) × specs.PlanFor (map (λ x. (x.0, x.1, x.2)) t.now) p schema.now × specs.NativeSchema schema.now }
+        ensures { let b = specs.packed_wire bytes.now (map (λ x. (x.0, x.1)) fields.now) in specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × ((ids : List specs.Id) × (stack.new ≡ stack.old ++ ids) × specs.Forest (specs.table self.new) ids (specs.wire_children schema.now b)) }
+    {
+        let listed = !matches!(schema, Schema::Container(_));
+        let since = self.size();
+        let base = stack.len();
+        let mut cursor = p + 1;
+        let mut i = 0;
+        while i < count {
+            if listed && self.crowded(since) {
+                let nodes = stack.split_off(base);
+                let mut all = self.parts(schema, nodes, bytes, fields, count, Some((t, p)), cursor);
+                stack.append(&mut all);
+                return;
+            }
+            let child = match schema {
+                Schema::Container(parts) if i < parts.len() => &parts[i],
+                Schema::List(item, max) | Schema::Vector(item, max) if i < *max => item,
+                _ => schema.child(i).unwrap(),
+            };
+            let (node, rest, more) = self.next_node(schema, i, child, bytes, fields, t, cursor, stack);
+            stack.push(node);
+            bytes = rest;
+            fields = more;
+            if !listed { cursor = schema.plan_next(Some((t, p)), cursor, i, child); }
+            i += 1;
+        }
+    }
+
+    // `progressive`, for a schema whose plan is at `p`.
+    #[total]
+    fn grow(&mut self, inner: &Schema, mask: &[bool], data: &[u8], fields: &[(usize, Packed<'_>)], t: &[(usize, usize, usize)], p: usize, stack: &mut Vec<Ref>) -> Ref
+        requires { specs.Sound self.old × specs.Visit (specs.progressive_of inner.now mask.now) «data».now (map (λ x. (x.0, x.1)) fields.now) × specs.PlanFor (map (λ x. (x.0, x.1, x.2)) t.now) p inner.now × specs.NativeSchema inner.now }
+        ensures { (stack.new ≡ stack.old) × specs.Builds self.old self.new result (specs.root (specs.wire_tree (specs.progressive_of inner.now mask.now) (specs.packed_wire «data».now (map (λ x. (x.0, x.1)) fields.now)))) }
+    {
+        let base = stack.len();
+        match inner {
+            Schema::Container(parts) if full(mask, parts.len()) => {
+                self.over(inner, data, fields, parts.len(), t, p, stack);
+                let spine = self.close(base, 0, true, stack);
+                let mut bits = Vec::with_capacity(32);
+                crate::pack_bits(mask, false, &mut bits);
+                let word = self.put(chunk(&bits));
+                self.join(spine, word)
+            }
+            Schema::List(item, _) => {
+                if let Some(size) = inner.basic_width() {
+                    let node = self.run_of(data, 0, true, stack);
+                    return self.mix(node, data.len() / size);
+                }
+                let (w, _, _) = super::planned(t, p + 1, item);
+                let count = match w { Some(w) => data.len() / w, None => fields.len() };
+                if w.is_some() && count >= FEW { return self.progressive(inner, mask, data, fields, Some((t, p))); }
+                self.over(inner, data, fields, count, t, p, stack);
+                let node = self.close(base, 0, true, stack);
+                self.mix(node, count)
+            }
+            Schema::ByteList(_) => {
+                let node = self.run_of(data, 0, true, stack);
+                self.mix(node, data.len())
+            }
+            Schema::BitList(max) => {
+                let (bytes, len) = strip_marker(data, *max);
+                let node = self.run_of(&bytes, 0, true, stack);
+                self.mix(node, len)
+            }
+            _ => self.progressive(inner, mask, data, fields, Some((t, p))),
+        }
+    }
+
+    // `visit`, for a schema whose plan is at `p`.
+    #[total]
+    fn walk(&mut self, schema: &Schema, data: &[u8], fields: &[(usize, Packed<'_>)], t: &[(usize, usize, usize)], p: usize, stack: &mut Vec<Ref>) -> Ref
+        requires { specs.Sound self.old × specs.Visit schema.now «data».now (map (λ x. (x.0, x.1)) fields.now) × specs.Unpacked schema.now «data».now (map (λ x. (x.0, x.1)) fields.now) × specs.PlanFor (map (λ x. (x.0, x.1, x.2)) t.now) p schema.now × specs.NativeSchema schema.now }
+        ensures { (stack.new ≡ stack.old) × specs.Builds self.old self.new result (specs.root (specs.wire_tree schema.now (specs.packed_wire «data».now (map (λ x. (x.0, x.1)) fields.now)))) }
+    {
+        let base = stack.len();
+        match schema {
+            Schema::Container(parts) => {
+                self.over(schema, data, fields, parts.len(), t, p, stack);
+                self.close(base, parts.len(), false, stack)
+            }
+            Schema::List(item, max) | Schema::Vector(item, max) => {
+                let (w, _, _) = super::planned(t, p + 1, item);
+                if let Some(size) = schema.basic_width() {
+                    let node = self.run_of(data, ceil(*max, 32 / size), false, stack);
+                    return self.sequence(schema, node, data.len() / size);
+                }
+                if matches!(item.as_ref(), Schema::ByteVector(32)) {
+                    let node = self.run_of(data, *max, false, stack);
+                    return self.sequence(schema, node, data.len() / 32);
+                }
+                let count = match w { Some(w) => data.len() / w, None => fields.len() };
+                if w.is_some() && count >= FEW { return self.visit(schema, data, fields, Some((t, p))); }
+                self.over(schema, data, fields, count, t, p, stack);
+                let node = self.close(base, *max, false, stack);
+                self.sequence(schema, node, count)
+            }
+            Schema::ByteList(max) => {
+                let node = self.run_of(data, ceil(*max, 32), false, stack);
+                self.mix(node, data.len())
+            }
+            Schema::BitList(max) => {
+                let (bytes, len) = strip_marker(data, *max);
+                let node = self.run_of(&bytes, ceil(*max, 256), false, stack);
+                self.mix(node, len)
+            }
+            Schema::Progressive(inner, mask) => self.grow(inner, mask, data, fields, t, p + 1, stack),
+            Schema::Union(_) | Schema::CompatibleUnion(_) => self.visit(schema, data, fields, Some((t, p))),
+            _ => self.run_of(data, ceil(data.len(), 32), false, stack),
         }
     }
 }
@@ -1255,6 +1492,12 @@ impl Packed<'_> {
     pub(crate) fn root_with(&self, wide: bool) -> Root
         ensures { let s = self.now.kind in let b = self.now.wire in let r = specs.read_value s b in let w = specs.write_value s r.1 in r.0 × w.0 × (w.1 ≡ b) × (result ≡ specs.root (specs.build_tree s r.1 false [])) }
     {
+        if let Some(t) = &self.tab {
+            let mut plan = start(self.size);
+            let mut stack = Vec::with_capacity(64);
+            let answer = plan.walk(self.schema, self.fixed_bytes.as_slice(), self.fields.as_slice(), t.as_slice(), 0, &mut stack);
+            return finish(plan, answer, wide);
+        }
         // The schema's plan gives each node's width, so the walk need not ask `fixed` at every field.
         let mut t = Vec::with_capacity(256);
         let tab = match self.schema.plan(&mut t) { Some(_) => Some((t.as_slice(), 0)), None => None };
