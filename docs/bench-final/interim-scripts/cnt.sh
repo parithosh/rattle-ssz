@@ -1,0 +1,3 @@
+H=~/heldout; R=~/ssz-benchmark/res; B=~/bins
+cnt(){ v=$1 d=$2 c=$3 s=$4; r=$(jq -r .htr $d/$c-meta.json); f(){ sudo env ${s:+SSZ_STRUCTS=1} taskset -c 1 perf stat -x, -o /tmp/d16.st -e uprobes:d16_$v $B/$v-avx512 $d $c $r $1 | grep ns/op; sudo awk -F, '/d16/{print $1}' /tmp/d16.st; }; set -- $(f HashTreeRoot) $(f ""); awk -v v="$v $c ${s:-packed}" -v n=$2 -v t=$5 -v b=$6 'BEGIN{printf "%s: %.1f digests16 calls per root (N=%d total=%d validation=%d)\n",v,(t-b)/(2*n-1),n,t,b}'; }
+for c in electra-state-0 electra-block-4 gloas-state-0; do cnt bba4519 $H $c s; done; for v in bba4519 f80370a; do cnt $v $R state-mainnet s; cnt $v $R state-mainnet; done; cnt f80370a $H electra-state-0 s

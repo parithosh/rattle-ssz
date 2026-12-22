@@ -1,0 +1,38 @@
+# Interim state, 2026-12-22
+
+These are diagnostic timings, kept so the raw rounds are not lost. They are not
+the final benchmark. The current rattle-ssz version is bba4519, and a newer one
+will replace it. METHODS.md and RESULTS.md still describe the original plan in
+places; where they disagree with this file, this file is right.
+
+## Which version timed what
+
+| data | rattle-ssz version |
+|---|---|
+| rattle.csv, rattle-typed.csv, rattle rows of roundtrip.csv | f80370a |
+| heldout.csv | aafe555 |
+| second-machine/gloas.*, close.*, paired-bba4519.txt | bba4519 |
+| second-machine/versions.* | bba4519, aafe555 and f80370a |
+| second-machine/planner.* | f80370a (new) and 5e893fe (old) |
+| second-machine/deneb-blocks.* | f80370a |
+| second-machine/roots-aafe555.* | aafe555 |
+| go.csv, rust.csv | no rattle-ssz; stay valid on this machine |
+
+Forks, history and the original ab phase have not run. The machine's speed
+drifts by up to about 10% between runs, so use the paired rounds for any
+difference that small. `paired.py` turns the `.raw` files into ratios.
+
+`discarded.csv` holds samples set aside: ssz-rs native and Grandine native rows
+from when the orb paused, and two noisy libssz series that were retaken.
+
+## Diagnosis files
+
+- `versions-ratios.txt`: 12 paired rounds of three versions and libssz, with
+  steal time and CPU use at the end.
+- `profile-bba4519.txt`, `profile-state-mainnet.txt`: `perf` on the software
+  clock at 4999 Hz (the guest has no hardware counters), last timed batch only.
+- `hash-calls.txt`: libssz's two-to-one hash alone (`hashmicro/`), and the number
+  of `digests16` calls per root, counted with a uprobe.
+- `faults.txt`: page faults and system time per root.
+- `interim-scripts/`: the scripts that ran all this; paths are the orb's.
+- `gloas-dynssz/`: the dynamic-ssz v1.4.0 harness for the Gloas inputs.
