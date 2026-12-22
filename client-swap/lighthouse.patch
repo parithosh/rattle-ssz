@@ -1,0 +1,592 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 7e957cb..5397f53 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3810,7 +3810,6 @@ dependencies = [
+ [[package]]
+ name = "ethereum_ssz_derive"
+ version = "0.10.4"
+-source = "git+https://github.com/sigp/ethereum_ssz?rev=974f78f421fbf70cba4e8f84e0fa28c23ad54f34#974f78f421fbf70cba4e8f84e0fa28c23ad54f34"
+ dependencies = [
+  "darling 0.23.0",
+  "proc-macro2",
+@@ -8224,6 +8223,10 @@ dependencies = [
+  "rustversion",
+ ]
+ 
++[[package]]
++name = "rattle-ssz"
++version = "0.0.0"
++
+ [[package]]
+ name = "rayon"
+ version = "1.12.0"
+@@ -10416,7 +10419,6 @@ dependencies = [
+ [[package]]
+ name = "tree_hash_derive"
+ version = "0.12.1"
+-source = "git+https://github.com/sigp/tree_hash?rev=e5ea1875edddf12438506c3751cbb313f9c52d08#e5ea1875edddf12438506c3751cbb313f9c52d08"
+ dependencies = [
+  "darling 0.23.0",
+  "proc-macro2",
+@@ -10493,6 +10495,7 @@ dependencies = [
+  "paste",
+  "rand 0.9.5",
+  "rand_xorshift 0.4.0",
++ "rattle-ssz",
+  "rayon",
+  "regex",
+  "rpds",
+diff --git a/Cargo.toml b/Cargo.toml
+index f86f132..e3c603e 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -293,8 +293,8 @@ debug = true
+ ssz_types = { git = "https://github.com/sigp/ssz_types", rev = "8955d22edc7633f26fe3b5ac933facb5121d717a" }
+ milhouse = { git = "https://github.com/sigp/milhouse", rev = "d67aabd2a7c405b3c16f4aaff159b137dc5b5e38" }
+ ethereum_ssz = { git = "https://github.com/sigp/ethereum_ssz", rev = "974f78f421fbf70cba4e8f84e0fa28c23ad54f34" }
+-ethereum_ssz_derive = { git = "https://github.com/sigp/ethereum_ssz", rev = "974f78f421fbf70cba4e8f84e0fa28c23ad54f34" }
++ethereum_ssz_derive = { path = "../ethereum_ssz/ssz_derive" }
+ tree_hash = { git = "https://github.com/sigp/tree_hash", rev = "e5ea1875edddf12438506c3751cbb313f9c52d08" }
+-tree_hash_derive = { git = "https://github.com/sigp/tree_hash", rev = "e5ea1875edddf12438506c3751cbb313f9c52d08" }
++tree_hash_derive = { path = "../tree_hash/tree_hash_derive" }
+ # Temporary patch until the axum migration is complete
+ warp = { git = "https://github.com/macladson/warp", rev = "6f5f21beab6a240e59470caaab56afd46d46b709" }
+diff --git a/consensus/types/Cargo.toml b/consensus/types/Cargo.toml
+index 0dc4336..89991ca 100644
+--- a/consensus/types/Cargo.toml
++++ b/consensus/types/Cargo.toml
+@@ -54,6 +54,7 @@ parking_lot = { workspace = true }
+ paste = { workspace = true }
+ rand = { workspace = true }
+ rand_xorshift = { workspace = true }
++rattle-ssz = { path = "../../../rattle-ssz" }
+ rayon = { workspace = true }
+ regex = { workspace = true }
+ rpds = { workspace = true }
+diff --git a/consensus/types/benches/benches.rs b/consensus/types/benches/benches.rs
+index efc838a..e5adb79 100644
+--- a/consensus/types/benches/benches.rs
++++ b/consensus/types/benches/benches.rs
+@@ -1,14 +1,19 @@
+ use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
+ use fixed_bytes::FixedBytesExtended;
+ use rayon::prelude::*;
+-use ssz::Encode;
++use ssz::{Decode, Encode};
+ use std::hint::black_box;
+ use std::sync::Arc;
+ use types::{
+-    BeaconState, Epoch, Eth1Data, EthSpec, Hash256, Spec, Validator,
++    BeaconState, BeaconStateFulu, Epoch, Eth1Data, EthSpec, ForkName, Hash256, ParticipationFlags, Spec, Validator,
+     test_utils::generate_deterministic_keypair,
+ };
+ 
++/// `BENCH_STATE`: a Fulu state's SSZ to start from, since `BeaconState::new` makes a phase0 one.
++fn bench_state() -> Option<Vec<u8>> {
++    std::env::var("BENCH_STATE").ok().map(|path| std::fs::read(path).unwrap())
++}
++
+ fn get_state<E: EthSpec>(validator_count: usize) -> BeaconState<E> {
+     let spec = &E::default_spec();
+     let eth1_data = Eth1Data {
+@@ -17,7 +22,18 @@ fn get_state<E: EthSpec>(validator_count: usize) -> BeaconState<E> {
+         block_hash: Hash256::zero(),
+     };
+ 
+-    let mut state = BeaconState::new(0, eth1_data, spec);
++    let mut state = match bench_state() {
++        Some(bytes) => {
++            let mut state = BeaconState::Fulu(BeaconStateFulu::from_ssz_bytes(&bytes).unwrap());
++            for _ in 0..validator_count {
++                state.previous_epoch_participation_basic_mut().unwrap().push(ParticipationFlags::default()).unwrap();
++                state.current_epoch_participation_basic_mut().unwrap().push(ParticipationFlags::default()).unwrap();
++                state.inactivity_scores_basic_mut().unwrap().push(0).unwrap();
++            }
++            state
++        }
++        None => BeaconState::new(0, eth1_data, spec),
++    };
+ 
+     for i in 0..validator_count {
+         state
+@@ -40,14 +56,24 @@ fn get_state<E: EthSpec>(validator_count: usize) -> BeaconState<E> {
+             withdrawable_epoch: Epoch::from(u64::MAX),
+         })
+         .collect();
+-    state.set_validators_from_iter(validators).unwrap();
++    if bench_state().is_some() {
++        for validator in validators {
++            state.validators_mut().push(validator).unwrap();
++        }
++    } else {
++        state.set_validators_from_iter(validators).unwrap();
++    }
+ 
+     state
+ }
+ 
+ fn all_benches(c: &mut Criterion) {
+     let validator_count = 16_384;
+-    let spec = Arc::new(Spec::default_spec());
++    let mut spec = Spec::default_spec();
++    if bench_state().is_some() {
++        spec = ForkName::Fulu.make_genesis_spec(spec);
++    }
++    let spec = Arc::new(spec);
+ 
+     let mut g = c.benchmark_group("types");
+     g.sample_size(10);
+diff --git a/consensus/types/src/attestation/attestation.rs b/consensus/types/src/attestation/attestation.rs
+index 80db260..5acd505 100644
+--- a/consensus/types/src/attestation/attestation.rs
++++ b/consensus/types/src/attestation/attestation.rs
+@@ -60,7 +60,7 @@ impl From<ssz_types::Error> for Error {
+             arbitrary(bound = "E: EthSpec")
+         )
+     ),
+-    specific_variant_attributes(Gloas(
++    specific_variant_attributes(Base(ssz(hook = "crate::rattle")), Electra(ssz(hook = "crate::rattle")), Gloas(
+         tree_hash(struct_behaviour = "progressive_container", active_fields(1, 1, 1, 1))
+     )),
+     ref_attributes(derive(TreeHash), tree_hash(enum_behaviour = "transparent")),
+diff --git a/consensus/types/src/attestation/attestation_data.rs b/consensus/types/src/attestation/attestation_data.rs
+index 2d88bce..5de0062 100644
+--- a/consensus/types/src/attestation/attestation_data.rs
++++ b/consensus/types/src/attestation/attestation_data.rs
+@@ -17,6 +17,7 @@ use crate::{
+     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash, Encode, Decode, TreeHash, Default,
+ )]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct AttestationData {
+     pub slot: Slot,
+     #[serde(with = "serde_utils::quoted_u64")]
+diff --git a/consensus/types/src/attestation/checkpoint.rs b/consensus/types/src/attestation/checkpoint.rs
+index 09f8f06..33ea59e 100644
+--- a/consensus/types/src/attestation/checkpoint.rs
++++ b/consensus/types/src/attestation/checkpoint.rs
+@@ -27,6 +27,7 @@ use crate::{
+     TreeHash,
+ )]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct Checkpoint {
+     pub epoch: Epoch,
+     pub root: Hash256,
+diff --git a/consensus/types/src/attestation/indexed_attestation.rs b/consensus/types/src/attestation/indexed_attestation.rs
+index 4cbc760..3ac1d89 100644
+--- a/consensus/types/src/attestation/indexed_attestation.rs
++++ b/consensus/types/src/attestation/indexed_attestation.rs
+@@ -42,7 +42,7 @@ use crate::{attestation::AttestationData, core::EthSpec, fork::ForkName};
+             arbitrary(bound = "E: EthSpec"),
+         ),
+     ),
+-    specific_variant_attributes(Gloas(
++    specific_variant_attributes(Base(ssz(hook = "crate::rattle")), Electra(ssz(hook = "crate::rattle")), Gloas(
+         tree_hash(struct_behaviour = "progressive_container", active_fields(1, 1, 1))
+     ))
+ )]
+diff --git a/consensus/types/src/block/beacon_block.rs b/consensus/types/src/block/beacon_block.rs
+index f4a667a..252147c 100644
+--- a/consensus/types/src/block/beacon_block.rs
++++ b/consensus/types/src/block/beacon_block.rs
+@@ -38,6 +38,7 @@ use crate::{
+ /// A block of the `BeaconChain`.
+ #[superstruct(
+     variants(Base, Altair, Bellatrix, Capella, Deneb, Electra, Fulu, Gloas, Heze),
++    specific_variant_attributes(Deneb(ssz(hook = "crate::rattle")), Electra(ssz(hook = "crate::rattle")), Fulu(ssz(hook = "crate::rattle"))),
+     variant_attributes(
+         derive(
+             Debug,
+diff --git a/consensus/types/src/block/beacon_block_body.rs b/consensus/types/src/block/beacon_block_body.rs
+index 710a6db..fdef3e8 100644
+--- a/consensus/types/src/block/beacon_block_body.rs
++++ b/consensus/types/src/block/beacon_block_body.rs
+@@ -95,9 +95,9 @@ pub const BEACON_BLOCK_BODY_ACTIVE_FIELDS: [bool; 13] = [true; 13];
+         Altair(metastruct(mappings(beacon_block_body_altair_fields(groups(fields))))),
+         Bellatrix(metastruct(mappings(beacon_block_body_bellatrix_fields(groups(fields))))),
+         Capella(metastruct(mappings(beacon_block_body_capella_fields(groups(fields))))),
+-        Deneb(metastruct(mappings(beacon_block_body_deneb_fields(groups(fields))))),
+-        Electra(metastruct(mappings(beacon_block_body_electra_fields(groups(fields))))),
+-        Fulu(metastruct(mappings(beacon_block_body_fulu_fields(groups(fields))))),
++        Deneb(ssz(hook = "crate::rattle"), metastruct(mappings(beacon_block_body_deneb_fields(groups(fields))))),
++        Electra(ssz(hook = "crate::rattle"), metastruct(mappings(beacon_block_body_electra_fields(groups(fields))))),
++        Fulu(ssz(hook = "crate::rattle"), metastruct(mappings(beacon_block_body_fulu_fields(groups(fields))))),
+         Gloas(
+             metastruct(mappings(beacon_block_body_gloas_fields(groups(fields)))),
+             tree_hash(
+diff --git a/consensus/types/src/block/beacon_block_header.rs b/consensus/types/src/block/beacon_block_header.rs
+index 3d5b02d..edae021 100644
+--- a/consensus/types/src/block/beacon_block_header.rs
++++ b/consensus/types/src/block/beacon_block_header.rs
+@@ -17,6 +17,7 @@ use crate::{
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct BeaconBlockHeader {
+     pub slot: Slot,
+     #[serde(with = "serde_utils::quoted_u64")]
+diff --git a/consensus/types/src/block/signed_beacon_block.rs b/consensus/types/src/block/signed_beacon_block.rs
+index 4ae7e97..33f9518 100644
+--- a/consensus/types/src/block/signed_beacon_block.rs
++++ b/consensus/types/src/block/signed_beacon_block.rs
+@@ -65,6 +65,7 @@ impl From<SignedBeaconBlockHash> for Hash256 {
+ /// A `BeaconBlock` and a signature from its proposer.
+ #[superstruct(
+     variants(Base, Altair, Bellatrix, Capella, Deneb, Electra, Fulu, Gloas, Heze),
++    specific_variant_attributes(Deneb(ssz(hook = "crate::rattle")), Electra(ssz(hook = "crate::rattle")), Fulu(ssz(hook = "crate::rattle"))),
+     variant_attributes(
+         derive(
+             Debug,
+diff --git a/consensus/types/src/block/signed_beacon_block_header.rs b/consensus/types/src/block/signed_beacon_block_header.rs
+index 6e81850..b007a91 100644
+--- a/consensus/types/src/block/signed_beacon_block_header.rs
++++ b/consensus/types/src/block/signed_beacon_block_header.rs
+@@ -16,6 +16,7 @@ use crate::{
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct SignedBeaconBlockHeader {
+     pub message: BeaconBlockHeader,
+     pub signature: Signature,
+diff --git a/consensus/types/src/consolidation/consolidation_request.rs b/consensus/types/src/consolidation/consolidation_request.rs
+index b24d0be..85b9fd3 100644
+--- a/consensus/types/src/consolidation/consolidation_request.rs
++++ b/consensus/types/src/consolidation/consolidation_request.rs
+@@ -13,6 +13,7 @@ use crate::{
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct ConsolidationRequest {
+     pub source_address: Address,
+     pub source_pubkey: PublicKeyBytes,
+diff --git a/consensus/types/src/consolidation/pending_consolidation.rs b/consensus/types/src/consolidation/pending_consolidation.rs
+index df71316..04e7bec 100644
+--- a/consensus/types/src/consolidation/pending_consolidation.rs
++++ b/consensus/types/src/consolidation/pending_consolidation.rs
+@@ -8,6 +8,7 @@ use crate::fork::ForkName;
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct PendingConsolidation {
+     #[serde(with = "serde_utils::quoted_u64")]
+     pub source_index: u64,
+diff --git a/consensus/types/src/deposit/deposit.rs b/consensus/types/src/deposit/deposit.rs
+index 22dbdfb..02108b4 100644
+--- a/consensus/types/src/deposit/deposit.rs
++++ b/consensus/types/src/deposit/deposit.rs
+@@ -15,6 +15,7 @@ pub const DEPOSIT_TREE_DEPTH: usize = 32;
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct Deposit {
+     pub proof: FixedVector<Hash256, U33>,
+     pub data: DepositData,
+diff --git a/consensus/types/src/deposit/deposit_data.rs b/consensus/types/src/deposit/deposit_data.rs
+index bd39643..8181a12 100644
+--- a/consensus/types/src/deposit/deposit_data.rs
++++ b/consensus/types/src/deposit/deposit_data.rs
+@@ -16,6 +16,7 @@ use crate::{
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct DepositData {
+     pub pubkey: PublicKeyBytes,
+     pub withdrawal_credentials: Hash256,
+diff --git a/consensus/types/src/deposit/deposit_request.rs b/consensus/types/src/deposit/deposit_request.rs
+index b17450a..ecb9402 100644
+--- a/consensus/types/src/deposit/deposit_request.rs
++++ b/consensus/types/src/deposit/deposit_request.rs
+@@ -10,6 +10,7 @@ use crate::{core::Hash256, fork::ForkName};
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct DepositRequest {
+     pub pubkey: PublicKeyBytes,
+     pub withdrawal_credentials: Hash256,
+diff --git a/consensus/types/src/deposit/pending_deposit.rs b/consensus/types/src/deposit/pending_deposit.rs
+index ed0f866..59d2220 100644
+--- a/consensus/types/src/deposit/pending_deposit.rs
++++ b/consensus/types/src/deposit/pending_deposit.rs
+@@ -12,6 +12,7 @@ use crate::{
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct PendingDeposit {
+     pub pubkey: PublicKeyBytes,
+     pub withdrawal_credentials: Hash256,
+diff --git a/consensus/types/src/execution/bls_to_execution_change.rs b/consensus/types/src/execution/bls_to_execution_change.rs
+index 48a089b..b530b11 100644
+--- a/consensus/types/src/execution/bls_to_execution_change.rs
++++ b/consensus/types/src/execution/bls_to_execution_change.rs
+@@ -13,6 +13,7 @@ use crate::{
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct BlsToExecutionChange {
+     #[serde(with = "serde_utils::quoted_u64")]
+     pub validator_index: u64,
+diff --git a/consensus/types/src/execution/eth1_data.rs b/consensus/types/src/execution/eth1_data.rs
+index f2a00ca..f4c2c07 100644
+--- a/consensus/types/src/execution/eth1_data.rs
++++ b/consensus/types/src/execution/eth1_data.rs
+@@ -13,6 +13,7 @@ use crate::{core::Hash256, fork::ForkName};
+     Debug, PartialEq, Clone, Default, Eq, Hash, Serialize, Deserialize, Encode, Decode, TreeHash,
+ )]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct Eth1Data {
+     pub deposit_root: Hash256,
+     #[serde(with = "serde_utils::quoted_u64")]
+diff --git a/consensus/types/src/execution/execution_payload.rs b/consensus/types/src/execution/execution_payload.rs
+index bc654fb..70a98ff 100644
+--- a/consensus/types/src/execution/execution_payload.rs
++++ b/consensus/types/src/execution/execution_payload.rs
+@@ -131,7 +131,7 @@ pub type WithdrawalsRef<'a, E> = ListRef<'a, Withdrawal, <E as EthSpec>::MaxWith
+             arbitrary(bound = "E: EthSpec"),
+         ),
+     ),
+-    specific_variant_attributes(
++    specific_variant_attributes(Deneb(ssz(hook = "crate::rattle")), Electra(ssz(hook = "crate::rattle")), Fulu(ssz(hook = "crate::rattle")), 
+         Gloas(tree_hash(
+             struct_behaviour = "progressive_container",
+             active_fields(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+diff --git a/consensus/types/src/execution/execution_payload_header.rs b/consensus/types/src/execution/execution_payload_header.rs
+index 9ad9e0a..17bd63f 100644
+--- a/consensus/types/src/execution/execution_payload_header.rs
++++ b/consensus/types/src/execution/execution_payload_header.rs
+@@ -22,6 +22,7 @@ use crate::{
+ 
+ #[superstruct(
+     variants(Bellatrix, Capella, Deneb, Electra, Fulu),
++    specific_variant_attributes(Deneb(ssz(hook = "crate::rattle")), Electra(ssz(hook = "crate::rattle")), Fulu(ssz(hook = "crate::rattle"))),
+     variant_attributes(
+         derive(
+             Default,
+diff --git a/consensus/types/src/execution/execution_requests.rs b/consensus/types/src/execution/execution_requests.rs
+index b9d5a4c..a72e850 100644
+--- a/consensus/types/src/execution/execution_requests.rs
++++ b/consensus/types/src/execution/execution_requests.rs
+@@ -58,7 +58,7 @@ pub type BuilderExitRequests<E> =
+             arbitrary(bound = "E: EthSpec"),
+         ),
+     ),
+-    specific_variant_attributes(Gloas(tree_hash(
++    specific_variant_attributes(Electra(ssz(hook = "crate::rattle")), Gloas(tree_hash(
+         struct_behaviour = "progressive_container",
+         active_fields(1, 1, 1, 1, 1)
+     ))),
+diff --git a/consensus/types/src/execution/signed_bls_to_execution_change.rs b/consensus/types/src/execution/signed_bls_to_execution_change.rs
+index 0ed7de5..83c367f 100644
+--- a/consensus/types/src/execution/signed_bls_to_execution_change.rs
++++ b/consensus/types/src/execution/signed_bls_to_execution_change.rs
+@@ -9,6 +9,7 @@ use crate::{execution::BlsToExecutionChange, fork::ForkName};
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct SignedBlsToExecutionChange {
+     pub message: BlsToExecutionChange,
+     pub signature: Signature,
+diff --git a/consensus/types/src/exit/signed_voluntary_exit.rs b/consensus/types/src/exit/signed_voluntary_exit.rs
+index 072541e..8612158 100644
+--- a/consensus/types/src/exit/signed_voluntary_exit.rs
++++ b/consensus/types/src/exit/signed_voluntary_exit.rs
+@@ -12,6 +12,7 @@ use crate::{exit::VoluntaryExit, fork::ForkName};
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct SignedVoluntaryExit {
+     pub message: VoluntaryExit,
+     pub signature: Signature,
+diff --git a/consensus/types/src/exit/voluntary_exit.rs b/consensus/types/src/exit/voluntary_exit.rs
+index fac0a4a..d2e1666 100644
+--- a/consensus/types/src/exit/voluntary_exit.rs
++++ b/consensus/types/src/exit/voluntary_exit.rs
+@@ -16,6 +16,7 @@ use crate::{
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct VoluntaryExit {
+     /// Earliest epoch when voluntary exit can be processed.
+     pub epoch: Epoch,
+diff --git a/consensus/types/src/fork/fork.rs b/consensus/types/src/fork/fork.rs
+index 675d61c..458fdf2 100644
+--- a/consensus/types/src/fork/fork.rs
++++ b/consensus/types/src/fork/fork.rs
+@@ -13,6 +13,7 @@ use crate::{core::Epoch, fork::ForkName};
+     Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, Encode, Decode, TreeHash,
+ )]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct Fork {
+     #[serde(with = "serde_utils::bytes_4_hex")]
+     pub previous_version: [u8; 4],
+diff --git a/consensus/types/src/lib.rs b/consensus/types/src/lib.rs
+index f6d9433..8c14954 100644
+--- a/consensus/types/src/lib.rs
++++ b/consensus/types/src/lib.rs
+@@ -24,6 +24,7 @@ pub mod exit;
+ pub mod fork;
+ pub mod kzg_ext;
+ pub mod light_client;
++pub mod rattle;
+ pub mod slashing;
+ pub mod state;
+ pub mod sync_committee;
+diff --git a/consensus/types/src/slashing/attester_slashing.rs b/consensus/types/src/slashing/attester_slashing.rs
+index 916067b..f08854f 100644
+--- a/consensus/types/src/slashing/attester_slashing.rs
++++ b/consensus/types/src/slashing/attester_slashing.rs
+@@ -16,6 +16,7 @@ use crate::{
+ 
+ #[superstruct(
+     variants(Base, Electra, Gloas),
++    specific_variant_attributes(Base(ssz(hook = "crate::rattle")), Electra(ssz(hook = "crate::rattle"))),
+     variant_attributes(
+         derive(
+             Educe,
+diff --git a/consensus/types/src/slashing/proposer_slashing.rs b/consensus/types/src/slashing/proposer_slashing.rs
+index b5ffbc5..d925d2c 100644
+--- a/consensus/types/src/slashing/proposer_slashing.rs
++++ b/consensus/types/src/slashing/proposer_slashing.rs
+@@ -11,6 +11,7 @@ use crate::{block::SignedBeaconBlockHeader, fork::ForkName};
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct ProposerSlashing {
+     pub signed_header_1: SignedBeaconBlockHeader,
+     pub signed_header_2: SignedBeaconBlockHeader,
+diff --git a/consensus/types/src/state/beacon_state.rs b/consensus/types/src/state/beacon_state.rs
+index 104944f..1bd7dc6 100644
+--- a/consensus/types/src/state/beacon_state.rs
++++ b/consensus/types/src/state/beacon_state.rs
+@@ -381,7 +381,7 @@ impl From<BeaconStateHash> for Hash256 {
+             )),
+             num_fields(all()),
+         )),
+-        Deneb(metastruct(
++        Deneb(ssz(hook = "crate::rattle"), metastruct(
+             mappings(
+                 map_beacon_state_deneb_fields(),
+                 map_beacon_state_deneb_tree_list_fields(mutable, fallible, groups(tree_lists)),
+@@ -395,7 +395,7 @@ impl From<BeaconStateHash> for Hash256 {
+             )),
+             num_fields(all()),
+         )),
+-        Electra(metastruct(
++        Electra(ssz(hook = "crate::rattle"), metastruct(
+             mappings(
+                 map_beacon_state_electra_fields(),
+                 map_beacon_state_electra_tree_list_fields(mutable, fallible, groups(tree_lists)),
+@@ -409,7 +409,7 @@ impl From<BeaconStateHash> for Hash256 {
+             )),
+             num_fields(all()),
+         )),
+-        Fulu(metastruct(
++        Fulu(ssz(hook = "crate::rattle"), metastruct(
+             mappings(
+                 map_beacon_state_fulu_fields(),
+                 map_beacon_state_fulu_tree_list_fields(mutable, fallible, groups(tree_lists)),
+diff --git a/consensus/types/src/state/historical_summary.rs b/consensus/types/src/state/historical_summary.rs
+index 80c6531..6283779 100644
+--- a/consensus/types/src/state/historical_summary.rs
++++ b/consensus/types/src/state/historical_summary.rs
+@@ -32,9 +32,10 @@ use crate::{
+     Default,
+ )]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct HistoricalSummary {
+-    block_summary_root: Hash256,
+-    state_summary_root: Hash256,
++    pub(crate) block_summary_root: Hash256,
++    pub(crate) state_summary_root: Hash256,
+ }
+ 
+ impl HistoricalSummary {
+diff --git a/consensus/types/src/sync_committee/sync_aggregate.rs b/consensus/types/src/sync_committee/sync_aggregate.rs
+index 263faf1..0b2ae7e 100644
+--- a/consensus/types/src/sync_committee/sync_aggregate.rs
++++ b/consensus/types/src/sync_committee/sync_aggregate.rs
+@@ -34,6 +34,7 @@ impl From<ArithError> for Error {
+ #[educe(PartialEq, Hash(bound(E: EthSpec)))]
+ #[serde(bound = "E: EthSpec")]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct SyncAggregate<E: EthSpec> {
+     pub sync_committee_bits: BitVector<E::SyncCommitteeSize>,
+     pub sync_committee_signature: AggregateSignature,
+diff --git a/consensus/types/src/sync_committee/sync_committee.rs b/consensus/types/src/sync_committee/sync_committee.rs
+index 413258f..14b6b2d 100644
+--- a/consensus/types/src/sync_committee/sync_committee.rs
++++ b/consensus/types/src/sync_committee/sync_committee.rs
+@@ -34,6 +34,7 @@ impl From<ArithError> for Error {
+ #[derive(Debug, PartialEq, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[serde(bound = "E: EthSpec")]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct SyncCommittee<E: EthSpec> {
+     pub pubkeys: FixedVector<PublicKeyBytes, E::SyncCommitteeSize>,
+     pub aggregate_pubkey: PublicKeyBytes,
+diff --git a/consensus/types/src/validator/validator.rs b/consensus/types/src/validator/validator.rs
+index a56093c..3c9b525 100644
+--- a/consensus/types/src/validator/validator.rs
++++ b/consensus/types/src/validator/validator.rs
+@@ -18,6 +18,7 @@ use crate::{
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct Validator {
+     pub pubkey: PublicKeyBytes,
+     pub withdrawal_credentials: Hash256,
+diff --git a/consensus/types/src/withdrawal/pending_partial_withdrawal.rs b/consensus/types/src/withdrawal/pending_partial_withdrawal.rs
+index 0b38428..7a0e489 100644
+--- a/consensus/types/src/withdrawal/pending_partial_withdrawal.rs
++++ b/consensus/types/src/withdrawal/pending_partial_withdrawal.rs
+@@ -8,6 +8,7 @@ use crate::{core::Epoch, fork::ForkName};
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct PendingPartialWithdrawal {
+     #[serde(with = "serde_utils::quoted_u64")]
+     pub validator_index: u64,
+diff --git a/consensus/types/src/withdrawal/withdrawal.rs b/consensus/types/src/withdrawal/withdrawal.rs
+index da69227..35f7a49 100644
+--- a/consensus/types/src/withdrawal/withdrawal.rs
++++ b/consensus/types/src/withdrawal/withdrawal.rs
+@@ -12,6 +12,7 @@ use crate::{
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct Withdrawal {
+     #[serde(with = "serde_utils::quoted_u64")]
+     pub index: u64,
+diff --git a/consensus/types/src/withdrawal/withdrawal_request.rs b/consensus/types/src/withdrawal/withdrawal_request.rs
+index a89fe9b..7746858 100644
+--- a/consensus/types/src/withdrawal/withdrawal_request.rs
++++ b/consensus/types/src/withdrawal/withdrawal_request.rs
+@@ -10,6 +10,7 @@ use crate::{core::Address, fork::ForkName};
+ #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+ #[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize, Deserialize, Encode, Decode, TreeHash)]
+ #[context_deserialize(ForkName)]
++#[ssz(hook = "crate::rattle")]
+ pub struct WithdrawalRequest {
+     #[serde(with = "serde_utils::address_hex")]
+     pub source_address: Address,
