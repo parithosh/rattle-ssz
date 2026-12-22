@@ -28,7 +28,7 @@ edit('sha256.rs',
      ('pub(crate) const K:', 'pub(crate) mod kernels;\npub use kernels::pairs;\npub(crate) use kernels::{digests16, pair, single};\n\npub(crate) const K:', 1))
 edit('lib.rs',
      ('\nfn pair(', '\nuse sha256::pair;\n\nfn proved_pair(', 1),
-     ('\nmod lanes;', '\nmod lane8;\nmod lanes;', 1))
+     ('\nmod lanes;', '\nmod lane8;\nmod lanes;\nmod errors;\npub mod glue;', 1))
 # How large a batch is worth a batch kernel depends on the processor too.
 edit('packed/hash.rs',
      ('core::simd::u32x8', 'crate::lane8::u32x8', 3),
