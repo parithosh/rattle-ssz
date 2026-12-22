@@ -260,3 +260,13 @@ fn progressive_byte_lists() {
     assert_eq!(schema.from_json(&text("0x0A")), Err(Error::Type));
     assert_eq!(schema.from_json(&text("0x0102030405")), Err(Error::Length));
 }
+
+#[test]
+fn long_text_does_not_overflow() {
+    // Comparing the text with what `to_json` writes takes one stack frame, not one for each character.
+    let n = 1 << 20;
+    let schema = Schema::ByteList(n);
+    let value = Value::Bytes(vec![0xab; n]);
+    let doc = schema.to_json(&value).unwrap();
+    assert_eq!(schema.from_json(&doc), Ok(value));
+}
