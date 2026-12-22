@@ -49,7 +49,7 @@
     const dot = (k, c, a) => { const [x, y] = P(k); ctx.globalAlpha = a; ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, R[k] * Math.max(0.62, S) * (lit && a > 0.5 ? 1.15 : 1), 0, T); ctx.fill(); };
     for (let k = 0; k < n; k++) { const L = W.sectors[W.sec[k]][0]; if (!lit || !lit.has(k)) dot(k, LAYER[L], lit ? 0.07 : L === 4 ? 0.55 : 0.72); }
     for (let i = 0; i < F; i++) dot(n + i, LAYER[0], lit && !lit.has(n + i) ? 0.08 : 0.8);
-    if (lit) for (const k of lit) if (k < n) dot(k, LAYER[W.sectors[W.sec[k]][0]], 0.95);
+    if (lit) for (const base of [true, false]) for (const k of lit) if (k < n) { const L = W.sectors[W.sec[k]][0]; if ((L === 4) === base) dot(k, LAYER[L], base ? 0.5 : 0.95); }
     ctx.strokeStyle = BG; ctx.lineWidth = 1; ctx.fillStyle = GOLD;
     for (const k of gold) { ctx.globalAlpha = lit && !lit.has(k) ? 0.12 : 0.95; diamond(...P(k), 4.4 * Math.max(0.7, S)); }
     for (const k of head.keys()) { ctx.globalAlpha = lit && !lit.has(k) ? 0.2 : 1; diamond(...P(k), 9 * Math.max(0.7, S)); }
