@@ -6,8 +6,12 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌
 from std.List use append-nil, append_assoc, [], ◌∷◌, List, ◌++◌
 from native.List use length, length-eq-zero_iff, get_elem?, take, drop, drop-drop, length-drop, take_of_length-le
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
-from std.Option use some
+from std.Option use Option, some
 use Rattle.ssz.specs.Expr as Ex
+use Rattle.std.specs.Collections.BTree as BTree
+from Rattle.core.specs.Traits.Cmp use text_cmp, is_eq
+from Rattle.core.specs.Lemmas.Traits.Cmp use text_total
+from std.Bool use cond
 from RattleGenerated.Prelude use usize_bits
 from RattleGenerated.Logic.Types.Values use TupleOf
 from std.List use map
@@ -20,6 +24,31 @@ table es = map (λ x. (x.0, x.1)) es
 constants_snoc : (es : List (TupleOf [ List ℕ, ℕ ])) (e : TupleOf [ List ℕ, ℕ ]) → table (es ++ [ e ]) ≡ table es ++ [ (e.0, e.1) ]
 constants_snoc [] e = refl
 constants_snoc (x ∷ xs) e = ap (λ r. (x.0, x.1) ∷ r) (constants_snoc xs e)
+
+abbrev by_name : List ℕ → Ex.Env → Option ℕ
+by_name n m = BTree.lookup (text_cmp n) m
+
+indexed_push : (old new : Ex.Env) (es : List (TupleOf [ List ℕ, ℕ ])) (e : TupleOf [ List ℕ, ℕ ]) → Ex.Indexed by_name old (table es) →
+    ((n : List ℕ) → by_name n new ≡ cond (Ex.same e.0 n) (some e.1) (by_name n old)) → Ex.Indexed by_name new (table (es ++ [ e ]))
+indexed_push old new es e inv step n = grind (step n, inv n, constants_snoc es e, Ex.lookup_snoc n (table es) (e.0, e.1))
+
+-- `same` against the order that the map keeps its names in.
+order_same : (k n : List ℕ) → Ex.same k n ≡ is_eq (text_cmp n k)
+order_same [] [] = refl
+order_same [] (x ∷ n) = refl
+order_same (x ∷ k) [] = refl
+order_same (x ∷ k) (y ∷ n) = grind (order_same k n)
+
+-- Entering a name: it has the value, and every other name keeps its own.
+name_step : (n k : List ℕ) (v : ℕ) (m : List (List ℕ × ℕ)) → BTree.lookup (text_cmp n) (BTree.altered (text_cmp k) (some (k, v)) (some v) m) ≡
+    cond (is_eq (text_cmp n k)) (some v) (BTree.lookup (text_cmp n) m)
+name_step n k v [] = grind
+name_step n k v (e ∷ m) =
+    grind (name_step n k v m, text_total.antisymm k e.0, text_total.antisymm n k, text_total.antisymm n e.0,
+        text_total.trans n k e.0, text_total.trans n e.0 k, text_total.congr n k e.0, text_total.congr k e.0 n, text_total.congr n e.0 k)
+
+pub expr-name-returns {𝓁} : needs.expr-name-returns-goal {𝓁}
+expr-name-returns known = λ n. grind (name_step n known.args.name.now known.args.value known.args.names.old, order_same known.args.name.now n)
 
 pub expr-copy_mask-loop-mask-preserved {𝓁} : needs.expr-copy_mask-loop-mask-preserved-goal {𝓁}
 expr-copy_mask-loop-mask-preserved known =
@@ -74,8 +103,8 @@ expr-load_preset-loop-after-preserved known =
     let rest = known.loop-after.rest.now in
     let k = known.until-k.result in
     let st : Ex.Env × ℕ = (table known.loop-after.constants, known.loop-after.skipped) in
-    let next : Ex.add_line st (take k rest) ≡ (table known.match-read_line.constants, known.match-read_line.skipped) =
-        elim known.match-read_line.branch [
+    let next : Ex.add_line st (take k rest) ≡ (table known.match-read_line_in.constants, known.match-read_line_in.skipped) =
+        elim known.match-read_line_in.branch [
           | inl way ↦ grind
           | inr (inl way) ↦ grind (constants_snoc known.loop-after.constants)
           | inr (inr way) ↦ grind ]
@@ -87,17 +116,23 @@ expr-load_preset-loop-after-preserved known =
     let e : k + 1 ≡ suc k = omega in
     let nr : known.split_at-rest.result.1.now ≡ drop (suc k) rest =
         known.split_at-rest.ensures.rest ∙ ap (drop 1) known.split_at-line.ensures.rest ∙ drop-drop 1 k rest ∙ ap (λ n. drop n rest) e in
-    let more : Ex.load st [] rest ≡ Ex.load (table known.match-read_line.constants, known.match-read_line.skipped) [] known.split_at-rest.result.1.now =
-        jump ∙ ap (λ s. Ex.load s [] (drop (suc k) rest)) next ∙ ap (λ r. Ex.load (table known.match-read_line.constants, known.match-read_line.skipped) [] r) (sym nr) in
-    (known.loop-after.invariant.0 ∙ more, grind (length-drop (suc k) rest, nr))
+    let more : Ex.load st [] rest ≡ Ex.load (table known.match-read_line_in.constants, known.match-read_line_in.skipped) [] known.split_at-rest.result.1.now =
+        jump ∙ ap (λ s. Ex.load s [] (drop (suc k) rest)) next ∙ ap (λ r. Ex.load (table known.match-read_line_in.constants, known.match-read_line_in.skipped) [] r) (sym nr) in
+    let held = known.loop-after.invariant.2 in
+    let named : Ex.Indexed by_name known.match-read_line_in.names (table known.match-read_line_in.constants) = elim known.match-read_line_in.branch [
+          | inl way ↦ rw (way.constants-is, way.names-is) held
+          | inr (inl way) ↦ rw (way.constants-is, way.names-is, way.push.ensures.value) (indexed_push known.loop-after.names way.borrow-name.new known.loop-after.constants
+              (way.in-Entry.field-0, way.in-Entry.field-1) held (λ n. grind (way.name.ensures.value n, way.deref-in-Entry.ensures.value)))
+          | inr (inr way) ↦ rw (way.constants-is, way.names-is) held ] in
+    (known.loop-after.invariant.0 ∙ more, grind (length-drop (suc k) rest, nr), named)
 
 pub expr-load_preset-returns-then-is_empty {𝓁} : needs.expr-load_preset-returns-then-is_empty-goal {𝓁}
 expr-load_preset-returns-then-is_empty known =
     let rest = known.loop-after.rest.now in
     let k = known.until-k.result in
     let st : Ex.Env × ℕ = (table known.loop-after.constants, known.loop-after.skipped) in
-    let next : Ex.add_line st (take k rest) ≡ (table known.match-read_line.constants, known.match-read_line.skipped) =
-        elim known.match-read_line.branch [
+    let next : Ex.add_line st (take k rest) ≡ (table known.match-read_line_in.constants, known.match-read_line_in.skipped) =
+        elim known.match-read_line_in.branch [
           | inl way ↦ grind
           | inr (inl way) ↦ grind (constants_snoc known.loop-after.constants)
           | inr (inr way) ↦ grind ]
@@ -107,15 +142,15 @@ expr-load_preset-returns-then-is_empty known =
     let all : take k rest ≡ rest = grind (take_of_length-le rest {i = k} grind) in
     let back : Ex.Env × ℕ → Ex.Env × ℕ = λ p. p in
     known.loop-after.invariant.0 ∙ jump ∙ ap (Ex.add_line st) (sym all) ∙ next
-      ∙ ap (λ c. back (table c, known.match-read_line.skipped)) (sym known.end-constants)
+      ∙ ap (λ c. back (table c, known.match-read_line_in.skipped)) (sym known.end-constants)
 
 pub expr-load_config-loop-after-preserved {𝓁} : needs.expr-load_config-loop-after-preserved-goal {𝓁}
 expr-load_config-loop-after-preserved known =
     let rest = known.loop-after.rest.now in
     let k = known.until-k.result in
     let st : Ex.Env × ℕ = (table known.loop-after.constants, known.loop-after.skipped) in
-    let next : Ex.add_line_by Ex.read_config_line st (take k rest) ≡ (table known.match-read_config_line.constants, known.match-read_config_line.skipped) =
-        elim known.match-read_config_line.branch [
+    let next : Ex.add_line_by Ex.read_config_line st (take k rest) ≡ (table known.match-read_config_line_in.constants, known.match-read_config_line_in.skipped) =
+        elim known.match-read_config_line_in.branch [
           | inl way ↦ grind
           | inr (inl way) ↦ grind (constants_snoc known.loop-after.constants)
           | inr (inr way) ↦ grind ]
@@ -127,17 +162,23 @@ expr-load_config-loop-after-preserved known =
     let e : k + 1 ≡ suc k = omega in
     let nr : known.split_at-rest.result.1.now ≡ drop (suc k) rest =
         known.split_at-rest.ensures.rest ∙ ap (drop 1) known.split_at-line.ensures.rest ∙ drop-drop 1 k rest ∙ ap (λ n. drop n rest) e in
-    let more : Ex.load_by Ex.read_config_line st [] rest ≡ Ex.load_by Ex.read_config_line (table known.match-read_config_line.constants, known.match-read_config_line.skipped) [] known.split_at-rest.result.1.now =
-        jump ∙ ap (λ s. Ex.load_by Ex.read_config_line s [] (drop (suc k) rest)) next ∙ ap (λ r. Ex.load_by Ex.read_config_line (table known.match-read_config_line.constants, known.match-read_config_line.skipped) [] r) (sym nr) in
-    (known.loop-after.invariant.0 ∙ more, grind (length-drop (suc k) rest, nr))
+    let more : Ex.load_by Ex.read_config_line st [] rest ≡ Ex.load_by Ex.read_config_line (table known.match-read_config_line_in.constants, known.match-read_config_line_in.skipped) [] known.split_at-rest.result.1.now =
+        jump ∙ ap (λ s. Ex.load_by Ex.read_config_line s [] (drop (suc k) rest)) next ∙ ap (λ r. Ex.load_by Ex.read_config_line (table known.match-read_config_line_in.constants, known.match-read_config_line_in.skipped) [] r) (sym nr) in
+    let held = known.loop-after.invariant.2 in
+    let named : Ex.Indexed by_name known.match-read_config_line_in.names (table known.match-read_config_line_in.constants) = elim known.match-read_config_line_in.branch [
+          | inl way ↦ rw (way.constants-is, way.names-is) held
+          | inr (inl way) ↦ rw (way.constants-is, way.names-is, way.push.ensures.value) (indexed_push known.loop-after.names way.borrow-name.new known.loop-after.constants
+              (way.in-Entry.field-0, way.in-Entry.field-1) held (λ n. grind (way.name.ensures.value n, way.deref-in-Entry.ensures.value)))
+          | inr (inr way) ↦ rw (way.constants-is, way.names-is) held ] in
+    (known.loop-after.invariant.0 ∙ more, grind (length-drop (suc k) rest, nr), named)
 
 pub expr-load_config-returns-then-is_empty {𝓁} : needs.expr-load_config-returns-then-is_empty-goal {𝓁}
 expr-load_config-returns-then-is_empty known =
     let rest = known.loop-after.rest.now in
     let k = known.until-k.result in
     let st : Ex.Env × ℕ = (table known.loop-after.constants, known.loop-after.skipped) in
-    let next : Ex.add_line_by Ex.read_config_line st (take k rest) ≡ (table known.match-read_config_line.constants, known.match-read_config_line.skipped) =
-        elim known.match-read_config_line.branch [
+    let next : Ex.add_line_by Ex.read_config_line st (take k rest) ≡ (table known.match-read_config_line_in.constants, known.match-read_config_line_in.skipped) =
+        elim known.match-read_config_line_in.branch [
           | inl way ↦ grind
           | inr (inl way) ↦ grind (constants_snoc known.loop-after.constants)
           | inr (inr way) ↦ grind ]
@@ -147,7 +188,7 @@ expr-load_config-returns-then-is_empty known =
     let all : take k rest ≡ rest = grind (take_of_length-le rest {i = k} grind) in
     let back : Ex.Env × ℕ → Ex.Env × ℕ = λ p. p in
     known.loop-after.invariant.0 ∙ jump ∙ ap (Ex.add_line_by Ex.read_config_line st) (sym all) ∙ next
-      ∙ ap (λ c. back (table c, known.match-read_config_line.skipped)) (sym known.end-constants)
+      ∙ ap (λ c. back (table c, known.match-read_config_line_in.skipped)) (sym known.end-constants)
 
 last_of : {A : Type 0} (first : A) (rest : List A) (x : A) → get_elem? (first ∷ rest) (length rest) ≡ some x →
     first ∷ rest ≡ take (length rest) (first ∷ rest) ++ [ x ]

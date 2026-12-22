@@ -210,3 +210,24 @@ fn config_files_hex_and_quotes() {
         assert!(load_preset(file, &mut plain) > skipped);
     }
 }
+
+#[test]
+fn long_files_load_in_one_pass() {
+    use crate::expr::load_config;
+    // Reading each name's value off the whole table would be about 10^9 comparisons.
+    let count = 1u64 << 15;
+    let mut text = String::from("N0: 1\n");
+    for i in 1..count {
+        text += &format!("N{i}: N{} + 1\n", i - 1);
+    }
+    for load in [load_preset, load_config] {
+        let start = std::time::Instant::now();
+        let mut table = constants(&[("N0", 7)]);
+        assert_eq!(load(text.as_bytes(), &mut table), 0);
+        assert_eq!(table.last().unwrap().1, count);
+        // A later entry hides an earlier one.
+        assert_eq!(load(b"N5: N0\nN0: N5 + 1\nN5: N0 + N5", &mut table), 0);
+        assert_eq!(lookup(b"N5", &table), Some(3));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+}
