@@ -19,59 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Deneb's field names, in order, from consensus-specs. The later forks' are in specs/Forks.antt's comments.
-FIELDS = {
-    'Fork': ['previous_version', 'current_version', 'epoch'],
-    'Checkpoint': ['epoch', 'root'],
-    'Eth1Data': ['deposit_root', 'deposit_count', 'block_hash'],
-    'BeaconBlockHeader': ['slot', 'proposer_index', 'parent_root', 'state_root', 'body_root'],
-    'SignedBeaconBlockHeader': ['message', 'signature'],
-    'ProposerSlashing': ['signed_header_1', 'signed_header_2'],
-    'AttestationData': ['slot', 'index', 'beacon_block_root', 'source', 'target'],
-    'IndexedAttestation': ['attesting_indices', 'data', 'signature'],
-    'AttesterSlashing': ['attestation_1', 'attestation_2'],
-    'Attestation': ['aggregation_bits', 'data', 'signature'],
-    'DepositData': ['pubkey', 'withdrawal_credentials', 'amount', 'signature'],
-    'Deposit': ['proof', 'data'],
-    'VoluntaryExit': ['epoch', 'validator_index'],
-    'SignedVoluntaryExit': ['message', 'signature'],
-    'SyncAggregate': ['sync_committee_bits', 'sync_committee_signature'],
-    'Withdrawal': ['index', 'validator_index', 'address', 'amount'],
-    'ExecutionPayload': ['parent_hash', 'fee_recipient', 'state_root', 'receipts_root', 'logs_bloom', 'prev_randao',
-                         'block_number', 'gas_limit', 'gas_used', 'timestamp', 'extra_data', 'base_fee_per_gas',
-                         'block_hash', 'transactions', 'withdrawals', 'blob_gas_used', 'excess_blob_gas'],
-    'BLSToExecutionChange': ['validator_index', 'from_bls_pubkey', 'to_execution_address'],
-    'SignedBLSToExecutionChange': ['message', 'signature'],
-    'BeaconBlockBody': ['randao_reveal', 'eth1_data', 'graffiti', 'proposer_slashings', 'attester_slashings',
-                        'attestations', 'deposits', 'voluntary_exits', 'sync_aggregate', 'execution_payload',
-                        'bls_to_execution_changes', 'blob_kzg_commitments'],
-    'BeaconBlock': ['slot', 'proposer_index', 'parent_root', 'state_root', 'body'],
-    'SignedBeaconBlock': ['message', 'signature'],
-    'Validator': ['pubkey', 'withdrawal_credentials', 'effective_balance', 'slashed', 'activation_eligibility_epoch',
-                  'activation_epoch', 'exit_epoch', 'withdrawable_epoch'],
-    'SyncCommittee': ['pubkeys', 'aggregate_pubkey'],
-    'ExecutionPayloadHeader': ['parent_hash', 'fee_recipient', 'state_root', 'receipts_root', 'logs_bloom',
-                               'prev_randao', 'block_number', 'gas_limit', 'gas_used', 'timestamp', 'extra_data',
-                               'base_fee_per_gas', 'block_hash', 'transactions_root', 'withdrawals_root',
-                               'blob_gas_used', 'excess_blob_gas'],
-    'HistoricalSummary': ['block_summary_root', 'state_summary_root'],
-    'BeaconState': ['genesis_time', 'genesis_validators_root', 'slot', 'fork', 'latest_block_header', 'block_roots',
-                    'state_roots', 'historical_roots', 'eth1_data', 'eth1_data_votes', 'eth1_deposit_index',
-                    'validators', 'balances', 'randao_mixes', 'slashings', 'previous_epoch_participation',
-                    'current_epoch_participation', 'justification_bits', 'previous_justified_checkpoint',
-                    'current_justified_checkpoint', 'finalized_checkpoint', 'inactivity_scores',
-                    'current_sync_committee', 'next_sync_committee', 'latest_execution_payload_header',
-                    'next_withdrawal_index', 'next_withdrawal_validator_index', 'historical_summaries'],
-}
-
-
-DENEB_FIELDS = dict(FIELDS)
-
-# The types this run generates, in dependency order.
-TYPES = sys.argv[1:] or ['Fork', 'Checkpoint', 'Eth1Data', 'BeaconBlockHeader', 'SignedBeaconBlockHeader',
-                         'ProposerSlashing', 'AttestationData', 'DepositData', 'Deposit', 'VoluntaryExit',
-                         'SignedVoluntaryExit', 'Withdrawal', 'BLSToExecutionChange', 'SignedBLSToExecutionChange',
-                         'Validator', 'HistoricalSummary']
+# Each container's field names, in order: the comments over the schemas give them.
+FIELDS = {}
 
 
 # ---- schemas, parsed from specs/Lib.antt
@@ -2329,7 +2278,7 @@ def configure(fork):
         return
     SM = 'specs.' if fork == 'deneb' else 'Forks.'
     SCHEMAS, names = parse_schemas()
-    FIELDS.update(DENEB_FIELDS if fork == 'deneb' else names)
+    FIELDS.update(names)
 
 
 # ---- descriptions: any containers, unions and progressive types
@@ -2563,7 +2512,7 @@ PACKED_ROOT = {}
 def byte_widths():
     """Give every byte array width the consensus types or a description use a `Fixed` impl: the arguments of
     byte_vectors! in src/structs.rt. [u8; 32] has its own impl."""
-    widths = {4, 20, 48, 96, 256}
+    widths = {4, 20, 48, 96, 256, 2048, 131072}
     for f in (ROOT / 'tools/structs').glob('*.ssz'):
         schemas, _ = read_description(f)
         todo = [x for t in schemas.values() for x in (t[1] if t[0] == 'container' else

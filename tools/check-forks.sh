@@ -3,6 +3,8 @@
 # Deneb, Electra, Fulu and Gloas, both presets, through its native struct (a state also through the one that keeps its
 # hashes), and also through its schema where a
 # constructor builds one (Deneb's blocks and state, everything later): the packed record and the generic codec.
+# No fixture holds a blinded block, but its root is the full block's: each block and body is blinded, and must have the
+# official root and survive its own codec.
 #   tools/check-forks.sh /path/to/consensus-spec-tests
 set -euo pipefail
 root=$(realpath "${1:?pass the consensus-spec-tests checkout or tests directory}")
@@ -110,6 +112,9 @@ for fork, name in sorted(seen):
             let w = borrowed::{fork}::{name}View::check(input, minimal).unwrap_or_else(|e| panic!("view check {{line}}: {{e:?}}"));
             assert!(w.as_bytes() == input && w.to_struct() == v, "view {{line}}");
             assert_eq!(w.hash_tree_root(), expected, "view root {{line}}");''' if view else '')
+    if (fork, 'Blinded' + name) in structs:
+        check += f'''
+            blinded::{fork}::{name.removeprefix("Signed").removeprefix("Beacon").lower() if name != "SignedBeaconBlock" else "signed"}(&v, minimal, expected, line);'''
     arms.append(f'''        ("{fork}", "{name}") => {{
             let v = structs::{fork}::{name}::ssz_decode(input{", " + m if p else ""}).unwrap_or_else(|e| panic!("struct decode {{line}}: {{e:?}}"));
             assert_eq!(v.ssz_encode({m}){u}, input, "struct encode {{line}}");
@@ -189,6 +194,82 @@ fn fork_fixtures() {
         assert_eq!(schema.hash_tree_root(&value).unwrap(), expected, "value root {line}");
     }
     println!("validated {count} fork fixtures");
+}
+EOF
+cat >> "$work/fixtures.rs" <<'EOF'
+
+/// Blinded blocks, from full ones.
+mod blinded {
+    macro_rules! blind {
+        ($fork:ident, $payload:expr $(, $requests:ident)?) => { pub mod $fork {
+            use crate::{Schema, Value, structs::$fork::*, borrowed::$fork::*};
+
+            fn header(p: &ExecutionPayload, minimal: bool) -> ExecutionPayloadHeader {
+                let schema: Schema = $payload(minimal);
+                let value = schema.decode(&p.ssz_encode(minimal).unwrap()).unwrap();
+                let (Schema::Container(fields), Value::Sequence(items)) = (&schema, &value) else { panic!("payload shape") };
+                let root = |i: usize| fields[i].hash_tree_root(&items[i]).unwrap();
+                ExecutionPayloadHeader {
+                    parent_hash: p.parent_hash, fee_recipient: p.fee_recipient, state_root: p.state_root, receipts_root: p.receipts_root,
+                    logs_bloom: p.logs_bloom, prev_randao: p.prev_randao, block_number: p.block_number, gas_limit: p.gas_limit,
+                    gas_used: p.gas_used, timestamp: p.timestamp, extra_data: p.extra_data.clone(), base_fee_per_gas: p.base_fee_per_gas,
+                    block_hash: p.block_hash, transactions_root: root(13), withdrawals_root: root(14),
+                    blob_gas_used: p.blob_gas_used, excess_blob_gas: p.excess_blob_gas,
+                }
+            }
+
+            fn blind_body(b: &BeaconBlockBody, minimal: bool) -> BlindedBeaconBlockBody {
+                BlindedBeaconBlockBody {
+                    randao_reveal: b.randao_reveal, eth1_data: b.eth1_data, graffiti: b.graffiti,
+                    proposer_slashings: b.proposer_slashings.clone(), attester_slashings: b.attester_slashings.clone(),
+                    attestations: b.attestations.clone(), deposits: b.deposits.clone(), voluntary_exits: b.voluntary_exits.clone(),
+                    sync_aggregate: b.sync_aggregate.clone(), execution_payload_header: header(&b.execution_payload, minimal),
+                    bls_to_execution_changes: b.bls_to_execution_changes.clone(), blob_kzg_commitments: b.blob_kzg_commitments.clone(),
+                    $($requests: b.$requests.clone(),)?
+                }
+            }
+
+            fn blind(b: &BeaconBlock, minimal: bool) -> BlindedBeaconBlock {
+                BlindedBeaconBlock { slot: b.slot, proposer_index: b.proposer_index, parent_root: b.parent_root, state_root: b.state_root,
+                    body: blind_body(&b.body, minimal) }
+            }
+
+            macro_rules! same {
+                ($blinded:expr, $ty:ident, $view:ident, $minimal:expr, $expected:expr, $line:expr) => {{
+                    let b = $blinded;
+                    assert_eq!(b.hash_tree_root($minimal).unwrap(), $expected, "blinded root {}", $line);
+                    let bytes = b.ssz_encode($minimal).unwrap();
+                    assert_eq!($ty::ssz_decode(&bytes, $minimal).unwrap(), b, "blinded codec {}", $line);
+                    let w = $view::check(&bytes, $minimal).unwrap();
+                    assert!(w.to_struct() == b && w.hash_tree_root() == $expected, "blinded view {}", $line);
+                }};
+            }
+
+            pub fn blockbody(b: &BeaconBlockBody, minimal: bool, expected: [u8; 32], line: &str) {
+                same!(blind_body(b, minimal), BlindedBeaconBlockBody, BlindedBeaconBlockBodyView, minimal, expected, line);
+            }
+
+            pub fn block(b: &BeaconBlock, minimal: bool, expected: [u8; 32], line: &str) {
+                same!(blind(b, minimal), BlindedBeaconBlock, BlindedBeaconBlockView, minimal, expected, line);
+            }
+
+            pub fn signed(b: &SignedBeaconBlock, minimal: bool, expected: [u8; 32], line: &str) {
+                same!(SignedBlindedBeaconBlock { message: blind(&b.message, minimal), signature: b.signature },
+                    SignedBlindedBeaconBlock, SignedBlindedBeaconBlockView, minimal, expected, line);
+            }
+        } };
+    }
+
+    /// Deneb's payload schema, inside its block's.
+    fn deneb_payload(minimal: bool) -> crate::Schema {
+        let crate::Schema::Container(mut block) = crate::deneb::message(minimal) else { panic!("block shape") };
+        let crate::Schema::Container(mut body) = block.swap_remove(4) else { panic!("body shape") };
+        body.swap_remove(9)
+    }
+
+    blind!(deneb, super::deneb_payload);
+    blind!(electra, crate::forks::electra_execution_payload, execution_requests);
+    blind!(fulu, crate::forks::fulu_execution_payload, execution_requests);
 }
 EOF
 rustc --edition 2024 --test --crate-name ssz -C opt-level=2 "$work/lib.rs" -o "$work/check"
