@@ -206,10 +206,11 @@ the loops to the mathematical recurrences.
   [builder-specs](https://github.com/ethereum/builder-specs) at 441cb56.
   [The extractor](../tools/forks.py) reads both; its translation is trusted. A
   progressive list without a limit takes `usize::MAX`.
-  `tools/check-forks.sh` runs all 30,128 fixtures of those 235 containers over
-  both presets, byte for byte and with their expected roots: the native structs
-  of all four forks, the borrowed views, and the packed and recursive paths of
-  every type with a constructor. No fixture holds a builder type. A blinded
+  `tools/check-forks.sh` runs all 30,252 fixtures of the four forks over both
+  presets, byte for byte and with their expected roots: 235 containers, and 19
+  bare lists that Gloas adds. They go through the native structs, the borrowed
+  views, and the packed and recursive paths of every type with a constructor.
+  86 of them, lists one item past their limit, must be refused. No fixture holds a builder type. A blinded
   block has the full block's root, so the script blinds every block fixture and
   expects the official root. The generic codec is the only reference for the
   other builder types. `*_messages_covered`

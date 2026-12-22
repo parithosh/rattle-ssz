@@ -78,26 +78,46 @@ schemas = {(f, n): fn for fn, f, n in re.findall(
     r'^pub fn (\w+)\(minimal: bool\) -> Schema\n    ensures \{ result ≡ Forks\.([a-z]+)_(\w+) minimal \}', (here / 'src/forks.rt').read_text(), re.M)}
 schemas = {k: f'forks::{fn}' for k, fn in schemas.items()}
 schemas |= {('deneb', 'SignedBeaconBlock'): 'deneb::block', ('deneb', 'BeaconBlock'): 'deneb::message', ('deneb', 'BeaconState'): 'deneb::state'}
+# Gloas also has fixtures of bare progressive lists. They have no struct: each is the schema of a container's field.
+FIELDS = {'AggregationBits': 'Attestation.aggregation_bits', 'Attestations': 'BeaconBlockBody.attestations',
+          'AttesterSlashings': 'BeaconBlockBody.attester_slashings', 'AttestingIndices': 'IndexedAttestation.attesting_indices',
+          'BLSToExecutionChanges': 'BeaconBlockBody.bls_to_execution_changes', 'BlobKZGCommitments': 'ExecutionPayloadBid.blob_kzg_commitments',
+          'BuilderDepositRequests': 'ExecutionRequests.builder_deposits', 'BuilderExitRequests': 'ExecutionRequests.builder_exits',
+          'CellsBitList': 'PartialDataColumnPartsMetadata.available', 'ConsolidationRequests': 'ExecutionRequests.consolidations',
+          'DataColumn': 'DataColumnSidecar.column', 'Deposits': 'BeaconBlockBody.deposits', 'KZGProofs': 'DataColumnSidecar.kzg_proofs',
+          'PayloadAttestations': 'BeaconBlockBody.payload_attestations', 'ProposerSlashings': 'BeaconBlockBody.proposer_slashings',
+          'Transactions': 'ExecutionPayload.transactions', 'VoluntaryExits': 'BeaconBlockBody.voluntary_exits',
+          'WithdrawalRequests': 'ExecutionRequests.withdrawals', 'Withdrawals': 'ExecutionPayload.withdrawals'}
+names = dict((n, f.split(', ')) for f, n in re.findall(r'^-- (.*)\nabbrev pub gloas_(\w+?)(?:Fields)? :', (here / 'specs/Forks.antt').read_text(), re.M))
+lists = {}
+for typ, path in FIELDS.items():
+    holder, field = path.split('.')
+    lists['gloas', typ] = f"field({schemas['gloas', holder]}(minimal), {names[holder].index(field)})"
 lines, seen = [], set()
-for roots in sorted(tests.glob('*/*/ssz_static/*/*/*/roots.yaml')):
-    rel = roots.relative_to(tests).parts
+for case in sorted(tests.glob('*/*/ssz_static/*/*/*/serialized.ssz_snappy')):
+    rel = case.relative_to(tests).parts
     preset, fork, typ = rel[0], rel[1], rel[3]
-    if (fork, typ) not in structs:
+    if (fork, typ) not in structs and (fork, typ) not in lists:
         continue
     seen.add((fork, typ))
-    raw = snappy_raw((roots.parent / 'serialized.ssz_snappy').read_bytes())
-    root = re.search(r"root:\s*'?(0x[0-9a-fA-F]+)'?", roots.read_text()).group(1)[2:].lower()
+    raw = snappy_raw(case.read_bytes())
+    # Gloas has cases that a decoder must refuse: a progressive list one item past its limit.
+    if (case.parent / 'roots.yaml').exists():
+        root = re.search(r"root:\s*'?(0x[0-9a-fA-F]+)'?", (case.parent / 'roots.yaml').read_text()).group(1)[2:].lower()
+    else:
+        assert 'valid: false' in (case.parent / 'meta.yaml').read_text(), case
+        root = 'invalid'
     dest = out / f'fixtures/{len(lines)}.ssz'
     dest.write_bytes(raw)
     lines.append(f'{preset} {fork} {typ} {dest} {root}')
 if not lines:
     sys.exit('no fork fixtures found')
 (out / 'manifest.txt').write_text('\n'.join(lines) + '\n')
-print(len(lines), 'fixtures of', len(seen), 'types')
+print(len(lines), 'fixtures,', sum(l.endswith(' invalid') for l in lines), 'of them invalid, of', len(seen), 'types')
 # The borrowed views of each fork's containers: each fixture is checked in place too, and read back as its struct.
 views = {fork: set(re.findall(r"^pub type (\w+)View<'a>", (here / f'src/borrowed/{fork}.rt').read_text(), re.M)) for fork in FORKS}
-arms = []
-for fork, name in sorted(seen):
+arms, refusals = [], []
+for fork, name in sorted(seen & set(structs)):
     p, fallible = structs[fork, name]
     m, u = ('minimal' if p else ''), ('.unwrap()' if fallible else '')
     # The state that keeps its hashes: decoded, encoded and rooted twice, the second time from what it kept.
@@ -120,9 +140,14 @@ for fork, name in sorted(seen):
             assert_eq!(v.ssz_encode({m}){u}, input, "struct encode {{line}}");
             assert_eq!(v.hash_tree_root({m}){u}, expected, "struct root {{line}}");{cached}{check}
         }}''')
-(out / 'structs_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(arms) + '\n        _ => panic!("unknown {fork} {typ}"),\n}\n')
+    refused = [f'structs::{fork}::{name}::ssz_decode(input{", " + m if p else ""}).is_err()']
+    refused += [f'borrowed::{fork}::{name}View::check(input, minimal).is_err()'] if view else []
+    refused += [f'cached::{fork}::BeaconState::ssz_decode(input, minimal).is_err()'] if cached else []
+    refusals.append(f'        ("{fork}", "{name}") => assert!({" && ".join(refused)}, "accepted {{line}}"),')
+(out / 'refusal_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(refusals) + '\n        _ => assert!(schema(minimal, fork, typ).is_some(), "unknown {fork} {typ}"),\n}\n')
+(out / 'structs_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(arms) + '\n        _ => assert!(schema(minimal, fork, typ).is_some(), "unknown {fork} {typ}"),\n}\n')
 (out / 'schema_arms.rs').write_text('match (fork, typ) {\n' + ''.join(
-    f'    ("{f}", "{n}") => Some({schemas[f, n]}(minimal)),\n' for f, n in sorted(seen) if (f, n) in schemas) + '    _ => None,\n}\n')
+    f'    ("{f}", "{n}") => Some({lists.get((f, n)) or schemas[f, n] + "(minimal)"}),\n' for f, n in sorted(seen) if (f, n) in schemas | lists) + '    _ => None,\n}\n')
 PY
 
 cd "$here/src"
@@ -158,12 +183,27 @@ cat > "$work/fixtures.rs" <<EOF
 use super::*;
 use std::fs;
 
+/// The schema of a container's field.
+fn field(schema: Schema, i: usize) -> Schema {
+    match schema {
+        Schema::Container(mut fields) => fields.swap_remove(i),
+        Schema::Progressive(inner, _) => field(*inner, i),
+        _ => panic!("no container"),
+    }
+}
+
 fn schema(minimal: bool, fork: &str, typ: &str) -> Option<Schema> {
     include!("$work/schema_arms.rs")
 }
 
 fn check_struct(minimal: bool, fork: &str, typ: &str, input: &[u8], expected: [u8; 32], line: &str) {
     include!("$work/structs_arms.rs")
+}
+
+fn check_refused(minimal: bool, fork: &str, typ: &str, input: &[u8], line: &str) {
+    include!("$work/refusal_arms.rs");
+    let schema = schema(minimal, fork, typ).unwrap();
+    assert!(schema.unpack(input).is_err() && schema.decode(input).is_err(), "schema accepted {line}");
 }
 
 #[test]
@@ -178,6 +218,11 @@ fn fork_fixtures() {
         let path = it.next().unwrap();
         let root_hex = it.next().unwrap();
         let input = fs::read(path).unwrap();
+        if root_hex == "invalid" {
+            check_refused(preset == "minimal", fork, typ, &input, line);
+            count += 1;
+            continue;
+        }
         let mut expected = [0u8; 32];
         for i in 0..32 {
             expected[i] = u8::from_str_radix(&root_hex[2 * i..2 * i + 2], 16).unwrap();
