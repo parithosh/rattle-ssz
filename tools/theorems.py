@@ -3,8 +3,10 @@
 
     theorems.py BASE CAND [--list]
 
-A theorem here is the contract of a public function in src/, the model of a public type, a public statement in
-refine/, or a statement in specs/ that README.md of BASE names. Its definitions are all that its words lead to in specs/ and refine/. Helper lemmas and private code may
+A theorem here is the contract of a public function in src/ or of a trait's function, the model of a public type, a ghost
+member (a schema, a model or an invariant) of a trait, an impl or a public type, a public statement in refine/, or a
+statement in specs/ that README.md or docs/what-is-proved.md of BASE names. The scripts that decide what the check accepts (check-spec.sh,
+gen-ethlib.sh and the translator's patches) must also be the same. A theorem's definitions are all that its words lead to in specs/ and refine/. Helper lemmas and private code may
 change or go: the checkers prove the theorems again without them. Prints each difference and exits 1 if there is any.
 --list prints the theorems of BASE instead.
 """
@@ -70,6 +72,29 @@ def contracts(rel, text):
             yield f'{rel}: {owner} fn {re.search(r"fn ([\w$]+)", line).group(1)}', norm('\n'.join(lines[start:end + 1]))
 
 
+def promises(rel, text):
+    """What contracts() leaves out: the contracts of trait functions, and ghost members (schemas, models, invariants)."""
+    lines, owner, i = text.splitlines(), '', 0
+    while i < len(lines):
+        line = lines[i]
+        if re.match(r'(impl|pub trait|trait|pub struct|pub enum)\b', line):
+            owner = norm(line.rstrip('{'))
+        elif line.startswith('}'):
+            owner = ''
+        ghost = re.match(r'    ghost ([\w$]+)', line)
+        if owner and ghost and 'core::marker::Model' not in owner:
+            end = i
+            while end + 1 < len(lines) and sum(l.count('{') - l.count('}') for l in lines[i:end + 1]) > 0:
+                end += 1
+            yield f'{rel}: {owner} ghost {ghost.group(1)}', norm('\n'.join(lines[i:end + 1]))
+            i = end
+        elif re.match(r'(pub )?trait\b', owner) and re.match(r'    fn ', line):
+            end = next((j for j in range(i, len(lines)) if lines[j].strip() in ('{', ';') or lines[j].rstrip().endswith((' {', ';'))), i)
+            yield f'{rel}: {owner} fn {re.search(r"fn ([\w$]+)", line).group(1)}', norm('\n'.join(lines[i:end + 1]))
+            i = end
+        i += 1
+
+
 def read(root, claimed):
     named, theorems = defaultdict(set), {}
     for path in sorted((root / 'specs').rglob('*.antt')) + sorted((root / 'refine').rglob('*.antt')):
@@ -80,6 +105,10 @@ def read(root, claimed):
                 theorems[f'{rel}: {name}'] = statement
     for path in sorted((root / 'src').rglob('*.rt')):
         theorems.update(contracts(path.relative_to(root), path.read_text()))
+        theorems.update(promises(path.relative_to(root), path.read_text()))
+    for path in [root / 'tools/check-spec.sh', root / 'tools/gen-ethlib.sh', *sorted((root / 'tools/translator-patches').rglob('*'))]:
+        if path.is_file():
+            theorems[f'check: {path.relative_to(root)}'] = path.read_text()
     return named, theorems
 
 
@@ -95,8 +124,8 @@ def reached(named, theorems):
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
-    readme = Path(args[0]) / 'README.md'
-    claimed = set(re.findall(r'`([\w-]+)`', readme.read_text())) if readme.exists() else set()
+    docs = [Path(args[0]) / f for f in ('README.md', 'docs/what-is-proved.md')]
+    claimed = {w for f in docs if f.exists() for w in re.findall(r'`([\w-]+)`', f.read_text())}
     base = read(Path(args[0]), claimed)
     definitions = reached(*base)
     if '--list' in sys.argv:
