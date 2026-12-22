@@ -63,6 +63,17 @@ fn forget<X>(x: X) { std::mem::forget(x) }
 
 /// Name, largest N, and the work, set up outside the clock.
 const ALL: &[(&str, usize, fn(usize) -> Job)] = &[
+    ("block view check", 1 << 20, |n| {
+        let b = block(n);
+        Box::new(move || { ssz::borrowed::deneb::SignedBeaconBlockView::check(&b, false).unwrap(); })
+    }),
+    ("block view refused", 1 << 20, |n| {
+        // The last offset falls back, so the check reads the whole table.
+        let mut b = block(n);
+        let at = b.len() - 4;
+        b[at..].copy_from_slice(&0u32.to_le_bytes());
+        Box::new(move || { assert!(ssz::borrowed::deneb::SignedBeaconBlockView::check(&b, false).is_err()); })
+    }),
     ("strings decode", 1 << 20, |n| {
         let s = strings(); let b = empties(n);
         Box::new(move || { forget(s.decode(&b).unwrap()) })
