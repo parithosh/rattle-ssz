@@ -362,7 +362,9 @@ fn check_rows<T: Kind>(bytes: &[u8], w: usize, minimal: bool) -> Result<(), Erro
     Ok(())
 }
 
-/// `count` items of `T` at offsets, the first ending the header: every offset in order, then each item in turn.
+/// `count` items of `T` at offsets, the first ending the header, in one pass: each offset in order, and each item
+/// checked as soon as its end is known. An offset out of order is refused at once; an item's refusal waits until the
+/// last offset is found in order, as `decode_kind` orders them.
 #[inline]
 #[total]
 fn check_items<T: Kind>(bytes: &[u8], count: usize, minimal: bool) -> Result<(), Error>
@@ -375,19 +377,33 @@ fn check_items<T: Kind>(bytes: &[u8], count: usize, minimal: bool) -> Result<(),
     ensures { let xs = specs.parse_fields (specs.pointers count) bytes.now in elim result [ Ok _ ↦ specs.AcceptFields (specs.pointers count) bytes.now × (StructsList.uniform_reads (T-Kind.schema minimal) xs).0 | Err e ↦ cond (specs.accept_fields_ok (specs.pointers count) bytes.now) (Borrowed.uniform_err (T-Kind.schema minimal) xs) (Some specs.err_offset) ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ]) ] }
 {
     let size = bytes.len();
-    let mut prev = 4 * count;
-    let mut k: usize = 0;
-    while k + 1 < count {
-        let next = offset_at(bytes, 4 * (k + 1));
-        if next < prev || next > size { return Err(Error::Offset); }
-        prev = next;
-        k += 1;
-    }
     let mut i: usize = 0;
     let mut start = 4 * count;
     while i < count {
-        let end = if i + 1 < count { offset_at(bytes, 4 * (i + 1)) } else { size };
-        if let Err(e) = T::check_at(bytes.split_at(end).0.split_at(start).1, minimal) { return Err(e); }
+        let end = if i + 1 < count {
+            let next = offset_at(bytes, 4 * (i + 1));
+            if next < start || next > size { return Err(Error::Offset); }
+            next
+        } else {
+            size
+        };
+        if let Err(e) = T::check_at(bytes.split_at(end).0.split_at(start).1, minimal) {
+            // The rest of the offsets, which come before the items in `decode_kind`'s order.
+            let mut k = i + 1;
+            let mut prev = end;
+            while k < count {
+                let after = if k + 1 < count {
+                    let next = offset_at(bytes, 4 * (k + 1));
+                    if next < prev || next > size { return Err(Error::Offset); }
+                    next
+                } else {
+                    size
+                };
+                prev = after;
+                k += 1;
+            }
+            return Err(e);
+        }
         start = end;
         i += 1;
     }
