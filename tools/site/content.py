@@ -322,20 +322,32 @@ def index_page(t, libs, s):
 
 FEATURES = [
     ('Schemas chosen at run time, per preset', 'yes', 'A schema is a value you build from the preset', 'Struct tags with spec expressions'),
-    ('Native types', 'yes', 'Generated Rust structs for every Deneb to Gloas block and state type, proved', 'Any Go struct'),
+    ('Sizes by his tag rules', 'yes', 'Exact fractions rounded up once, %, defaults, and a static size to fall back on. Proved against our model of the rules', 'dynssz-size, dynssz-max and dynssz-bitsize'),
+    ('Preset and config files', 'yes', 'Reads consensus-specs YAML files and their expressions', 'Takes a map of values that you load yourself'),
+    ('Native types', 'part', 'Generated Rust structs for every Deneb to Gloas block and state type, proved', 'Any Go struct, by reflection or generated code'),
     ('Your own types', 'part', 'Through run-time schemas, or the generator in our repository. No derive macro yet', 'dynssz-gen, for any Go package'),
+    ('Types with their own SSZ code', 'part', 'Some traits can be implemented, as for items of a cached list. No hook in schemas', 'Calls a type’s own methods, those of fastssz included'),
     ('Progressive types and containers', 'yes', 'Proved, unbounded limits included', 'Yes'),
-    ('Unions', 'yes', 'Legacy and compatible unions, one option included', 'Yes'),
-    ('Proofs and multiproofs', 'yes', 'Made and verified, both proved', 'GetTree and treeproof'),
-    ('Generalized indices', 'yes', 'Equal to EthLib’s at every input', 'Yes'),
-    ('JSON', 'yes', 'Round trip proved, same mapping as EthLib', 'Through encoding/json'),
-    ('Streaming', 'yes', 'Encoder and decoder, proved to give the same bytes and values', 'io.Reader and io.Writer'),
-    ('Pluggable hash', 'yes', 'Per call, for roots and proofs', 'Per call, type or instance'),
-    ('Signed integers, floats, big integers', 'yes', 'Opt-in, checked against dynamic-ssz’s known answers', 'Opt-in'),
-    ('Several schemas over one value', 'yes', 'By field name, with strict variants', 'SSZ views'),
-    ('Preset and config files', 'yes', 'Spec expressions, and loading the files', 'dynssz-max and dynssz-size'),
-    ('Cached state roots', 'yes', 'Proved lists and beacon states', 'Not that we know of'),
+    ('Unions', 'yes', 'Legacy and compatible unions. Options that aren’t compatible are refused, but field names are yours to check', 'Both. Compatibility is left to the author of the schema'),
+    ('Recursive types', 'no', 'No', 'Yes, with a depth limit'),
+    ('Signed integers, floats, big integers, optionals', 'part', 'Opt-in, in containers, vectors and lists. Not inside progressive types or unions', 'Opt-in, anywhere'),
+    ('Root of a list without a limit', 'part', 'A progressive list needs no limit, and its root is standard. A plain list needs one', 'Progressive lists too, and a root of his own for plain lists, opt-in'),
+    ('Several schemas over one value', 'yes', 'By field name, progressive types included, with strict variants. On run-time values, not native structs', 'SSZ views, in generated code too'),
+    ('Proofs and multiproofs', 'yes', 'Made, verified and compressed, all proved. Refuses the root itself and repeated or nested indices', 'GetTree and treeproof. Also takes the root and repeated or nested indices'),
+    ('Generalized index arithmetic', 'yes', 'Equal to EthLib’s at every input', 'Not in the public API'),
+    ('Generalized index of a field', 'part', 'Proved in our model, with no function to call', 'No. Tree.Show prints the indices'),
+    ('JSON', 'yes', 'Round trip proved, same mapping as EthLib', 'No SSZ JSON mapping'),
+    ('Streaming', 'part', 'Encoder and decoder of run-time values, proved to give the same bytes and values. None for native structs', 'io.Reader and io.Writer, for any type'),
+    ('Pluggable hash', 'part', 'Per call, for roots and proofs of run-time values', 'Per call or instance, for any type. On his main branch, not released yet'),
+    ('A hash declared per type', 'no', 'No', 'On his main branch, not released yet'),
+    ('Hash chunks of other sizes', 'no', 'Always 32 bytes', 'On his main branch, not released yet'),
+    ('Hashing on several threads', 'no', 'No', 'Opt-in'),
+    ('Cached state roots', 'yes', 'Proved lists and beacon states', 'None built in. An example shows how to add your own'),
+    ('Decoding into a value you already have', 'no', 'Always a new value', 'Reuses its memory'),
+    ('Errors that say where', 'no', 'What went wrong, but not where', 'With the path of the field'),
+    ('Other processors', 'part', 'The proved binary is for x86-64 Linux. The source also passes its tests on ARM64 and RISC-V under rustc', 'Any that Go runs on, 32-bit and big-endian tested'),
     ('Callable from Go', 'no', 'No, and none planned', 'Native'),
+    ('Formal verification', 'yes', 'The code itself is proved against its contracts, and those against EthLib', 'A draft pull request, #272: Lean models tied to EthLib, a proved model of the hasher, and tests that hold the Go code to them'),
     ('Production use', 'no', 'None yet', 'Used across Ethereum tooling'),
 ]
 BLOCKERS = [
@@ -374,6 +386,7 @@ def adoption_page():
 
 <h2 id="features">Feature by feature against dynamic-ssz</h2>
 <div class="scroll"><table class="t"><tr><th>Feature</th><th>Ours</th><th>How</th><th>dynamic-ssz</th></tr>{tr}</table></div>
+<p>We compared with dynamic-ssz v1.4.0 and its main branch of 19 December, commit 1f48646. Its author is working on formal verification too: <a href="https://github.com/pk910/dynamic-ssz/pull/272">draft pull request #272</a> has machine-checked Lean models of his codecs and hasher, tied to EthLib, and tests that compare the Go code with them.</p>
 
 <h2>Where it already makes sense</h2>
 <h3>As a referee for other libraries</h3>
