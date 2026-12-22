@@ -1,0 +1,435 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from std.List use List, [], ◌∷◌, ◌++◌, map, map-append, append-nil, append_assoc
+from std.Bool use false, true, cond
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from native.List use length-take_of_le, take-append-drop, get_elem?, set, length-append, take_left, drop_left, take_of_length-le, drop_of_length-le, length, take, drop, length-map
+from native.Bool use ltb
+from native.Nat use pow-suc, pow-le-pow_right, div-add-mod, div-le_self, mod-eq_of_lt, mul-le-mul_right, mul_comm, mul_assoc, mul-add
+from package.Rattle.ssz.specs use Schema, Value, Tree, root, pair, zero_root, tree_root, basic, build_tree, write_value
+from package.Rattle.ssz.specs use depth, capacity, reduce_nodes, full_depth, values, chunks, chunk_roots, chunk_count, chunks_length, empty_tree
+from package.Rattle.ssz.specs use Schedule, Id, Sound, Extends, Holds, Forest, Builds, Adds, table, fetch
+from package.Rattle.ssz.specs.Structs use forest_keep, forest_snoc
+from package.Rattle.ssz.specs.StructsList use uniform_writes, uniform_trees, uniform_trees_length, joined, Widths, joined_length, uniform_count, chunks_split, chunks_front
+
+-- A subtree of a cached list, with the hashes that it keeps: a run of items under `d` levels, or two halves.
+-- An empty subtree of any depth is a run of no items.
+pub data Shape (A : Type 0) : Type 0 where
+    run : ℕ → List A → Option (List ℕ) → Shape A
+    halves : ℕ → Shape A → Shape A → Option (List ℕ) → Shape A
+
+-- What a node's fields make.
+abbrev pub shape : {A : Type 0} → List A → Option (Shape A × Shape A) → ℕ → Option (List ℕ) → Shape A
+shape xs none d h = run d xs h
+shape xs (some lr) d h = halves d lr.0 lr.1 h
+
+abbrev pub items : {A : Type 0} → Shape A → List A
+items (run _ xs _) = xs
+items (halves _ l r _) = items l ++ items r
+
+abbrev pub height : {A : Type 0} → Shape A → ℕ
+height (run d _ _) = d
+height (halves d _ _ _) = d
+
+abbrev pub kept : {A : Type 0} → Shape A → Option (List ℕ)
+kept (run _ _ h) = h
+kept (halves _ _ _ h) = h
+
+-- The leaves of the tree of some items of schema `s`: the chunks of their bytes for basic ones, else their own trees.
+abbrev pub leaves : Schema → List Value → List Tree
+leaves s vs = cond (basic s) (chunk_roots (joined (uniform_writes s (values vs)).1)) (uniform_trees s vs)
+
+-- How many items of `w` bytes share a leaf.
+abbrev pub pack : Schema → ℕ → ℕ
+pack s w = cond (basic s) (32 / w) 1
+
+-- Every item writes, at the width.
+abbrev pub Sized : Schema → ℕ → List Value → Type 0
+Sized s w vs = let a = uniform_writes s (values vs) in a.0 × Widths w a.1
+
+-- The tree that a subtree stands for, whatever hashes it keeps.
+abbrev pub tree : {A : Type 0} → Schema → (A → Value) → Shape A → Tree
+tree s v sh = tree_root (height sh) (leaves s (map v (items sh)))
+
+-- Both halves one level down, the left one full unless the right one is empty, and no run larger than its tree. It
+-- says nothing of the items themselves, so a write to one keeps it.
+abbrev pub Good : {A : Type 0} → Schema → ℕ → Shape A → Type 0
+Good s w (run d xs h) = (length xs ≤ pack s w * 2 ^ d) × (d ≤ 64) × ((length xs ≡ 0) ⊎ (d < 16))
+Good s w (halves d l r h) = Good s w l × Good s w r × (d ≡ suc (height l)) × (height r ≡ height l) × (d ≤ 64) ×
+    ((items r ≡ []) ⊎ (length (items l) ≡ pack s w * 2 ^ height l))
+
+-- The trees of the nodes that keep no hash, children first, not looking below a node that keeps one.
+abbrev pub stale : {A : Type 0} → Schema → (A → Value) → Shape A → List Tree
+stale s v (run d xs (some h)) = []
+stale s v (run d xs none) = [ tree s v (run d xs none) ]
+stale s v (halves d l r (some h)) = []
+stale s v (halves d l r none) = (stale s v l ++ stale s v r) ++ [ tree s v (halves d l r none) ]
+
+-- The same subtree with every one of those hashes kept.
+abbrev pub filled : {A : Type 0} → Schema → (A → Value) → Shape A → Shape A
+filled s v (run d xs (some h)) = run d xs (some h)
+filled s v (run d xs none) = run d xs (some (root (tree s v (run d xs none))))
+filled s v (halves d l r (some h)) = halves d l r (some h)
+filled s v (halves d l r none) = halves d (filled s v l) (filled s v r) (some (root (tree s v (halves d l r none))))
+
+-- What the item type promises of its width: whole items fill a chunk.
+abbrev pub Item : Schema → ℕ → Type 0
+Item s w = (0 < w) × (basic s ≡ true → 32 % w ≡ 0)
+
+pub filled_same : {A : Type 0} → (s : Schema) (v : A → Value) (sh : Shape A) →
+    (items (filled s v sh) ≡ items sh) × (height (filled s v sh) ≡ height sh)
+filled_same s v (run d xs (some h)) = (refl, refl)
+filled_same s v (run d xs none) = (refl, refl)
+filled_same s v (halves d l r (some h)) = (refl, refl)
+filled_same s v (halves d l r none) = grind (filled_same s v l, filled_same s v r)
+
+pub filled_good : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (sh : Shape A) → Good s w sh → Good s w (filled s v sh)
+filled_good s w v (run d xs (some h)) ok = ok
+filled_good s w v (run d xs none) ok = ok
+filled_good s w v (halves d l r (some h)) ok = ok
+filled_good s w v (halves d l r none) ok =
+    let a = filled_same s v l in let b = filled_same s v r in
+    (filled_good s w v l ok.0, filled_good s w v r ok.1, grind, grind, ok.4, grind)
+
+trees_append : (s : Schema) (xs ys : List Value) → uniform_trees s (xs ++ ys) ≡ uniform_trees s xs ++ uniform_trees s ys
+trees_append s [] ys = refl
+trees_append s (x ∷ xs) ys = ap (λ r. build_tree s x false [] ∷ r) (trees_append s xs ys)
+
+pub writes_append : (s : Schema) (xs ys : List Value) →
+    (uniform_writes s (values (xs ++ ys))).1 ≡ (uniform_writes s (values xs)).1 ++ (uniform_writes s (values ys)).1
+writes_append s [] ys = refl
+writes_append s (x ∷ xs) ys = ap (λ r. (write_value s x).1 ∷ r) (writes_append s xs ys)
+
+joined_append : (xs ys : List (List ℕ)) → joined (xs ++ ys) ≡ joined xs ++ joined ys
+joined_append [] ys = refl
+joined_append (x ∷ xs) ys = ap (λ r. x ++ r) (joined_append xs ys) ∙ sym (append_assoc x (joined xs) (joined ys))
+
+-- Runs of whole leaves follow one another.
+whole : (w : ℕ) → 0 < w → 32 % w ≡ 0 → 32 / w * w ≡ 32
+whole w pos ok = grind (div-add-mod 32 w)
+
+wire_length : (s : Schema) (w : ℕ) (xs : List Value) → Sized s w xs → length (joined (uniform_writes s (values xs)).1) ≡ length xs * w
+wire_length s w xs ok = grind (joined_length w (uniform_writes s (values xs)).1 ok.1, uniform_count s xs)
+
+chunk_append : (a b : List ℕ) (k : ℕ) → length a ≡ 32 * k → chunk_roots (a ++ b) ≡ chunk_roots a ++ chunk_roots b
+chunk_append a b k len =
+    let count : chunk_count (length (a ++ b)) ≡ k + chunk_count (length b) = omega only (length-append a b, len) in
+    let mine : chunk_count (length a) ≡ k = omega only (len) in
+    let split = chunks_split (a ++ b) k (chunk_count (length b)) in
+    let front = chunks_front (a ++ b) k k omega in
+    let t : take (32 * k) (a ++ b) ≡ a = grind (take_left a b, len) in
+    let r : drop (32 * k) (a ++ b) ≡ b = grind (drop_left a b, len) in
+    grind (count, mine, split, front, t, r)
+
+pub leaves_append : (s : Schema) (w k : ℕ) (xs ys : List Value) → Item s w → Sized s w xs → length xs ≡ pack s w * k →
+    leaves s (xs ++ ys) ≡ leaves s xs ++ leaves s ys
+leaves_append s w k xs ys it ok full = elim (basic s) as (λ b. basic s ≡ b → leaves s (xs ++ ys) ≡ leaves s xs ++ leaves s ys) [
+    false ↦ λ e. grind (trees_append s xs ys)
+  | true ↦ λ e.
+      let a = joined (uniform_writes s (values xs)).1 in let b = joined (uniform_writes s (values ys)).1 in
+      let len : length a ≡ 32 * k = grind (wire_length s w xs ok, whole w it.0 (it.1 e)) in
+      let j : joined (uniform_writes s (values (xs ++ ys))).1 ≡ a ++ b = grind (writes_append s xs ys, joined_append (uniform_writes s (values xs)).1 (uniform_writes s (values ys)).1) in
+      grind (chunk_append a b k len, j) ] refl
+
+pub leaves_length : (s : Schema) (w k : ℕ) (xs : List Value) → Item s w → Sized s w xs → length xs ≤ pack s w * k → length (leaves s xs) ≤ k
+leaves_length s w k xs it ok le = elim (basic s) as (λ b. basic s ≡ b → length (leaves s xs) ≤ k) [
+    false ↦ λ e. grind (uniform_trees_length s xs)
+  | true ↦ λ e.
+      let a = joined (uniform_writes s (values xs)).1 in let m = 32 / w in
+      let len = wire_length s w xs ok in
+      let more : length xs * w ≤ (m * k) * w = mul-le-mul_right w (grind (le, e)) in
+      let same : (m * k) * w ≡ 32 * k = grind (whole w it.0 (it.1 e), mul_comm m k, mul_assoc k m w) in
+      let count : chunk_count (length a) ≤ k = omega only (len, more, same) in
+      grind (chunks_length a (chunk_count (length a)), count) ] refl
+
+pub leaves_full : (s : Schema) (w k : ℕ) (xs : List Value) → Item s w → Sized s w xs → length xs ≡ pack s w * k → length (leaves s xs) ≡ k
+leaves_full s w k xs it ok eq = elim (basic s) as (λ b. basic s ≡ b → length (leaves s xs) ≡ k) [
+    false ↦ λ e. grind (uniform_trees_length s xs)
+  | true ↦ λ e.
+      let a = joined (uniform_writes s (values xs)).1 in
+      let len : length a ≡ 32 * k = grind (wire_length s w xs ok, whole w it.0 (it.1 e)) in
+      let count : chunk_count (length a) ≡ k = omega only (len) in
+      grind (chunks_length a (chunk_count (length a)), count) ] refl
+
+pub leaves_none : (s : Schema) → leaves s [] ≡ []
+unfolding chunks
+leaves_none s = elim (basic s) as (λ b. basic s ≡ b → leaves s [] ≡ []) [ false ↦ λ e. grind | true ↦ λ e. rw (e) refl ] refl
+
+-- A tree one level up is its halves' trees, paired.
+pub split_root : (d : ℕ) (xs ys : List Tree) → length xs ≤ 2 ^ d → (ys ≡ []) ⊎ (length xs ≡ 2 ^ d) →
+    root (tree_root (suc d) (xs ++ ys)) ≡ pair (root (tree_root d xs)) (root (tree_root d ys))
+unfolding tree_root zero_root
+split_root d [] ys le full = elim full [
+    inl nil ↦ grind (nil, empty_tree d)
+  | inr eq ↦ absurd (omega only (eq, pow-le-pow_right {n = 2} omega {i = 0} {j = d} omega)) ]
+split_root d (x ∷ xs) ys le full = elim full [
+    inl nil ↦ grind (nil, append-nil (x ∷ xs), take_of_length-le (x ∷ xs) {i = 2 ^ d} le, drop_of_length-le (x ∷ xs) {i = 2 ^ d} le)
+  | inr eq ↦ grind (take_left (x ∷ xs) ys, drop_left (x ∷ xs) ys, eq) ]
+
+sized_append : (s : Schema) (w : ℕ) (xs ys : List Value) → Sized s w xs → Sized s w ys → Sized s w (xs ++ ys)
+sized_append s w [] ys a b = b
+sized_append s w (x ∷ xs) ys a b = let r = sized_append s w xs ys (a.0.1, a.1.1) b in ((a.0.0, r.0), (a.1.0, r.1))
+
+sized_front : (s : Schema) (w : ℕ) (xs ys : List Value) → Sized s w (xs ++ ys) → Sized s w xs
+sized_front s w [] ys a = (tt, tt)
+sized_front s w (x ∷ xs) ys a = let r = sized_front s w xs ys (a.0.1, a.1.1) in ((a.0.0, r.0), (a.1.0, r.1))
+
+sized_back : (s : Schema) (w : ℕ) (xs ys : List Value) → Sized s w (xs ++ ys) → Sized s w ys
+sized_back s w [] ys a = a
+sized_back s w (x ∷ xs) ys a = sized_back s w xs ys (a.0.1, a.1.1)
+
+-- The items of two halves write exactly when each half's do.
+pub sized_halves : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs ys : List A) →
+    (Sized s w (map v xs) → Sized s w (map v ys) → Sized s w (map v (xs ++ ys))) ×
+    (Sized s w (map v (xs ++ ys)) → Sized s w (map v xs) × Sized s w (map v ys))
+sized_halves s w v xs ys = let cat = map-append v xs ys in
+    ((λ a b. subst (λ x. Sized s w x) (sym cat) (sized_append s w (map v xs) (map v ys) a b)),
+     (λ a. let b = subst (λ x. Sized s w x) cat a in (sized_front s w (map v xs) (map v ys) b, sized_back s w (map v xs) (map v ys) b)))
+
+-- A subtree's items are no more than its tree holds.
+pub good_small : {A : Type 0} → (s : Schema) (w : ℕ) (sh : Shape A) → Good s w sh → length (items sh) ≤ pack s w * 2 ^ height sh
+good_small s w (run d xs h) ok = ok.0
+good_small s w (halves d l r h) ok =
+    let a = good_small s w l ok.0 in let b = good_small s w r ok.1 in
+    let k = pack s w in let c = 2 ^ height l in
+    let twice : k * 2 ^ height (halves d l r h) ≡ k * c + k * c = grind (ok.2, pow-suc 2 (height l), mul-add k c c) in
+    let small : length (items r) ≤ k * c = grind (b, ok.3) in
+    omega only (length-append (items l) (items r), a, small, twice)
+
+-- A node's root is its halves' roots, paired.
+pub halves_root : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (d : ℕ) (l r : Shape A) (h : Option (List ℕ)) → Item s w →
+    Good s w (halves d l r h) → Sized s w (map v (items l)) →
+    root (tree s v (halves d l r h)) ≡ pair (root (tree s v l)) (root (tree s v r))
+halves_root s w v d l r h it ok sized =
+    let e = height l in let xs = map v (items l) in let ys = map v (items r) in
+    let len = length-map (items l) v in
+    let small = leaves_length s w (2 ^ e) xs it sized (grind (len, good_small s w l ok.0)) in
+    let cat : map v (items l ++ items r) ≡ xs ++ ys = map-append v (items l) (items r) in
+    let split : leaves s (xs ++ ys) ≡ leaves s xs ++ leaves s ys = elim ok.5 [
+        inl nil ↦ grind (nil, append-nil xs, leaves_none s, append-nil (leaves s xs))
+      | inr eq ↦ leaves_append s w (2 ^ e) xs ys it sized (grind (len, eq)) ] in
+    let full : (leaves s ys ≡ []) ⊎ (length (leaves s xs) ≡ 2 ^ e) = elim ok.5 [
+        inl nil ↦ inl (grind (nil, leaves_none s))
+      | inr eq ↦ inr (leaves_full s w (2 ^ e) xs it sized (grind (len, eq))) ] in
+    let two = split_root e (leaves s xs) (leaves s ys) small full in
+    grind (two, split, cat, ok.2, ok.3)
+
+-- What planning a subtree leaves: a sound plan with the old one's rows, the refs so far and those of the stale nodes,
+-- and the subtree's own row.
+abbrev pub Planned : Schedule → Schedule → List Id → List Tree → Id → Tree → Type 0
+Planned p q ids ts i t = Sound q × Extends (table p) (table q) × Forest (table q) ids ts × Holds (table q) i (root t)
+
+-- A node that keeps its hash is one row, and adds nothing to store.
+pub plan_kept : (p q : Schedule) (ids : List Id) (ts : List Tree) (i : Id) (h : List ℕ) (t : Tree) →
+    Forest (table p) ids ts → h ≡ root t → Adds p q i h → Planned p q ids (ts ++ []) i t
+plan_kept p q ids ts i h t f same a =
+    (a.0, a.1, subst (λ x. Forest (table q) ids x) (sym (append-nil ts)) (forest_keep (table p) (table q) ids ts a.1 f), grind (a.3))
+
+-- A stale run's root is a new row, to be stored.
+pub plan_run : (p q : Schedule) (ids : List Id) (ts : List Tree) (i : Id) (t : Tree) →
+    Forest (table p) ids ts → Builds p q i (root t) → Planned p q (ids ++ [ i ]) (ts ++ [ t ]) i t
+plan_run p q ids ts i t f b =
+    (b.0, b.1, forest_snoc (table q) ids ts i t (forest_keep (table p) (table q) ids ts b.1 f) b.2, b.2)
+
+-- Stale halves come after their halves' stale nodes.
+pub plan_halves : (p q r t : Schedule) (ids jds : List Id) (ts ls rs : List Tree) (a b i : Id) (x y u : Tree) →
+    Planned p q ids (ts ++ ls) a x → Planned q r jds ((ts ++ ls) ++ rs) b y →
+    Adds r t i (pair (fetch (table r) a) (fetch (table r) b)) → root u ≡ pair (root x) (root y) →
+    Planned p t (jds ++ [ i ]) (ts ++ ((ls ++ rs) ++ [ u ])) i u
+plan_halves p q r t ids jds ts ls rs a b i x y u one two add same =
+    let left = two.1 a (root x) one.3 in
+    let own : Holds (table t) i (root u) = grind (add.3, left, two.3, same) in
+    let grown = forest_snoc (table t) jds ((ts ++ ls) ++ rs) i u (forest_keep (table r) (table t) jds ((ts ++ ls) ++ rs) add.1 two.2) own in
+    let order : ((ts ++ ls) ++ rs) ++ [ u ] ≡ ts ++ ((ls ++ rs) ++ [ u ]) =
+        grind (append_assoc ts ls rs, append_assoc ts (ls ++ rs) [ u ]) in
+    (add.0, (λ j h hit. add.1 j h (two.1 j h (one.1 j h hit))), subst (λ z. Forest (table t) (jds ++ [ i ]) z) order grown, own)
+
+-- How far down a subtree goes.
+abbrev pub size : {A : Type 0} → Shape A → ℕ
+size (run _ _ _) = 0
+size (halves _ l r _) = suc (size l + size r)
+
+-- A node, by its fields: what is stale below it, and its halves with those hashes kept.
+abbrev pub below : {A : Type 0} → Schema → (A → Value) → Option (Shape A × Shape A) → List Tree
+below s v none = []
+below s v (some lr) = stale s v lr.0 ++ stale s v lr.1
+
+abbrev pub fill_kids : {A : Type 0} → Schema → (A → Value) → Option (Shape A × Shape A) → Option (Shape A × Shape A)
+fill_kids s v none = none
+fill_kids s v (some lr) = some (filled s v lr.0, filled s v lr.1)
+
+pub shape_kept : {A : Type 0} → (xs : List A) (k : Option (Shape A × Shape A)) (d : ℕ) (h : Option (List ℕ)) → kept (shape xs k d h) ≡ h
+shape_kept xs none d h = refl
+shape_kept xs (some lr) d h = refl
+
+pub stale_node : {A : Type 0} → (s : Schema) (v : A → Value) (xs : List A) (k : Option (Shape A × Shape A)) (d : ℕ) →
+    let n = shape xs k d none in let h = root (tree s v n) in
+    (stale s v n ≡ below s v k ++ [ tree s v n ]) × (filled s v n ≡ shape xs (fill_kids s v k) d (some h)) ×
+    (root (tree s v (shape xs (fill_kids s v k) d (some h))) ≡ h)
+stale_node s v xs none d = (refl, refl, refl)
+stale_node s v xs (some lr) d = (refl, refl, grind (filled_same s v lr.0, filled_same s v lr.1))
+
+-- A node that keeps its hash has nothing stale, and stays as it is.
+pub kept_same : {A : Type 0} → (s : Schema) (v : A → Value) (sh : Shape A) (h : List ℕ) → kept sh ≡ some h →
+    (stale s v sh ≡ []) × (filled s v sh ≡ sh)
+kept_same s v (run d xs (some x)) h e = (refl, refl)
+kept_same s v (run d xs none) h e = absurd (grind (e))
+kept_same s v (halves d l r (some x)) h e = (refl, refl)
+kept_same s v (halves d l r none) h e = absurd (grind (e))
+
+pub filled_kept : {A : Type 0} → (s : Schema) (v : A → Value) (sh : Shape A) → (h : List ℕ) × (kept (filled s v sh) ≡ some h)
+filled_kept s v (run d xs (some x)) = (x, refl)
+filled_kept s v (run d xs none) = (_, refl)
+filled_kept s v (halves d l r (some x)) = (x, refl)
+filled_kept s v (halves d l r none) = (_, refl)
+
+-- The roots of a left half's stale nodes come first, then the right's, then the node's own.
+pub roots_order : (ls rs : List Tree) (t : Tree) (rest : List (List ℕ)) →
+    (map root ((ls ++ rs) ++ [ t ]) ++ rest ≡ map root (ls ++ rs) ++ (root t ∷ rest)) ×
+    ((more : List (List ℕ)) → map root (ls ++ rs) ++ more ≡ map root ls ++ (map root rs ++ more))
+roots_order ls rs t rest =
+    (grind (map-append root (ls ++ rs) [ t ], append_assoc (map root (ls ++ rs)) [ root t ] rest),
+     λ more. grind (map-append root ls rs, append_assoc (map root ls) (map root rs) more))
+
+pub roots_last : (ts : List Tree) (t : Tree) (rest : List (List ℕ)) → map root (ts ++ [ t ]) ++ rest ≡ map root ts ++ (root t ∷ rest)
+roots_last ts t rest = grind (map-append root ts [ t ], append_assoc (map root ts) [ root t ] rest)
+
+-- `2 ^ d` leaves are `d` levels.
+pub pow_grows : (a b : ℕ) → a < b → 2 ^ a < 2 ^ b
+pow_grows a b lt = omega only (pow-suc 2 a, pow-le-pow_right {n = 2} omega {i = suc a} {j = b} lt,
+    pow-le-pow_right {n = 2} omega {i = 0} {j = a} omega)
+
+depth_of_pow : (d : ℕ) → depth (2 ^ d) ≡ d
+depth_of_pow d =
+    let e = depth (2 ^ d) in let same = full_depth (2 ^ d) (d, refl) in
+    let cases : (e < d) ⊎ ((e ≡ d) ⊎ (d < e)) = omega in
+    elim cases [
+        inl lt ↦ absurd (omega only (pow_grows e d lt, same))
+      | inr (inl eq) ↦ eq
+      | inr (inr gt) ↦ absurd (omega only (pow_grows d e gt, same)) ]
+
+pub run_reduced : (d : ℕ) (ts : List Tree) → length ts ≤ 2 ^ d → reduce_nodes ts (2 ^ d) ≡ tree_root d ts
+run_reduced d ts le =
+    let c : capacity (2 ^ d) ts ≡ 2 ^ d = grind (le) in grind (c, depth_of_pow d)
+
+pub kept_some : {A : Type 0} → (s : Schema) (v : A → Value) (sh : Shape A) → elim (kept sh) [ some _ ↦ true | none ↦ false ] ≡ true →
+    (stale s v sh ≡ []) × (filled s v sh ≡ sh)
+kept_some s v (run d xs (some x)) e = (refl, refl)
+kept_some s v (run d xs none) e = absurd (grind (e))
+kept_some s v (halves d l r (some x)) e = (refl, refl)
+kept_some s v (halves d l r none) e = absurd (grind (e))
+
+-- What a root leaves of a subtree: its items, its height, and a shape that is still good.
+abbrev pub Same : {A : Type 0} → Schema → ℕ → Shape A → Shape A → Type 0
+Same s w a b = (items b ≡ items a) × (height b ≡ height a) × Good s w b
+
+-- Reading and writing one item of two runs.
+pub at_front : {A : Type 0} → (xs ys : List A) (i : ℕ) → i < length xs → get_elem? (xs ++ ys) i ≡ get_elem? xs i
+at_front [] ys i lt = absurd omega
+at_front (x ∷ xs) ys zero lt = refl
+at_front (x ∷ xs) ys (suc i) lt = at_front xs ys i omega
+
+pub at_back : {A : Type 0} → (xs ys : List A) (i : ℕ) → length xs ≤ i → get_elem? (xs ++ ys) i ≡ get_elem? ys (i - length xs)
+at_back [] ys i le = grind
+at_back (x ∷ xs) ys zero le = absurd omega
+at_back (x ∷ xs) ys (suc i) le =
+    let step : suc i - length (x ∷ xs) ≡ i - length xs = omega in grind (at_back xs ys i omega, step)
+
+pub set_front : {A : Type 0} → (xs ys : List A) (i : ℕ) (a : A) → i < length xs → set (xs ++ ys) i a ≡ set xs i a ++ ys
+set_front [] ys i a lt = absurd omega
+set_front (x ∷ xs) ys zero a lt = refl
+set_front (x ∷ xs) ys (suc i) a lt = ap (λ r. x ∷ r) (set_front xs ys i a omega)
+
+pub set_back : {A : Type 0} → (xs ys : List A) (i : ℕ) (a : A) → length xs ≤ i → set (xs ++ ys) i a ≡ xs ++ set ys (i - length xs) a
+set_back [] ys i a le = grind
+set_back (x ∷ xs) ys zero a le = absurd omega
+set_back (x ∷ xs) ys (suc i) a le =
+    let step : suc i - length (x ∷ xs) ≡ i - length xs = omega in grind (set_back xs ys i a omega, step)
+
+pub at_end : {A : Type 0} → (xs : List A) (i : ℕ) → length xs ≤ i → get_elem? xs i ≡ none
+at_end [] i le = refl
+at_end (x ∷ xs) zero le = absurd omega
+at_end (x ∷ xs) (suc i) le = at_end xs i omega
+
+-- Whatever hash a node keeps, its items and its shape are the same.
+pub shape_same : {A : Type 0} → (s : Schema) (w : ℕ) (xs : List A) (k : Option (Shape A × Shape A)) (d : ℕ) (h j : Option (List ℕ)) →
+    (items (shape xs k d h) ≡ items (shape xs k d j)) × (height (shape xs k d h) ≡ d) × (Good s w (shape xs k d h) → Good s w (shape xs k d j))
+shape_same s w xs none d h j = (refl, refl, λ g. g)
+shape_same s w xs (some lr) d h j = (refl, refl, λ g. g)
+
+-- The smaller of a limit and a count.
+abbrev pub fit : ℕ → ℕ → ℕ
+fit most n = elim (ltb most n) [ true ↦ most | false ↦ n ]
+
+pub fit_cases : (most n : ℕ) → ((most < n) × (fit most n ≡ most)) ⊎ ((n ≤ most) × (fit most n ≡ n))
+fit_cases most n = let c : (most < n) ⊎ (n ≤ most) = omega in elim c [ inl lt ↦ inl (lt, grind (lt)) | inr le ↦ inr (le, grind (le)) ]
+
+-- Halves cut where the left one is full, or where the items end.
+pub good_cut : {A : Type 0} → (s : Schema) (w d : ℕ) (xs : List A) (l r : Shape A) → suc d ≤ 64 →
+    let cut = fit (pack s w * 2 ^ d) (length xs) in
+    items l ≡ take cut xs → items r ≡ drop cut xs → height l ≡ d → height r ≡ d → Good s w l → Good s w r →
+    (items (halves (suc d) l r none) ≡ xs) × Good s w (halves (suc d) l r none)
+good_cut s w d xs l r le il ir hl hr gl gr =
+    let most = pack s w * 2 ^ d in let cut = fit most (length xs) in
+    let full : (items r ≡ []) ⊎ (length (items l) ≡ pack s w * 2 ^ height l) = elim (fit_cases most (length xs)) [
+        inl c ↦ inr (grind (il, hl, c.1, length-take_of_le most xs (omega only (c.0))))
+      | inr c ↦ inl (grind (ir, c.1, drop_of_length-le xs {i = length xs} omega)) ] in
+    (grind (il, ir, take-append-drop cut xs), (gl, gr, omega only (hl), omega only (hl, hr), le, full))
+
+-- An empty subtree above the leaves splits into two.
+pub good_split : (A : Type 0) (s : Schema) (w d : ℕ) → suc d ≤ 64 → Good {A = A} s w (halves (suc d) (run d [] none) (run d [] none) none)
+good_split A s w d le = ((omega, omega, inl refl), (omega, omega, inl refl), refl, refl, le, inl refl)
+
+-- One more item goes to the left half until that is full, and then to the right one.
+pub good_left : {A : Type 0} → (s : Schema) (w d : ℕ) (l r m : Shape A) (x : A) (h : Option (List ℕ)) → Good s w (halves d l r h) →
+    length (items l) < pack s w * 2 ^ height l → items m ≡ items l ++ [ x ] → height m ≡ height l → Good s w m →
+    (items (halves d m r none) ≡ (items l ++ items r) ++ [ x ]) × Good s w (halves d m r none)
+good_left s w d l r m x h ok lt im hm gm =
+    let nil : items r ≡ [] = elim ok.5 [ inl e ↦ e | inr e ↦ absurd (omega only (e, lt)) ] in
+    (grind (im, nil, append-nil (items l), append-nil (items l ++ [ x ])), (gm, ok.1, grind (ok.2, hm), grind (ok.3, hm), ok.4, inl nil))
+
+pub good_right : {A : Type 0} → (s : Schema) (w d : ℕ) (l r m : Shape A) (x : A) (h : Option (List ℕ)) → Good s w (halves d l r h) →
+    pack s w * 2 ^ height l ≤ length (items l) → items m ≡ items r ++ [ x ] → height m ≡ height r → Good s w m →
+    (items (halves d l m none) ≡ (items l ++ items r) ++ [ x ]) × Good s w (halves d l m none)
+good_right s w d l r m x h ok le im hm gm =
+    let small = good_small s w l ok.0 in let full : length (items l) ≡ pack s w * 2 ^ height l = omega only (small, le) in
+    (grind (im, append_assoc (items l) (items r) [ x ]), (ok.0, gm, ok.2, grind (ok.3, hm), ok.4, inr full))
+
+pub wires_append : (s : Schema) (xs ys : List Value) →
+    joined (uniform_writes s (values (xs ++ ys))).1 ≡ joined (uniform_writes s (values xs)).1 ++ joined (uniform_writes s (values ys)).1
+wires_append s xs ys = ap joined (writes_append s xs ys) ∙ joined_append (uniform_writes s (values xs)).1 (uniform_writes s (values ys)).1
+
+pub filled_items : {A : Type 0} → (s : Schema) (v : A → Value) (xs : List A) (k : Option (Shape A × Shape A)) (d : ℕ) (h : Option (List ℕ)) →
+    items (shape xs (fill_kids s v k) d h) ≡ items (shape xs k d h)
+filled_items s v xs none d h = refl
+filled_items s v xs (some lr) d h = grind (filled_same s v lr.0, filled_same s v lr.1)
+
+-- Halves that changed only in the hashes that they keep.
+pub same_halves : {A : Type 0} → (s : Schema) (w d : ℕ) (l r m n : Shape A) (h j : Option (List ℕ)) → Good s w (halves d l r h) →
+    Same s w l m → Same s w r n → Same s w (halves d l r h) (halves d m n j)
+same_halves s w d l r m n h j ok a b =
+    let full : (items n ≡ []) ⊎ (length (items m) ≡ pack s w * 2 ^ height m) = elim ok.5 [ inl e ↦ inl (b.0 ∙ e) | inr e ↦ inr (grind (e, a.0, a.1)) ] in
+    (grind (a.0, b.0), refl, (a.2, b.2, grind (ok.2, a.1), grind (ok.3, a.1, b.1), ok.4, full))
+
+pub same_self : {A : Type 0} → (s : Schema) (w : ℕ) (sh : Shape A) → Good s w sh → Same s w sh sh
+same_self s w sh ok = (refl, refl, ok)
+
+pub good_deep : {A : Type 0} → (s : Schema) (w : ℕ) (sh : Shape A) → Good s w sh → height sh ≤ 64
+good_deep s w (run d xs h) ok = ok.1
+good_deep s w (halves d l r h) ok = ok.4
+
+-- One more item in a run.
+pub good_more : {A : Type 0} → (s : Schema) (w d : ℕ) (xs : List A) (x : A) → d < 16 → suc (length xs) ≤ pack s w * 2 ^ d →
+    Good s w (run d (xs ++ [ x ]) none)
+good_more s w d xs x small le = let n : length (xs ++ [ x ]) ≡ suc (length xs) = omega only (length-append xs [ x ]) in
+    (omega only (n, le), omega, inr small)
+
+-- `room` in 128 bits doesn't wrap.
+pub room_fits : (s : Schema) (w d : ℕ) → Item s w → d ≤ 64 → pack s w * 2 ^ d % 2 ^ 128 ≡ pack s w * 2 ^ d
+room_fits s w d it le =
+    let small : pack s w ≤ 32 = elim (basic s) as (λ b. basic s ≡ b → pack s w ≤ 32) [
+        false ↦ λ e. grind (e) | true ↦ λ e. let q = div-le_self 32 w in grind (e, q) ] refl in
+    let a = mul-le-mul_right (2 ^ d) small in
+    let b = pow-le-pow_right {n = 2} omega {i = d} {j = 64} le in
+    mod-eq_of_lt (omega only (a, b))
