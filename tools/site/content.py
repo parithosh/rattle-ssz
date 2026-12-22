@@ -1,31 +1,38 @@
 """Narrative pages for the rattle-ssz site: overview, proofs, adoption, appendix."""
 import csv, json, math, os, re
-from build import verdicts, esc, CASES, OPS, CNAME, ONAME, US, fmt_ns, lang, med, ROOT
+from build import (esc, CASES, OPS, CNAME, ONAME, US, DATA, VERSION, fmt_ns, lang, med, ROOT, raw, ratio, against_libssz, tally, forest, hbars, panels)
 
-EV = os.path.join(ROOT, 'docs/evidence/tamper-' + os.environ.get('EVIDENCE', '5e893fe'))
+EV = os.path.join(ROOT, 'docs/evidence/tamper-' + os.environ.get('EVIDENCE', 'c78a6d7'))
+TAMPER = os.environ.get('TAMPER', os.environ.get('EVIDENCE', 'c78a6d7'))  # an older full run, while the newest is under way
+TV = os.path.join(ROOT, 'docs/evidence/tamper-' + TAMPER)
 GH = 'https://github.com/parithosh/rattle-ssz/blob/' + os.environ.get('SITE_COMMIT', 'main')
 
 def src_stats():
+    """Functions in the library itself: all, with a contract of their own, proved to terminate, machine code."""
     import glob
     fns = contracted = total = asm = 0
-    for f in glob.glob(os.path.join(ROOT, 'src/*.rt')) + glob.glob(os.path.join(ROOT, 'src/packed/*.rt')):
+    for f in glob.glob(os.path.join(ROOT, 'src/**/*.rt'), recursive=True):
+        if 'test' in f or 'examples' in f: continue
         lines = open(f).read().splitlines()
         for i, l in enumerate(lines):
             if re.match(r'\s*(pub(\(crate\))? )?(asm )?fn \w', l):
                 fns += 1; asm += ' asm fn ' in f' {l.strip()} '
                 j, hdr = i, []
-                while j < len(lines) and not lines[j].rstrip().endswith('{') and not lines[j].strip().startswith('{'):
+                while j < len(lines) and not lines[j].rstrip().endswith(('{', ';')) and not lines[j].strip().startswith('{'):
                     hdr.append(lines[j]); j += 1
                 hdr.append(lines[j] if j < len(lines) else '')
                 contracted += bool(re.search(r'\b(ensures|requires)\b', ' '.join(hdr)))
-                k = i - 1
+                k, tot = i - 1, False
                 while k >= 0 and lines[k].strip().startswith(('#[', '//')):
-                    total += '#[total]' in lines[k]; k -= 1
+                    tot |= '#[total]' in lines[k]; k -= 1
+                total += tot
     return fns, contracted, total, asm
+
+CONTROL = ('S0', 'C0', 'C6')  # the unchanged tree twice, and a wrong hint that must not matter
 
 def excerpt(r):
     """The checker's own words, from the log of that run."""
-    txt = open(os.path.join(EV, r['id'] + '.log')).read()
+    txt = open(os.path.join(TV, r['id'] + '.log')).read()
     if r['layer'] == 'spec':
         summ = (re.findall(r'\d+ libraries checked together: .*', txt) or [''])[-1]
         diag = [re.sub(r'^.*?/tmp\.[A-Za-z0-9]+/', '', l) for l in txt.splitlines() if re.search(r': [A-Z][A-Za-z]+: ', l)][:4]
@@ -40,7 +47,7 @@ def evidence():
     libs = {m[0]: (int(m[1]), int(m[2])) for m in re.findall(r'library `(\w+)`: (\d+) module\(s\), (\d+) declaration\(s\) admitted, 0 not', spec)}
     tot = re.search(r'(\d+) libraries checked together: (\d+) module\(s\), (\d+) declaration\(s\) admitted, (\d+) not', spec)
     axioms = sorted(set(re.findall(r'axiom: (\S+)', spec)))
-    results = [json.loads(l) for l in open(os.path.join(EV, 'results.jsonl'))]
+    results = [json.loads(l) for l in open(os.path.join(TV, 'results.jsonl'))]
     return libs, [int(x) for x in tot.groups()], axioms, results
 
 SECTION = [('The codec', 'Codec/Canonicality Codec/DecodeFits Codec/Size Codec/DefaultLaws Codec/Aliases'),
@@ -108,7 +115,7 @@ LAYER_CSS = """<style>.layers{display:grid;max-width:820px}.layer{display:grid;g
 .thm{border-top:1px solid var(--line);padding:18px 0 6px}.thm h3{margin:0 0 6px}.thm pre{margin:10px 0 4px;font-size:12px}.thm .why{color:var(--fg-muted);font-size:14px}</style>"""
 ARROW = '<svg width="30" height="44" viewBox="0 0 30 44" aria-hidden="true"><line x1="15" y1="42" x2="15" y2="6" stroke="currentColor" stroke-width="1.3"/><path d="M8 13 L15 4 L22 13" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>'
 
-FILES = ['specs/Lib.antt', 'specs/Lib.antt', 'refine/Decode.antt', 'refine/Merkle.antt', 'refine/Statement.antt', 'specs/Lib.antt', 'refine/Gindex.antt', 'src/sha256.rt']
+FILES = ['specs/Lib.antt', 'specs/Lib.antt', 'refine/Decode.antt', 'refine/Merkle.antt', 'refine/Statement.antt', 'specs/Lib.antt', 'refine/Gindex.antt', 'src/cached.rt', 'src/sha256.rt']
 THEOREMS = [
     ('Integers decode exactly, and wrong lengths are refused',
      'pub round_trip : (width n : ℕ) → n < 256 ^ width → decode width (little_endian width n) ≡ some n\npub rejects : (width : ℕ) (bytes : List ℕ) → (decode width bytes ≡ none) ↔ (length bytes ≢ width)',
@@ -118,10 +125,10 @@ THEOREMS = [
      'Decode what you encoded and you get the value back. Encode what the decoder accepted and you get the same bytes back, so there is exactly one encoding of each value. This holds for nested containers, lists, vectors, bitfields, progressive types and unions, not for a list of test cases.'),
     ('Our decoder says yes and no exactly where EthLib does',
      'pub accepts_all : (ν : Naming) (s : Schema) → Shared s → Valid s → NativeSchema s → (b : List ℕ) → Bytes b → length b < 2 ^ 32\n    → (w : V.Value) → deserialize (desc ν s) (bytes b) ≡ Except-ok-con w → (read_value s b).0 × (embed (read_value s b).1 ≡ w)\npub refusals_all : … → deserialize (desc ν s) (bytes b) ≡ Except-error-con e → decode_kind s b ≡ some (kind e)',
-     'This is the bridge to Ethereum\u2019s own spec. When EthLib\u2019s deserializer accepts a byte string, ours accepts it and produces the same value. When EthLib refuses, ours refuses with the same kind of error. The fast packed decoder that the benchmark uses has the same verdict (unpack_accepts and unpack_refusals).'),
+     'This is the bridge to Ethereum\u2019s own spec. When EthLib\u2019s deserializer accepts a byte string, ours accepts it and produces the same value. When EthLib refuses, ours refuses with the same kind of error. The native structs and the packed record are proved to give the same verdict.'),
     ('Our hash tree root is EthLib\u2019s hash tree root',
      'pub roots_all : PairIsSha → (ν : E.Naming) (s : S.Schema) → C.Shared s → S.NativeSchema s → Widths s → Roots ν s',
-     'For every schema in the domain, the root our tree builder computes equals EthLib\u2019s hashTreeRoot of the same value. The packed hasher, including the AVX-512 kernels, is proved to compute the tree builder\u2019s root, so the chain reaches the code the benchmark runs.'),
+     'For every schema in the domain, the root our tree builder computes equals EthLib\u2019s hashTreeRoot of the same value. The hash planner that the native structs and the packed record use, AVX-512 kernels included, is proved to compute the tree builder\u2019s root. So the chain reaches the code we benchmark.'),
     ('A root commits to its value',
      'pub hash_tree_root_binding : (s : Schema) → C.Shared s → Valid s → NativeSchema s → M.Widths s →\n    (v1 v2 : Value) → Encodable s v1 → Encodable s v2 →\n    hash_tree_root s v1 ≡ hash_tree_root s v2 → (v1 ≡ v2) ⊎ Sha256Collision',
      'Two values of one schema with the same root are the same value, or you have found two different 64-byte messages with one SHA-256 hash. It assumes nothing about SHA-256: a collision is something the proof hands you, not something it rules out. We prove it twice, once by carrying EthLib\u2019s theorem over and once from our own model, and instantiate it for the Deneb, Electra, Fulu and Gloas beacon states.'),
@@ -131,29 +138,34 @@ THEOREMS = [
     ('Generalized indices are EthLib\u2019s, at every input',
      'refine/Gindex.antt: depth, parent, child, concat, sibling, path, branch, helpers\n    each equal to EthLib\u2019s gindexDepth, gindexParent, …, getHelperIndices',
      'Index arithmetic is where off-by-one bugs live. Each of our functions equals EthLib\u2019s at every input, and the code returns an overflow error exactly when the true result does not fit in 64 bits.'),
+    ('A cached state gives the root a fresh one would',
+     'pub fn hash_tree_root(&mut self, …) -> Result<[u8; 32], Error>\n    ensures { value self.new ≡ value self.old × … the contract of the plain struct\u2019s root … }',
+     'A cache is where a hashing bug hides best: one stale hash and the root is wrong. Our cached lists and beacon states carry the same contracts as the plain ones, so after any run of edits, clones and roots they give the root you would get from scratch.'),
     ('SHA-256 is SHA-256, down to the AVX-512 instructions',
      'pub(crate) asm fn digests16(rows: &[u8; 1024], sched: &mut [u32; 1024], start: &[u32; 128], pad: &[u32; 1024], tail: &[u32; 144], out: &mut [u8; 512])\n    requires { Wide.Tail specs.constants pad.now tail.now }\n    ensures { … (out.new ≡ Wide.digests (Wide.compressed (Wide.compressed start.now s specs.constants) pad.now specs.constants)) }\n    for "x86-64-v4+vbmi2+vnni+vpopcntdq" { machine_code [ … ] }',
-     'Our pair hash follows FIPS 180-4 and is proved equal to EthLib\u2019s SHA-256. The AVX-512 kernel above hashes sixteen pairs at once. Rattle checks its machine code against its x86 model instruction by instruction, and specs/Wide.antt proves that every lane of its result is the pair hash. The portable build runs the same function\u2019s Rattle body, which meets the same contract.'),
+     'Our pair hash follows FIPS 180-4 and is proved equal to EthLib\u2019s SHA-256. The AVX-512 kernel below hashes sixteen pairs at once. Rattle checks its machine code against its x86 model instruction by instruction, and specs/Wide.antt proves that every lane of its result is the pair hash. The portable build runs the same function\u2019s Rattle body, which meets the same contract.'),
 ]
 
-def proofs_page(data):
+def proofs_page():
     libs, (nlibs, nmods, ndecl, nnot), axioms, results = evidence()
-    chart, covered, counts, total = coverage_chart(coverage(data))
-    breaks = [r for r in results if not r['id'].endswith('0')]
+    chart, covered, counts, total = coverage_chart(coverage(None))
+    breaks = [r for r in results if r['id'] not in CONTROL]
     caught = sum(r['verdict'] == 'rejected' for r in breaks)
     eth, model, ref = libs['ml'], libs['Rattle'], libs['Refine']
     thms = ''.join(f'<div class="thm"><h3>{esc(t)}</h3><p>{esc(w)}</p><pre>{esc(s)}</pre><div class="muted" style="font-size:13px">In <a href="{GH}/{f}"><code>{f}</code></a></div></div>' for (t, s, w), f in zip(THEOREMS, FILES))
     fns, contracted, total_fns, asm = src_stats()
+    hint = ' A second control breaks something that shouldn\u2019t matter: the hash planner works from a schedule that the code checks as it goes, so a wrong schedule may cost time but not a wrong root, and the build still passes.' if any(r['id'] == 'C6' for r in results) else ''
+    stale = f' These results are from commit {TAMPER}. The run on the current commit is under way.' if TV != EV else ''
     rows = ''
     for r in sorted(results, key=lambda r: ({'spec': 0, 'contract': 1, 'guard': 2}[r['layer']], r['id'])):
-        ctl = r['id'].endswith('0')
+        ctl = r['id'] in CONTROL
         ok = (r['verdict'] == 'passed') if ctl else (r['verdict'] == 'rejected')
         v = ('Passes' if ctl else 'Caught') if ok else ('Fails' if ctl else 'Missed')
         who = {'spec': 'Proof checker', 'contract': 'Rattle build', 'guard': 'Statement guard'}[r['layer']]
         rows += f'<tr><td>{esc(r["what"].replace(" (the first milestone\'s exact-length rule)", ""))}</td><td>{who}</td><td><span class="pill {"ok" if ok else "no"}">{v}</span></td></tr>'
     return f"""{LAYER_CSS}
 <h1>What we proved, and how you can check it</h1>
-<p class="lede">rattle-ssz is checked by machine against EthLib, Ethereum\u2019s own SSZ specification written in Lean. Below: the three layers the proof connects, the eight theorems that carry it, how much of EthLib they reach, the bugs we planted to test the checker, and what the proof leaves to trust.</p>
+<p class="lede">rattle-ssz is checked by machine against EthLib, Ethereum\u2019s own SSZ specification written in Lean. Below: the three layers the proof connects, the nine theorems that carry it, how much of EthLib they reach, the bugs we planted to test the checker, and what the proof leaves to trust.</p>
 <div class="keys">
  <div class="key"><div class="v num">{nnot} of {ndecl:,}</div><div class="d">declarations rejected by the checker, across {nmods} modules</div></div>
  <div class="key"><div class="v num">{covered} of {total - counts["not_applicable"]}</div><div class="d">EthLib proven-property groups that hold for our code in full; {counts["model"]} more for our model only, {counts["partial"]} in part</div></div>
@@ -167,137 +179,231 @@ def proofs_page(data):
  <div class="layer"><div class="n">EthLib, Ethereum\u2019s SSZ specification</div><div class="c">{eth[1]:,} declarations</div><div class="w">ethereum/EthLib at 91199f4, translated from Lean and rechecked here. Its own README calls it \u201ca foundation for a later implementation-refinement proof\u201d. This is that proof.</div></div>
  <div class="link">{ARROW}<div><b>{ref[1]:,} declarations of refinement</b> show our model agrees with EthLib: encoding, decoding and its errors, roots, Merkle proofs, indices, defaults and JSON.</div></div>
  <div class="layer"><div class="n">Our mathematical model of SSZ</div><div class="c">{model[1]:,} declarations</div><div class="w">What encode, decode and hash mean, written as math, with the lemmas about them.</div></div>
- <div class="link">{ARROW}<div><b>Contracts on {contracted} of {fns} functions</b> say what each one computes in terms of the model, and Rattle proves every one. The other {fns - contracted} are destructors and two small helpers. Rattle proves memory safety and freedom from panics for all {fns}, and termination for the {total_fns} marked total.</div></div>
- <div class="layer"><div class="n">The Rust code that runs</div><div class="c">{fns} functions</div><div class="w">Including the packed decoder and hasher the benchmark times, and {asm} AVX-512 SHA-256 kernels proved at the level of machine instructions.</div></div>
+ <div class="link">{ARROW}<div><b>Contracts on {contracted:,} functions</b> say what each one computes in terms of the model, and Rattle proves every one. Most of the other {fns - contracted:,} fill in a trait, whose contract they must meet. Rattle proves memory safety and freedom from panics for all {fns:,}, and termination for {total_fns:,}.</div></div>
+ <div class="layer"><div class="n">The Rust code that runs</div><div class="c">{fns:,} functions</div><div class="w">Including the generated structs, the cached states, the hash planner and {asm} AVX-512 SHA-256 kernels proved at the level of machine instructions.</div></div>
 </div>
 
 <h2>The theorems that matter</h2>
-<p>There are thousands of declarations, but most are plumbing. These eight carry the weight. Each comes with its statement as the checker reads it, trimmed where it gets long.</p>
+<p>There are thousands of declarations, but most are plumbing. These nine carry the weight. Each comes with its statement as the checker reads it, trimmed where it gets long.</p>
 {thms}
 
 <h2 id="coverage">How much of EthLib this reaches: {covered} of {total - counts["not_applicable"]} property groups hold for the code in full</h2>
-<p>EthLib\u2019s README lists what its proofs establish, in {total} groups. For each one, we asked whether it holds for our code. \u201cInherited\u201d means a refinement theorem carries EthLib\u2019s own proof over to us. \u201cOur own proof\u201d means we prove the same property directly and tie it to the code. Two groups are statements about the math, a hash count and an index layout, that we carry over for our model but that no function in the library computes. The partial ones hold on part of the domain or miss one clause, and the tiles say which.</p>
+<p>EthLib\u2019s README lists what its proofs establish, in {total} groups. For each one, we asked whether it holds for our code. \u201cInherited\u201d means a refinement theorem carries EthLib\u2019s own proof over to us. \u201cOur own proof\u201d means we prove the same property directly and tie it to the code. Three groups are statements about the math, such as how many hashes a tree takes, that hold for our model but that no function in the library computes. The partial ones hold on part of the domain or miss one clause, and the tiles say which.</p>
 <div class="fig">{chart}<div class="cap">The two typed-value groups are about EthLib\u2019s Lean type classes, which have no counterpart in a schema-driven library. Full theorem names are in the <a href="appendix.html#coverage">appendix</a>.</div></div>
 
 <h2 id="tamper">We planted {len(breaks)} bugs, and the checks caught all {caught}</h2>
-<p>A checker that accepts everything proves nothing. So we copied the published code, made one change at a time and reran the checks. Each change is a mistake someone could really make, from a wrong byte order to one wrong instruction in the assembly. The unchanged copy passes, as a control. A break only counts as caught if the checker fails for the right reason: each one has an expected diagnostic, such as the name of the theorem that should stop holding, and the run is scored against it. The assembly break changes one byte of the fused kernel the benchmark actually runs.</p>
+<p>A checker that accepts everything proves nothing. So we copied the published code, made one change at a time and reran the checks. Each change is a mistake someone could really make, from a wrong byte order to one wrong instruction in the assembly. The unchanged copy passes, as a control.{hint} A break only counts as caught if the checker fails for the right reason: each one has an expected diagnostic, such as the name of the theorem that should stop holding, and the run is scored against it. The assembly break changes one byte of the fused kernel the benchmark actually runs.</p>
 <div class="scroll"><table class="t"><tr><th>What we broke</th><th>Caught by</th><th>Result</th></tr>{rows}</table></div>
-<p class="muted">The exact diffs and the checker\u2019s error messages are in the <a href="appendix.html#tamper">appendix</a>.</p>
+<p class="muted">The exact diffs and the checker\u2019s error messages are in the <a href="appendix.html#tamper">appendix</a>.{stale}</p>
 
-<h2 id="audit">How to check this without reading 27,000 declarations</h2>
-<p>The checker reads everything, so a reviewer only has to read the statements. Three files hold what matters. <a href="{GH}/refine/Statement.antt"><code>refine/Statement.antt</code></a> states the root-binding theorem using only our model\u2019s definitions and EthLib\u2019s SHA-256. <a href="{GH}/specs/Lib.antt"><code>specs/Lib.antt</code></a> defines the model, write_value, read_value and build_tree, in a few hundred lines you can compare with the SSZ spec. The contracts in <a href="{GH}/src/lib.rt"><code>src/lib.rt</code></a> say which model function each public function computes. Then run two checks. <code>tools/check-spec.sh</code> checks the math, our model, the refinement and EthLib, and must report 0 rejected and the same three axioms. <code>bazel test</code> builds the code, which is when Rattle proves every contract; check-spec alone doesn\u2019t look at the code. The <a href="appendix.html#premises">appendix</a> lists, for each public operation, which theorem reaches it and under which premises.</p>
+<h2 id="audit">How to check this without reading 30,000 declarations</h2>
+<p>The checker reads everything, so a reviewer only has to read the statements. Three files hold what matters. <a href="{GH}/refine/Statement.antt"><code>refine/Statement.antt</code></a> states the root-binding theorem using only our model\u2019s definitions and EthLib\u2019s SHA-256. <a href="{GH}/specs/Lib.antt"><code>specs/Lib.antt</code></a> defines the model, write_value, read_value and build_tree, in a few hundred lines you can compare with the SSZ spec. The contracts in <a href="{GH}/src/lib.rt"><code>src/lib.rt</code></a> say which model function each public function computes. Then run two checks. <code>tools/check-spec.sh</code> checks the math, our model, the refinement and EthLib, and must report 0 rejected and the same three axioms. <code>bazel test</code> builds the code, which is when Rattle proves every contract; check-spec alone doesn\u2019t look at the code. A third script, <code>tools/theorems.py</code>, compares the public statements of two commits word for word, so nobody can make a proof pass by quietly weakening what it says. It guards 2,131 of them. The <a href="appendix.html#premises">appendix</a> lists, for each public operation, which theorem reaches it and under which premises.</p>
 
 <h2>What the proofs don\u2019t cover</h2>
-<p>The domain has edges. The refinement theorems cover every schema without legacy unions, which EthLib doesn\u2019t implement, and inputs under 4 GiB. Every beacon block and state from Deneb to Gloas is inside, for both presets; we haven\u2019t written constructors for Phase0 to Capella. Gloas is as of consensus-specs v1.7.0, with its progressive containers.</p>
-<p>EthLib is the reference, and the English spec isn\u2019t. EthLib\u2019s authors list agreement with the prose spec as a review obligation, and we inherit that. The 384 ssz-specs vectors and 768 consensus fixtures we pass are a separate check on it.</p>
-<p>Totality has limits. {total_fns} of {fns} functions are proved to always terminate; the rest, mostly the hash planner in <code>src/packed/hash.rt</code>, are proved correct whenever they return. No proof bounds stack depth or memory: a deep enough schema or a large enough input can run out of either, and the process then aborts, which Rattle\u2019s model allows.</p>
+<p>The domain has edges. The refinement theorems cover every schema without legacy unions, which EthLib doesn\u2019t implement, and inputs under 4 GiB. Every beacon block and state from Deneb to Gloas is inside, for both presets; we haven\u2019t written the older forks. Gloas is as of consensus-specs v1.7.0, with its progressive containers.</p>
+<p>EthLib is the reference, and the English spec isn\u2019t. EthLib\u2019s authors list agreement with the prose spec as a review obligation, and we inherit that. The 384 ssz-specs vectors and the 17,826 consensus test cases we pass, 139 types across four forks and both presets, are a separate check on it. So is a comparison with EthLib\u2019s own descriptions of the blocks and states of all four forks: we prove that all 28 equal ours.</p>
+<p>Totality has limits. {total_fns:,} of {fns:,} functions are proved to always terminate. The other {fns - total_fns}, mostly in the hash planner and the struct codecs, are proved correct whenever they return. No proof bounds stack depth or memory: a deep enough schema or a large enough input can run out of either, and the process then aborts, which Rattle\u2019s model allows.</p>
 <p>Speed isn\u2019t proved. The benchmark harness and its numbers are ordinary code and measurements, and we claim nothing about constant time.</p>
-<p>Some things are trusted. Rattle\u2019s checker and its x86 and Linux models; the Lean-to-AnTT translator, with our small patches in <code>tools/translator-patches/</code>; the checker\u2019s native arithmetic extension, which it uses to evaluate about 20,000 kernel terms; and the Python extractors that turn consensus-specs into our Deneb to Gloas constructors (the fork fixtures check their output).</p>"""
+<p>Some things are trusted. Rattle\u2019s checker and its x86 and Linux models; the Lean-to-AnTT translator, with our small patches in <code>tools/translator-patches/</code>; the checker\u2019s native arithmetic extension, which answers in the checks of tens of thousands of terms; and the Python extractors that turn consensus-specs into our Deneb to Gloas constructors (the fork fixtures check their output).</p>"""
 
-def perf_summary(t, libs):
-    cols = [(c, o) for o in OPS for c in CASES]
-    best = {k: min((t[(l, *k)], l) for l in libs if l != US and (l, *k) in t) for k in cols}
-    return verdicts(t, best), best
+def then_and_now(s):
+    """What the last version of this site said, and what holds now."""
+    from build import load_samples, LIBSSZ
+    old = load_samples(os.path.join(DATA, 'old-samples.csv'))
+    typed = {}
+    for r in csv.DictReader(open(os.path.join(DATA, 'old-typed.csv'))):
+        if r['variant'] == 'avx512': typed.setdefault((r['case'], r['op']), []).append(float(r['sample_ns']))
+    lib = lambda c, o: min(med(v) for (l, _, cc, oo), v in old.items() if l == 'libssz' and (cc, oo) == (c, o))
+    root = lambda c: med(old[(US, 'avx512', c, 'HashTreeRoot')]) / lib(c, 'HashTreeRoot')
+    dec = [med(typed[(c, 'TypedUnmarshal')]) / lib(c, 'Unmarshal') for c in ('block-mainnet', 'state-mainnet')]
+    lean, close, codec = raw('lean-roots'), raw('close'), raw('lean-codec')
+    x = lambda r: f'{r:.2f}×'
+    rows = [
+        ('Decode a mainnet block into real fields', x(dec[0]), x(ratio(close[('block-mainnet', 'Unmarshal')], 'ours-structs'))),
+        ('Decode a mainnet state into real fields', x(dec[1]), x(ratio(codec[('state-mainnet', 'Unmarshal')], '0ebda3d-structs'))),
+        ('Hash a mainnet block', x(root('block-mainnet')), x(ratio(lean[('block-mainnet', 'HashTreeRoot')], '0ebda3d-structs'))),
+        ('Hash a mainnet state', x(root('state-mainnet')), x(ratio(lean[('state-mainnet', 'HashTreeRoot')], '0ebda3d-structs'))),
+        ('State root after a block', 'from scratch every time', '9 ms on a full mainnet state'),
+        ('Gloas', 'an old draft, v1.6.1', 'v1.7.0, blocks and states'),
+        ('Official test cases passed', '768', '17,826'),
+    ]
+    tr = ''.join(f'<tr><td>{esc(a)}</td><td class="n muted">{esc(b)}</td><td class="n"><strong>{esc(c)}</strong></td></tr>' for a, b, c in rows)
+    return f'<div class="scroll"><table class="t" style="max-width:760px"><tr><th></th><th class="n">21 December</th><th class="n">Now</th></tr>{tr}</table></div>'
 
-def index_page(t, libs, data):
+DONE = [
+    ('Proofs of the whole codec', 'Decode, encode, root, Merkle proofs, JSON, streaming and views, for every schema.'),
+    ('Native structs', 'Every Deneb to Gloas block and state type, generated together with its proof.'),
+    ('Gloas at v1.7.0', 'Checked against the official vectors and against EthLib’s own descriptions.'),
+    ('Cached states', 'Proved lists and beacon states for all four forks.'),
+    ('dynamic-ssz features', 'Streaming, views, extended types, spec expressions, unions, progressive types.'),
+    ('Pruned, and guarded', 'About 13,000 lines went, and a script now stops any theorem from changing unnoticed.'),
+]
+NOW = [
+    ('Faster cached states', 'New page layout. The quick proof check passes. Full check and timing next.'),
+    ('Reading without decoding', 'The quick proof check passes for all four forks. Full check next, then hashing from the bytes.'),
+    ('Lighthouse on our cached lists', 'Works, all rerun tests pass. Careful timings are running.'),
+    ('Packed roots of small blocks', 'Proved and checked in full, waiting for my review before it is merged.'),
+    ('Fuzzing on ffuzz.ai', 'A six-hour run is under way. About $7 of the $30 is spent, and it has found nothing new so far.'),
+]
+LATER = [
+    ('The final benchmark', 'All libraries again, once the work in progress is merged.'),
+    ('Stable Rust', 'We need one nightly feature. A stand-in works in a copy. Its speed isn’t measured.'),
+    ('CPU detection at run time', 'Today you pick the AVX-512 build when you compile.'),
+    ('Your own types', 'A derive macro, so a client keeps its own structs and skips the copies.'),
+    ('Missing Fulu and Gloas types', '26 of Fulu’s 60 containers and 29 of Gloas’s 73, mostly network and light client messages.'),
+]
+
+TOPICS = [
+    ('Can we match Silver on cached states?', 'Working on it', 'part',
+     'After a real block, Silver has the new root in 3.1 ms and we need 9.3. We are three times slower there, and three times faster when nothing changed. Silver stores the hashes in flat pages. Our prototype of the same idea took about 5.3 ms, so I expect to close more than half of the gap, not all of it.',
+     'Next: time the proved version.'),
+    ('Would a client really use us?', 'Open', 'part',
+     'Lighthouse runs on our code and passes every test we reran. In early timings, applying a real mainnet block costs the same in total: 77 ms against 79. Our root is twice as fast, but reading and writing our lists is slower than theirs, which eats the gain.',
+     'Next: cheaper list access, then the blockers on the <a href="adoption.html#blockers">Using it</a> page.'),
+    ('CPUs without AVX-512', 'Accepted', 'no',
+     'libssz hashes 1.2 to 1.6 times faster there, because it uses SHA instructions that Rattle’s verified assembly doesn’t have. You ruled out changing Rattle, so this is a limit to state plainly to libssz’s team, not one to fix.',
+     'Next: nothing, unless you change your mind.'),
+    ('The last eight EthLib groups', 'Mostly settled', 'no',
+     'Three hold for our model, but no function in the library computes the thing they talk about. Five are partial, most of them because EthLib’s types carry field names and our schemas don’t. None of the gaps touches decoding, encoding or roots of a real block or state.',
+     'Next: nothing planned. The <a href="proofs.html#coverage">coverage chart</a> says what each one misses.'),
+    ('Very deep schemas', 'Documented', 'no',
+     'Fuzzing found that a schema nested tens of thousands of levels deep overflows the stack. The process stops; it doesn’t give a wrong answer. Attackers send bytes, not schemas, so I wrote it in the README instead of adding a limit.',
+     'Next: nothing.'),
+]
+
+def index_page(t, libs, s):
     libsv, (nlibs, nmods, ndecl, nnot), axioms, results = evidence()
-    _, covered, counts, total = coverage_chart(coverage(data))
-    (wins, ties), best = perf_summary(t, libs)
-    breaks = [r for r in results if not r['id'].endswith('0')]
+    _, covered, counts, total = coverage_chart(coverage(None))
+    g = against_libssz(); f, tie, slow = tally(g); n = f + tie + slow
+    short = [(name, [(k, [r for lab, rs, _ in rows for r in rs if ('state' in lab) == (k == 'States')]) for k in ('Blocks', 'States')]) for name, rows in g]
+    breaks = [r for r in results if r['id'] not in CONTROL]
     caught = sum(r['verdict'] == 'rejected' for r in breaks)
-    worst = min(best[k][0] / t[(US, *k)] for k in best)
-    return f"""<h1>A formally verified SSZ library that keeps up with the fastest ones</h1>
-<p class="lede">rattle-ssz implements Ethereum\u2019s Simple Serialize in Rattle, a dialect of Rust whose compiler proves code against a specification. Its encoder, decoder and hasher are proved to agree with EthLib, Ethereum\u2019s own SSZ spec in Lean. On pk910\u2019s SSZ benchmark, its fast path beats every other Go and Rust library in 10 of the 12 cases. On the other two, hashing a block, it is level with libssz. That speed comes from a path that validates the bytes and keeps them, not from decoding into native structs; when we decode into full values we are 9 to 52 times slower than libssz. And on blocks it is tuned to the benchmark\u2019s data: on Electra blocks it never saw, libssz decodes two to three times faster. The <a href="performance.html">performance page</a> starts with all three.</p>
+    lst = lambda xs: '<ul>' + ''.join(f'<li><b>{esc(a)}</b>{esc(b)}</li>' for a, b in xs) + '</ul>'
+    topics = ''.join(f'<div class="topic"><h3>{esc(a)}</h3><div><span class="pill {c}">{esc(p)}</span></div><p>{b}</p><p class="next">{x}</p></div>' for a, p, c, b, x in TOPICS)
+    app = total - counts['not_applicable']
+    def meter(a, v, m, lab): return f'<div>{esc(a)}</div><div style="display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:10px;align-items:center"><div class="b"><i style="width:{100 * v / m:.1f}%"></i></div><div class="num">{lab}</div></div>'
+    return f"""<div class="caps" style="margin-top:40px">Status, 22 December 2026</div>
+<h1 style="margin-top:8px">The proofs hold, and we now beat libssz more often than not</h1>
+<p class="lede">rattle-ssz is an SSZ library in Rattle, a dialect of Rust whose compiler checks proofs about the code. Five pieces of work are under way: faster cached states, reading without decoding, the Lighthouse trial, faster small blocks for run-time schemas, and a long fuzzing run. The final benchmark comes after them. <strong>Nothing is waiting for a decision from you.</strong></p>
 <div class="keys">
- <div class="key"><div class="v num">{nnot} of {ndecl:,}</div><div class="d">declarations rejected when the checker reads the whole proof, EthLib included</div></div>
- <div class="key"><div class="v num">{covered} of {total - counts["not_applicable"]}</div><div class="d">of EthLib\u2019s proven-property groups hold for our code in full; {counts["model"]} more for our model, {counts["partial"]} in part</div></div>
- <div class="key"><div class="v num">{caught} of {len(breaks)}</div><div class="d">planted bugs caught by the checks</div></div>
- <div class="key"><div class="v num">{wins} of 12</div><div class="d">benchmark cases won. On block hashing we are level with libssz: 2% behind to 6% ahead, depending on the machine</div></div>
+ <div class="key"><div class="v num">{nnot} rejected</div><div class="d">of {ndecl:,} declarations, when the checker reads the whole proof</div></div>
+ <div class="key"><div class="v num">{f} of {n}</div><div class="d">comparisons with libssz won. {tie} are level and {slow} lost</div></div>
+ <div class="key"><div class="v num">{covered} of {app}</div><div class="d">of EthLib’s property groups hold in full for our code</div></div>
+ <div class="key"><div class="v num">17,826</div><div class="d">official consensus test cases passed, across four forks</div></div>
 </div>
 
-<h2>What\u2019s here</h2>
+<h2>Where we stand with each of the three</h2>
 <div class="readers">
- <div class="reader"><h3><a href="proofs.html">The proofs</a></h3><p>The eight theorems that carry the proof, in plain words with their statements. A chart of how much of EthLib they reach. Ten bugs we planted to test the checker, and what the proof leaves to trust.</p></div>
- <div class="reader"><h3><a href="performance.html">The benchmark</a></h3><p>Every case against eleven Go and Rust libraries, a day of commits on one chart, fork by fork state roots, and the two places we are slow: the typed path, and hashing without AVX-512.</p></div>
- <div class="reader"><h3><a href="adoption.html">Using it</a></h3><p>A feature-by-feature comparison with dynamic-ssz, where it could stand in today, what\u2019s missing, and a use that needs no switch at all: a proved oracle for differential fuzzing.</p></div>
+ <div class="reader"><h3>Kev: are the proofs real?</h3><p><span class="pill ok">Strong</span></p><p>Decoding, encoding and roots are proved equal to EthLib’s for every schema EthLib has. We planted {len(breaks)} bugs and the checks caught {caught}. An outside reader needs to read three files, not 30,000 declarations. <a href="proofs.html">See the proofs</a></p></div>
+ <div class="reader"><h3>pk910: can it do what mine does?</h3><p><span class="pill ok">Yes, except Go</span></p><p>We have a counterpart for every dynamic-ssz feature we compared, except being callable from Go, which we decided against. On Gloas we encode and decode in 0.13 to 0.68 of its time. <a href="adoption.html">See the comparison</a></p></div>
+ <div class="reader"><h3>libssz’s team: is it faster?</h3><p><span class="pill part">Mostly</span></p><p>We win most decodes and state roots, and tie on small blocks. We lose a few encodes and small-state decodes by up to 10%, and all hashing on CPUs without AVX-512. <a href="performance.html">See the numbers</a></p></div>
 </div>
 
-<h2>How this was made</h2>
-<p>We wrote the library over a few days with AI coding agents, and the proofs are what made that safe. Every change had to pass the checker, all 471 tests and the 768 consensus fixtures, and a guard refused any edit that deleted or weakened a theorem. Agents proposed hundreds of optimizations, and one was kept only if every proof still held and the benchmark got faster.</p>"""
+<h2>Speed against libssz at a glance</h2>
+<p>Each dot is one block or state. Left of the gray band we are faster.</p>
+<div class="fig">{forest(short)}</div>
+
+<h2>What’s done, what’s moving, what’s left</h2>
+<div class="board"><div class="done"><h3>Done</h3>{lst(DONE)}</div><div class="now"><h3>In progress</h3>{lst(NOW)}</div><div><h3>Not started</h3>{lst(LATER)}</div></div>
+
+<h2>Open topics</h2>
+{topics}
+
+<h2>Decisions that will reach you</h2>
+<p><strong>When to replace main.</strong> The main branch is still the version from 20 December. Everything since then is on site-draft. I’d move it over after the final benchmark.</p>
+<p><strong>When to show this to Kev, pk910 and libssz’s team.</strong> I’d wait for the final benchmark there too, because the all-libraries table still times an older version of our code.</p>
+
+<h2>What changed since the last version of this site</h2>
+<p>The first four rows are our time over libssz’s, so below 1 we are faster. Back then our fast path returned a record without fields, and the path that did give you fields was slow. That gap is gone.</p>
+{then_and_now(s)}"""
+
+FEATURES = [
+    ('Schemas chosen at run time, per preset', 'yes', 'A schema is a value you build from the preset', 'Struct tags with spec expressions'),
+    ('Native types', 'yes', 'Generated Rust structs for every Deneb to Gloas block and state type, proved', 'Any Go struct'),
+    ('Your own types', 'part', 'Through run-time schemas, or the generator in our repository. No derive macro yet', 'dynssz-gen, for any Go package'),
+    ('Progressive types and containers', 'yes', 'Proved, unbounded limits included', 'Yes'),
+    ('Unions', 'yes', 'Legacy and compatible unions, one option included', 'Yes'),
+    ('Proofs and multiproofs', 'yes', 'Made and verified, both proved', 'GetTree and treeproof'),
+    ('Generalized indices', 'yes', 'Equal to EthLib’s at every input', 'Yes'),
+    ('JSON', 'yes', 'Round trip proved, same mapping as EthLib', 'Through encoding/json'),
+    ('Streaming', 'yes', 'Encoder and decoder, proved to give the same bytes and values', 'io.Reader and io.Writer'),
+    ('Pluggable hash', 'yes', 'Per call, for roots and proofs', 'Per call, type or instance'),
+    ('Signed integers, floats, big integers', 'yes', 'Opt-in, checked against dynamic-ssz’s known answers', 'Opt-in'),
+    ('Several schemas over one value', 'yes', 'By field name, with strict variants', 'SSZ views'),
+    ('Preset and config files', 'yes', 'Spec expressions, and loading the files', 'dynssz-max and dynssz-size'),
+    ('Cached state roots', 'yes', 'Proved lists and beacon states', 'Not that we know of'),
+    ('Callable from Go', 'no', 'No, and none planned', 'Native'),
+    ('Production use', 'no', 'None yet', 'Used across Ethereum tooling'),
+]
+BLOCKERS = [
+    ('A cached state root', 'ok', 'Done', 'It was the biggest one: the first trial needed 6.5 seconds after a block.'),
+    ('Minimal-preset Deneb and Gloas v1.7.0', 'ok', 'Done', 'The first trial found that our minimal Deneb blocks followed an old limit.'),
+    ('Stable Rust', 'part', 'Next', 'We use one nightly feature, portable SIMD.'),
+    ('CPU detection at run time', 'part', 'Next', 'And SHA instructions for single hashes, in builds made by rustc.'),
+    ('Cheaper list access', 'part', 'Next', 'Writes walk down from the top of a mostly empty tree. This is why block processing is slower.'),
+    ('Traits and a derive macro', 'no', 'Large', 'So a client keeps its own types. Today blocks are copied both ways.'),
+    ('Missing containers', 'no', 'Medium', '26 of Fulu’s 60 and 29 of Gloas’s 73, plus blinded blocks and forks before Deneb.'),
+    ('Reading without decoding', 'part', 'In progress', 'Clients want to check a gossip message before they build anything.'),
+    ('Friendlier errors', 'no', 'Small', 'Ours say what went wrong, but not where.'),
+]
 
 def adoption_page():
-    rows = [
-        ('Schemas chosen at run time, per preset', 'Yes: a Schema is a value you build from the preset', 'Yes: struct tags with spec expressions resolved at run time'),
-        ('Ethereum types', 'Constructors for Deneb, Electra, Fulu and Gloas blocks and states, both presets, generated from consensus-specs', 'Any Go struct; go-eth2-client types'),
-        ('Native structs', 'Yes for every Deneb, Electra, Fulu and Gloas container: generated Rust structs whose decode, encode and root are proved. Your own containers use Value or Packed until the generator takes arbitrary schemas', 'Yes, your own Go types'),
-        ('Code generation', 'tools/structs.py writes the structs together with their proofs, so a generated type needs no hand proof. It covers the consensus containers today', 'dynssz-gen, 2 to 3 times faster than reflection, for any Go package'),
-        ('Progressive types (EIP-7916, EIP-7495)', 'Yes, proved, unbounded limits included', 'Yes'),
-        ('Unions', 'Legacy unions (proved against our model) and compatible unions (EIP-8016, proved against EthLib)', 'Union[T] and CompatibleUnion[T]'),
-        ('Merkle proofs and multiproofs', 'Yes, generation and verification, both proved sound', 'Yes, GetTree and treeproof'),
-        ('Generalized indices', 'Yes, equal to EthLib\u2019s at every input', 'Yes'),
-        ('JSON', 'Yes, proved round trip, refined to EthLib\u2019s mapping', 'Through Go\u2019s encoding/json on your types'),
-        ('Streaming', 'Yes: a streaming encoder and decoder for every type that hold one frame per schema level, never the whole serialized object, proved to produce the same bytes and values', 'True streaming to io.Reader and io.Writer'),
-        ('Pluggable hash', 'Yes, per call: roots, proofs, multiproofs and their verification take any pair hash, proved against the same tree', 'Yes, per call, type or instance'),
-        ('Extended types (signed, floats, big.Int)', 'Yes, opt-in: signed integers, floats as bits, big integers and optionals, checked against dynamic-ssz\u2019s known answers', 'Opt-in'),
-        ('Views (several schemas over one value)', 'Yes: project and reencode between schemas by field name, with strict variants', 'Yes, SSZ views'),
-        ('Spec values and presets', 'Yes: spec expressions, plus loading preset and config files', 'Yes: dynssz-max and dynssz-size expressions'),
-        ('Callable from Go', 'Not yet: it needs a C binding we haven\u2019t built', 'Native'),
-        ('Allocation reporting', 'Not measured; specs/Alloc.antt bounds what decode and encode allocate', 'B/op and allocs/op in Go benchmarks'),
-        ('Production use', 'None yet', 'Used across Ethereum tooling'),
-    ]
-    tr = ''.join(f'<tr><td>{esc(a)}</td><td>{esc(b)}</td><td>{esc(c)}</td></tr>' for a, b, c in rows)
-    return f"""<h1>Using it: where rattle-ssz can stand in for your SSZ library, and where it can\u2019t yet</h1>
-<p class="lede">rattle-ssz follows dynamic-ssz\u2019s idea that a schema is decided at run time, so one build serves mainnet, minimal and any devnet. Where dynamic-ssz uses reflection and generated Go code, we use a schema value and generated Rust structs, each with a proof that the encoder, decoder and hasher follow EthLib.</p>
+    word = {'yes': ('ok', 'Yes'), 'part': ('part', 'Partly'), 'no': ('no', 'No')}
+    tr = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {word[k][0]}">{word[k][1]}</span></td><td>{esc(b)}</td><td class="muted">{esc(c)}</td></tr>' for a, k, b, c in FEATURES)
+    bl = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {k}">{esc(p)}</span></td><td>{esc(b)}</td></tr>' for a, k, p, b in BLOCKERS)
+    ms = lambda v: f'{v:g} ms'
+    lh = panels([
+        ('State root after the block', 'lower is better', hbars([('Lighthouse', 29.8), ('with ours', 13.5)], us=('with ours',), fmt=ms)),
+        ('Applying the block', 'reads and writes of the state', hbars([('Lighthouse', 24), ('with ours', 35.1)], us=('with ours',), fmt=ms)),
+        ('Whole block, signatures too', 'what an operator would notice', hbars([('Lighthouse', 79), ('with ours', 77)], us=('with ours',), fmt=ms))], 280)
+    return f"""<h1>We put it inside Lighthouse. It works, and it isn’t faster overall yet</h1>
+<p class="lede">The best test of a library is a real client. Lighthouse v8.3.3 runs its Deneb, Electra and Fulu types through rattle-ssz, and its state holds our cached lists.</p>
 
-<h2>Side by side with dynamic-ssz</h2>
-<div class="scroll"><table class="t"><tr><th>Feature</th><th>rattle-ssz</th><th>dynamic-ssz</th></tr>{tr}</table></div>
+<h2 id="lighthouse">One real mainnet block through Lighthouse</h2>
+<div class="fig">{lh}<div class="cap">Early numbers: median of five runs, on a build made by ordinary rustc without our AVX-512 code, not pinned to a core. The full timing series is running.</div></div>
+<p>The state after the block is byte for byte the one Lighthouse computes. Every suite we reran passes: Lighthouse’s 341 type tests, its mainnet and minimal spec tests, and one group of the fork-choice compliance tests. We also ran both versions side by side on 8.4 million mutated inputs in the first trial, and they agreed on every one. We haven’t run a node.</p>
+<p>We didn’t try the same with Silver. It has no SSZ library to swap out: it reads fields straight from the received bytes.</p>
 
-<h2>Where it makes sense today</h2>
-<h3>As a test oracle, without switching anything</h3>
-<p>This needs nothing from you but a harness. dynamic-ssz already fuzzes its reflection path against its generated code. Add rattle-ssz as a third implementation, and when ours disagrees with yours on an input in the proved domain, the bug is not in ours, or EthLib itself is wrong. Until there is a C binding, the simplest harness is a small command-line program that reads a schema name and bytes and prints the verdict and root. We haven\u2019t written it yet, and we\u2019d build it with you.</p>
-<h3>Where wrong answers are expensive</h3>
-<p>Merkle proof verification in light clients and bridges, and decoding untrusted input at a network boundary. Here a proved verifier and a decoder whose errors match the spec matter more than integration cost.</p>
-<h3>In Rust clients and tools</h3>
-<p>rattle-ssz is Rust underneath. With its contracts stripped, the same code builds with ordinary rustc, which is how our host tests run. To get the proved build into a normal Cargo project, someone still has to package Rattle\u2019s output as a crate, which is a few days of plumbing. A Go consumer would need the C binding below.</p>
+<h2 id="blockers">What a client would still ask for</h2>
+<div class="scroll"><table class="t"><tr><th>Blocker</th><th>State</th><th></th></tr>{bl}</table></div>
 
-<h2>What it would take for more</h2>
-<p>The struct generator is wired to the consensus containers. Pointing it at any schema, the way dynssz-gen takes any Go package, is the largest remaining gap.</p>
-<p>A C binding would let Go and other languages call it. We haven\u2019t built one, and the binding itself would sit outside the proofs.</p>
-<p>And it has years of production use. Proofs rule out whole classes of bugs, but they don\u2019t replace that.</p>"""
+<h2 id="features">Feature by feature against dynamic-ssz</h2>
+<div class="scroll"><table class="t"><tr><th>Feature</th><th>Ours</th><th>How</th><th>dynamic-ssz</th></tr>{tr}</table></div>
 
-def md(text):
-    """Just enough Markdown for METHODS.md: headings, lists, tables, paragraphs, code spans."""
-    out, para, lst, tab = [], [], [], []
-    inline = lambda x: re.sub(r'\[([^\]]+)\]\(([^)]+)\)', r'\1', re.sub(r'`([^`]+)`', r'<code>\1</code>', esc(x)))
-    def flush():
-        if para: out.append('<p>' + inline(' '.join(para)) + '</p>'); para.clear()
-        if lst: out.append('<ul>' + ''.join(f'<li>{inline(i)}</li>' for i in lst) + '</ul>'); lst.clear()
-        if tab:
-            rows = [[c.strip() for c in r.strip('|').split('|')] for r in tab if not re.match(r'^\|[\s:|-]+\|$', r)]
-            out.append('<div class="scroll"><table class="t">' + ''.join('<tr>' + ''.join(f'<td>{inline(c)}</td>' for c in r) + '</tr>' for r in rows) + '</table></div>'); tab.clear()
-    for line in text.splitlines():
-        if line.startswith('#'):
-            flush(); n = len(line) - len(line.lstrip('#'))
-            if n > 1: out.append(f'<h3>{inline(line.lstrip("# "))}</h3>')
-        elif line.startswith('|'): tab.append(line)
-        elif re.match(r'^\s*[-*] ', line): lst.append(re.sub(r'^\s*[-*] ', '', line))
-        elif line.startswith('  ') and lst: lst[-1] += ' ' + line.strip()
-        elif not line.strip(): flush()
-        else:
-            if lst or tab: flush()
-            para.append(line.strip())
-    flush(); return ''.join(out)
+<h2>Where it already makes sense</h2>
+<h3>As a referee for other libraries</h3>
+<p>Fuzz your library against ours. If the two disagree on an input the proofs cover, the bug is yours, or EthLib itself is wrong. You don’t have to switch anything.</p>
+<h3>Where a wrong answer is expensive</h3>
+<p>Light clients and bridges that verify Merkle proofs, and anything that decodes bytes from strangers.</p>
 
-def appendix_page(t, libs, data):
+<h2 id="fuzzing">What fuzzing found</h2>
+<p>Proofs don’t cover speed, memory or stack use, so that is where we aimed the fuzzers. Seven problems turned up, and none was a wrong answer. All were slow or hungry corners: a streamed block with 65,536 empty transactions took 4.3 seconds and now takes 15 ms, and hashing 262,144 tiny transactions took over 600 MB and now takes 60 to 90. Six are fixed. The seventh needs a schema nested tens of thousands of levels deep, and the README says so.</p>
+<p>The cached states have had over 170,000 random edit sequences with no violation, and that harness caught all 12 bugs we planted in it.</p>"""
+
+METHODS = """<p>Everything ran on one Amp orb: an Intel Xeon (Ice Lake) at 2.6 GHz with AVX-512, 2 virtual CPUs and 4 GB of memory. Each timed process had one CPU to itself. It is a cloud machine, so its speed drifts by up to 10% between runs.</p>
+<p><strong>Against libssz, dynamic-ssz on Gloas, and Silver</strong> we ran paired rounds: every contestant once per round, in rotating order, for 8 to 12 rounds. A ratio is taken within each round, so drift hits both sides alike. libssz was built twice, for the native CPU and without AVX, and the faster build of each round counts. For roots only the build without AVX ran, because it is over 30 times faster here.</p>
+<p><strong>Against all libraries</strong> each one ran on its own, 10 samples of at least a second per case. Don\u2019t read anything into differences under 10% there.</p>
+<p><strong>What counts as the same work.</strong> Decode means bytes to a native value with every field. Encode means a value to new bytes. Root means the full root of a decoded value with nothing cached. Checking bytes without decoding, unpacking to our packed record, and cached roots each have their own charts and never count as a win over a decode or a root.</p>
+<p>Every library\u2019s output was checked against the official bytes and root before it was timed. The raw rounds and scripts are on the <a href="https://github.com/parithosh/rattle-ssz/tree/bench-final/docs/bench-final">bench-final</a> branch. The cached-state timings come from a second machine of the same type, described in <a href="GH/docs/cached-lists.md">docs/cached-lists.md</a>, and the Lighthouse trial from a third.</p>"""
+
+def appendix_page(t, libs, s):
     libsv, (nlibs, nmods, ndecl, nnot), axioms, results = evidence()
-    cov = coverage(data)
-    methods = open(os.path.join(data, 'METHODS.md')).read() if os.path.exists(os.path.join(data, 'METHODS.md')) else ''
-    env = open(os.path.join(data, 'env.txt')).read() if os.path.exists(os.path.join(data, 'env.txt')) else ''
-    raw = ''
+    cov = coverage(None)
+    env = open(os.path.join(DATA, 'env.txt')).read()
+    pairs = ''
+    for name, rows in against_libssz():
+        op = {'Decode': 'Unmarshal', 'Encode': 'Marshal', 'Root': 'HashTreeRoot'}[name]
+        for label, rs, f in rows:
+            d = raw(f)
+            for c, r in rs:
+                row = d[(c, op)]; ours = next(k for k in ('0ebda3d-structs', 'ours-structs', 'structs') if k in row)
+                lib = min(med(list(row[k].values())) for k in row if k.startswith('libssz'))
+                pairs += f'<tr><td>{name}</td><td>{esc(c)}</td><td class="n">{fmt_ns(med(list(row[ours].values())))}</td><td class="n">{fmt_ns(lib)}</td><td class="n">{r:.3f}</td><td><code>{VERSION[f]}</code></td></tr>'
+    raws = ''
     for o in OPS:
         for c in CASES:
             rs = sorted((t[(l, c, o)], l) for l in libs if (l, c, o) in t)
-            raw += ''.join(f'<tr><td>{CNAME[c]}</td><td>{ONAME[o]}</td><td{" class=us" if l == US else ""}>{esc(l)}</td><td class="n">{v:,.0f}</td><td class="n">{v / rs[0][0]:.2f}</td></tr>' for v, l in rs)
+            raws += ''.join(f'<tr><td>{CNAME[c]}</td><td>{ONAME[o]}</td><td{" class=us" if l == US else ""}>{esc(l)}</td><td class="n">{v:,.0f}</td><td class="n">{v / rs[0][0]:.2f}</td></tr>' for v, l in rs)
     covrows = ''.join(f'<tr><td>{esc(r["property"])}</td><td><code>{esc(r["ethlib_file"])}</code></td><td>{esc(r["status"].replace("_", " "))}</td><td><code>{esc(r["our_theorems"])}</code></td><td>{esc(r["note"])}</td></tr>' for r in cov)
     tam = ''
     for r in results:
@@ -308,13 +414,16 @@ def appendix_page(t, libs, data):
     return f"""<h1>Appendix</h1>
 <p class="lede">Everything the other pages summarize, in full: how we measured, the raw medians, every coverage row with its theorem names, and each planted bug with the checker\u2019s own words.</p>
 <h2 id="methods">How we measured</h2>
-{md(methods)}
-{"<h3>Machine</h3><pre>" + esc(env) + "</pre>" if env else ""}
-<h2 id="raw">Median times</h2>
-<p>Nanoseconds per operation, median of 10 samples, with the ratio to the fastest library in each case. For the Rust rivals this is their fastest flag set.</p>
-<div class="scroll"><table class="t"><tr><th>Case</th><th>Operation</th><th>Library</th><th class="n">ns</th><th class="n">vs best</th></tr>{raw}</table></div>
+{METHODS.replace('GH/', GH + '/')}
+<details><summary>The machine and every version, in full</summary><pre>{esc(env)}</pre></details>
+<h2 id="pairs">Every comparison with libssz</h2>
+<p>Our native structs, AVX-512 build. The ratio is the median over the rounds of our time over the faster of libssz\u2019s two builds in that round, so it can differ a little from the ratio of the two medians. The last column is our commit.</p>
+<div class="scroll"><table class="t"><tr><th>Operation</th><th>Input</th><th class="n">rattle-ssz</th><th class="n">libssz</th><th class="n">Ratio</th><th>Version</th></tr>{pairs}</table></div>
+<h2 id="raw">All libraries, median times</h2>
+<p>Nanoseconds per operation, median of 10 samples, with the ratio to the fastest library in each case. Ours is commit f80370a. Each Rust library shows its faster build.</p>
+<div class="scroll"><table class="t"><tr><th>Case</th><th>Operation</th><th>Library</th><th class="n">ns</th><th class="n">vs best</th></tr>{raws}</table></div>
 <h2 id="checker">What the checker read</h2>
-<p>One run of tools/check-spec.sh on commit {os.environ.get('EVIDENCE', '5e893fe')}: {ndecl:,} declarations in {nmods} modules and {nlibs} libraries, {nnot} rejected, with axioms {", ".join(axioms)}.</p>
+<p>One run of tools/check-spec.sh on commit {os.environ.get('EVIDENCE', 'c78a6d7')}: {ndecl:,} declarations in {nmods} modules and {nlibs} libraries, {nnot} rejected, with axioms {", ".join(axioms)}.</p>
 <table class="t"><tr><th>Library</th><th class="n">Modules</th><th class="n">Declarations</th></tr>{libtab}</table>
 <h2 id="premises">Which theorem reaches each operation, and under which premises</h2>
 <p>A public function\u2019s contract states what it computes in our model, and Rattle proves the contract. A refinement theorem then ties that model function to EthLib under the premises listed. All of them hold for every Deneb, Electra, Fulu and Gloas block and state, for both presets: refine/Domain.antt and refine/WellFormed.antt prove that for each of those schemas.</p>
@@ -322,9 +431,9 @@ def appendix_page(t, libs, data):
 <tr><th>Operation</th><th>Contract (model)</th><th>Refinement to EthLib</th><th>Premises</th></tr>
 <tr><td><code>Schema::encode</code></td><td>write_value</td><td><code>writes_all</code>, <code>refuses_all</code> (refine/Codec)</td><td>Shared; the value has native widths and real bytes; for matching error kinds also Valid, NativeSchema and Legible</td></tr>
 <tr><td><code>Schema::decode</code></td><td>read_value</td><td><code>accepts_all</code>, <code>refusals_all</code> (refine/Decode)</td><td>Shared, Valid, NativeSchema, input under 2^32 bytes</td></tr>
-<tr><td><code>Schema::unpack</code> (benchmarked)</td><td>read_value, and the packed record re-encodes to the input</td><td><code>unpack_accepts</code>, <code>unpack_refusals</code> (refine/Packed)</td><td>Covered (Shared after progressive byte lists become lists of uint8), Valid, NativeSchema, under 2^32 bytes</td></tr>
-<tr><td><code>Packed::encode</code> (benchmarked)</td><td>returns the bytes the record was unpacked from</td><td>through unpack, above</td><td>as for unpack</td></tr>
-<tr><td><code>Packed::hash_tree_root</code> (benchmarked)</td><td>root of build_tree of the decoded value</td><td><code>roots_all</code> (refine/Merkle)</td><td>Shared, NativeSchema, Widths (SSZ integer widths), and our pair hash is SHA-256, which <code>pair_is_sha</code> proves</td></tr>
+<tr><td><code>Schema::unpack</code></td><td>read_value, and the packed record re-encodes to the input</td><td><code>unpack_accepts</code>, <code>unpack_refusals</code> (refine/Packed)</td><td>Covered (Shared after progressive byte lists become lists of uint8), Valid, NativeSchema, under 2^32 bytes</td></tr>
+<tr><td><code>Packed::encode</code></td><td>returns the bytes the record was unpacked from</td><td>through unpack, above</td><td>as for unpack</td></tr>
+<tr><td><code>Packed::hash_tree_root</code></td><td>root of build_tree of the decoded value</td><td><code>roots_all</code> (refine/Merkle)</td><td>Shared, NativeSchema, Widths (SSZ integer widths), and our pair hash is SHA-256, which <code>pair_is_sha</code> proves</td></tr>
 <tr><td><code>Schema::hash_tree_root</code></td><td>root of build_tree</td><td><code>roots_all</code></td><td>as above</td></tr>
 <tr><td>Root binding</td><td>\u2014</td><td><code>hash_tree_root_binding</code> (refine/Statement)</td><td>Shared, Valid, NativeSchema, Widths; both values encodable at the same schema</td></tr>
 <tr><td><code>Proof::verify</code>, <code>MultiProof::verify</code></td><td>Branch, Collect</td><td><code>branch_refines</code>, <code>multiproof_refines</code></td><td>32-byte nodes; soundness also needs the claimed indices to exist in the tree</td></tr>
@@ -332,7 +441,7 @@ def appendix_page(t, libs, data):
 <tr><td><code>default_value</code></td><td>IsDefault</td><td><code>default_refines</code>, <code>default_fits</code></td><td>Shared, Valid</td></tr>
 <tr><td><code>to_json</code>, <code>from_json</code></td><td>json, read</td><td><code>maps</code>, <code>round_trip</code>, <code>reads</code> (refine/Json)</td><td>Shared, real bytes, and EthLib accepts the schema as well formed</td></tr>
 </table></div>
-<p>Two notes on the benchmark\u2019s own path. For blocks, the benchmark roots the block\u2019s message, which our bench reads as <code>variable(0)</code> of the signed block; the bench checks that root against the fixture\u2019s expected root before timing, but we haven\u2019t written a theorem that names variable(0) as the message. And the refinement theorems compare against EthLib; the error kinds our encoder reports collapse some of EthLib\u2019s distinctions, which <code>kind</code> in refine/Codec spells out.</p>
+<p>The native structs and the cached states promise the same model functions as <code>Schema::encode</code>, <code>decode</code> and <code>hash_tree_root</code>, at the schema of their type, so the same refinement theorems reach them. The error kinds our encoder reports collapse some of EthLib\u2019s distinctions, which <code>kind</code> in refine/Codec spells out.</p>
 
 <h2 id="coverage">EthLib coverage, row by row</h2>
 <div class="scroll"><table class="t"><tr><th>Property</th><th>EthLib proof</th><th>Status</th><th>Our theorems</th><th>Note</th></tr>{covrows}</table></div>
@@ -347,14 +456,10 @@ bazel test --override_module=rattle=RATTLE --define=processor=avx512 \\
 tools/check-forks.sh FIXTURES                                           # 17,826 consensus fixtures
 REPO=$PWD RATTLE=RATTLE ETHLIB=ETHLIB_TREE CLIMB=WORKDIR \\
     python3 tools/evidence/tamper.py HEAD OUT                           # the planted bugs
-# The benchmark: build our bench binaries (AVX-512 and portable) and the Rust harness from the
-# rust-competitors branch twice (target-native, target-noavx); see docs/bench-clean/METHODS.md.
-BINS=DIR RC=HARNESS RES=SSZ_BENCHMARK/res SSZ_BENCH=SSZ_BENCHMARK \\
-    bash docs/bench-clean/measure.sh                                    # all phases; exits non-zero
-                                                                        # if any sample failed its checks</pre>"""
+# The benchmark: docs/bench-final/measure.sh on branch bench-final</pre>"""
 
-def pages(t, libs, data):
-    return {'index.html': ('Overview', index_page(t, libs, data)),
-            'proofs.html': ('What we proved', proofs_page(data)),
+def pages(t, libs, s):
+    return {'index.html': ('Overview', index_page(t, libs, s)),
+            'proofs.html': ('Proofs', proofs_page()),
             'adoption.html': ('Using it', adoption_page()),
-            'appendix.html': ('Appendix', appendix_page(t, libs, data))}
+            'appendix.html': ('Appendix', appendix_page(t, libs, s))}
