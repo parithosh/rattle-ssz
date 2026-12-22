@@ -442,7 +442,7 @@ def appendix_page(t, libs, s):
 <p>Our native structs, AVX-512 build. The ratio is the median over the rounds of our time over the faster of libssz\u2019s two builds in that round, so it can differ a little from the ratio of the two medians. The last column is our commit.</p>
 <div class="scroll"><table class="t"><tr><th>Operation</th><th>Input</th><th class="n">rattle-ssz</th><th class="n">libssz</th><th class="n">Ratio</th><th>Version</th></tr>{pairs}</table></div>
 <h2 id="raw">All libraries, median times</h2>
-<p>Nanoseconds per operation, median of 10 samples, with the ratio to the fastest library in each case. Ours is commit f80370a. Each Rust library shows its faster build.</p>
+<p>Nanoseconds per operation, median of 10 samples, with the ratio to the fastest library in each case. Ours is commit 33277dc. Each Rust library shows its faster build.</p>
 <div class="scroll"><table class="t"><tr><th>Case</th><th>Operation</th><th>Library</th><th class="n">ns</th><th class="n">vs best</th></tr>{raws}</table></div>
 <h2 id="checker">What the checker read</h2>
 <p>One run of tools/check-spec.sh on commit {os.environ.get('EVIDENCE', 'c78a6d7')}: {ndecl:,} declarations in {nmods} modules and {nlibs} libraries, {nnot} rejected, with axioms {", ".join(axioms)}.</p>
