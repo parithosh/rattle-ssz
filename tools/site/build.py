@@ -24,7 +24,7 @@ ONAME = {'HashTreeRoot': 'Root', 'Marshal': 'Encode', 'Unmarshal': 'Decode'}
 US = 'rattle-ssz'
 
 PAGES = [('index.html', 'Overview'), ('proofs.html', 'Proofs'), ('performance.html', 'Performance'),
-         ('network.html', 'Live networks'), ('adoption.html', 'Using it'), ('appendix.html', 'Appendix')]
+         ('network.html', 'Live networks'), ('dynamic.html', 'Next to dynamic-ssz'), ('adoption.html', 'Using it'), ('appendix.html', 'Appendix')]
 
 CSS = """
 html{background:var(--bg);color:var(--fg)}
@@ -380,11 +380,12 @@ def main():
     for f in ('go.csv', 'rust.csv', 'rattle.csv'): s.update(load_samples(os.path.join(DATA, f)))
     t, _ = best_variant({k: v for k, v in s.items() if not k[0].startswith('rattle') or k[:2] == (US, 'avx512')})
     libs = sorted({l for (l, c, o) in t if all((l, cc, oo) in t for cc in ('block-mainnet', 'state-mainnet') for oo in OPS)})
-    import content, network, performance
+    import content, dynamic, network, performance
     os.makedirs(SITE, exist_ok=True)
     pages = content.pages(t, libs, s)
     pages['network.html'] = ('Live networks', network.page())
     pages['performance.html'] = ('Performance', performance.page(t, libs, s))
+    pages['dynamic.html'] = ('Next to dynamic-ssz', dynamic.page(t))
     shutil.copy(os.path.join(ROOT, 'tools/site/js/wheel-view.js'), os.path.join(SITE, 'assets'))
     for f, (title, body) in pages.items():
         open(os.path.join(SITE, f), 'w').write(page(f, title, body))

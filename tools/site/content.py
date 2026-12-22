@@ -161,6 +161,23 @@ def wheel():
 <div class="cap">Drawn from the checker’s own listing of what each declaration uses. Our {lemmas:,} lemmas that tie the code to its contracts aren’t drawn: Rattle checks those when it builds the code.</div></div>
 <script src="assets/wheel.js"></script><script src="assets/wheel-view.js"></script>"""
 
+def shipped():
+    """refine/Shipped.antt as a grid: one cell for each type and preset, six squares for the six statements of Matches."""
+    import re
+    names = re.findall(r'^pub (\w+)_(mainnet|minimal)_(\w+) : Matches', open(os.path.join(ROOT, 'refine/Shipped.antt')).read(), re.M)
+    kinds = [('block', 'Block'), ('signed_block', 'Signed block'), ('state', 'State'), ('envelope', 'Payload envelope'), ('signed_envelope', 'Signed envelope')]
+    kinds = [k for k in kinds if any(n == k[0] for _, _, n in names)]
+    known = {k for k, _ in kinds}
+    assert all(n in known for _, _, n in names), sorted({n for _, _, n in names} - known)
+    six = ('writes the same bytes', 'refuses to write the same values', 'reads the same value', 'reads all that EthLib reads', 'refuses to read for the same reason', 'the same root')
+    head = '<tr><th></th>' + ''.join(f'<th>{b}</th>' for _, b in kinds) + '</tr>'
+    body = ''
+    for f in dict.fromkeys(f for f, _, _ in names):
+        for p in ('mainnet', 'minimal'):
+            body += f'<tr><th>{f.capitalize()} <span class="muted">{p}</span></th>' + ''.join('<td>' + (''.join(f'<i title="{s}"></i>' for s in six) if (f, p, k) in names else '') + '</td>' for k, _ in kinds) + '</tr>'
+    return f"""<style>.shp td i{{display:inline-block;width:13px;height:13px;background:var(--accent);border-radius:2px;margin-right:3px}}.shp td,.shp th{{padding:6px 14px 6px 0;white-space:nowrap;text-align:left;font-size:14px}}.shp th{{font-weight:400}}</style>
+<div class="fig scroll"><table class="shp">{head}{body}</table></div><p class="cap">Each square is a checked statement about one type: {', '.join(six)}. {len(names)} types, {6 * len(names)} statements. Payload envelopes are new in Gloas.</p>"""
+
 def proofs_page():
     libs, (nlibs, nmods, ndecl, nnot), axioms, results = evidence()
     chart, covered, counts, total = coverage_chart(coverage(None))
@@ -197,6 +214,10 @@ def proofs_page():
  <div class="link">{ARROW}<div><b>Contracts on {contracted:,} functions</b> say what each one computes in terms of the model, and Rattle proves every one. Most of the other {fns - contracted:,} fill in a trait, whose contract they must meet. Rattle proves memory safety and freedom from panics for all {fns:,}, and termination for {total_fns:,}.</div></div>
  <div class="layer"><div class="n">The Rust code that runs</div><div class="c">{fns:,} functions</div><div class="w">Including the generated structs, the cached states, the hash planner and {asm - 1} AVX-512 SHA-256 kernels proved at the level of machine instructions.</div></div>
 </div>
+
+<h2>Every beacon block and state, against EthLib’s own</h2>
+<p>EthLib describes Ethereum’s containers itself. For each block and state we prove that our library does what EthLib does on its own description, with nothing left to assume about the type.</p>
+{shipped()}
 
 <h2>The theorems that matter</h2>
 <p>There are thousands of declarations, but most are plumbing. These nine carry the weight. Each comes with its statement as the checker reads it, trimmed where it gets long.</p>
