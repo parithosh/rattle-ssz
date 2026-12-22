@@ -1058,7 +1058,7 @@ fn valid_all<T: Item>(trees: &[Node<T>])
 #[total]
 fn climb<T: Item>(trees: &mut [Node<T>], depth: u32) -> Root
     requires { Cached.Row T-Item.schema T-Item.width depth trees.old }
-    ensures { (result ≡ Cached.climb T-Item.schema T-Item.value trees.old) × Cached.Row T-Item.schema T-Item.width depth trees.new × (Cached.all trees.new ≡ Cached.all trees.old) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.old)) }
+    ensures { (result ≡ Cached.climb T-Item.schema T-Item.value trees.old) × Cached.Row T-Item.schema T-Item.width depth trees.new × (Cached.all trees.new ≡ Cached.all trees.old) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.old)) × (Cached.climb T-Item.schema T-Item.value trees.new ≡ Cached.climb T-Item.schema T-Item.value trees.old) }
 {
     match trees.split_first_mut() {
         None => padding(0),
@@ -1085,6 +1085,24 @@ fn look_all<T: Item>(trees: &[Node<T>]) -> Root
     }
 }
 
+/// The spine's root: the one that is kept, if there is one.
+#[total]
+fn top_of<T: Item>(trees: &[Node<T>], top: Option<Root>) -> Root
+    requires { ((d : ℕ) × Cached.Row T-Item.schema T-Item.width d trees.now) × (elim top [ Some h ↦ (h ≡ Cached.climb T-Item.schema T-Item.value trees.now) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.now)) | None ↦ ⊤ ]) }
+    ensures { (result ≡ Cached.climb T-Item.schema T-Item.value trees.now) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.now)) }
+{
+    match top { Some(h) => h, None => look_all(trees) }
+}
+
+/// Nothing at run time once the spine's root is kept: every item writes, at the width.
+#[total]
+fn valid_trees<T: Item>(trees: &[Node<T>], top: Option<Root>)
+    requires { elim top [ Some h ↦ (h ≡ Cached.climb T-Item.schema T-Item.value trees.now) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.now)) | None ↦ ⊤ ] }
+    ensures { Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees.now)) }
+{
+    if top.is_none() { valid_all(trees); }
+}
+
 /// A progressive list (EIP-7916) of at most `limit` items that keeps its tree's hashes, as `List` does. The limit
 /// bounds what it takes and doesn't shape its root.
 #[keyed_by(Item)]
@@ -1092,12 +1110,15 @@ pub struct ProgressiveList<T: Item> {
     trees: Vec<Node<T>>,
     len: usize,
     limit: usize,
+    /// The spine's root, unless something changed since.
+    top: Option<Root>,
+    ghost fresh: { elim top [ Some h ↦ (h ≡ Cached.climb T-Item.schema T-Item.value trees) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.all trees)) | None ↦ ⊤ ] },
     ghost held: { Cached.Row T-Item.schema T-Item.width 0 trees × (len ≡ length (Cached.all trees)) × (len ≤ limit) },
 }
 
 impl<T: Item> core::marker::Model for ProgressiveList<T> {
     ghost Value = { Cached.Listing T };
-    ghost ProgressiveList = { λ trees len limit. Cached.listing limit (Cached.all trees) };
+    ghost ProgressiveList = { λ trees len limit top. Cached.listing limit (Cached.all trees) };
 }
 
 impl<T: Item> Clone for ProgressiveList<T> {
@@ -1107,7 +1128,7 @@ impl<T: Item> Clone for ProgressiveList<T> {
     fn clone(&self) -> ProgressiveList<T> {
         let mut trees = Vec::with_capacity(self.trees.len());
         copy_all(&self.trees, &mut trees);
-        ProgressiveList { trees, len: self.len, limit: self.limit }
+        ProgressiveList { trees, len: self.len, limit: self.limit, top: self.top }
     }
 }
 
@@ -1127,7 +1148,7 @@ impl<T: Item> ProgressiveList<T> {
     pub fn new(limit: usize) -> ProgressiveList<T>
         ensures { result ≡ Cached.listing limit [] }
     {
-        ProgressiveList { trees: Vec::new(), len: 0, limit }
+        ProgressiveList { trees: Vec::new(), len: 0, limit, top: None }
     }
 
     #[total]
@@ -1137,7 +1158,7 @@ impl<T: Item> ProgressiveList<T> {
         if items.len() > limit { return Err(Error::Length); }
         let mut trees = Vec::new();
         plant(items, 0, &mut trees);
-        Ok(ProgressiveList { trees, len: items.len(), limit })
+        Ok(ProgressiveList { trees, len: items.len(), limit, top: None })
     }
 
     #[total]
@@ -1173,7 +1194,9 @@ impl<T: Item> ProgressiveList<T> {
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
         ensures { elim result [ Some x ↦ (get_elem? (Cached.entries self.old) i ≡ Some x.old) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x.new)) | None ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
     {
-        if i < self.len { Some(lend(&mut self.trees, i)) } else { None }
+        if i >= self.len { return None; }
+        self.top = None;
+        Some(lend(&mut self.trees, i))
     }
 
     /// Writes one item, if the list has it. A write of an equal item forgets no hash.
@@ -1185,6 +1208,7 @@ impl<T: Item> ProgressiveList<T> {
             None => return Err(Error::Length),
             Some(y) => if y.same(&x) { return Ok(()); },
         }
+        self.top = None;
         *lend(&mut self.trees, i) = x;
         Ok(())
     }
@@ -1205,6 +1229,7 @@ impl<T: Item> ProgressiveList<T> {
         ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) items.now | Err e ↦ (Cached.limit self.old < length items.now) × (self.new ≡ self.old) ] }
     {
         if items.len() > self.limit { return Err(Error::Length); }
+        self.top = None;
         if items.len() == self.len {
             assign_all(&mut self.trees, items);
         } else {
@@ -1223,6 +1248,7 @@ impl<T: Item> ProgressiveList<T> {
     {
         if self.len >= self.limit { return Err(Error::Length); }
         T::width();
+        self.top = None;
         let len = self.len + 1;
         if let Some(x) = add(&mut self.trees, 0, x, len) {
             // Every subtree is full: one more, four times the last.
@@ -1245,7 +1271,7 @@ impl<T: Item> ProgressiveList<T> {
             Ok(items) => {
                 let mut trees = Vec::new();
                 plant(&items, 0, &mut trees);
-                Ok(ProgressiveList { trees, len: items.len(), limit })
+                Ok(ProgressiveList { trees, len: items.len(), limit, top: None })
             }
             Err(e) => Err(e),
         }
@@ -1273,9 +1299,8 @@ impl<T: Item> ProgressiveList<T> {
     pub fn hash_tree_root(&mut self) -> Root
         ensures { (result ≡ specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Item.schema (Cached.limit self.old)) []) (Cached.seq T-Item.value (Cached.entries self.old)) false [])) × (self.new ≡ self.old) }
     {
-        T::width();
-        let root = climb(&mut self.trees, 0);
-        pair(root, uint64_root(self.len as u64))
+        self.settle();
+        self.root()
     }
 
     /// Finds and keeps every hash.
@@ -1283,7 +1308,7 @@ impl<T: Item> ProgressiveList<T> {
     pub(crate) fn settle(&mut self)
         ensures { self.new ≡ self.old }
     {
-        climb(&mut self.trees, 0);
+        if self.top.is_none() { self.top = Some(climb(&mut self.trees, 0)); }
     }
 
     /// The same root through a shared reference. It uses the hashes that the tree keeps but can't keep more, so prefer
@@ -1293,7 +1318,8 @@ impl<T: Item> ProgressiveList<T> {
         ensures { result ≡ specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Item.schema (Cached.limit self.now)) []) (Cached.seq T-Item.value (Cached.entries self.now)) false []) }
     {
         T::width();
-        pair(look_all(&self.trees), uint64_root(self.len as u64))
+        let top = top_of(&self.trees, self.top);
+        pair(top, uint64_root(self.len as u64))
     }
 }
 
@@ -1380,7 +1406,7 @@ pub(crate) fn progressive_list_size<T: Item>(list: &ProgressiveList<T>, limit: u
     ensures { let w = specs.write_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now)))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
 {
     if list.len > limit { return Err(Error::Length); }
-    valid_all(&list.trees);
+    valid_trees(&list.trees, list.top);
     match crate::vector_size(T::width(), list.len) {
         Ok(n) => return Ok(n),
         Err(e) => return Err(e),
@@ -1410,7 +1436,8 @@ pub(crate) fn progressive_plan_list<T: Item>(list: &ProgressiveList<T>, limit: u
     ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value (Cached.entries list.now)))) false [])) }
 {
     T::width();
-    let root = pair(look_all(&list.trees), uint64_root(list.len as u64));
+    let top = top_of(&list.trees, list.top);
+    let root = pair(top, uint64_root(list.len as u64));
     plan.leaf(root)
 }
 
