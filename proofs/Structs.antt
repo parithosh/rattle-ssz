@@ -14,6 +14,9 @@ from std.Bool use false
 use Rattle.ssz.crate.needs as needs
 from Rattle.ssz.specs use little_endian, header, pointers, widths, parse_fields, list_count
 from std.Option use none
+from Rattle.ssz.specs.StructsList use progressive_list_node, progressive_basic_node, progressive_bits_node, progressive_bytes_node, grown_mixed
+from Rattle.ssz.specs.StructsExotic use progressive_write
+from Rattle.ssz.specs use progressive, mix_node, bit_list
 from Rattle.ssz.specs.StructsList use read_parts_start
 from Rattle.ssz.specs.StructsList use write_list_var, write_list_var_small, write_list_var_length, read_list_var
 from Rattle.ssz.specs.StructsList use bitvector_node, bitlist_node, basic_list_node, basic_vector_node
@@ -25,7 +28,7 @@ from RattleGenerated.Prelude use eqb
 from std.Bool use true
 from std.Path use subst
 from Rattle.ssz.specs.Structs use mixed
-from Rattle.ssz.specs.StructsBits use bitlist_stripped
+from Rattle.ssz.specs.StructsBits use bitlist_stripped, bitlist_last_byte
 from Rattle.ssz.specs.StructsExotic use none_root
 from Rattle.ssz.specs.StructsList use grown_items_step, grown_items_done, grown_list, grown_vector, rows_ready, rows_list
 from Rattle.ssz.specs.StructsList use wrote_rows_many, roots_write, Widths, deposit_proof, octets_joined, bytes_joined, widths_of_items
@@ -1531,6 +1534,165 @@ structs-plan_rows-returns generics known =
     let len : known.len-3.result ≡ length vs = grind (known.len-3.ensures.value, length-map items F.value) in
     rows_list F.schema known.args.limit vs known.args.plan.old known.borrow-rows.new known.args.plan.new
         known.rows-node.result known.mix.result known.requires.1 (grind (known.requires.2, length-map items F.value)) b (rw (← len) a)
+
+-- ---- progressive lists, as nodes in a plan of hashes
+
+pub structs-progressive_plan_list-returns {𝓁} : needs.structs-progressive_plan_list-returns-goal {𝓁}
+structs-progressive_plan_list-returns generics known =
+    let F = generics.T-Fixed in let items = known.args.items.now in let vs = map F.value items in let m = known.args.limit in
+    let g = known.plan_items-refs.ensures.value in
+    let refs : known.deref.result.now ≡ known.plan_items-refs.result = grind (known.deref.ensures.value) in
+    let b = known.spine-node.ensures.value (uniform_trees F.schema vs) g.0 (rw (refs) g.2) omega omega in
+    let len : known.len.result ≡ length vs = grind (known.len.ensures.value, length-map items F.value) in
+    let a = rw (len) at (known.mix.ensures.value b.0 b.2.0) in
+    subst (λ h. Builds known.args.plan.old known.args.plan.new known.mix.result h) (ap root (sym (progressive_list_node F.schema m vs known.requires.1 (grind (known.requires.2, length-map items F.value)))))
+        (grown_mixed known.args.plan.old known.borrow-plan_items.new known.borrow-spine.new known.args.plan.new known.plan_items-refs.result known.spine-node.result known.mix.result
+            (uniform_trees F.schema vs) (progressive 0 (uniform_trees F.schema vs)) (length vs) g b a)
+
+pub structs-progressive_plan_var_list-plan_var_items-refs-requires {𝓁} : needs.structs-progressive_plan_var_list-plan_var_items-refs-requires-goal {𝓁}
+structs-progressive_plan_var_list-plan_var_items-refs-requires generics known =
+    let V = generics.T-Variable in let vs = map V.value known.args.items.now in
+    let l = write_list_var (V.schema known.args.minimal) known.args.limit vs known.facts.ensures.value.0 in
+    (known.requires.0, (l.1 ((progressive_write (list_of (V.schema known.args.minimal) known.args.limit) [] (sequence (values vs))).1 known.requires.1)).1)
+
+pub structs-progressive_plan_var_list-returns {𝓁} : needs.structs-progressive_plan_var_list-returns-goal {𝓁}
+structs-progressive_plan_var_list-returns generics known =
+    let V = generics.T-Variable in let items = known.args.items.now in let vs = map V.value items in let m = known.args.limit in
+    let l = write_list_var (V.schema known.args.minimal) m vs known.facts.ensures.value.0 in let ok = (progressive_write (list_of (V.schema known.args.minimal) known.args.limit) [] (sequence (values vs))).1 known.requires.1 in
+    let g = known.plan_var_items-refs.ensures.value in
+    let refs : known.deref.result.now ≡ known.plan_var_items-refs.result = grind (known.deref.ensures.value) in
+    let b = known.spine-node.ensures.value (uniform_trees (V.schema known.args.minimal) vs) g.0 (rw (refs) g.2) omega omega in
+    let len : known.len.result ≡ length vs = grind (known.len.ensures.value, length-map items V.value) in
+    let a = rw (len) at (known.mix.ensures.value b.0 b.2.0) in
+    subst (λ h. Builds known.args.plan.old known.args.plan.new known.mix.result h) (ap root (sym (progressive_list_node (V.schema known.args.minimal) m vs known.facts.ensures.value.2 (l.1 ok).0)))
+        (grown_mixed known.args.plan.old known.borrow-plan_var_items.new known.borrow-spine.new known.args.plan.new known.plan_var_items-refs.result known.spine-node.result known.mix.result
+            (uniform_trees (V.schema known.args.minimal) vs) (progressive 0 (uniform_trees (V.schema known.args.minimal) vs)) (length vs) g b a)
+
+pub structs-progressive_plan_checked_list-plan_checked_items-refs-requires {𝓁} : needs.structs-progressive_plan_checked_list-plan_checked_items-refs-requires-goal {𝓁}
+structs-progressive_plan_checked_list-plan_checked_items-refs-requires generics known =
+    let C = generics.T-Checked in let vs = map C.value known.args.items.now in
+    let l = write_list_fixed (C.schema known.args.minimal) known.args.limit known.width.result vs known.width.ensures.value.3 in
+    (known.requires.0, (l.1 ((progressive_write (list_of (C.schema known.args.minimal) known.args.limit) [] (sequence (values vs))).1 known.requires.1)).1)
+
+pub structs-progressive_plan_checked_list-returns {𝓁} : needs.structs-progressive_plan_checked_list-returns-goal {𝓁}
+structs-progressive_plan_checked_list-returns generics known =
+    let C = generics.T-Checked in let items = known.args.items.now in let vs = map C.value items in let m = known.args.limit in
+    let l = write_list_fixed (C.schema known.args.minimal) m known.width.result vs known.width.ensures.value.3 in let ok = (progressive_write (list_of (C.schema known.args.minimal) known.args.limit) [] (sequence (values vs))).1 known.requires.1 in
+    let g = known.plan_checked_items-refs.ensures.value in
+    let refs : known.deref.result.now ≡ known.plan_checked_items-refs.result = grind (known.deref.ensures.value) in
+    let b = known.spine-node.ensures.value (uniform_trees (C.schema known.args.minimal) vs) g.0 (rw (refs) g.2) omega omega in
+    let len : known.len.result ≡ length vs = grind (known.len.ensures.value, length-map items C.value) in
+    let a = rw (len) at (known.mix.ensures.value b.0 b.2.0) in
+    subst (λ h. Builds known.args.plan.old known.args.plan.new known.mix.result h) (ap root (sym (progressive_list_node (C.schema known.args.minimal) m vs known.width.ensures.value.5 (l.1 ok).0)))
+        (grown_mixed known.args.plan.old known.borrow-plan_checked_items.new known.borrow-spine.new known.args.plan.new known.plan_checked_items-refs.result known.spine-node.result known.mix.result
+            (uniform_trees (C.schema known.args.minimal) vs) (progressive 0 (uniform_trees (C.schema known.args.minimal) vs)) (length vs) g b a)
+
+pub structs-progressive_plan_basic_list-returns {𝓁} : needs.structs-progressive_plan_basic_list-returns-goal {𝓁}
+structs-progressive_plan_basic_list-returns generics known =
+    let F = generics.T-Fixed in let items = known.args.items.now in let vs = map F.value items in let m = known.args.limit in
+    let fix = known.width.ensures.value in
+    let le : length vs < suc m = grind (known.requires.3, length-map items F.value) in
+    let l = write_list_fixed F.schema m F.width vs fix.3 in
+    let wi = known.write_items.ensures.value in
+    let raw : known.deref.result.now ≡ (write_value (list_of F.schema m) (sequence (values vs))).1 =
+        grind (known.deref.ensures.value, wi.2, known.with_capacity-raw.ensures.value, l.0 le) in
+    let ts = chunk_roots known.deref.result.now in
+    let g = known.leaves-refs.ensures.value known.requires.0 in
+    let refs : known.deref-2.result.now ≡ known.leaves-refs.result = grind (known.deref-2.ensures.value) in
+    let b = known.spine-node.ensures.value ts g.0 (rw (refs) g.2) omega omega in
+    let len : known.len-2.result ≡ length vs = grind (known.len-2.ensures.value, length-map items F.value) in
+    let a = rw (len) at (known.mix.ensures.value b.0 b.2.0) in
+    subst (λ h. Builds known.args.plan.old known.args.plan.new known.mix.result h)
+        (ap (λ x. root (mix_node (progressive 0 (chunk_roots x)) (length vs))) raw ∙ ap root (sym (progressive_basic_node F.schema m F.width vs known.requires.1 fix.3)))
+        (grown_mixed known.args.plan.old known.borrow-leaves.new known.borrow-spine.new known.args.plan.new known.leaves-refs.result known.spine-node.result known.mix.result
+            ts (progressive 0 ts) (length vs) g b a)
+
+pub structs-progressive_plan_list_u8-returns {𝓁} : needs.structs-progressive_plan_list_u8-returns-goal {𝓁}
+structs-progressive_plan_list_u8-returns known =
+    let items = known.args.items.now in let vs = map (λ x. number 1 x) items in let m = known.args.limit in
+    let l = write_list_fixed (unsigned 1) m 1 vs refl in
+    let wire : (write_value (list_of (unsigned 1) m) (sequence (values vs))).1 ≡ items =
+        grind (l.0 (grind (known.requires.1, length-map items (λ x. number 1 x))), bytes_joined items (bytes_of_items items known.ranges.items-items)) in
+    let ts = chunk_roots items in
+    let g = known.leaves-refs.ensures.value known.requires.0 in
+    let refs : known.deref.result.now ≡ known.leaves-refs.result = grind (known.deref.ensures.value) in
+    let b = known.spine-node.ensures.value ts g.0 (rw (refs) g.2) omega omega in
+    let len : known.len.result ≡ length vs = grind (known.len.ensures.value, length-map items (λ x. number 1 x)) in
+    let a = rw (len) at (known.mix.ensures.value b.0 b.2.0) in
+    subst (λ h. Builds known.args.plan.old known.args.plan.new known.mix.result h)
+        (ap (λ x. root (mix_node (progressive 0 (chunk_roots x)) (length vs))) (sym wire) ∙ ap root (sym (progressive_basic_node (unsigned 1) m 1 vs refl refl)))
+        (grown_mixed known.args.plan.old known.borrow-leaves.new known.borrow-spine.new known.args.plan.new known.leaves-refs.result known.spine-node.result known.mix.result
+            ts (progressive 0 ts) (length vs) g b a)
+
+pub structs-progressive_plan_bytelist-returns {𝓁} : needs.structs-progressive_plan_bytelist-returns-goal {𝓁}
+structs-progressive_plan_bytelist-returns known =
+    let bs = known.args.bytes.now in let ts = chunk_roots bs in
+    let g = known.leaves-refs.ensures.value known.requires in
+    let refs : known.deref.result.now ≡ known.leaves-refs.result = grind (known.deref.ensures.value) in
+    let b = known.spine-node.ensures.value ts g.0 (rw (refs) g.2) omega omega in
+    let a = rw (known.len.ensures.value) at (known.mix.ensures.value b.0 b.2.0) in
+    subst (λ h. Builds known.args.plan.old known.args.plan.new known.mix.result h) (ap root (sym (progressive_bytes_node bs known.args.limit)))
+        (grown_mixed known.args.plan.old known.borrow-leaves.new known.borrow-spine.new known.args.plan.new known.leaves-refs.result known.spine-node.result known.mix.result
+            ts (progressive 0 ts) (length bs) g b a)
+
+pub structs-progressive_plan_rows-row_roots-refs-requires {𝓁} : needs.structs-progressive_plan_rows-row_roots-refs-requires-goal {𝓁}
+structs-progressive_plan_rows-row_roots-refs-requires generics known =
+    let F = generics.T-Fixed in let vs = map F.value known.args.items.now in
+    let wf = known.width-w.ensures.value in let pf = known.parts-parts.ensures.value in
+    let wr = known.write_items.ensures.value in
+    let pe : known.deref.result.now ≡ known.parts-parts.result = grind (known.deref.ensures.value) in
+    let be : known.deref-2.result.now ≡ joined (uniform_writes F.schema (values vs)).1 =
+        grind (known.deref-2.ensures.value, wr.2, known.with_capacity-bytes.ensures.value) in
+    let rd = rows_ready F.schema known.parts-parts.result F.width vs known.deref-2.result.now pf.0 wf.3 wf.4 wf.1 pf.2
+        known.native_items.ensures.value wr.0 wr.1 be in
+    rw (pe, wf.0, pf.0, rd.1) (known.requires.0, rd.0, wf.1, pf.1, subst (λ x. NativeSchema x) (sym pf.0) pf.2, subst (λ x. Packable x) (sym pf.0) pf.3, rd.2)
+
+pub structs-progressive_plan_rows-returns {𝓁} : needs.structs-progressive_plan_rows-returns-goal {𝓁}
+structs-progressive_plan_rows-returns generics known =
+    let F = generics.T-Fixed in let items = known.args.items.now in let vs = map F.value items in let m = known.args.limit in
+    let wf = known.width-w.ensures.value in let pf = known.parts-parts.ensures.value in
+    let wr = known.write_items.ensures.value in
+    let pe : known.deref.result.now ≡ known.parts-parts.result = grind (known.deref.ensures.value) in
+    let be : known.deref-2.result.now ≡ joined (uniform_writes F.schema (values vs)).1 =
+        grind (known.deref-2.ensures.value, wr.2, known.with_capacity-bytes.ensures.value) in
+    let rd = rows_ready F.schema known.parts-parts.result F.width vs known.deref-2.result.now pf.0 wf.3 wf.4 wf.1 pf.2
+        known.native_items.ensures.value wr.0 wr.1 be in
+    let ts = uniform_trees F.schema vs in
+    let g = rw (pe, wf.0, pf.0, rd.1, rd.3) at known.row_roots-refs.ensures.value in
+    let refs : known.deref-3.result.now ≡ known.row_roots-refs.result = grind (known.deref-3.ensures.value) in
+    let b = known.spine-node.ensures.value ts g.0 (rw (refs) g.2) omega omega in
+    let len : known.len-3.result ≡ length vs = grind (known.len-3.ensures.value, length-map items F.value) in
+    let a = rw (len) at (known.mix.ensures.value b.0 b.2.0) in
+    subst (λ h. Builds known.args.plan.old known.args.plan.new known.mix.result h)
+        (ap root (sym (progressive_list_node F.schema m vs known.requires.1 (grind (known.requires.2, length-map items F.value)))))
+        (grown_mixed known.args.plan.old known.borrow-row_roots.new known.borrow-spine.new known.args.plan.new known.row_roots-refs.result known.spine-node.result known.mix.result
+            ts (progressive 0 ts) (length vs) g b a)
+
+pub structs-impl-Bitlist-progressive_plan-strip_marker-bits-requires {𝓁} : needs.structs-impl-Bitlist-progressive_plan-strip_marker-bits-requires-goal {𝓁}
+structs-impl-Bitlist-progressive_plan-strip_marker-bits-requires known =
+    let s = known.fields_of-self in let b = s.bytes in let inv = known.invariant_of-self.valid in let m = known.args.limit in
+    let same : known.deref.result.now ≡ b = grind (known.deref.ensures.value) in
+    let ok = (progressive_write (bit_list m) [] (bits_value (unpack_bits b (bit_count b)))).1 (rw (s.is) at known.requires.1) in
+    let byte : at b (length b - 1) < 256 = bitlist_last_byte b inv in
+    rw (same) (bitlist_payload b m inv byte ((bitlist_write b m inv).1.0 ok))
+
+pub structs-impl-Bitlist-progressive_plan-returns {𝓁} : needs.structs-impl-Bitlist-progressive_plan-returns-goal {𝓁}
+structs-impl-Bitlist-progressive_plan-returns known =
+    let s = known.fields_of-self in let b = s.bytes in let inv = known.invariant_of-self.valid in let m = known.args.limit in
+    let same : known.deref.result.now ≡ b = grind (known.deref.ensures.value) in
+    let bs = unpack_bits b (bit_count b) in let st = bitlist_stripped b inv in
+    let e = rw (same) at known.strip_marker-bits.ensures.value in
+    let bits : known.deref-2.result.now ≡ pack_bits bs false = grind (known.deref-2.ensures.value, e.0, st.0) in
+    let count : known.strip_marker-bits.result.1 ≡ length bs = grind (e.1, st.1) in
+    let ts = chunk_roots known.deref-2.result.now in
+    let g = known.leaves-refs.ensures.value known.requires.0 in
+    let refs : known.deref-3.result.now ≡ known.leaves-refs.result = grind (known.deref-3.ensures.value) in
+    let n = known.spine-node.ensures.value ts g.0 (rw (refs) g.2) omega omega in
+    let a = rw (count) at (known.mix.ensures.value n.0 n.2.0) in
+    rw (s.is) (subst (λ h. Builds known.args.plan.old known.args.plan.new known.mix.result h)
+        (ap (λ x. root (mix_node (progressive 0 (chunk_roots x)) (length bs))) bits ∙ ap root (sym (progressive_bits_node bs m)))
+        (grown_mixed known.args.plan.old known.borrow-leaves.new known.borrow-spine.new known.args.plan.new known.leaves-refs.result known.spine-node.result known.mix.result
+            ts (progressive 0 ts) (length bs) g n a))
 
 -- ---- a union's None option
 

@@ -224,7 +224,7 @@ fn main() {
         }};
     }
     use ssz::structs::{electra, fulu, gloas};
-    let fork = case.split('-').next().unwrap();
+    let fork = case.strip_prefix("fork-").unwrap_or(case.split('-').next().unwrap());
     let kind = if case.starts_with("block-") || case.starts_with("state-") { "deneb" } else { fork };
     match (kind, case.contains("block-")) {
         // The native struct is v1.7.0's block, whose tree is deeper: this fixture runs on its run-time schema only.

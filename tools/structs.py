@@ -832,6 +832,10 @@ def rspec(t):
 
 def plan_call(s, f):
     """The call that puts field `f` into the plan: (code, callee base)."""
+    if s[0] == 'prog':
+        if s[1][0] == 'list_of' and s[1][1] == ('uint', 1):
+            return f'progressive_plan_list_u8(&self.{f}, {num_rt(s[1][2])}, plan)', 'progressive_plan_list_u8'
+        return progressive(plan_call(s[1], f))
     k = kind(s)
     lim = num_rt
     if k == 'fixed':
@@ -1078,24 +1082,32 @@ def checked_type(name, variable_item, fixed_item=False):
             rfacts.append(('plain', rn.call(c[1])))
     rt.append(f'        Ok(merkle(&[{", ".join(leaves)}], {d}))\n    }}\n')
 
-    # plan: the fields' nodes in a plan of hashes, reduced to the container's node
+    # plan: the fields' nodes in a plan of hashes, reduced to the container's node, or put along a progressive one's spine
+    codec_plan = len(rt)
+    SP = f'{SM}{F}_{name} minimal'
     rt.append(f'    /// The value as a node in a plan of hashes, when it writes.\n    #[total]\n    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref\n'
-              f'        requires {{ specs.Sound plan.old × (specs.write_value ({S}) self.now).0 }}\n'
-              f'        ensures {{ specs.Builds plan.old plan.new result (specs.root (specs.build_tree ({S}) self.now false [])) }}\n    {{')
+              f'        requires {{ specs.Sound plan.old × (specs.write_value ({SP}) self.now).0 }}\n'
+              f'        ensures {{ specs.Builds plan.old plan.new result (specs.root (specs.build_tree ({SP}) self.now false [])) }}\n    {{')
     pn = Names()
     pfacts = []
-    for i, (f, s_) in enumerate(hashed):
+    for i, (f, s_) in enumerate(zip(names, fields)):
         c = plan_call(s_, f)
         code_ = c[0]
         picks = [pn.call('pick') for _ in range(code_.count('pick('))]
-        derefs = [pn.call('deref')] if code_.startswith('plan_') else []
+        derefs = [] if code_.startswith('self.') else [pn.call('deref')]
         cn = pn.call(c[1] + f'-r{i}')
         pfacts.append((cn, picks, derefs, c[1]))
         rt.append(f'        let r{i} = {code_};')
-    rt.append(f'        plan.reduce(&[{", ".join(f"r{i}" for i in range(n))}], {n})\n    }}\n')
+    refs_ = ', '.join(f'r{i}' for i in range(n))
+    if direct:
+        word = [sum(1 << b for b in range(8) if 8 * i + b < n) for i in range(32)]
+        rt.append(f'        let node = plan.spine(&[{refs_}], 0);\n        // The active fields: all of them.\n'
+                  f'        let word = plan.leaf({word});\n        plan.join(node, word)\n    }}\n')
+    else:
+        rt.append(f'        plan.reduce(&[{refs_}], {n})\n    }}\n')
 
     if direct:
-        del rt[codec_end:]
+        del rt[codec_end:codec_plan]
     # nativeness: the value reads back as itself
     rt.append(f'    /// Nothing at run time: the value reads back as itself.\n    #[total]\n    pub(crate) fn native_at(&self)\n'
               f'        ensures {{ specs.NativeValue self.now }}\n    {{')
@@ -1453,11 +1465,6 @@ def checked_type(name, variable_item, fixed_item=False):
         g = f'{p}-read_at-returns-in-Err-{k}'
         pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n'
                   f'    let bad = rw known.{errn}.is at known.{cn}.ensures.value in λ ok. bad (known.prove ok){"" if n == 1 else "." + str(i)}\n')
-    if direct:
-        p_ = re.escape(p)
-        own = lambda ls: [re.sub(rf'({p_}-(?:size|write|read))_at-', r'\1_fields-', l) for l in ls]
-        rt = [re.sub(r'fn (size|write|read)_at\(', r'fn \1_fields(', l) for l in rt]
-        return '\n'.join(rt), '\n'.join(sp), '\n'.join(own(pf))
     # root_at: a field without a root does not write, so neither does the value.
     for r in rfacts:
         if r[0] != 'ok':
@@ -1487,13 +1494,16 @@ def checked_type(name, variable_item, fixed_item=False):
     for i, (f, s_) in enumerate(zip(names, fields)):
         c = plan_call(s_, f)
         picks = [bn_.call('pick') for _ in range(c[0].count('pick('))]
-        derefs = [bn_.call('deref')] if c[0].startswith('plan_') else []
+        derefs = [] if c[0].startswith('self.') else [bn_.call('deref')]
         bor_ = bn_.call('borrow-' + c[1])
         pcalls.append((f'{c[1]}-r{i}', bor_, derefs, picks, c[1]))
     ts_ = [f'build_tree ({sch[i]}) {fm(i)} false []' for i in range(n)]
     before = lambda i: 'known.args.plan.old' if i == 0 else f'known.{pcalls[i - 1][1]}.new'
+    ok_ = '(rw s.is at known.requires.1)'
+    if direct:
+        ok_ = f'((progressive_write ({F}_{name}Fields m) [ {", ".join(["true"] * n)} ] (sequence (values [ {", ".join(fm(i) for i in range(n))} ]))).1 (rw s.is at known.requires.1))'
     head_ = ['    let s = known.fields_of-self in let m = known.args.minimal in',
-             f'    let u = {T}_unwrite m {mv} (rw s.is at known.requires.1) in',
+             f'    let u = {T}_unwrite m {mv} {ok_} in',
              '    let g0 = grown_start known.args.plan.old known.requires.0 in']
     def chain(k):
         out = []
@@ -1508,17 +1518,20 @@ def checked_type(name, variable_item, fixed_item=False):
         return out
     for i in range(n):
         res, bor_, derefs, picks, callee = pcalls[i]
-        k = kind(fields[i])
+        prog, field = fields[i][0] == 'prog', inside(fields[i])
+        k = kind(field)
         if k in ('fixed', 'bitvector', 'bytes'):
             continue
         ex = ''.join(f', known.{x}.ensures.value' for x in derefs + picks)
         ok = f'u.{upos[i]}'
         sf = f's.{an(names[i])}'
+        if prog and k in ('list_basic', 'list_fixed'):
+            ok = f'((progressive_write ({spec(field, "m")}) [] {fm(i)}).1 {ok})'
         if k in ('list_basic', 'list_fixed', 'vector_basic', 'vector_fixed'):
-            item = fields[i][1]
+            item = field[1]
             lam = '(λ x. ' + model_antt(item, 'x') + ')'
             isch = spec(item, 'm')
-            ilim = num_sp(fields[i][2], 'm')
+            ilim = num_sp(field[2], 'm')
             facts_ = f'length-map {sf} {lam}{ex}'
             if k.startswith('list'):
                 cnt = f'write_list_count ({isch}) {ilim} (map {lam} {sf}) {ok}'
@@ -1527,6 +1540,8 @@ def checked_type(name, variable_item, fixed_item=False):
                 cnt = f'(write_vector_count ({isch}) {ilim} (map {lam} {sf}) {ok}).0'
                 bound = f'grind only ({cnt}, {facts_})'
             flags = 'refl, grind, ' if k.endswith('basic') else 'refl, '
+            if 'list_u8' in callee:
+                flags = ''
             tail = f'(g{i}.0, {flags}{bound})'
         else:
             tail = f'(g{i}.0, grind only ({ok}{ex}))'
@@ -1535,13 +1550,33 @@ def checked_type(name, variable_item, fixed_item=False):
     ss_ = '[ ' + ', '.join(sch) + ' ]'
     vs_ = '[ ' + ', '.join(fm(i) for i in range(n)) + ' ]'
     full = '\n'.join(head_ + chain(n))
-    pf.append(f'pub {p}-plan_at-reduce-allowed {{𝓁}} : needs.{p}-plan_at-reduce-allowed-goal {{𝓁}}\n{p}-plan_at-reduce-allowed known =\n'
-              + full + f'\n    λ bad. absurd (bad (field_trees (values {vs_}) {ss_}) g{n}.0 g{n}.2)\n')
     ids_all = '[ ' + ', '.join(f'known.{pcalls[j][0]}.result' for j in range(n)) + ' ]'
-    pf.append(f'pub {p}-plan_at-returns {{𝓁}} : needs.{p}-plan_at-returns-goal {{𝓁}}\n{p}-plan_at-returns known =\n'
-              + full + f'\n    rw (s.is) (grown_struct {ss_} {vs_} known.args.plan.old {before(n)} known.args.plan.new {ids_all} known.reduce.result g{n}'
-              f' (known.reduce.ensures.value (field_trees (values {vs_}) {ss_}) g{n}.0 g{n}.2))\n')
+    if direct:
+        mask = '[ ' + ', '.join(['true'] * n) + ' ]'
+        wd_ = '[ ' + ', '.join(map(str, word)) + ' ]'
+        ts_n = f'(field_trees (values {vs_}) {ss_})'
+        node = (f'\n    let ts = {ts_n} in\n    let b = known.spine-node.ensures.value ts g{n}.0 g{n}.2 omega omega in')
+        leaf = '\n    let l = known.leaf-word.ensures.value b.0 in'
+        sub = lambda g, body, un='': pf.append(f'pub {p}-plan_at-{g} {{𝓁}} : needs.{p}-plan_at-{g}-goal {{𝓁}}\n{un}{p}-plan_at-{g} known =\n' + full + body + '\n')
+        sub('spine-node-allowed', f'\n    λ bad. absurd (bad {ts_n} g{n}.0 g{n}.2 omega omega)')
+        sub('leaf-word-allowed', node + '\n    λ bad. absurd (bad b.0)')
+        sub('join-allowed', node + leaf + '\n    λ bad. absurd (bad l.0 (l.1 known.spine-node.result _ b.2).0 l.3.0)')
+        sub('returns', node + leaf +
+            '\n    let j = known.join.ensures.value l.0 (l.1 known.spine-node.result _ b.2).0 l.3.0 in'
+            f'\n    rw (s.is) (grown_progressive {ss_} {vs_} {mask} {wd_} known.args.plan.old {before(n)} known.borrow-spine.new known.borrow-leaf.new'
+            f' known.args.plan.new {ids_all} known.spine-node.result known.leaf-word.result known.join.result refl refl refl g{n} b l j)', 'unfolding Rattle.ssz.specs.pack_bits native.List.replicate\n')
+    else:
+        pf.append(f'pub {p}-plan_at-reduce-allowed {{𝓁}} : needs.{p}-plan_at-reduce-allowed-goal {{𝓁}}\n{p}-plan_at-reduce-allowed known =\n'
+                  + full + f'\n    λ bad. absurd (bad (field_trees (values {vs_}) {ss_}) g{n}.0 g{n}.2)\n')
+        pf.append(f'pub {p}-plan_at-returns {{𝓁}} : needs.{p}-plan_at-returns-goal {{𝓁}}\n{p}-plan_at-returns known =\n'
+                  + full + f'\n    rw (s.is) (grown_struct {ss_} {vs_} known.args.plan.old {before(n)} known.args.plan.new {ids_all} known.reduce.result g{n}'
+                  f' (known.reduce.ensures.value (field_trees (values {vs_}) {ss_}) g{n}.0 g{n}.2))\n')
 
+    if direct:
+        p_ = re.escape(p)
+        own = lambda ls: [re.sub(rf'({p_}-(?:size|write|read))_at-', r'\1_fields-', l) for l in ls]
+        rt = [re.sub(r'fn (size|write|read)_at\(', r'fn \1_fields(', l) for l in rt]
+        return '\n'.join(rt), '\n'.join(sp), '\n'.join(own(pf))
     lines = [f'pub {p}-root_at-returns {{𝓁}} : needs.{p}-root_at-returns-goal {{𝓁}}\n{p}-root_at-returns known =',
              '    let s = known.fields_of-self in let m = known.args.minimal in',
              f'    let t = {T}_root m {mv} in']
@@ -1739,6 +1774,10 @@ def exotic_type(name, variable_item, fixed_item=False):
             call = opt_call(ty, 'root')
             rt.append(f'            {name}::{variant(o)}(x) => match {call} {{ Ok(r) => Ok(pair(r, uint64_root({tag}))), Err(e) => Err(e) }},')
         rt.append('        }\n    }\n')
+    elif direct:
+        rt.append('        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };\n'
+                  '        let mut plan = start(n);\n        let r = self.plan_at(minimal, &mut plan);\n'
+                  '        Ok(finish(plan, r, crate::lanes::WIDE))\n    }\n')
     elif t[0] == 'alias':
         rt.append(f'        {root_call(t[1], "0")[0]}\n    }}\n')
     else:
@@ -1749,17 +1788,20 @@ def exotic_type(name, variable_item, fixed_item=False):
                   f'        let schema = {schema_call(name)}(minimal);\n'
                   f'        let packed = match schema.unpack(&bytes) {{ Ok(p) => p, Err(e) => return Err(e) }};\n'
                   f'        Ok(packed.hash_tree_root())\n    }}\n')
-    rt.append(f'    /// The value as a node in a plan of hashes, when it writes.\n    #[total]\n    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref\n'
-              f'        requires {{ specs.Sound plan.old × ({W(S)}).0 }}\n'
-              f'        ensures {{ specs.Builds plan.old plan.new result (specs.root (specs.build_tree ({S}) self.now false [])) }}\n    {{')
-    if t[0] == 'union':
-        rt.append('        match self {')
-        for tag, o, ty in t[1]:
-            call = opt_call(ty, 'plan')
-            rt.append(f'            {name}::{variant(o)}(x) => {{\n                let r = {call};\n                plan.mix(r, {tag})\n            }}')
-        rt.append('        }\n    }\n')
-    else:
-        rt.append('        match self.root_at(minimal) {\n            Ok(r) => plan.leaf(r),\n            Err(_) => plan.leaf([0; 32]),\n        }\n    }\n')
+    if not direct:
+        rt.append(f'    /// The value as a node in a plan of hashes, when it writes.\n    #[total]\n    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref\n'
+                  f'        requires {{ specs.Sound plan.old × ({W(S)}).0 }}\n'
+                  f'        ensures {{ specs.Builds plan.old plan.new result (specs.root (specs.build_tree ({S}) self.now false [])) }}\n    {{')
+        if t[0] == 'union':
+            rt.append('        match self {')
+            for tag, o, ty in t[1]:
+                call = opt_call(ty, 'plan')
+                rt.append(f'            {name}::{variant(o)}(x) => {{\n                let r = {call};\n                plan.mix(r, {tag})\n            }}')
+            rt.append('        }\n    }\n')
+        elif t[0] == 'alias':
+            rt.append(f'        {plan_call(t[1], "0")[0]}\n    }}\n')
+        else:
+            rt.append('        match self.root_at(minimal) {\n            Ok(r) => plan.leaf(r),\n            Err(_) => plan.leaf([0; 32]),\n        }\n    }\n')
     # native_at
     if not direct:
         rt.append('    /// Nothing at run time: the value reads back as itself.\n    #[total]\n    pub(crate) fn native_at(&self)\n'
@@ -1789,7 +1831,9 @@ def exotic_type(name, variable_item, fixed_item=False):
               f'        {name}::read_at(bytes, {ma})\n    }}\n')
     rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
               f'        ensures {{ let writes = (specs.write_value ({Sp}) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree ({Sp}) self.now false [])) | Err e ↦ (writes → ⊥) ] }}\n    {{\n'
-              f'        if let Err(e) = self.size_at({ma}) {{ return Err(e); }}\n        self.root_at({ma})\n    }}\n}}\n')
+              + (f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n        let mut plan = start(n);\n'
+                 f'        let r = self.plan_at({ma}, &mut plan);\n        Ok(finish(plan, r, crate::lanes::WIDE))\n    }}\n}}\n' if direct else
+                 f'        if let Err(e) = self.size_at({ma}) {{ return Err(e); }}\n        self.root_at({ma})\n    }}\n}}\n'))
     if variable_item:
         rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n\n'
                   f'    #[total]\n    fn facts(minimal: bool) {{}}\n\n'
@@ -1872,7 +1916,14 @@ def exotic_type(name, variable_item, fixed_item=False):
              '    let cons : known.args.bytes.now ≡ tag ∷ rest = grind (known.split_first.ensures.value, known.in-Some.is) in\n'
              '    let small : length (tag ∷ rest) < 2 ^ 32 = grind (cons, known.len.ensures.value, known.if-len-gt4294967295.is) in\n'
              '    rw (cons) (elim known.match-tag.branch [\n' + '\n    |'.join(arms).replace('      ', '    ', 1) + ' ])')
-    elif t[0] != 'alias':
+    elif t[0] == 'alias':
+        # Its items number what the preset asks for, since it writes.
+        item, count = t[1][1], num_sp(t[1][2], 'm')
+        lam = f'(λ x. {model_antt(item, "x")})'
+        goal('plan_at-plan_basic_vector-requires', '    let s = known.fields_of-self in let m = known.args.minimal in\n'
+             f'    let c = write_vector_count ({spec(item)}) {count} (map {lam} s.field-0) (rw (s.is) at known.requires.1) in\n'
+             f'    (known.requires.0, refl, grind, grind only (c.0, length-map s.field-0 {lam}, known.deref.ensures.value, known.pick.ensures.value))')
+    elif not direct:
         sp += (f'\npub {T}_native : (m : Bool) → NativeSchema ({T} m) × Packable ({T} m)\n'
                f'{T}_native false = (grind, grind)\n{T}_native true = (grind, grind)\n')
         head = ('    let m = known.args.minimal in let v = known.args.self.now in let ns = ' + f'{T}_native m in\n'
@@ -1881,7 +1932,7 @@ def exotic_type(name, variable_item, fixed_item=False):
                 f'    let b_eq : known.deref.result.now ≡ (write_value ({T} m) v).1 =\n'
                 '        grind (known.deref.ensures.value, known.write_at.ensures.value, known.with_capacity-bytes.ensures.value) in\n'
                 f'    let sc = known.{schema_call(name).split("::")[-1]}-schema.ensures.value in\n')
-        if direct or width(('struct', name)) is None or not plain(t[1]):
+        if width(('struct', name)) is None or not plain(t[1]):
             goal('root_at-returns-in-Err-2', head +
                  '    let bad = rw known.in-Err-unpack.is at known.unpack.ensures.value in\n'
                  '    let bad0 = rw (sc, b_eq) at bad.0 in\n    λ ok. bad0 ns.1 rt.0')
@@ -1988,6 +2039,8 @@ use super::{{native_items, native_var_items}};
 PROGRESSIVE_HEAD = '''use super::{progressive_list_size, progressive_write_list, progressive_read_list, progressive_write_list_bytes, progressive_read_list_bytes};
 use super::{progressive_write_list_u8, progressive_read_list_u8, progressive_var_list_size, progressive_write_var_list, progressive_read_var_list};
 use super::{progressive_checked_list_size, progressive_write_checked_list, progressive_read_checked_list, ProgressiveBytes};
+use super::{progressive_plan_list, progressive_plan_rows, progressive_plan_basic_list, progressive_plan_bytelist, progressive_plan_var_list};
+use super::{progressive_plan_checked_list, progressive_plan_list_u8};
 use super::{progressive_bytelist_size, progressive_write_bytelist, progressive_read_bytelist, check_items};
 use super::{checked_vector_size, write_checked_vector, read_checked_vector, checked_vector_root, plan_checked_vector};
 '''
@@ -2254,15 +2307,15 @@ def generate(fork):
     proofs = set(re.findall(r'[\w-]+', '\n'.join(pfs)))
     lemmas = ', '.join(l for l in [f'{F}_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
                        [f'{F}_{t}_{k}' for t in checked + fields_of for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
-                       [f'{F}_{t}_native' for t in checked if t in PACKED_ROOT] +
+                       [f'{F}_{t}_native' for t in checked if t in PACKED_ROOT and SCHEMAS[t][0] == 'container'] +
                        [f'{F}_{t}_fixed' for t in checked if t in fixed_items] if l in proofs)
     proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas)
     if fields_of:
-        proof_head += 'from Rattle.ssz.specs use progressive_of\nfrom Rattle.ssz.specs.StructsList use vector_wide\n'
+        proof_head += 'from Rattle.ssz.specs use progressive_of\nfrom Rattle.ssz.specs.Structs use grown_progressive\nfrom Rattle.ssz.specs.StructsList use vector_wide\n'
     if exotic:
         proof_head += (f'from Rattle.ssz.specs.Structs{Fork} use ' + ', '.join(f'{F}_{t}_valid' for t in exotic if t not in checked or f'{F}_{t}_valid' in proofs) +
                        ''.join(f', {F}_{t}_fixed' for t in exotic if t in fixed_items) +
-                       ''.join(f', {F}_{t}_native' for t in exotic if SCHEMAS[t][0] in ('progressive', 'pcontainer')) + '\n'
+                       ''.join(f', {F}_{t}_native' for t in exotic if SCHEMAS[t][0] == 'progressive') + '\n'
                        'from Rattle.ssz.specs.StructsExotic use union_write, compat_write, union_read, compat_read, union_read_none, progressive_write\n'
                        'from Rattle.ssz.specs use choices, none_option\nfrom std.Bool use true\n')
     (ROOT / f'proofs/Structs{Fork}.antt').write_text(proof_head + '\n' + '\n'.join(pfs))

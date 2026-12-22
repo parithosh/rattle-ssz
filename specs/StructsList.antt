@@ -14,7 +14,8 @@ from package.Rattle.ssz.specs use read_value, read_parts, smaller_reads, read_ch
 from package.Rattle.ssz.specs use chunk_at, chunks, chunk_roots, chunk_count, chunks_length, tip, byte_vector, octets
 from package.Rattle.ssz.specs use mix_node, tree_root, reduce_nodes
 from package.Rattle.ssz.specs use Tree, build_tree, child_nodes, smaller_trees, tree_child, root, pair, depth, basic, length_chunk, tree_step, sequence_tree
-from package.Rattle.ssz.specs.Structs use merkle_roots, tree_roots, Grown, grown_step
+from package.Rattle.ssz.specs.Structs use merkle_roots, tree_roots, Grown, grown_step, mixed
+from package.Rattle.ssz.specs use progressive_of, progressive, byte_list
 from package.Rattle.ssz.specs use Schedule, Id, Builds, Adds, Extends, Holds, table, fetch
 from native.Bool use ltb, eqb
 from std.Bool use cond
@@ -652,6 +653,39 @@ pub basic_list_node : (s : Schema) (m w : ℕ) (vs : List Value) → basic s ≡
     build_tree (list_of s m) (sequence (values vs)) false [] ≡ mix_node (reduce_nodes (chunk_roots b) ((m + (32 / w - 1)) / (32 / w))) (length vs)
 basic_list_node s m w vs plain hit =
     rw (build_tree, tree_step, sequence_tree, plain, hit) (grind only (values_length vs))
+
+-- ---- progressive lists: the same leaves, along EIP-7916's spine
+
+pub progressive_list_node : (s : Schema) (m : ℕ) (vs : List Value) → basic s ≡ false → length vs < suc m →
+    build_tree (progressive_of (list_of s m) []) (sequence (values vs)) false [] ≡ mix_node (progressive 0 (uniform_trees s vs)) (length vs)
+progressive_list_node s m vs plain le =
+    let p = list_of s m in
+    let nodes = uniform_parts_tree p s 0 vs (λ j lt. grind) in
+    ap (λ (b : Value → Bool → List Bool → Tree). b (sequence (values vs)) true []) (tree_child (progressive_of p []) p omega) ∙
+        rw (build_tree, tree_step, sequence_tree, plain, values_length vs, nodes) refl
+
+pub progressive_basic_node : (s : Schema) (m w : ℕ) (vs : List Value) → basic s ≡ true → fixed s ≡ some w →
+    let b = (write_value (list_of s m) (sequence (values vs))).1 in
+    build_tree (progressive_of (list_of s m) []) (sequence (values vs)) false [] ≡ mix_node (progressive 0 (chunk_roots b)) (length vs)
+progressive_basic_node s m w vs plain hit =
+    let p = list_of s m in
+    ap (λ (b : Value → Bool → List Bool → Tree). b (sequence (values vs)) true []) (tree_child (progressive_of p []) p omega) ∙
+        rw (build_tree, tree_step, sequence_tree, plain, hit, values_length vs) refl
+
+pub progressive_bits_node : (bs : List Bool) (n : ℕ) →
+    build_tree (progressive_of (bit_list n) []) (bits_value bs) false [] ≡ mix_node (progressive 0 (chunk_roots (pack_bits bs false))) (length bs)
+progressive_bits_node bs n =
+    ap (λ (b : Value → Bool → List Bool → Tree). b (bits_value bs) true []) (tree_child (progressive_of (bit_list n) []) (bit_list n) omega)
+
+pub progressive_bytes_node : (bs : List ℕ) (n : ℕ) →
+    build_tree (progressive_of (byte_list n) []) (octets bs) false [] ≡ mix_node (progressive 0 (chunk_roots bs)) (length bs)
+progressive_bytes_node bs n =
+    ap (λ (b : Value → Bool → List Bool → Tree). b (octets bs) true []) (tree_child (progressive_of (byte_list n) []) (byte_list n) omega)
+
+-- Nodes grown in the plan, their tree's node, and that node mixed with a count.
+pub grown_mixed : (p q r t : Schedule) (ids : List Id) (i j : Id) (ts : List Tree) (u : Tree) (n : ℕ) →
+    Grown p q ids ts → Builds q r i (root u) → Adds r t j (pair (fetch (table r) i) (length_chunk n)) → Builds p t j (root (mix_node u n))
+grown_mixed p q r t ids i j ts u n g b a = mixed p r t i j u n (b.0, (λ x h hit. b.1 x h (g.1 x h hit)), b.2) a
 
 pub take_step : {A : Type 0} (u r : List A) (t : A) (k : ℕ) → drop k u ≡ t ∷ r →
     (take (suc k) u ≡ take k u ++ [ t ]) × (drop (suc k) u ≡ r)

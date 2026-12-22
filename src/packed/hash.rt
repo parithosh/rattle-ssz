@@ -141,7 +141,7 @@ fn row_spans(mut parts: &[Schema], _width: usize) -> Vec<(usize, usize)>
 
 // Drop a bitlist's delimiter bit, as hashing leaves it out.
 #[total]
-fn strip_marker(data: &[u8], _limit: usize) -> (Vec<u8>, usize)
+pub(crate) fn strip_marker(data: &[u8], _limit: usize) -> (Vec<u8>, usize)
     requires { specs.BitPayload true _limit «data».now }
     ensures { let b = «data».now in let pre = take (length b - 1) b in let x = specs.at b (length b - 1) in let top = log2 x in (result.0 ≡ specs.strip_marker pre x top) × (result.1 ≡ length pre * 8 + top) }
 {
@@ -367,7 +367,7 @@ impl Plan {
         self.reduce(&nodes, limit)
     }
 
-    fn leaves(&mut self, data: &[u8]) -> Vec<Ref>
+    pub(crate) fn leaves(&mut self, data: &[u8]) -> Vec<Ref>
         total_if { ⊤ }
         panics_only_if { specs.Sound self.old → ⊥ }
         ensures { specs.Sound self.old → specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result (specs.chunk_roots «data».now) }
@@ -385,7 +385,7 @@ impl Plan {
     }
 
     // EIP-7916: binary subtrees of 1, 4, 16, ... leaves along the right spine.
-    fn spine(&mut self, nodes: &[Ref], depth: u32) -> Ref
+    pub(crate) fn spine(&mut self, nodes: &[Ref], depth: u32) -> Ref
         total_if { ⊤ }
         panics_only_if { (ts : List specs.Tree) → specs.Sound self.old → specs.Forest (specs.table self.old) nodes.now ts → depth ≤ 64 → depth % 2 ≡ 0 → ⊥ }
         ensures { (ts : List specs.Tree) → specs.Sound self.old → specs.Forest (specs.table self.old) nodes.now ts → depth ≤ 64 → depth % 2 ≡ 0 → specs.Builds self.old self.new result (specs.root (specs.progressive depth ts)) }
@@ -491,17 +491,25 @@ impl Plan {
         nodes[1]
     }
 
-    // Consecutive fixed records often agree on entire groups of fields.
-    // Reuse a subtree only after comparing its complete source bytes in this call.
+    // Fixed records, reduced to one tree.
     #[total]
     pub(crate) fn rows(&mut self, parts: &[Schema], data: &[u8], width: usize, limit: usize) -> Ref
         requires { let p = specs.container (specs.members parts.now) in let n = length parts.now in specs.Sound self.old × specs.FixedRow parts.now width × (0 < width) × (2 ^ specs.depth n ≡ n) × specs.NativeSchema p × specs.Packable p × specs.Rows p width (length «data».now / width) «data».now }
         ensures { let p = specs.container (specs.members parts.now) in specs.Builds self.old self.new result (specs.root (specs.reduce_nodes (specs.row_trees p width (length «data».now / width) «data».now) limit)) }
     {
+        let roots = self.row_roots(parts, data, width);
+        self.reduce(&roots, limit)
+    }
+
+    // The records' nodes. Consecutive fixed records often agree on entire groups of fields.
+    // Reuse a subtree only after comparing its complete source bytes in this call.
+    #[total]
+    pub(crate) fn row_roots(&mut self, parts: &[Schema], data: &[u8], width: usize) -> Vec<Ref>
+        requires { let p = specs.container (specs.members parts.now) in let n = length parts.now in specs.Sound self.old × specs.FixedRow parts.now width × (0 < width) × (2 ^ specs.depth n ≡ n) × specs.NativeSchema p × specs.Packable p × specs.Rows p width (length «data».now / width) «data».now }
+        ensures { let p = specs.container (specs.members parts.now) in specs.Sound self.new × specs.Extends (specs.table self.old) (specs.table self.new) × specs.Forest (specs.table self.new) result (specs.row_trees p width (length «data».now / width) «data».now) }
+    {
         let mut count = data.len() / width;
-        if count == 0 {
-            return self.reduce(&[], limit);
-        }
+        if count == 0 { return Vec::new(); }
         let spans = row_spans(parts, width);
         let mut roots = Vec::with_capacity(count);
         let mut old = data.split_at(0).0;
@@ -526,7 +534,7 @@ impl Plan {
             rest = tail;
             count -= 1;
         }
-        self.reduce(&roots, limit)
+        roots
     }
 
     #[total]
