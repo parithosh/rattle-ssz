@@ -10,9 +10,11 @@ ghost { from native.List use set, get_elem? };
 ghost { from native.Bool use ltb };
 
 use std::sync::Arc;
-use crate::{Error, Root, append_bytes, merkle::padding};
+use crate::{Error, Root, Schema, append_bytes, merkle::padding};
 use crate::packed::hash::{Plan, Ref, finish_rows, start};
-use crate::structs::Fixed;
+use crate::sha256::pair;
+use crate::structs::deneb::Validator;
+use crate::structs::{Fixed, Rowed, ZEROS, fit_depth, uint64_root};
 
 /// An SSZ type of one width, as an item of a list that keeps its hashes. Nothing here names a type that is private to
 /// this crate, so that a client can implement it for its own.
@@ -46,6 +48,15 @@ pub trait Item: Sized {
         ensures { result ≡ specs.root (specs.build_tree schema (value self.now) false []) }
     ;
 
+    /// The schemas of a record's fields, if they are a power of two. Runs of such records hash a column at a time,
+    /// and a field that equals the one before it is hashed once.
+    #[total]
+    fn parts() -> Option<Vec<Schema>>
+        ensures { elim result [ None ↦ ⊤ | Some fs ↦ (specs.container (specs.members fs) ≡ schema) × (2 ^ specs.depth (length fs) ≡ length fs) × specs.NativeSchema schema × specs.Packable schema ] }
+    {
+        None
+    }
+
     /// The same items again: what `Clone` alone doesn't promise.
     fn copies(items: &[Self]) -> Vec<Self>
         ensures { result ≡ items.now }
@@ -57,31 +68,73 @@ pub trait Item: Sized {
     ;
 }
 
+/// The methods of `Item` for a type of this crate: `Fixed` has all but the copy.
+macro_rules! by_fixed {
+    ($basic:literal) => {
+        #[total]
+        fn width() -> usize { <Self as Fixed>::width() }
+
+        #[total]
+        fn basic() -> bool { $basic }
+
+        #[total]
+        fn read(bytes: &[u8]) -> Result<Self, Error> { <Self as Fixed>::read(bytes) }
+
+        #[total]
+        fn put(&self, out: &mut [u8]) { <Self as Fixed>::put(self, out) }
+
+        #[total]
+        fn root(&self) -> Root { <Self as Fixed>::root(self) }
+
+        #[total]
+        fn copies(items: &[Self]) -> Vec<Self> { items.to_vec() }
+
+        #[total]
+        fn valid(&self) { <Self as Fixed>::valid(self) }
+    };
+}
+
+impl Item for u8 {
+    ghost schema = { specs.unsigned 1 };
+    ghost value = { λ x. specs.number 1 x };
+    ghost width = { 1 };
+
+    by_fixed!(true);
+}
+
 impl Item for u64 {
     ghost schema = { specs.unsigned 8 };
     ghost value = { λ x. specs.number 8 x };
     ghost width = { 8 };
 
-    #[total]
-    fn width() -> usize { 8 }
+    by_fixed!(true);
+}
+
+impl Item for bool {
+    ghost schema = { specs.boolean };
+    ghost value = { λ x. specs.truth x };
+    ghost width = { 1 };
+
+    by_fixed!(true);
+}
+
+impl Item for [u8; 32] {
+    ghost schema = { specs.byte_vector 32 };
+    ghost value = { λ x. specs.octets x };
+    ghost width = { 32 };
+
+    by_fixed!(false);
+}
+
+impl Item for Validator {
+    ghost schema = { specs.deneb_Validator false };
+    ghost value = { λ it. it };
+    ghost width = { 121 };
+
+    by_fixed!(false);
 
     #[total]
-    fn basic() -> bool { true }
-
-    #[total]
-    fn read(bytes: &[u8]) -> Result<u64, Error> { <u64 as Fixed>::read(bytes) }
-
-    #[total]
-    fn put(&self, out: &mut [u8]) { <u64 as Fixed>::put(self, out) }
-
-    #[total]
-    fn root(&self) -> Root { <u64 as Fixed>::root(self) }
-
-    #[total]
-    fn copies(items: &[u64]) -> Vec<u64> { items.to_vec() }
-
-    #[total]
-    fn valid(&self) { <u64 as Fixed>::valid(self) }
+    fn parts() -> Option<Vec<Schema>> { Some(<Self as Rowed>::parts()) }
 }
 
 /// The items' bytes, appended one after another.
@@ -94,9 +147,30 @@ fn write_run<T: Item>(items: &[T], out: &mut Vec<u8>)
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
         x.valid();
-        let mut slot = vec![0u8; w];
-        x.put(&mut slot);
-        append_bytes(out, &slot);
+        if w <= 2048 {
+            // Grow the output by the item's bytes and put it there.
+            let start = out.len();
+            append_bytes(out, ZEROS.split_at(w).0);
+            let (_, slot) = out.split_at_mut(start);
+            x.put(slot);
+        } else {
+            let mut slot = vec![0u8; w];
+            x.put(&mut slot);
+            append_bytes(out, &slot);
+        }
+        rest = more;
+    }
+}
+
+/// Nothing at run time: every item writes, at the width.
+#[total]
+fn valid_run<T: Item>(items: &[T])
+    ensures { Cached.Sized T-Item.schema T-Item.width (map T-Item.value items.now) × specs.NativeValue (specs.values (map T-Item.value items.now)) }
+{
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        x.valid();
         rest = more;
     }
 }
@@ -130,11 +204,18 @@ fn plan_run<T: Item>(items: &[T], depth: u32, plan: &mut Plan) -> Ref
     if items.is_empty() {
         return plan.leaf(padding(depth));
     }
-    T::width();
+    let w = T::width();
     if T::basic() {
         let mut raw = Vec::with_capacity(1024);
         write_run(items, &mut raw);
         return plan.bytes(&raw, 1usize << depth);
+    }
+    if let Some(parts) = T::parts() {
+        valid_run(items);
+        let mut raw = Vec::with_capacity(items.len().saturating_mul(w));
+        write_run(items, &mut raw);
+        let refs = plan.row_roots(&parts, &raw, w);
+        return plan.reduce(&refs, 1usize << depth);
     }
     let refs = run_roots(items, plan);
     plan.reduce(&refs, 1usize << depth)
@@ -289,6 +370,17 @@ impl<T: Item> Node<T> {
         }
     }
 
+    /// Nothing at run time: every item writes, at the width.
+    #[total]
+    fn valid(&self)
+        ensures { Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.now)) }
+    {
+        match &self.kids {
+            None => valid_run(&self.items),
+            Some((l, r)) => { l.valid(); r.valid(); }
+        }
+    }
+
     /// This subtree as a node in a plan of hashes. `refs` gets each node that keeps no hash, children first.
     #[total]
     fn plan(&self, plan: &mut Plan, refs: &mut Vec<Ref>) -> Ref
@@ -351,7 +443,7 @@ impl<T: Item> Node<T> {
     #[total]
     fn root(&mut self) -> Root
         requires { Cached.Good T-Item.schema T-Item.width self.old }
-        ensures { (result ≡ specs.root (Cached.tree T-Item.schema T-Item.value self.old)) × Cached.Same T-Item.schema T-Item.width self.old self.new }
+        ensures { (result ≡ specs.root (Cached.tree T-Item.schema T-Item.value self.old)) × Cached.Same T-Item.schema T-Item.width self.old self.new × Cached.Sized T-Item.schema T-Item.width (map T-Item.value (Cached.items self.old)) }
     {
         if let Some(h) = self.hash {
             return h;
@@ -374,3 +466,268 @@ impl<T: Item> Node<T> {
 
 /// The most chunks that one plan takes.
 const PART: usize = 1 << 15;
+
+/// The levels over the chunks of at most `limit` items.
+#[total]
+fn levels<T: Item>(limit: usize) -> u32
+    ensures { (result ≡ Cached.levels T-Item.schema T-Item.width limit) × (result ≤ 64) }
+{
+    let w = T::width();
+    let span = if T::basic() {
+        let per = 32 / w;
+        limit / per + (limit % per != 0) as usize
+    } else {
+        limit
+    };
+    fit_depth(span, 0)
+}
+
+/// Items read from their bytes, one after another.
+#[total]
+fn read_run<T: Item>(bytes: &[u8]) -> Result<Vec<T>, Error>
+    requires { length bytes.now % T-Item.width ≡ 0 }
+    ensures { let r = StructsList.uniform_reads T-Item.schema (StructsList.rows T-Item.width (length bytes.now / T-Item.width) bytes.now) in elim result [ Ok v ↦ r.0 × (map T-Item.value v ≡ r.1) × (length v ≡ length bytes.now / T-Item.width) | Err e ↦ (r.0 → ⊥) ] }
+{
+    let w = T::width();
+    let mut out = Vec::with_capacity(bytes.len() / w);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (item, more) = rest.split_at(w);
+        match T::read(item) {
+            Ok(v) => out.push(v),
+            Err(e) => return Err(e),
+        }
+        rest = more;
+    }
+    Ok(out)
+}
+
+/// A list of at most `limit` items that keeps its tree's hashes. A clone shares all of the tree, and a change copies
+/// only the nodes above it.
+#[keyed_by(Item)]
+pub struct List<T: Item> {
+    node: Node<T>,
+    limit: usize,
+    ghost held: { Cached.Good T-Item.schema T-Item.width node × (Cached.height node ≡ Cached.levels T-Item.schema T-Item.width limit) × (length (Cached.items node) ≤ limit) },
+}
+
+impl<T: Item> core::marker::Model for List<T> {
+    ghost Value = { Cached.Listing T };
+    ghost List = { λ node limit. Cached.listing limit (Cached.items node) };
+}
+
+impl<T: Item> Clone for List<T> {
+    ghost is_clone = { λ old copy. copy ≡ old };
+
+    #[total]
+    fn clone(&self) -> List<T> {
+        List { node: self.node.clone(), limit: self.limit }
+    }
+}
+
+impl<T: Item> List<T> {
+    #[total]
+    pub fn new(limit: usize) -> List<T>
+        ensures { result ≡ Cached.listing limit [] }
+    {
+        List { node: Node::leaf(Vec::new(), levels::<T>(limit)), limit }
+    }
+
+    #[total]
+    pub fn from_slice(items: &[T], limit: usize) -> Result<List<T>, Error>
+        ensures { elim result [ Ok it ↦ it ≡ Cached.listing limit items.now | Err e ↦ limit < length items.now ] }
+    {
+        if items.len() > limit { return Err(Error::Length); }
+        T::width();
+        Ok(List { node: Node::build(items, levels::<T>(limit)), limit })
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length (Cached.entries self.now) }
+    {
+        self.node.len
+    }
+
+    #[total]
+    pub fn is_empty(&self) -> bool
+        ensures { elim result [ true ↦ length (Cached.entries self.now) ≡ 0 | false ↦ 0 < length (Cached.entries self.now) ] }
+    {
+        self.node.len == 0
+    }
+
+    #[total]
+    pub fn limit(&self) -> usize
+        ensures { result ≡ Cached.limit self.now }
+    {
+        self.limit
+    }
+
+    #[total]
+    pub fn get(&self, i: usize) -> Option<&T>
+        ensures { elim result [ Some x ↦ get_elem? (Cached.entries self.now) i ≡ Some x.now | None ↦ length (Cached.entries self.now) ≤ i ] }
+    {
+        self.node.get(i)
+    }
+
+    /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
+    #[total]
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
+        ensures { elim result [ Some x ↦ (get_elem? (Cached.entries self.old) i ≡ Some x.old) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x.new)) | None ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
+    {
+        if i < self.node.len { Some(self.node.slot(i)) } else { None }
+    }
+
+    /// Adds an item at the end, unless the list is full.
+    #[total]
+    pub fn push(&mut self, x: T) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) (Cached.entries self.old ++ [ x ]) | Err e ↦ (Cached.limit self.old ≡ length (Cached.entries self.old)) × (self.new ≡ self.old) ] }
+    {
+        if self.node.len >= self.limit { return Err(Error::Length); }
+        T::width();
+        let len = self.node.len + 1;
+        self.node.push(x, len);
+        Ok(())
+    }
+
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], limit: usize) -> Result<List<T>, Error>
+        ensures { let r = specs.read_value (specs.list_of T-Item.schema limit) bytes.now in elim result [ Ok it ↦ r.0 × (Cached.seq T-Item.value (Cached.entries it) ≡ r.1) × (Cached.limit it ≡ limit) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let w = T::width();
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        if bytes.len() % w != 0 || bytes.len() / w > limit { return Err(Error::Length); }
+        match read_run::<T>(bytes) {
+            Ok(items) => Ok(List { node: Node::build(&items, levels::<T>(limit)), limit }),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[total]
+    pub fn ssz_encode(&self) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (specs.list_of T-Item.schema (Cached.limit self.now)) (Cached.seq T-Item.value (Cached.entries self.now)) in elim result [ Ok out ↦ w.0 × (out ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        T::width();
+        match encode_node(&self.node) {
+            Ok(out) => return Ok(out),
+            Err(e) => return Err(e),
+        }
+    }
+
+    /// The list's root. The tree then keeps every hash, and the next root costs only what changed.
+    #[total]
+    pub fn hash_tree_root(&mut self) -> Root
+        ensures { (result ≡ specs.root (specs.build_tree (specs.list_of T-Item.schema (Cached.limit self.old)) (Cached.seq T-Item.value (Cached.entries self.old)) false [])) × (self.new ≡ self.old) }
+    {
+        T::width();
+        let root = self.node.root();
+        pair(root, uint64_root(self.node.len as u64))
+    }
+}
+
+/// A vector of items that keeps its tree's hashes, as `List` does. Its count is fixed when it is made.
+#[keyed_by(Item)]
+pub struct Vector<T: Item> {
+    node: Node<T>,
+    ghost held: { Cached.Good T-Item.schema T-Item.width node × (Cached.height node ≡ Cached.levels T-Item.schema T-Item.width (length (Cached.items node))) × (0 < length (Cached.items node)) },
+}
+
+impl<T: Item> core::marker::Model for Vector<T> {
+    ghost Value = { List T };
+    ghost Vector = { λ node. Cached.items node };
+}
+
+impl<T: Item> Clone for Vector<T> {
+    ghost is_clone = { λ old copy. copy ≡ old };
+
+    #[total]
+    fn clone(&self) -> Vector<T> {
+        Vector { node: self.node.clone() }
+    }
+}
+
+impl<T: Item> Vector<T> {
+    /// The items as a vector, unless there are none.
+    #[total]
+    pub fn from_slice(items: &[T]) -> Result<Vector<T>, Error>
+        ensures { elim result [ Ok it ↦ it ≡ items.now | Err e ↦ length items.now ≡ 0 ] }
+    {
+        if items.is_empty() { return Err(Error::Length); }
+        T::width();
+        Ok(Vector { node: Node::build(items, levels::<T>(items.len())) })
+    }
+
+    #[total]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.node.len
+    }
+
+    #[total]
+    pub fn get(&self, i: usize) -> Option<&T>
+        ensures { elim result [ Some x ↦ get_elem? self.now i ≡ Some x.now | None ↦ length self.now ≤ i ] }
+    {
+        self.node.get(i)
+    }
+
+    /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
+    #[total]
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
+        ensures { elim result [ Some x ↦ (get_elem? self.old i ≡ Some x.old) × (self.new ≡ set self.old i x.new) | None ↦ (length self.old ≤ i) × (self.new ≡ self.old) ] }
+    {
+        if i < self.node.len { Some(self.node.slot(i)) } else { None }
+    }
+
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], count: usize) -> Result<Vector<T>, Error>
+        ensures { let r = specs.read_value (specs.vector_of T-Item.schema count) bytes.now in elim result [ Ok it ↦ r.0 × (Cached.seq T-Item.value it ≡ r.1) × (length it ≡ count) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        let w = T::width();
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        if count == 0 { return Err(Error::Schema); }
+        if bytes.len() % w != 0 || bytes.len() / w != count { return Err(Error::Length); }
+        match read_run::<T>(bytes) {
+            Ok(items) => Ok(Vector { node: Node::build(&items, levels::<T>(count)) }),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[total]
+    pub fn ssz_encode(&self) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (specs.vector_of T-Item.schema (length self.now)) (Cached.seq T-Item.value self.now) in elim result [ Ok out ↦ w.0 × (out ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        T::width();
+        match encode_node(&self.node) {
+            Ok(out) => return Ok(out),
+            Err(e) => return Err(e),
+        }
+    }
+
+    /// The vector's root. The tree then keeps every hash, and the next root costs only what changed.
+    #[total]
+    pub fn hash_tree_root(&mut self) -> Root
+        ensures { (result ≡ specs.root (specs.build_tree (specs.vector_of T-Item.schema (length self.old)) (Cached.seq T-Item.value self.old) false [])) × (self.new ≡ self.old) }
+    {
+        T::width();
+        self.node.root()
+    }
+}
+
+/// The items' bytes, unless they are too many for an SSZ value.
+#[total]
+fn encode_node<T: Item>(node: &Node<T>) -> Result<Vec<u8>, Error>
+    ensures { let a = StructsList.uniform_writes T-Item.schema (specs.values (map T-Item.value (Cached.items node.now))) in a.0 × StructsList.Widths T-Item.width a.1 × elim result [ Ok out ↦ (out ≡ StructsList.joined a.1) × (length out < 2 ^ 32) | Err e ↦ 2 ^ 32 ≤ length (StructsList.joined a.1) ] }
+{
+    match crate::vector_size(T::width(), node.len) {
+        Ok(n) => {
+            let mut out = Vec::with_capacity(n);
+            node.write(&mut out);
+            Ok(out)
+        }
+        Err(e) => {
+            node.valid();
+            Err(e)
+        }
+    }
+}

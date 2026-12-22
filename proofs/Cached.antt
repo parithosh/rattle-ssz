@@ -11,13 +11,16 @@ from RattleOwnership.References use RefValue
 from RattleGenerated.Prelude use ⊤
 from std.Bool use true, false
 from RattleLanguage.Target use address_space
-from Prim.Native.Nat use ◌%◌
-from native.Nat use mod-eq_of_lt
+from Prim.Native.Nat use ◌%◌, ◌/◌
+from native.Nat use mod-eq_of_lt, div-add-mod'
 from RattleSpecs.ThisTarget use usize_bits
 from RattleStatements.ThisTarget use usize_bits_cases
-from native.List use get_elem?, set, length-append, length, take, drop, length-eq-zero_iff, length-map
+from std.Path use ap₂
+from native.List use take_left
+from native.List use get_elem?, set, length-append, length-drop, length, take, drop, length-eq-zero_iff, length-map
 from Rattle.ssz.specs use boolean, basic, values, pair, write_value, build_tree, empty_tree, tree_root, zero_root, root, table, Forest, Builds, Holds, Sound
-from Rattle.ssz.specs.StructsList use wrote_rows_step, wrote_rows_done, grown_items_step, grown_items_done, uniform_trees, uniform_writes, joined
+from Rattle.ssz.specs use NativeValue, NativeSchema, Packable, Countable, read_value, fixed, vector_of, Valid, sequence
+from Rattle.ssz.specs.StructsList use rows_ready, Widths, fit_depth, ceil_div, read_list_fixed, read_vector_fixed, read_rows_step, read_rows_done, rows_step, rows, uniform_reads, joined_length, uniform_count, write_list_fixed, write_vector_fixed, write_list_count, write_vector_count, fixed_data, wrote_rows_step, wrote_rows_done, grown_items_step, grown_items_done, uniform_trees, uniform_writes, joined
 use Rattle.ssz.specs.Cached as C
 
 -- A leaf's chunks fit a `usize` of either width.
@@ -27,15 +30,29 @@ narrow d lt = let up = C.pow_grows d 16 lt in let one : 1 * 2 ^ d ≡ 2 ^ d = om
 
 pub cached-write_run-loop-rest-preserved {𝓁} : needs.cached-write_run-loop-rest-preserved-goal {𝓁}
 cached-write_run-loop-rest-preserved generics known =
-    let I = generics.T-Item in let inv = known.loop-rest.invariant in
+    let I = generics.T-Item in let inv = known.loop-rest.invariant in let o = known.loop-rest.out in
     let x = known.unwrap-x.result.0.now in let more = known.unwrap-x.result.1.now in
     let cons : known.loop-rest.rest.now ≡ x ∷ more = grind (known.split_first.ensures.value, known.unwrap-x.ensures.value) in
     let v = known.valid.ensures.value in
-    let st = wrote_rows_step I.schema I.width (map I.value known.args.items.now) (I.value x) (map I.value more) known.args.out.old known.loop-rest.out
+    let st = wrote_rows_step I.schema I.width (map I.value known.args.items.now) (I.value x) (map I.value more) known.args.out.old o
         (rw cons at inv.1) v.0 v.1 in
-    let wire : known.deref.result.now ≡ (write_value I.schema (I.value x)).1 =
-        grind (known.deref.ensures.value, known.deref_mut.ensures.after, known.put.ensures.value) in
-    (inv.0, rw (known.append_bytes.ensures.value, wire) st)
+    let grown : known.if-w-le2048.out ≡ o ++ (write_value I.schema (I.value x)).1 = elim known.if-w-le2048.branch [
+      inl way ↦
+        let z = way.split_at.result.0.now in
+        let sp = way.split_at_mut-slot.ensures in
+        let grow : way.borrow-append_bytes.new ≡ o ++ z = way.append_bytes.ensures.value in
+        let start : way.len-start.result ≡ length o = way.len-start.ensures.value in
+        let before : way.deref_mut.result.old ≡ o ++ z = grind (way.deref_mut.ensures.before, grow) in
+        let front : way.split_at_mut-slot.result.0.old ≡ o = rw (before, start) at sp.front ∙ take_left o z in
+        let after : way.borrow-deref_mut.new ≡ way.split_at_mut-slot.result.0.new ++ way.split_at_mut-slot.result.1.new =
+            grind (way.deref_mut.ensures.after, sp.writes_back) in
+        let kept : way.split_at_mut-slot.result.0.new ≡ way.split_at_mut-slot.result.0.old = grind in
+        way.out-is ∙ after ∙ ap₂ (λ a b. a ++ b) (kept ∙ front) (way.end-slot ∙ way.put.ensures.value)
+    | inr way ↦
+        let wire : way.deref.result.now ≡ (write_value I.schema (I.value x)).1 =
+            grind (way.deref.ensures.value, way.deref_mut-else-w-le2048.ensures.after, way.put-else-w-le2048.ensures.value) in
+        grind (way.out-is, way.append_bytes-else-w-le2048.ensures.value, wire) ] in
+    (inv.0, rw (grown) st)
 
 pub cached-write_run-returns {𝓁} : needs.cached-write_run-returns-goal {𝓁}
 cached-write_run-returns generics known =
@@ -77,18 +94,48 @@ cached-plan_run-returns-then-basic-clause-built generics known =
     let wide = narrow a.depth (elim good.2 [ inl none' ↦ absurd (grind (none', known.is_empty.ensures.value, known.if-is_empty.is)) | inr lt ↦ lt ]) in
     let raw : known.deref.result.now ≡ joined (uniform_writes I.schema (values vs)).1 = grind (known.deref.ensures.value, known.write_run.ensures.value, known.with_capacity-raw.ensures.value) in
     let is : basic I.schema ≡ true = grind (known.basic.ensures.value, known.if-basic.is) in
-    let fits = C.leaves_length I.schema I.width (2 ^ a.depth) vs known.width.ensures.value.1 (known.write_run.ensures.value.0, known.write_run.ensures.value.1) (grind (good.0, length-map a.items.now I.value)) in
+    let fits = C.leaves_length I.schema I.width (2 ^ a.depth) vs known.width-w.ensures.value.1 (known.write_run.ensures.value.0, known.write_run.ensures.value.1) (grind (good.0, length-map a.items.now I.value)) in
     let b = known.bytes.ensures.value known.requires.0 in
     (b.0, b.1, grind (b.2, wide, known.target-width, raw, is, C.run_reduced a.depth (C.leaves I.schema vs) fits))
+
+pub cached-plan_run-row_roots-refs-requires {𝓁} : needs.cached-plan_run-row_roots-refs-requires-goal {𝓁}
+cached-plan_run-row_roots-refs-requires generics known =
+    let I = generics.T-Item in let a = known.args in let vs = map I.value a.items.now in
+    let wf = known.width-w.ensures.value in let pf = rw (known.in-Some.is) at known.parts.ensures.value in
+    let wr = known.write_run-in-Some.ensures.value in
+    let pe : known.deref-in-Some.result.now ≡ known.in-Some.field-0 = grind (known.deref-in-Some.ensures.value) in
+    let be : known.deref-in-Some-2.result.now ≡ joined (uniform_writes I.schema (values vs)).1 =
+        grind (known.deref-in-Some-2.ensures.value, wr.2, known.with_capacity-raw-in-Some.ensures.value) in
+    let rd = rows_ready I.schema known.in-Some.field-0 I.width vs known.deref-in-Some-2.result.now pf.0 wf.3 wf.4 wf.1.0 pf.2
+        known.valid_run.ensures.value.1 wr.0 wr.1 be in
+    rw (pe, wf.0, pf.0, rd.1) (known.requires.0, rd.0, wf.1.0, pf.1, subst (λ x. NativeSchema x) (sym pf.0) pf.2, subst (λ x. Packable x) (sym pf.0) pf.3, rd.2)
+
+pub cached-plan_run-returns-in-Some-clause-built {𝓁} : needs.cached-plan_run-returns-in-Some-clause-built-goal {𝓁}
+cached-plan_run-returns-in-Some-clause-built generics known =
+    let I = generics.T-Item in let a = known.args in let vs = map I.value a.items.now in
+    let wf = known.width-w.ensures.value in let pf = rw (known.in-Some.is) at known.parts.ensures.value in
+    let wr = known.write_run-in-Some.ensures.value in
+    let pe : known.deref-in-Some.result.now ≡ known.in-Some.field-0 = grind (known.deref-in-Some.ensures.value) in
+    let be : known.deref-in-Some-2.result.now ≡ joined (uniform_writes I.schema (values vs)).1 =
+        grind (known.deref-in-Some-2.ensures.value, wr.2, known.with_capacity-raw-in-Some.ensures.value) in
+    let rd = rows_ready I.schema known.in-Some.field-0 I.width vs known.deref-in-Some-2.result.now pf.0 wf.3 wf.4 wf.1.0 pf.2
+        known.valid_run.ensures.value.1 wr.0 wr.1 be in
+    let good = known.requires.1 in
+    let wide = narrow a.depth (elim good.2 [ inl none' ↦ absurd (grind (none', known.is_empty.ensures.value, known.if-is_empty.is)) | inr lt ↦ lt ]) in
+    let is : basic I.schema ≡ false = grind (known.basic.ensures.value, known.if-basic.is) in
+    let fits = C.leaves_length I.schema I.width (2 ^ a.depth) vs wf.1 (wr.0, wr.1) (grind (good.0, length-map a.items.now I.value)) in
+    let g = rw (pe, wf.0, pf.0, rd.1, rd.3) at known.row_roots-refs.ensures.value in
+    let b = known.reduce.ensures.value (uniform_trees I.schema vs) g.0 (rw (known.deref-in-Some-3.ensures.value) g.2) in
+    (b.0, (λ j h hit. b.1 j h (g.1 j h hit)), grind (b.2, wide, known.target-width, is, C.run_reduced a.depth (C.leaves I.schema vs) fits))
 
 pub cached-plan_run-returns-clause-built {𝓁} : needs.cached-plan_run-returns-clause-built-goal {𝓁}
 cached-plan_run-returns-clause-built generics known =
     let I = generics.T-Item in let a = known.args in let vs = map I.value a.items.now in let good = known.requires.1 in
     let wide = narrow a.depth (elim good.2 [ inl none' ↦ absurd (grind (none', known.is_empty.ensures.value, known.if-is_empty.is)) | inr lt ↦ lt ]) in
     let is : basic I.schema ≡ false = grind (known.basic.ensures.value, known.if-basic.is) in
-    let fits = C.leaves_length I.schema I.width (2 ^ a.depth) vs known.width.ensures.value.1 known.run_roots-refs.ensures.sized (grind (good.0, length-map a.items.now I.value)) in
+    let fits = C.leaves_length I.schema I.width (2 ^ a.depth) vs known.width-w.ensures.value.1 known.run_roots-refs.ensures.sized (grind (good.0, length-map a.items.now I.value)) in
     let g = known.run_roots-refs.ensures.grown in
-    let b = known.reduce.ensures.value (uniform_trees I.schema vs) g.0 (rw (known.deref-2.ensures.value) g.2) in
+    let b = known.reduce-2.ensures.value (uniform_trees I.schema vs) g.0 (rw (known.deref-2.ensures.value) g.2) in
     (b.0, (λ j h hit. b.1 j h (g.1 j h hit)), grind (b.2, wide, known.target-width, is, C.run_reduced a.depth (C.leaves I.schema vs) fits))
 
 pub cached-impl-Node-T-plan-returns-in-Some-clause-planned {𝓁} : needs.cached-impl-Node-T-plan-returns-in-Some-clause-planned-goal {𝓁}
@@ -348,7 +395,8 @@ cached-impl-Node-T-root-returns generics known =
         | inr q ↦ subst (λ x. C.Same S W a.self.old x) (sym q.self-is) (C.same_self S W a.self.old known.requires) ] in
     let last : a.self.new ≡ C.filled S V now = grind (known.end-self, done.1) in
     let good = C.filled_good S W V now so_far.2 in
-    (grind (own, done.1, same, so_far), subst (λ x. C.Same S W a.self.old x) (sym last) (same.0 ∙ so_far.0, same.1 ∙ so_far.1, good))
+    (grind (own, done.1, same, so_far), subst (λ x. C.Same S W a.self.old x) (sym last) (same.0 ∙ so_far.0, same.1 ∙ so_far.1, good),
+     subst (λ xs. C.Sized S W (map V xs)) so_far.0 known.plan.ensures.sized)
 
 pub cached-impl-Node-T-plan-returns-clause-sized {𝓁} : needs.cached-impl-Node-T-plan-returns-clause-sized-goal {𝓁}
 cached-impl-Node-T-plan-returns-clause-sized generics known =
@@ -525,3 +573,197 @@ cached-impl-Node-T-slot-returns-clause-items generics known =
                 grind (same, new, C.set_front xs ys a.i x (grind (count, e.if-i-left.is)), e.slot.ensures.items, e.make_mut.ensures, e.end-r, q.value-2-is, e.value-is)
           | inr e ↦ let x = known.match-kids.value-2.new in
                 grind (same, new, C.set_back xs ys a.i x (grind (count, e.if-i-left.is)), count, e.slot-else-i-left.ensures.items, e.make_mut-else-i-left.ensures, e.end-l, q.value-2-is, e.value-is) ] ]
+
+-- ---- whole lists and vectors
+
+pub cached-valid_run-loop-rest-preserved {𝓁} : needs.cached-valid_run-loop-rest-preserved-goal {𝓁}
+cached-valid_run-loop-rest-preserved generics known =
+    let I = generics.T-Item in let inv = known.loop-rest.invariant in
+    let x = known.unwrap-x.result.0.now in let more = known.unwrap-x.result.1.now in
+    let cons : known.loop-rest.rest.now ≡ x ∷ more = grind (known.split_first.ensures.value, known.unwrap-x.ensures.value) in
+    let v = known.valid.ensures.value in
+    λ rest. inv (subst (λ xs. C.Sized I.schema I.width (map I.value xs) × NativeValue (values (map I.value xs))) (sym cons) (((v.0, rest.0.0), (v.1, rest.0.1)), (v.2, rest.1)))
+
+pub cached-valid_run-returns {𝓁} : needs.cached-valid_run-returns-goal {𝓁}
+cached-valid_run-returns generics known =
+    let I = generics.T-Item in let inv = known.loop-rest.invariant in
+    let empty : known.loop-rest.rest.now ≡ [] = grind (known.is_empty.ensures.value, known.loop-rest-test.is, length-eq-zero_iff known.loop-rest.rest.now) in
+    (rw empty at inv) ((tt, tt), tt)
+
+pub cached-impl-Node-T-valid-returns {𝓁} : needs.cached-impl-Node-T-valid-returns-goal {𝓁}
+cached-impl-Node-T-valid-returns generics known =
+    let S = generics.T-Item.schema in let V = generics.T-Item.value in let W = generics.T-Item.width in let f = known.fields_of-self in
+    elim known.match-kids.branch [
+      inl w ↦ let same : C.items known.args.self.now ≡ w.deref.result.now = grind (f.is, w.in-None.is, w.deref.ensures.value) in
+          subst (λ x. C.Sized S W (map V x)) (sym same) w.valid_run.ensures.value.0
+    | inr w ↦ let lr = w.in-Some.field-0 in
+          let same : C.items known.args.self.now ≡ C.items lr.0 ++ C.items lr.1 = grind (f.is, w.in-Some.is) in
+          let one = rw (w.deref-l.ensures.value) at w.valid.ensures.value in let two = rw (w.deref-r.ensures.value) at w.valid-in-Some.ensures.value in
+          subst (λ x. C.Sized S W (map V x)) (sym same) ((C.sized_halves S W V (C.items lr.0) (C.items lr.1)).0 one two) ]
+
+pub cached-levels-returns {𝓁} : needs.cached-levels-returns-goal {𝓁}
+cached-levels-returns generics known =
+    let I = generics.T-Item in let m = known.args.limit in let w = known.width-w.ensures.value in
+    let same : known.if-basic.span ≡ C.span I.schema I.width m = elim known.if-basic.branch [
+        inl q ↦ grind (q.span-is, q.span.is, q.per.is, w.0, q.if-basic.is, known.basic.ensures.value, ceil_div m q.per.result q.div.passed)
+      | inr q ↦ grind (q.span-is, q.if-basic.is, known.basic.ensures.value) ] in
+    let f = known.fit_depth.ensures.value in (grind (f.0, same), f.1)
+
+pub cached-read_run-returns-in-Err {𝓁} : needs.cached-read_run-returns-in-Err-goal {𝓁}
+cached-read_run-returns-in-Err generics known =
+    let I = generics.T-Item in let b = known.args.bytes.now in let w = known.width-w.result in
+    let inv = known.loop-rest.invariant in let rest = known.loop-rest.rest.now in
+    let x = known.split_at-item.result.0.now in
+    let bad : (read_value I.schema x).0 → ⊥ = rw known.in-Err.is at known.read.ensures.value in
+    let bad' : (read_value I.schema (take w rest)).0 → ⊥ = rw (← known.split_at-item.ensures.front) bad in
+    let nonempty : 0 < length rest = grind (known.is_empty.ensures.value, known.loop-rest-test.is) in
+    let step = read_rows_step I.schema w b (map I.value known.loop-rest.out) rest inv.1 nonempty inv.3 in
+    rw (← inv.0) (step.1 bad')
+
+pub cached-read_run-loop-rest-preserved {𝓁} : needs.cached-read_run-loop-rest-preserved-goal {𝓁}
+cached-read_run-loop-rest-preserved generics known =
+    let I = generics.T-Item in let b = known.args.bytes.now in let w = known.width-w.result in
+    let inv = known.loop-rest.invariant in let rest = known.loop-rest.rest.now in
+    let x = known.split_at-item.result.0.now in
+    let good : (read_value I.schema x).0 × (I.value known.in-Ok.field-0 ≡ (read_value I.schema x).1) = rw known.in-Ok.is at known.read.ensures.value in
+    let nonempty : 0 < length rest = grind (known.is_empty.ensures.value, known.loop-rest-test.is) in
+    let step = read_rows_step I.schema w b (map I.value known.loop-rest.out) rest inv.1 nonempty inv.3 in
+    let front = known.split_at-item.ensures.front in
+    let next = step.0 (rw (← front) good.0) in
+    let done : map I.value known.borrow-push.new ≡ map I.value known.loop-rest.out ++ [ (read_value I.schema (take w rest)).1 ] =
+        rw (known.push.ensures.value, map-append I.value known.loop-rest.out [ known.in-Ok.field-0 ], good.1, front) refl in
+    let st = rows_step w rest inv.1 inv.3.0 nonempty in
+    (inv.0, inv.1, grind (inv.2, known.push.ensures.value, known.split_at-item.ensures.rest, length-append known.loop-rest.out [ known.in-Ok.field-0 ], st.1, length-drop w rest),
+     rw (done, known.split_at-item.ensures.rest) next)
+
+pub cached-read_run-returns {𝓁} : needs.cached-read_run-returns-goal {𝓁}
+cached-read_run-returns generics known =
+    let I = generics.T-Item in let b = known.args.bytes.now in let w = known.width-w.result in
+    let inv = known.loop-rest.invariant in let rest = known.loop-rest.rest.now in
+    let empty : length rest ≡ 0 = grind (known.is_empty.ensures.value, known.loop-rest-test.is) in
+    let fin = rw inv.0 at (read_rows_done I.schema w b (map I.value known.loop-rest.out) rest inv.1 inv.3 empty) in
+    (fin.0, sym fin.1, grind (inv.2, empty, inv.0))
+
+pub cached-encode_node-returns {𝓁} : needs.cached-encode_node-returns-goal {𝓁}
+cached-encode_node-returns generics known =
+    let I = generics.T-Item in let xs = C.items known.args.node.now in let f = known.fields_of-node in
+    let a = uniform_writes I.schema (values (map I.value xs)) in
+    let count : f.len ≡ length xs = grind (known.invariant_of-node.counted, f.is, (C.shape_same boolean 1 f.items f.kids f.depth f.hash none).0) in
+    let long : a.0 × Widths I.width a.1 → length (joined a.1) ≡ known.width.result * f.len =
+        λ ok. grind (joined_length I.width a.1 ok.1, uniform_count I.schema (map I.value xs), length-map xs I.value, count, known.width.ensures.value.0) in
+    elim known.match-vector_size.branch [
+      inl q ↦ let e = rw q.in-Ok.is at known.vector_size.ensures.value in let o = q.write.ensures.value in
+          let is : q.borrow-write.new ≡ joined a.1 = grind (o.2, q.with_capacity-out.ensures.value) in
+          rw (q.value-is) (o.0, o.1, (is, grind (is, long (o.0, o.1), e)))
+    | inr q ↦ let e = rw q.in-Err.is at known.vector_size.ensures.value in let o = q.valid.ensures.value in
+          rw (q.value-is) (o.0, o.1, grind (long o, e)) ]
+
+pub cached-impl-List-T-from_slice-build-requires {𝓁} : needs.cached-impl-List-T-from_slice-build-requires-goal {𝓁}
+cached-impl-List-T-from_slice-build-requires generics known =
+    let I = generics.T-Item in let up = known.levels.ensures.value in
+    let room = C.span_room I.schema I.width known.args.limit known.width.ensures.value.1 in
+    (grind (room, up.0, known.if-len-limit.is, known.len.ensures.value), up.1)
+
+pub cached-impl-Vector-T-from_slice-build-requires {𝓁} : needs.cached-impl-Vector-T-from_slice-build-requires-goal {𝓁}
+cached-impl-Vector-T-from_slice-build-requires generics known =
+    let I = generics.T-Item in let up = known.levels.ensures.value in
+    let room = C.span_room I.schema I.width (length known.args.items.now) known.width.ensures.value.1 in
+    (grind (room, up.0, known.len.ensures.value), up.1)
+
+pub cached-impl-List-T-push-push-requires {𝓁} : needs.cached-impl-List-T-push-push-requires-goal {𝓁}
+cached-impl-List-T-push-push-requires generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let m = known.fields_of-self.limit in let f = known.fields_of-self-node in
+    let room = C.span_room I.schema I.width m known.width.ensures.value.1 in
+    let count : f.len ≡ length (C.items known.fields_of-self.node) = grind (known.invariant_of-self-node.counted, f.is, (C.shape_same boolean 1 f.items f.kids f.depth f.hash none).0) in
+    (held.0, grind (count, known.len.is), grind (known.len.is, known.if-len-limit.is, room, held.1))
+
+pub cached-impl-List-T-ssz_decode-build-requires {𝓁} : needs.cached-impl-List-T-ssz_decode-build-requires-goal {𝓁}
+cached-impl-List-T-ssz_decode-build-requires generics known =
+    let I = generics.T-Item in let up = known.levels.ensures.value in let e = rw known.in-Ok.is at known.read_run.ensures.value in
+    let room = C.span_room I.schema I.width known.args.limit known.width-w.ensures.value.1 in
+    let many : length known.in-Ok.field-0 ≤ known.args.limit = grind (e.2, known.width-w.ensures.value.0, known.if-div-limit.is, known.len-else-rem-ne0.ensures.value) in
+    (grind (many, room, up.0, known.deref.ensures.value), up.1)
+
+pub cached-impl-Vector-T-ssz_decode-build-requires {𝓁} : needs.cached-impl-Vector-T-ssz_decode-build-requires-goal {𝓁}
+cached-impl-Vector-T-ssz_decode-build-requires generics known =
+    let I = generics.T-Item in let up = known.levels.ensures.value in let e = rw known.in-Ok.is at known.read_run.ensures.value in
+    let room = C.span_room I.schema I.width known.args.count known.width-w.ensures.value.1 in
+    let many : length known.in-Ok.field-0 ≤ known.args.count = grind (e.2, known.width-w.ensures.value.0, known.if-div-count.is, known.len-else-rem-ne0.ensures.value) in
+    (grind (many, room, up.0, known.deref.ensures.value), up.1)
+
+pub cached-impl-List-T-hash_tree_root-returns {𝓁} : needs.cached-impl-List-T-hash_tree_root-returns-goal {𝓁}
+cached-impl-List-T-hash_tree_root-returns generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in let g = known.fields_of-self-node in
+    let xs = C.items F.node in let vs = map I.value xs in let w = known.width.ensures.value in let r = known.root-root.ensures.value in
+    let le : length vs ≤ F.limit = grind (held.2, length-map xs I.value) in
+    let own = C.list_root I.schema I.width F.limit vs w.1 w.3 r.2 le in
+    let count : g.len ≡ length vs = grind (known.invariant_of-self-node.counted, g.is, (C.shape_same boolean 1 g.items g.kids g.depth g.hash none).0, r.1.0, length-map xs I.value) in
+    (rw (F.is) (grind (own, known.pair.ensures.value, known.uint64_root.ensures.value, r.0, held.1, count)), grind (known.end-self, F.is, r.1.0))
+
+pub cached-impl-Vector-T-hash_tree_root-returns {𝓁} : needs.cached-impl-Vector-T-hash_tree_root-returns-goal {𝓁}
+cached-impl-Vector-T-hash_tree_root-returns generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in
+    let xs = C.items F.node in let vs = map I.value xs in let w = known.width.ensures.value in let r = known.root.ensures.value in
+    let own = C.vector_root I.schema I.width vs w.1 w.3 r.2 in
+    (rw (F.is) (grind (own, r.0, held.1, length-map xs I.value)), grind (known.end-self, F.is, r.1.0))
+
+pub cached-impl-List-T-ssz_encode-returns-in-Ok {𝓁} : needs.cached-impl-List-T-ssz_encode-returns-in-Ok-goal {𝓁}
+cached-impl-List-T-ssz_encode-returns-in-Ok generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in
+    let xs = C.items F.node in let vs = map I.value xs in let w = known.width.ensures.value in
+    let e = rw (known.in-Ok.is) at known.encode_node.ensures.value in
+    let wire = C.list_wire I.schema I.width F.limit vs w.3 w.4 (e.0, e.1) (grind (held.2, length-map xs I.value)) in
+    rw (F.is) (wire.1 (rw e.2.0 at e.2.1), e.2.0 ∙ sym wire.0)
+
+pub cached-impl-List-T-ssz_encode-returns-in-Err {𝓁} : needs.cached-impl-List-T-ssz_encode-returns-in-Err-goal {𝓁}
+cached-impl-List-T-ssz_encode-returns-in-Err generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in
+    let xs = C.items F.node in let vs = map I.value xs in let w = known.width.ensures.value in
+    let e = rw (known.in-Err.is) at known.encode_node.ensures.value in
+    let wire = C.list_wire I.schema I.width F.limit vs w.3 w.4 (e.0, e.1) (grind (held.2, length-map xs I.value)) in
+    rw (F.is) (λ ok. absurd (omega only (wire.2 ok, e.2)))
+
+pub cached-impl-Vector-T-ssz_encode-returns-in-Ok {𝓁} : needs.cached-impl-Vector-T-ssz_encode-returns-in-Ok-goal {𝓁}
+cached-impl-Vector-T-ssz_encode-returns-in-Ok generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in
+    let xs = C.items F.node in let vs = map I.value xs in let w = known.width.ensures.value in
+    let e = rw (known.in-Ok.is) at known.encode_node.ensures.value in
+    let wire = C.vector_wire I.schema I.width  vs w.3 w.4 (e.0, e.1) (grind (held.2, length-map xs I.value)) in
+    rw (F.is, ← length-map xs I.value) (wire.1 (rw e.2.0 at e.2.1), e.2.0 ∙ sym wire.0)
+
+pub cached-impl-Vector-T-ssz_encode-returns-in-Err {𝓁} : needs.cached-impl-Vector-T-ssz_encode-returns-in-Err-goal {𝓁}
+cached-impl-Vector-T-ssz_encode-returns-in-Err generics known =
+    let I = generics.T-Item in let held = known.invariant_of-self.held in let F = known.fields_of-self in
+    let xs = C.items F.node in let vs = map I.value xs in let w = known.width.ensures.value in
+    let e = rw (known.in-Err.is) at known.encode_node.ensures.value in
+    let wire = C.vector_wire I.schema I.width  vs w.3 w.4 (e.0, e.1) (grind (held.2, length-map xs I.value)) in
+    rw (F.is, ← length-map xs I.value) (λ ok. absurd (omega only (wire.2 ok, e.2)))
+
+pub cached-impl-List-T-ssz_decode-returns-then-len-truncating_cast {𝓁} : needs.cached-impl-List-T-ssz_decode-returns-then-len-truncating_cast-goal {𝓁}
+cached-impl-List-T-ssz_decode-returns-then-len-truncating_cast generics known = λ ok. absurd (omega only (ok.0, known.if-len-truncating_cast.is, known.len.ensures.value))
+pub cached-impl-List-T-ssz_decode-returns {𝓁} : needs.cached-impl-List-T-ssz_decode-returns-goal {𝓁}
+cached-impl-List-T-ssz_decode-returns generics known =
+    let I = generics.T-Item in let b = known.args.bytes.now in let m = known.args.limit in let w = known.width-w.ensures.value in let k = known.width-w.result in
+    let lst = read_list_fixed I.schema m I.width b w.4 w.3 w.1.0 in
+    let count : Countable (some I.width) m b = (w.1.0, grind (w.0, known.if-rem-ne0.is, known.len-2.ensures.value), grind (w.0, known.if-div-limit.is, known.len-else-rem-ne0.ensures.value)) in
+    elim known.match-read_run.branch [
+      inl q ↦ let e = rw (q.in-Ok.is) at known.read_run.ensures.value in let o = q.build.ensures.value in
+          let is : C.items q.build.result ≡ q.in-Ok.field-0 = grind (o.0, q.deref.ensures.value) in
+          rw (q.value-is) (lst.0.1 count (grind (known.if-len-truncating_cast.is, known.len.ensures.value)) e.0,
+            ap (λ x. sequence (values (map I.value x))) is ∙ ap (λ x. sequence (values x)) e.1 ∙ sym (lst.1 count), refl)
+    | inr q ↦ let e = rw (q.in-Err.is) at known.read_run.ensures.value in rw (q.value-is) (λ ok. e (lst.0.0 ok).1) ]
+
+pub cached-impl-Vector-T-ssz_decode-returns {𝓁} : needs.cached-impl-Vector-T-ssz_decode-returns-goal {𝓁}
+cached-impl-Vector-T-ssz_decode-returns generics known =
+    let I = generics.T-Item in let b = known.args.bytes.now in let k = known.args.count in let w = known.width-w.ensures.value in
+    let same : length b / I.width ≡ k = grind (w.0, known.if-div-count.is, known.len-else-rem-ne0.ensures.value) in
+    let size : length b ≡ I.width * k = grind (w.0, known.if-rem-ne0.is, known.len-2.ensures.value, same, div-add-mod' (length b) I.width) in
+    let small : length b < 2 ^ 32 = grind (known.if-len-truncating_cast.is, known.len.ensures.value) in
+    let valid : Valid (vector_of I.schema k) = (grind (known.if-count-eq0.is), w.4, grind (w.3, size, small), fixed_data I.schema I.width w.3) in
+    let vec = read_vector_fixed I.schema k I.width b valid w.3 w.1.0 in
+    elim known.match-read_run.branch [
+      inl q ↦ let e = rw (q.in-Ok.is, same) at known.read_run.ensures.value in let o = q.build.ensures.value in
+          let is : C.items q.build.result ≡ q.in-Ok.field-0 = grind (o.0, q.deref.ensures.value) in
+          rw (q.value-is) (vec.0.1 size small e.0,
+            ap (λ x. sequence (values (map I.value x))) is ∙ ap (λ x. sequence (values x)) e.1 ∙ sym (vec.1 size), ap length is ∙ e.2)
+    | inr q ↦ let e = rw (q.in-Err.is, same) at known.read_run.ensures.value in rw (q.value-is) (λ ok. e (vec.0.0 ok).1) ]

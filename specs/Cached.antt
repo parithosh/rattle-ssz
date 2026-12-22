@@ -6,12 +6,14 @@ from std.Logic use ◌⊎◌, inl, inr
 from std.Option use Option, some, none
 from native.List use length-take_of_le, take-append-drop, get_elem?, set, length-append, take_left, drop_left, take_of_length-le, drop_of_length-le, length, take, drop, length-map
 from native.Bool use ltb
-from native.Nat use pow-suc, pow-le-pow_right, div-add-mod, div-le_self, mod-eq_of_lt, mul-le-mul_right, mul_comm, mul_assoc, mul-add
+from native.Bits use log2_self-le
+from Prim.Native.Nat use log2
+from native.Nat use pow-suc, pow-le-pow_right, div-add-mod, div-add-mod', mod-lt, div-le_self, mod-eq_of_lt, mul-le-mul_right, mul-le-mul_left, suc-mul, mul_comm, mul_assoc, mul-add
 from package.Rattle.ssz.specs use Schema, Value, Tree, root, pair, zero_root, tree_root, basic, build_tree, write_value
-from package.Rattle.ssz.specs use depth, capacity, reduce_nodes, full_depth, values, chunks, chunk_roots, chunk_count, chunks_length, empty_tree
+from package.Rattle.ssz.specs use Valid, list_of, vector_of, sequence, fixed, length_chunk, depth_bound, depth, capacity, reduce_nodes, full_depth, values, chunks, chunk_roots, chunk_count, chunks_length, empty_tree
 from package.Rattle.ssz.specs use Schedule, Id, Sound, Extends, Holds, Forest, Builds, Adds, table, fetch
 from package.Rattle.ssz.specs.Structs use forest_keep, forest_snoc
-from package.Rattle.ssz.specs.StructsList use uniform_writes, uniform_trees, uniform_trees_length, joined, Widths, joined_length, uniform_count, chunks_split, chunks_front
+from package.Rattle.ssz.specs.StructsList use list_node, basic_list_node, vector_node, basic_vector_node, fixed_data, write_list_fixed, write_vector_fixed, uniform_writes, uniform_trees, uniform_trees_length, joined, Widths, joined_length, uniform_count, chunks_split, chunks_front
 
 -- A subtree of a cached list, with the hashes that it keeps: a run of items under `d` levels, or two halves.
 -- An empty subtree of any depth is a run of no items.
@@ -106,6 +108,10 @@ joined_append [] ys = refl
 joined_append (x ∷ xs) ys = ap (λ r. x ++ r) (joined_append xs ys) ∙ sym (append_assoc x (joined xs) (joined ys))
 
 -- Runs of whole leaves follow one another.
+whole_pos : (w : ℕ) → 0 < w → 32 % w ≡ 0 → 0 < 32 / w
+whole_pos w pos ok = let split = div-add-mod' 32 w in
+    let cases : (32 / w ≡ 0) ⊎ (0 < 32 / w) = omega in elim cases [ inl z ↦ absurd (grind (split, z, ok)) | inr p ↦ p ]
+
 whole : (w : ℕ) → 0 < w → 32 % w ≡ 0 → 32 / w * w ≡ 32
 whole w pos ok = grind (div-add-mod 32 w)
 
@@ -433,3 +439,101 @@ room_fits s w d it le =
     let a = mul-le-mul_right (2 ^ d) small in
     let b = pow-le-pow_right {n = 2} omega {i = d} {j = 64} le in
     mod-eq_of_lt (omega only (a, b))
+
+-- ---- whole lists and vectors
+
+-- A list's value: its limit and its items.
+pub data Listing (A : Type 0) : Type 0 where
+    listing : ℕ → List A → Listing A
+
+abbrev pub limit : {A : Type 0} → Listing A → ℕ
+limit (listing m _) = m
+
+abbrev pub entries : {A : Type 0} → Listing A → List A
+entries (listing _ xs) = xs
+
+-- The leaves that `m` items take at most, and the levels above them.
+abbrev pub span : Schema → ℕ → ℕ → ℕ
+span s w m = cond (basic s) ((m + (32 / w - 1)) / (32 / w)) m
+
+abbrev pub levels : Schema → ℕ → ℕ → ℕ
+levels s w m = depth (span s w m)
+
+-- The items as a value of our model.
+abbrev pub seq : {A : Type 0} → (A → Value) → List A → Value
+seq v xs = sequence (values (map v xs))
+
+-- What dividing by `k` upwards gives.
+up_div : (m k : ℕ) → 0 < k → (m ≤ (m + (k - 1)) / k * k) × ((m + (k - 1)) / k ≤ m)
+up_div m k pos =
+    let split = div-add-mod' (m + (k - 1)) k in let rem = mod-lt (m + (k - 1)) pos in let q = (m + (k - 1)) / k in
+    let small : q ≤ m =
+        let cases : (q ≤ m) ⊎ (m < q) = omega in
+        elim cases [ inl le ↦ le | inr lt ↦
+            let a : suc m * k ≤ q * k = mul-le-mul_right k lt in let b : m * 1 ≤ m * k = mul-le-mul_left m pos in
+            let c : suc m * k ≡ m * k + k = suc-mul m k in absurd (omega only (split, a, b, c, pos)) ] in
+    (omega only (split, rem, pos), small)
+
+span_holds : (s : Schema) (w m : ℕ) → Item s w → (m ≤ pack s w * span s w m) × (span s w m ≤ m)
+span_holds s w m it = elim (basic s) as (λ b. basic s ≡ b → (m ≤ pack s w * span s w m) × (span s w m ≤ m)) [
+    false ↦ λ e. let same : span s w m ≡ m = grind (e) in let one : pack s w * span s w m ≡ m = grind (e) in (omega only (one), omega only (same))
+  | true ↦ λ e. let k = 32 / w in let u = up_div m k (whole_pos w it.0 (it.1 e)) in
+        let same : span s w m ≡ (m + (k - 1)) / k = grind (e) in let p : pack s w * span s w m ≡ (m + (k - 1)) / k * k = grind (e, mul_comm k ((m + (k - 1)) / k)) in
+        (omega only (u.0, p), omega only (u.1, same)) ] refl
+
+pub span_room : (s : Schema) (w m : ℕ) → Item s w → m ≤ pack s w * 2 ^ levels s w m
+span_room s w m it =
+    let h = span_holds s w m it in
+    let up : pack s w * span s w m ≤ pack s w * 2 ^ levels s w m = mul-le-mul_left (pack s w) (omega only (depth_bound (span s w m))) in
+    omega only (h.0, up)
+
+pub levels_deep : (s : Schema) (w m : ℕ) → Item s w → m < 2 ^ 64 → levels s w m ≤ 64
+levels_deep s w m it lt =
+    let h = span_holds s w m it in let n = span s w m in
+    let cases : (n < 2) ⊎ (1 < n) = omega in
+    elim cases [
+        inl small ↦ grind
+      | inr big ↦
+          let le = log2_self-le (n - 1) omega in
+          let deep : (log2 (n - 1) < 64) ⊎ (64 ≤ log2 (n - 1)) = omega in
+          elim deep [
+              inl ok ↦ grind
+            | inr bad ↦ absurd (omega only (le, h.1, lt, pow-le-pow_right {n = 2} omega {i = 64} {j = log2 (n - 1)} bad)) ] ]
+
+-- The nodes of a list or a vector, reduced under their limit, are the tree that `levels` levels hold.
+list_reduced : (s : Schema) (w m : ℕ) (vs : List Value) → Item s w → Sized s w vs → length vs ≤ m →
+    reduce_nodes (leaves s vs) (span s w m) ≡ tree_root (levels s w m) (leaves s vs)
+list_reduced s w m vs it ok le =
+    let few = leaves_length s w (span s w m) vs it ok (omega only (le, (span_holds s w m it).0)) in
+    let c : capacity (span s w m) (leaves s vs) ≡ span s w m = grind (few) in grind (c)
+
+pub list_root : (s : Schema) (w m : ℕ) (vs : List Value) → Item s w → fixed s ≡ some w → Sized s w vs → length vs ≤ m →
+    root (build_tree (list_of s m) (sequence (values vs)) false []) ≡ pair (root (tree_root (levels s w m) (leaves s vs))) (length_chunk (length vs))
+list_root s w m vs it hit ok le =
+    let red = list_reduced s w m vs it ok le in
+    elim (basic s) as (λ b. basic s ≡ b → root (build_tree (list_of s m) (sequence (values vs)) false []) ≡ pair (root (tree_root (levels s w m) (leaves s vs))) (length_chunk (length vs))) [
+        false ↦ λ e. grind (list_node s m vs e omega, red, e)
+      | true ↦ λ e. grind (basic_list_node s m w vs e hit, (write_list_fixed s m w vs hit).0 omega, red, e) ] refl
+
+pub vector_root : (s : Schema) (w : ℕ) (vs : List Value) → Item s w → fixed s ≡ some w → Sized s w vs → let k = length vs in
+    root (build_tree (vector_of s k) (sequence (values vs)) false []) ≡ root (tree_root (levels s w k) (leaves s vs))
+vector_root s w vs it hit ok =
+    let k = length vs in let red = list_reduced s w k vs it ok omega in
+    elim (basic s) as (λ b. basic s ≡ b → root (build_tree (vector_of s k) (sequence (values vs)) false []) ≡ root (tree_root (levels s w k) (leaves s vs))) [
+        false ↦ λ e. grind (vector_node s k vs e refl, red, e)
+      | true ↦ λ e. grind (basic_vector_node s k w vs e hit, (write_vector_fixed s k w vs hit).0 refl, red, e) ] refl
+
+-- What a list writes, once its items do and are no more than its limit.
+pub list_wire : (s : Schema) (w m : ℕ) (vs : List Value) → fixed s ≡ some w → Valid s → Sized s w vs → length vs ≤ m →
+    let r = write_value (list_of s m) (sequence (values vs)) in let b = joined (uniform_writes s (values vs)).1 in
+    (r.1 ≡ b) × (length b < 2 ^ 32 → r.0) × (r.0 → length b < 2 ^ 32)
+list_wire s w m vs hit valid ok le =
+    let l = write_list_fixed s m w vs hit in let lt : length vs < suc m = omega in
+    (l.0 lt, λ small. l.2 lt valid ok.0 ok.1 small, λ wrote. (rw (l.0 lt) at wrote).1.1)
+
+pub vector_wire : (s : Schema) (w : ℕ) (vs : List Value) → fixed s ≡ some w → Valid s → Sized s w vs → 0 < length vs →
+    let r = write_value (vector_of s (length vs)) (sequence (values vs)) in let b = joined (uniform_writes s (values vs)).1 in
+    (r.1 ≡ b) × (length b < 2 ^ 32 → r.0) × (r.0 → length b < 2 ^ 32)
+vector_wire s w vs hit valid ok some_left =
+    let k = length vs in let l = write_vector_fixed s k w vs hit in let long = wire_length s w vs ok in
+    (l.0 refl, λ small. l.2 refl (some_left, valid, grind (hit, long, small, mul_comm k w), fixed_data s w hit) ok.0 ok.1 small, λ wrote. (rw (l.0 refl) at wrote).1.1)
