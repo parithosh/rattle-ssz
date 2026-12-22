@@ -1,21 +1,6 @@
 use super::*;
-use crate::chunked::ChunkHash;
+use crate::chunked_toy::Wide;
 use crate::hashing::Sha256;
-
-/// SHA-256 of the first 32 bytes of each side, then of the last 32, cut to size: plain SHA-256 for 32-byte chunks.
-struct Wide(usize);
-
-impl ChunkHash for Wide {
-    fn chunk_size(&self) -> usize { self.0 }
-
-    fn pair(&self, l: &[u8], r: &[u8]) -> Vec<u8> {
-        let part = |x: &[u8]| -> Root { x.try_into().unwrap() };
-        let mut out = crate::pair(part(&l[..32]), part(&r[..32])).to_vec();
-        out.extend(crate::pair(part(&l[self.0 - 32..]), part(&r[self.0 - 32..])));
-        out.truncate(self.0);
-        out
-    }
-}
 
 // The roots are dynamic-ssz's (github.com/pk910/dynamic-ssz at 1f48646) for the Go struct
 //   struct { A uint64; B []uint64 `ssz-max:"40"`; C [][32]byte `ssz-type:"list,uint256" ssz-max:"9"`; D []byte `ssz-size:"41"`
@@ -45,11 +30,11 @@ fn roots_over_other_chunks() {
         Value::Sequence((0..50).map(Value::Uint16).collect()),
         Value::Sequence(vec![Value::Uint16(513), Value::Bytes(vec![1, 2, 3])]),
     ]);
-    let root = |n: usize| schema.hash_tree_root_chunked(&value, &Wide(n)).unwrap().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let root = |n: usize| schema.hash_tree_root_chunked(&value, &Wide::new(n)).unwrap().iter().map(|b| format!("{b:02x}")).collect::<String>();
     assert_eq!(root(32), "fb59119fde32c591fc00b53cffccfb5ceb3ce468a5e4eb5e5a619b4410226164");
     assert_eq!(root(40), "4c83e50a9c29cbb0196e8c913c294c64e6ea3aa9b540c26594234f06b8288c6bdc02e03dc2dcfc2c");
     assert_eq!(root(64), "3b4854bb5ddc455993f05b3015c939f39f0f869640d7245c3cdadaf54c56d6824092bfcdb36ede921496815968eeea6c58da812e7ebccc1379e3063a368ee081");
     // Over 32-byte chunks it is SSZ's own root.
-    assert_eq!(schema.hash_tree_root_chunked(&value, &Wide(32)).unwrap(), schema.hash_tree_root_with(&value, &Sha256).unwrap().to_vec());
-    assert_eq!(schema.hash_tree_root_chunked(&Value::Uint8(1), &Wide(40)), Err(Error::Type));
+    assert_eq!(schema.hash_tree_root_chunked(&value, &Wide::new(32)).unwrap(), schema.hash_tree_root_with(&value, &Sha256).unwrap().to_vec());
+    assert_eq!(schema.hash_tree_root_chunked(&Value::Uint8(1), &Wide::new(40)), Err(Error::Type));
 }
