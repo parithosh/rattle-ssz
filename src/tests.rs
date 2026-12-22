@@ -691,3 +691,18 @@ fn compatible_union_rules_and_progressive_byte_list() {
         assert_eq!(bad.fixed(), Err(Error::Schema));
     }
 }
+
+#[test]
+fn decode_checks_its_schema_once() {
+    // Checking the wide option again for each item would be about 10^9 fields.
+    let wide = Schema::Container((0..1 << 16).map(|_| Schema::Bool).collect());
+    let choice = Schema::CompatibleUnion(vec![(1, Schema::Progressive(Box::new(Schema::ByteList(4)), vec![]))]);
+    let item = Schema::Union(vec![(0, Schema::None), (1, choice), (2, wide)]);
+    let count = 1 << 14;
+    let value = Value::Sequence((0..count).map(|_| Value::Selected(0, Box::new(Value::None))).collect());
+    let schema = Schema::List(Box::new(item), count);
+    let bytes = schema.encode(&value).unwrap();
+    let start = std::time::Instant::now();
+    assert!(schema.decode(&bytes).unwrap() == value);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
