@@ -17,4 +17,9 @@ fetch ethereum_ssz https://github.com/sigp/ethereum_ssz 974f78f421fbf70cba4e8f84
 fetch tree_hash https://github.com/sigp/tree_hash e5ea1875edddf12438506c3751cbb313f9c52d08
 cp "$here/rattle.rs" lighthouse/consensus/types/src/rattle.rs
 "$here/../tools/package-crate.sh" rattle-ssz
+# milhouse's interface over our lists: three files are milhouse's own.
+cp -r "$here/milhouse" milhouse
+for f in any_list serde context_deserialize; do
+    curl -sSfL "https://raw.githubusercontent.com/sigp/milhouse/d67aabd2a7c405b3c16f4aaff159b137dc5b5e38/src/$f.rs" -o "milhouse/src/$f.rs"
+done
 cp -r "$here/compare" compare

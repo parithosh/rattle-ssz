@@ -2,8 +2,10 @@
 //!
 //! A container marked `#[ssz(hook = "crate::rattle")]` hands its codec and root to `decode`, `append` and `root`
 //! here, with the derived code as a closure. `RATTLE_SSZ` picks what runs: `upstream` (the derived code), `shadow`
-//! (both, compared, panicking on a difference) or `swap` (ours, the default). `RATTLE_SSZ_STATE_ROOT=cached` leaves
-//! the root of a `BeaconState` to milhouse's cached tree; the default, `full`, recomputes it through us.
+//! (both, compared, panicking on a difference) or `swap` (ours, the default).
+//!
+//! A `BeaconState` is different. Its lists are ours in every mode, through the `milhouse` crate beside this one, so its
+//! derived code reads, writes and hashes them. `shadow` compares that with our plain struct, which keeps nothing.
 
 use crate::*;
 use bls::{AggregateSignature, PublicKeyBytes, Signature, SignatureBytes};
@@ -12,7 +14,8 @@ use milhouse::{UpdateMap, Value};
 use rattle_ssz::structs::{
     Bitlist, Bitvector, DepositProof, Transaction as NativeTransaction, U256, deneb, electra, fulu,
 };
-use rattle_ssz::{Error, Root};
+use rattle_ssz::cached::Item;
+use rattle_ssz::{Error, Root, Schema};
 use smallvec::SmallVec;
 use ssz::{BitList, BitVector, Decode, DecodeError};
 use ssz_types::{FixedVector, VariableList};
@@ -37,9 +40,6 @@ static MODE: LazyLock<Mode> = LazyLock::new(|| match std::env::var("RATTLE_SSZ")
     Ok(other) => panic!("RATTLE_SSZ={other}: expected upstream, shadow or swap"),
 });
 
-static CACHED_STATE_ROOT: LazyLock<bool> =
-    LazyLock::new(|| std::env::var("RATTLE_SSZ_STATE_ROOT").as_deref() == Ok("cached"));
-
 thread_local! {
     /// Inside a comparison, nested containers run the derived code only: the outer comparison covers them.
     static COMPARING: Cell<bool> = const { Cell::new(false) };
@@ -55,7 +55,7 @@ fn upstream_only<T>(run: impl FnOnce() -> T) -> T {
 /// `None` when the derived code should run: that mode, a type or preset we lack, or inside a comparison.
 fn active<T: Hooked>() -> Option<(Mode, bool)> {
     let mode = *MODE;
-    if mode == Mode::Upstream || (mode == Mode::Shadow && COMPARING.get()) {
+    if mode == Mode::Upstream || (T::STATE && mode == Mode::Swap) || (mode == Mode::Shadow && COMPARING.get()) {
         return None;
     }
     T::minimal().map(|minimal| (mode, minimal))
@@ -101,6 +101,9 @@ pub fn decode<T: Hooked>(
             );
         }
         log(if ours.is_ok() { "decode" } else { "refuse" }, type_name::<T>());
+        if T::STATE {
+            return theirs;
+        }
     }
     ours
 }
@@ -128,9 +131,6 @@ pub fn root<T: Hooked>(value: &T, upstream: impl FnOnce() -> Hash256) -> Hash256
     let Some((mode, minimal)) = active::<T>() else {
         return upstream();
     };
-    if T::STATE && mode == Mode::Swap && *CACHED_STATE_ROOT {
-        return upstream();
-    }
     let ours = Hash256::from(value.to_native().root(minimal).expect("a bounded value has a root"));
     if mode == Mode::Shadow {
         let theirs = upstream_only(upstream);
@@ -373,13 +373,11 @@ macro_rules! hooked {
             fn minimal() -> Option<bool> { preset::<E>() }
         }
     )*};
-    (<E, P> $outdated:literal $($t:ident = $n:ty;)*) => {$(
+    (<E, P> $($t:ident = $n:ty;)*) => {$(
         impl<E: EthSpec, P: AbstractExecPayload<E>> Hooked for $t<E, P> {
             type Native = $n;
             fn minimal() -> Option<bool> {
-                let minimal = if P::block_type() == BlockType::Full { preset::<E>() } else { None };
-                // Our minimal Deneb is consensus-specs v1.5.0's: 32 blob commitments where the spec now has 4096.
-                minimal.filter(|minimal| !(*minimal && $outdated))
+                if P::block_type() == BlockType::Full { preset::<E>() } else { None }
             }
         }
     )*};
@@ -460,7 +458,7 @@ hooked! { <E>
 
 macro_rules! fork {
     ($fork:ident $Payload:ident $Header:ident $Full:ident $Body:ident $Block:ident $Signed:ident $State:ident
-        outdated_minimal $outdated:literal body [$($body:ident)*] state [$($state:ident)*]) => {
+        body [$($body:ident)*] state [$($state:ident)*]) => {
         bridge!([$fork] $Payload<E> = ExecutionPayload {
             parent_hash fee_recipient state_root receipts_root logs_bloom prev_randao block_number gas_limit gas_used
             timestamp extra_data base_fee_per_gas block_hash transactions withdrawals blob_gas_used excess_blob_gas });
@@ -494,7 +492,7 @@ macro_rules! fork {
             $Header = $fork::ExecutionPayloadHeader;
             $State = $fork::BeaconState, state true;
         }
-        hooked! { <E, P> $outdated
+        hooked! { <E, P>
             $Body = $fork::BeaconBlockBody;
             $Block = $fork::BeaconBlock;
             $Signed = $fork::SignedBeaconBlock;
@@ -503,16 +501,148 @@ macro_rules! fork {
 }
 
 fork!(deneb ExecutionPayloadDeneb ExecutionPayloadHeaderDeneb FullPayloadDeneb BeaconBlockBodyDeneb BeaconBlockDeneb
-    SignedBeaconBlockDeneb BeaconStateDeneb outdated_minimal true body [] state []);
+    SignedBeaconBlockDeneb BeaconStateDeneb body [] state []);
 fork!(electra ExecutionPayloadElectra ExecutionPayloadHeaderElectra FullPayloadElectra BeaconBlockBodyElectra
-    BeaconBlockElectra SignedBeaconBlockElectra BeaconStateElectra
-    outdated_minimal false body [execution_requests]
+    BeaconBlockElectra SignedBeaconBlockElectra BeaconStateElectra body [execution_requests]
     state [deposit_requests_start_index deposit_balance_to_consume exit_balance_to_consume earliest_exit_epoch
         consolidation_balance_to_consume earliest_consolidation_epoch pending_deposits pending_partial_withdrawals
         pending_consolidations]);
 fork!(fulu ExecutionPayloadFulu ExecutionPayloadHeaderFulu FullPayloadFulu BeaconBlockBodyFulu BeaconBlockFulu
-    SignedBeaconBlockFulu BeaconStateFulu
-    outdated_minimal false body [execution_requests]
+    SignedBeaconBlockFulu BeaconStateFulu body [execution_requests]
     state [deposit_requests_start_index deposit_balance_to_consume exit_balance_to_consume earliest_exit_epoch
         consolidation_balance_to_consume earliest_consolidation_epoch pending_deposits pending_partial_withdrawals
         pending_consolidations proposer_lookahead]);
+
+// ---- What the state's lists hold
+
+/// Items of the state's lists that go through our own structs.
+macro_rules! items {
+    ($($t:ident = $n:ty;)*) => {$(
+        impl Value for $t {
+            fn read(bytes: &[u8]) -> Result<Self, Error> {
+                <$n as Item>::read(bytes).and_then(|n| Self::from_native(n).map_err(|_| Error::Type))
+            }
+            fn put(&self, out: &mut [u8]) {
+                Item::put(&Bridge::<$n>::to_native(self), out)
+            }
+            fn root(&self) -> Root {
+                Item::root(&Bridge::<$n>::to_native(self))
+            }
+            fn parts() -> Option<Vec<Schema>> {
+                <$n as Item>::parts()
+            }
+        }
+    )*};
+}
+
+items! {
+    Eth1Data = fulu::Eth1Data;
+    HistoricalSummary = fulu::HistoricalSummary;
+    PendingDeposit = fulu::PendingDeposit;
+    PendingPartialWithdrawal = fulu::PendingPartialWithdrawal;
+    PendingConsolidation = fulu::PendingConsolidation;
+}
+
+impl Value for ParticipationFlags {
+    fn raw(items: &[Self]) -> Option<&[u8]> {
+        Some(bytemuck::cast_slice(items))
+    }
+}
+
+// Gloas's, which have no struct of ours on this side: through the client's `ssz` and `tree_hash`.
+impl Value for Builder {}
+impl Value for BuilderPendingPayment {}
+impl Value for BuilderPendingWithdrawal {}
+impl Value for Withdrawal {}
+
+/// Lighthouse's own validator as an item of our lists, as docs/cached-lists.md asks: no struct of ours in between.
+impl Item for Validator {
+    fn width() -> usize {
+        121
+    }
+
+    fn basic() -> bool {
+        false
+    }
+
+    fn read(bytes: &[u8]) -> Result<Self, Error> {
+        let (pubkey, rest) = bytes.split_first_chunk::<48>().ok_or(Error::Length)?;
+        let (credentials, rest) = rest.split_first_chunk::<32>().ok_or(Error::Length)?;
+        let (balance, rest) = rest.split_first_chunk::<8>().ok_or(Error::Length)?;
+        let (slashed, rest) = rest.split_first().ok_or(Error::Length)?;
+        let (epochs, []) = rest.as_chunks::<8>() else {
+            return Err(Error::Length);
+        };
+        let [eligible, active, exit, withdrawable] = epochs else {
+            return Err(Error::Length);
+        };
+        let epoch = |bytes: &[u8; 8]| Epoch::new(u64::from_le_bytes(*bytes));
+        Ok(Validator {
+            pubkey: PublicKeyBytes::deserialize(pubkey).map_err(|_| Error::Type)?,
+            withdrawal_credentials: Hash256::from(*credentials),
+            effective_balance: u64::from_le_bytes(*balance),
+            slashed: match slashed {
+                0 => false,
+                1 => true,
+                _ => return Err(Error::Boolean),
+            },
+            activation_eligibility_epoch: epoch(eligible),
+            activation_epoch: epoch(active),
+            exit_epoch: epoch(exit),
+            withdrawable_epoch: epoch(withdrawable),
+        })
+    }
+
+    fn put(&self, out: &mut [u8]) {
+        let mut rest = out;
+        let mut field = |bytes: &[u8]| {
+            let (here, more) = std::mem::take(&mut rest).split_at_mut(bytes.len());
+            here.copy_from_slice(bytes);
+            rest = more;
+        };
+        field(self.pubkey.as_serialized());
+        field(self.withdrawal_credentials.as_slice());
+        field(&self.effective_balance.to_le_bytes());
+        field(&[self.slashed as u8]);
+        field(&self.activation_eligibility_epoch.as_u64().to_le_bytes());
+        field(&self.activation_epoch.as_u64().to_le_bytes());
+        field(&self.exit_epoch.as_u64().to_le_bytes());
+        field(&self.withdrawable_epoch.as_u64().to_le_bytes());
+    }
+
+    fn root(&self) -> Root {
+        // Lists take the roots of validators from `parts` and `put`.
+        Item::root(&Bridge::<fulu::Validator>::to_native(self))
+    }
+
+    fn parts() -> Option<Vec<Schema>> {
+        let mut parts = vec![Schema::ByteVector(48), Schema::ByteVector(32), Schema::Uint64, Schema::Bool];
+        parts.extend((0..4).map(|_| Schema::Uint64));
+        Some(parts)
+    }
+
+    fn copies(items: &[Self]) -> Vec<Self> {
+        items.to_vec()
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+
+    fn valid(&self) {}
+}
+
+impl Value for Validator {
+    fn read(bytes: &[u8]) -> Result<Self, Error> {
+        <Self as Item>::read(bytes)
+    }
+    fn put(&self, out: &mut [u8]) {
+        Item::put(self, out)
+    }
+    fn root(&self) -> Root {
+        Item::root(self)
+    }
+    fn parts() -> Option<Vec<Schema>> {
+        <Self as Item>::parts()
+    }
+}

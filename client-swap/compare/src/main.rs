@@ -1,8 +1,12 @@
 //! Lighthouse's types through rattle-ssz against the derived code, outside Lighthouse's own tests.
 //!   compare fuzz VECTORS SECONDS SEED   (RATTLE_SSZ=shadow) mutated spec vectors: both must accept or refuse alike
 //!   compare hash                        nanoseconds per hash of two nodes, theirs and ours
+//!   compare lists SECONDS SEED          our lists behind milhouse's interface against milhouse's own
+//!   compare cost                        the price of each list operation, ours and milhouse's
 //!   compare native block|state FILE     our own Fulu structs, without Lighthouse's types around them
 //!   compare time TYPE FILE              (RATTLE_SSZ=upstream|swap) decode, encode and root of one input
+mod lists;
+
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use ssz::{Decode, Encode};
 use std::hint::black_box;
@@ -271,6 +275,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["fuzz", root, seconds, seed] => fuzz(Path::new(root), seconds.parse().unwrap(), seed.parse().unwrap()),
+        ["lists", seconds, seed] => lists::fuzz(seconds.parse().unwrap(), seed.parse().unwrap()),
+        ["cost"] => lists::cost(),
         ["hash"] => hash(),
         ["native", "block", file] => native!(rattle_ssz::structs::fulu::SignedBeaconBlock, &read(Path::new(file))),
         ["native", _, file] => native!(rattle_ssz::structs::fulu::BeaconState, &read(Path::new(file))),
@@ -280,6 +286,6 @@ fn main() {
             let (_, time) = runner(next(), next(), next()).expect("a type we cover");
             time(&read(Path::new(file)));
         }
-        _ => panic!("compare fuzz VECTORS SECONDS SEED | compare hash | compare native block|state FILE | compare time preset/fork/Type FILE"),
+        _ => panic!("compare fuzz VECTORS SECONDS SEED | compare lists SECONDS SEED | compare cost | compare hash | compare native block|state FILE | compare time preset/fork/Type FILE"),
     }
 }
