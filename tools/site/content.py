@@ -180,7 +180,7 @@ def proofs_page():
  <div class="link">{ARROW}<div><b>{ref[1]:,} declarations of refinement</b> show our model agrees with EthLib: encoding, decoding and its errors, roots, Merkle proofs, indices, defaults and JSON.</div></div>
  <div class="layer"><div class="n">Our mathematical model of SSZ</div><div class="c">{model[1]:,} declarations</div><div class="w">What encode, decode and hash mean, written as math, with the lemmas about them.</div></div>
  <div class="link">{ARROW}<div><b>Contracts on {contracted:,} functions</b> say what each one computes in terms of the model, and Rattle proves every one. Most of the other {fns - contracted:,} fill in a trait, whose contract they must meet. Rattle proves memory safety and freedom from panics for all {fns:,}, and termination for {total_fns:,}.</div></div>
- <div class="layer"><div class="n">The Rust code that runs</div><div class="c">{fns:,} functions</div><div class="w">Including the generated structs, the cached states, the hash planner and {asm} AVX-512 SHA-256 kernels proved at the level of machine instructions.</div></div>
+ <div class="layer"><div class="n">The Rust code that runs</div><div class="c">{fns:,} functions</div><div class="w">Including the generated structs, the cached states, the hash planner and {asm - 1} AVX-512 SHA-256 kernels proved at the level of machine instructions.</div></div>
 </div>
 
 <h2>The theorems that matter</h2>
@@ -197,7 +197,7 @@ def proofs_page():
 <p class="muted">The exact diffs and the checker\u2019s error messages are in the <a href="appendix.html#tamper">appendix</a>.{stale}</p>
 
 <h2 id="audit">How to check this without reading 30,000 declarations</h2>
-<p>The checker reads everything, so a reviewer only has to read the statements. Three files hold what matters. <a href="{GH}/refine/Statement.antt"><code>refine/Statement.antt</code></a> states the root-binding theorem using only our model\u2019s definitions and EthLib\u2019s SHA-256. <a href="{GH}/specs/Lib.antt"><code>specs/Lib.antt</code></a> defines the model, write_value, read_value and build_tree, in a few hundred lines you can compare with the SSZ spec. The contracts in <a href="{GH}/src/lib.rt"><code>src/lib.rt</code></a> say which model function each public function computes. Then run two checks. <code>tools/check-spec.sh</code> checks the math, our model, the refinement and EthLib, and must report 0 rejected and the same three axioms. <code>bazel test</code> builds the code, which is when Rattle proves every contract; check-spec alone doesn\u2019t look at the code. A third script, <code>tools/theorems.py</code>, compares the public statements of two commits word for word, so nobody can make a proof pass by quietly weakening what it says. It guards 2,131 of them. The <a href="appendix.html#premises">appendix</a> lists, for each public operation, which theorem reaches it and under which premises.</p>
+<p>The checker reads everything, so a reviewer only has to read the statements. Three files hold what matters. <a href="{GH}/refine/Statement.antt"><code>refine/Statement.antt</code></a> states the root-binding theorem using only our model\u2019s definitions and EthLib\u2019s SHA-256. <a href="{GH}/specs/Lib.antt"><code>specs/Lib.antt</code></a> defines the model, write_value, read_value and build_tree, in a few hundred lines you can compare with the SSZ spec. The contracts in <a href="{GH}/src/lib.rt"><code>src/lib.rt</code></a> say which model function each public function computes. Then run two checks. <code>tools/check-spec.sh</code> checks the math, our model, the refinement and EthLib, and must report 0 rejected and the same three axioms. <code>bazel test</code> builds the code, which is when Rattle proves every contract; check-spec alone doesn\u2019t look at the code. A third script, <code>tools/theorems.py</code>, compares the public statements of two commits word for word, so nobody can make a proof pass by quietly weakening what it says. It guards 3,008 of them. The <a href="appendix.html#premises">appendix</a> lists, for each public operation, which theorem reaches it and under which premises.</p>
 
 <h2>What the proofs don\u2019t cover</h2>
 <p>The domain has edges. The refinement theorems cover every schema without legacy unions, which EthLib doesn\u2019t implement, and inputs under 4 GiB. Every beacon block and state from Deneb to Gloas is inside, for both presets; we haven\u2019t written the older forks. Gloas is as of consensus-specs v1.7.0, with its progressive containers.</p>
@@ -256,9 +256,9 @@ TOPICS = [
     ('Can we match Silver on cached states?', 'Not in this version', 'no',
      'After a real block, Silver has the new root in 2.7 ms and we need 6.9, down from 8.8. When nothing changed we are faster. Our proved page layout can’t reach Silver’s time, because our states share pages and a write copies them.',
      'Next: nothing for this version. Going further needs another design.'),
-    ('Encoding a large state right after its root', 'Working on it', 'part',
-     'In a plain loop we are within 5% of libssz here. Take a root first, as a client might, and we need 1.2 to 1.4 times its time, about a millisecond more. Decoding after a root still wins.',
-     'Next: find the cause.'),
+    ('Encoding a large state right after its root', 'Fixed, not timed yet', 'part',
+     'When a client took a root first, we needed 1.2 to 1.4 times libssz’s time to encode. The root had pushed the state out of the CPU’s cache, and our writer waited for it line by line. It now asks for memory ahead of time, and that code is proved. In the prototype it beat libssz.',
+     'Next: the final benchmark measures the proved version.'),
     ('Would a client really use us?', 'Open', 'part',
      'Lighthouse runs on our code and passes every test we reran. In early timings, applying a real mainnet block costs the same in total: 77 ms against 79. Our root is twice as fast, but reading and writing our lists is slower than theirs, which eats the gain.',
      'Next: cheaper list access, then the blockers on the <a href="adoption.html#blockers">Using it</a> page.'),
@@ -286,7 +286,7 @@ def index_page(t, libs, s):
     def meter(a, v, m, lab): return f'<div>{esc(a)}</div><div style="display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:10px;align-items:center"><div class="b"><i style="width:{100 * v / m:.1f}%"></i></div><div class="num">{lab}</div></div>'
     return f"""<div class="caps" style="margin-top:40px">Status, 22 December 2026</div>
 <h1 style="margin-top:8px">The proofs hold, and we match or beat libssz in {f + tie} of {n} comparisons</h1>
-<p class="lede">rattle-ssz is an SSZ library in Rattle, a dialect of Rust whose compiler checks proofs about the code. Still under way: hashing straight from received bytes, the Lighthouse trial, a faster encode after a root, and a long fuzzing run. The final benchmark comes after them. <strong>Nothing is waiting for a decision from you.</strong></p>
+<p class="lede">rattle-ssz is an SSZ library in Rattle, a dialect of Rust whose compiler checks proofs about the code. Still under way: hashing straight from received bytes, the Lighthouse trial, and a long fuzzing run. The final benchmark comes after them. <strong>Nothing is waiting for a decision from you.</strong></p>
 <div class="keys">
  <div class="key"><div class="v num">{nnot} rejected</div><div class="d">of {ndecl:,} declarations, when the checker reads the whole proof</div></div>
  <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level within 3%, {slow} slower</div></div>
