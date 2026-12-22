@@ -273,7 +273,7 @@ def index_page(t, libs, s):
 <h2>Three questions people ask first</h2>
 <div class="readers">
  <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that Rattle builds, down to the SHA-256 instructions, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. A second AI agent read every statement as a skeptic, and <a href="https://github.com/parithosh/rattle-ssz/blob/main/docs/audit-2.md">what it found is public</a>. <a href="proofs.html">The proofs</a></p></div>
- <div class="reader"><h3>Can it do what dynamic-ssz does?</h3><p>Nearly all of it: presets at run time, streaming, views, progressive types, unions, proofs. It can’t be called from Go. <a href="adoption.html#features">Feature by feature</a></p></div>
+ <div class="reader"><h3>Can it do what dynamic-ssz does?</h3><p>Most of it: presets at run time, streaming, views, progressive types, unions, proofs. It can’t be called from Go. <a href="dynamic.html">Feature by feature</a></p></div>
  <div class="reader"><h3>Is it fast?</h3><p>It hashes states in about three quarters of libssz’s time and is level on small blocks. libssz decodes small states a little faster. <a href="performance.html">Every number</a></p></div>
 </div>
 
@@ -287,24 +287,6 @@ def index_page(t, libs, s):
 <h2>What it isn’t yet</h2>
 <div class="board"><ul style="grid-column:1/-1;max-width:760px">{limits}</ul></div>"""
 
-FEATURES = [
-    ('Schemas chosen at run time, per preset', 'yes', 'A schema is a value you build from the preset', 'Struct tags with spec expressions'),
-    ('Native types', 'yes', 'Generated Rust structs for every Deneb to Gloas block and state type, proved', 'Any Go struct'),
-    ('Your own types', 'part', 'Through run-time schemas, or the generator in our repository. No derive macro yet', 'dynssz-gen, for any Go package'),
-    ('Progressive types and containers', 'yes', 'Proved, unbounded limits included', 'Yes'),
-    ('Unions', 'yes', 'Legacy and compatible unions, one option included', 'Yes'),
-    ('Proofs and multiproofs', 'yes', 'Made and verified, both proved', 'GetTree and treeproof'),
-    ('Generalized indices', 'yes', 'Equal to EthLib’s at every input', 'Yes'),
-    ('JSON', 'yes', 'Round trip proved, same mapping as EthLib', 'Through encoding/json'),
-    ('Streaming', 'yes', 'Encoder and decoder, proved to give the same bytes and values', 'io.Reader and io.Writer'),
-    ('Pluggable hash', 'yes', 'Per call, for roots and proofs', 'Per call, type or instance'),
-    ('Signed integers, floats, big integers', 'yes', 'Opt-in, checked against dynamic-ssz’s known answers', 'Opt-in'),
-    ('Several schemas over one value', 'yes', 'By field name, with strict variants', 'SSZ views'),
-    ('Preset and config files', 'yes', 'Spec expressions, and loading the files', 'dynssz-max and dynssz-size'),
-    ('Cached state roots', 'yes', 'Proved lists and beacon states', 'Not that we know of'),
-    ('Callable from Go', 'no', 'No, and none planned', 'Native'),
-    ('Production use', 'no', 'None yet', 'Used across Ethereum tooling'),
-]
 BLOCKERS = [
     ('A cached state root', 'ok', 'Done', 'It was the biggest one: the first trial needed 6.5 seconds after a block.'),
     ('Minimal-preset Deneb and Gloas v1.7.0', 'ok', 'Done', 'The first trial found that our minimal Deneb blocks followed an old limit.'),
@@ -318,8 +300,6 @@ BLOCKERS = [
 ]
 
 def adoption_page():
-    word = {'yes': ('ok', 'Yes'), 'part': ('part', 'Partly'), 'no': ('no', 'No')}
-    tr = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {word[k][0]}">{word[k][1]}</span></td><td>{esc(b)}</td><td class="muted">{esc(c)}</td></tr>' for a, k, b, c in FEATURES)
     bl = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {k}">{esc(p)}</span></td><td>{esc(b)}</td></tr>' for a, k, p, b in BLOCKERS)
     ms = lambda v: f'{v:g} ms'
     lh = panels([
@@ -338,9 +318,6 @@ def adoption_page():
 
 <h2 id="blockers">What a client would still ask for</h2>
 <div class="scroll"><table class="t"><tr><th>Blocker</th><th>State</th><th></th></tr>{bl}</table></div>
-
-<h2 id="features">Feature by feature against dynamic-ssz</h2>
-<div class="scroll"><table class="t"><tr><th>Feature</th><th>Ours</th><th>How</th><th>dynamic-ssz</th></tr>{tr}</table></div>
 
 <h2>Where it already makes sense</h2>
 <h3>As a referee for other libraries</h3>

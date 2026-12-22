@@ -7,26 +7,27 @@ FEATURES = [
     ('Types', [
         ('Every SSZ type', 'proved', '', 'yes', ''),
         ('Progressive lists and containers', 'proved', '', 'yes', ''),
-        ('Legacy and compatible unions', 'proved', '', 'yes', ''),
-        ('Signed integers, floats, big integers, optionals', 'proved', 'opt-in', 'yes', 'opt-in'),
+        ('Legacy and compatible unions', 'proved', 'refuses incompatible options, except by field name', 'yes', 'compatibility is yours to check'),
+        ('Signed integers, floats, big integers, optionals', 'proved', 'opt-in, not inside progressive types or unions', 'yes', 'opt-in'),
         ('Types that contain themselves', 'no', '', 'yes', ''),
-        ('Your own native types', 'tested', 'a derive macro over proved parts', 'yes', 'any Go struct, or generated code'),
+        ('Your own native types', 'part', 'run-time schemas, or the generator in our repository', 'yes', 'any Go struct, or generated code'),
         ('Blocks and states ready to use', 'proved', 'Deneb to Gloas', 'part', 'you bring the structs'),
     ]),
     ('Presets', [
         ('One type, sizes chosen at run time', 'proved', '', 'yes', ''),
-        ('Size expressions and preset files', 'proved', '', 'yes', ''),
-        ('Several schemas over one value', 'proved', 'views', 'yes', 'SSZ views'),
+        ('Size expressions and preset files', 'proved', '', 'yes', 'you load the file'),
+        ('Several schemas over one value', 'proved', 'on run-time values', 'yes', 'SSZ views'),
     ]),
     ('Reading and writing', [
-        ('Streaming in and out', 'proved', '', 'yes', ''),
+        ('Streaming in and out', 'proved', 'on run-time values', 'yes', ''),
         ('Read fields without decoding', 'proved', 'borrowed views', 'no', ''),
-        ('JSON', 'proved', 'EthLib’s mapping', 'part', 'through encoding/json'),
+        ('JSON', 'proved', 'EthLib’s mapping', 'no', 'encoding/json writes another format'),
     ]),
     ('Merkle trees', [
         ('Proofs and multiproofs', 'proved', '', 'yes', ''),
-        ('Choose the hash function', 'proved', '', 'yes', ''),
-        ('Cached states that rehash what changed', 'proved', '', 'no', ''),
+        ('Multiproofs with the root, or an index twice or above another', 'no', 'refused', 'yes', ''),
+        ('Choose the hash function', 'proved', 'on run-time values', 'yes', 'per call on main; v1.4.0 needs your own hasher'),
+        ('Cached states that rehash what changed', 'proved', '', 'part', 'a type can supply its own cached root'),
         ('Hash on several cores', 'no', '', 'yes', 'async hashing'),
     ]),
     ('Around it', [
@@ -71,7 +72,7 @@ def page(t):
     den = [(f'{ONAME[o]}: {CNAME[c].lower()}', '', hbars([(US, t[(US, c, o)]), ('generated code', t[('dynamicssz-codegen', c, o)]), ('reflection', t[('dynamicssz-reflection', c, o)])])) for c in ('block-mainnet', 'state-mainnet') for o in OPS]
     n, nt, missing = counts()
     band = lambda o: f'{min(by[o]):.2f} to {max(by[o]):.2f}'
-    return f"""{CSS}<h1>We do nearly everything dynamic-ssz does</h1>
+    return f"""{CSS}<h1>We do most of what dynamic-ssz does</h1>
 <p class="lede">dynamic-ssz takes any type and any preset at run time, and is the most complete SSZ library we know. We used it as the list of what to build. Of the {nt} features below that it has, we have {nt - len(missing)}.</p>
 <div class="fig">{matrix()}<div class="cap">“Proved” means that a theorem ties the code to our model. The library features that EthLib doesn’t define, such as views and streaming, are proved against our own definitions.</div></div>
 
