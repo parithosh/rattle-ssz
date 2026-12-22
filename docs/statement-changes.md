@@ -10,6 +10,10 @@ The Gloas types changed in the specification, so our Gloas schemas did, and ever
 
 New statements: the contracts of the new Gloas structs, `gloas_envelopes_covered` (refine/Progressive.antt), and the contracts of the progressive list codecs in src/structs.rt. The domain, well-formedness, root, path-agreement and state-binding theorems of Gloas keep their words.
 
+## New: EthLib describes the same containers (branch gloas-1.7)
+
+`deneb_described`, `electra_described`, `fulu_described` and `gloas_described` (refine/Beacon.antt) are new. No statement changed for them. The translated EthLib library now holds EthLib's consensus containers too, still at pin 91199f4, so tools/check-spec.sh needs a tree from the current tools/gen-ethlib.sh. The translator named three EthLib lemmas differently in the larger tree, and refine/Gindex.antt and refine/Inherit.antt follow.
+
 ## Deneb at consensus-specs v1.7.0 (branch gloas-1.7)
 
 This corrects a schema definition. `deneb_BeaconBlockBody true`, the minimal preset's block body, held at most 32 blob commitments, as consensus-specs v1.5.0 had it. From v1.6.0-beta.0 on the bound is 4096, as on mainnet. The old schema gave every minimal Deneb block a root that today's specification does not, and it refused bodies with 33 or more commitments.

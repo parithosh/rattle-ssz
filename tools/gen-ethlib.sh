@@ -6,6 +6,7 @@
 # Needs elan, git, cargo, python3. Steps: clone ethereum/EthLib at 91199f42 and build the deterministic
 # SSZ proofs with Lean 4.36.0; dump them with Rattle's Dump.lean; translate with Rattle's translator plus
 # tools/translator-patches; check with Rattle's check.py --all, which must pass. The library is WORK/tree.
+# With them goes translator-patches/BeaconDescs.lean, EthLib's descriptions of the beacon containers.
 # Left out, by name: Proofs.Ssz.*RandomOracle* and Proofs.Ssz.Typed.* (item 13). The JSON codec (Codec.Json*) is in.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -32,7 +33,11 @@ print(" ".join(m for m in mods if "RandomOracle" not in m and ".Typed." not in m
 PY
 )
 (cd "$co" && lake exe cache get Mathlib.Algebra.Order.BigOperators.Group.Finset Mathlib.Data.Nat.Log \
-    Batteries.Data.List.Basic Batteries.Data.List.Lemmas >/dev/null && lake build $mods)
+    Batteries.Data.List.Basic Batteries.Data.List.Lemmas >/dev/null && lake build $mods \
+    EthLib.Consensus.Containers.Block EthLib.Consensus.Containers.State EthLib.Consensus.Containers.Bid)
+# The beacon containers' descriptions, as constants of their own.
+cp "$here/tools/translator-patches/BeaconDescs.lean" "$co/BeaconDescs.lean"
+(cd "$co" && lake env "$lean" -o .lake/build/lib/lean/BeaconDescs.olean BeaconDescs.lean)
 
 echo "== translator"
 rm -rf "$work/tr" "$work/base" "$work/lean"; mkdir -p "$work/lean"
@@ -50,7 +55,7 @@ LEAN_PATH=$work/lean:$co/.lake/build/lib/lean
 for p in "$co"/.lake/packages/*/; do LEAN_PATH+=:${p}.lake/build/lib/lean; done
 export LEAN_PATH LEAN_STACK_SIZE_KB=2000000; ulimit -s hard
 "$work/lean/dump" "$work/overrides.dump" -a TrOv
-"$work/lean/dump" "$work/ssz.dump" $(printf -- '-m %s ' $mods)
+"$work/lean/dump" "$work/ssz.dump" $(printf -- '-m %s ' $mods BeaconDescs)
 
 echo "== translate"
 rm -rf "$work/out"; mkdir "$work/out"

@@ -300,6 +300,15 @@ those of the translation: `Prim.Axiom.lem`, `Prim.Axiom.ac` and
   `default_covered` and `roots_covered` carry the encoder, default and root
   results to it. `gloas_envelopes_covered` puts Gloas's execution payload
   envelopes, whose transactions are progressive byte lists, in it.
+- Beacon containers: `deneb_described`, `electra_described`,
+  `fulu_described` and `gloas_described` ([refine/Beacon.antt](refine/Beacon.antt))
+  show that EthLib's description of its own typed container
+  (`SszType.desc (BeaconState mainnet .glamsterdam)` and the like) is the one
+  our schema gives, for the block, signed block and state of every fork, and
+  Gloas's payload envelopes, under both presets. Two things are matched by
+  rule: field names come from EthLib, since our schemas have none, and a
+  progressive list without a limit is our limit of `usize::MAX`.
+  `tools/gen-ethlib.sh` translates EthLib's containers with the codec.
 - `proof_binding` and `multiproof_binding`: two proofs that `Proof::verify`
   or `MultiProof::verify` accepts for one index set and root carry the same
   leaves, or yield a SHA-256 collision (EthLib's `MessageCollision`, equivalent
