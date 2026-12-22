@@ -1,7 +1,7 @@
 //! Times the lists and states that keep their hashes. docs/cached-lists.md says where the inputs come from.
 //!
 //!     cached lists               # writes at random positions in lists of mainnet's size
-//!     cached block DIR           # DIR/state.ssz, a Fulu state, and DIR/post.ssz, the state after its next block
+//!     cached block DIR [hot]     # DIR/state.ssz, a Fulu state, and DIR/post.ssz, the state after its next block
 //!     cached slots FORK FILE     # a chain of ordinary slots on a fulu or gloas state, as Silver's harness has them
 
 use ssz::cached::{Item, List, Vector};
@@ -135,7 +135,7 @@ fn apply_vector<T: Item + Clone>(t: &mut Vector<T>, d: &Vec<(usize, T)>) {
     for (i, x) in d.iter() { *t.get_mut(*i).unwrap() = x.clone(); }
 }
 
-fn block(dir: &str) {
+fn block(dir: &str, hot: bool) {
     use ssz::cached::fulu::BeaconState as Cached;
     let pre = std::fs::read(format!("{}/state.ssz", dir)).unwrap();
     let post = std::fs::read(format!("{}/post.ssz", dir)).unwrap();
@@ -204,7 +204,8 @@ fn block(dir: &str) {
     }
     show("one balance and the root", one);
     let (mut writes, mut roots, mut both) = (Vec::new(), Vec::new(), Vec::new());
-    for _ in 0..31 {
+    // First with the whole state encoded and compared after each block, which leaves the caches cold, then without.
+    for round in 0..(if hot { 2031 } else { 31 }) {
         let t = Instant::now();
         let mut d = c.clone();
         apply_vector(&mut d.block_roots, &block_roots);
@@ -238,8 +239,15 @@ fn block(dir: &str) {
         roots.push(ms(u));
         both.push(ms(t));
         assert_eq!(h, want);
-        assert!(d.ssz_encode(false).unwrap() == post);
+        if round < 31 { assert!(d.ssz_encode(false).unwrap() == post); }
+        if round == 30 {
+            show("the block's writes", std::mem::take(&mut writes));
+            show("the root after them", std::mem::take(&mut roots));
+            show("both, with the clone", std::mem::take(&mut both));
+        }
     }
+    if !hot { return; }
+    println!("again, with warm caches:");
     show("the block's writes", writes);
     show("the root after them", roots);
     show("both, with the clone", both);
@@ -312,7 +320,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args[0].as_str() {
         "lists" => lists(),
-        "block" => block(&args[1]),
+        "block" => block(&args[1], args.len() > 2),
         "slots" => if args[1] == "gloas" { slots_gloas(&args[2]) } else { slots_fulu(&args[2]) },
         _ => panic!("lists, block DIR or slots FORK FILE"),
     }

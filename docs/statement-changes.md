@@ -108,3 +108,9 @@ Approved and merged. A size expression may now have at most 2000 parentheses ope
 No contract's text changed. The contracts of `eval`, `read_line`, `config_value`, `read_config_line`, `load_preset`, `load_config` and `Shape::resolve` all go through this definition. For text that nests deeper, `eval`, `config_value` and `resolve` now return `None`, the line readers return `Bad`, and the loaders count the line as skipped. For all other text the results are as before.
 
 `tools/theorems.py` flags three names: `eval`, and in specs/ExprDeneb.antt `eval_word`, whose statement is unchanged and whose proof is new, and its private helper `eval_from`, which now also takes `shallow 0 cs ≡ true`.
+
+# Statement change on packed-blocks
+
+No theorem, contract or definition says less, and none says anything else.
+
+`Packed` has a new private field, `tab`: the plan of its schema, for its root to follow. The model of `Packed` takes one argument for each field, so its text changed from `λ schema fixed_bytes fields size. …` to `λ schema fixed_bytes fields size tab. …`. What follows is the same, and `tab` doesn't occur in it: a record still stands for the same schema and bytes. `tools/theorems.py` flags `model of Packed` for this alone.

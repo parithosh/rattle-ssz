@@ -92,6 +92,8 @@ if not lines:
     sys.exit('no fork fixtures found')
 (out / 'manifest.txt').write_text('\n'.join(lines) + '\n')
 print(len(lines), 'fixtures of', len(seen), 'types')
+# The borrowed views of each fork's containers: each fixture is checked in place too, and read back as its struct.
+views = {fork: set(re.findall(r"^pub type (\w+)View<'a>", (here / f'src/borrowed/{fork}.rt').read_text(), re.M)) for fork in FORKS}
 arms = []
 for fork, name in sorted(seen):
     p, fallible = structs[fork, name]
@@ -103,10 +105,14 @@ for fork, name in sorted(seen):
             assert_eq!(c.root(minimal).unwrap(), expected, "cached look {{line}}");
             assert_eq!(c.hash_tree_root(minimal).unwrap(), expected, "cached root {{line}}");
             assert_eq!(c.root(minimal).unwrap(), expected, "cached again {{line}}");''' if name == 'BeaconState' else ''
+    view = name in views.get(fork, ())
+    check = (f'''
+            let w = borrowed::{fork}::{name}View::check(input, minimal).unwrap_or_else(|e| panic!("view check {{line}}: {{e:?}}"));
+            assert!(w.as_bytes() == input && w.to_struct() == v, "view {{line}}");''' if view else '')
     arms.append(f'''        ("{fork}", "{name}") => {{
             let v = structs::{fork}::{name}::ssz_decode(input{", " + m if p else ""}).unwrap_or_else(|e| panic!("struct decode {{line}}: {{e:?}}"));
             assert_eq!(v.ssz_encode({m}){u}, input, "struct encode {{line}}");
-            assert_eq!(v.hash_tree_root({m}){u}, expected, "struct root {{line}}");{cached}
+            assert_eq!(v.hash_tree_root({m}){u}, expected, "struct root {{line}}");{cached}{check}
         }}''')
 (out / 'structs_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(arms) + '\n        _ => panic!("unknown {fork} {typ}"),\n}\n')
 (out / 'schema_arms.rs').write_text('match (fork, typ) {\n' + ''.join(
@@ -125,14 +131,16 @@ strip_contracts sha256.rt > "$work/sha256.rs"
 for m in gindex stream typed defaults json streaming expr views hashing hashing_toy compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
 for f in deneb electra fulu gloas examples; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
+for f in deneb electra fulu gloas; do strip_contracts borrowed/$f.rt | sed '/^#\[keyed_by(/d' > "$work/borrowed_$f.rs"; done
+strip_contracts borrowed.rt | sed '/^#\[keyed_by(/d' | sed -E "s@^pub mod (deneb|electra|fulu|gloas);@#[path = \"$work/borrowed_\1.rs\"] pub mod \1;@" > "$work/borrowed.rs"
 strip_contracts structs.rt | sed -E "s@^pub mod (deneb|electra|fulu|gloas|examples);@#[path = \"$work/structs_\1.rs\"] pub mod \1;@" > "$work/structs.rs"
 cp lanes.rs "$work/lanes.rs"
 for f in cached/*.rt; do strip_contracts $f > "$work/cached_$(basename $f .rt).rs"; done
-strip_contracts cached.rt | sed -E "s@^pub mod ([a-z]+);@#[path = \"$work/cached_\1.rs\"] pub mod \1;@" > "$work/cached.rs"
+strip_contracts cached.rt | sed -E "s@^(pub(\(crate\))?) mod ([a-z]+);@#[path = \"$work/cached_\3.rs\"] \1 mod \3;@" > "$work/cached.rs"
 strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod hash;@" > "$work/packed.rs"
 {
     echo '#![feature(portable_simd)]'
-    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|stream|typed|defaults|json|streaming|expr|views|hashing|hashing_toy|compressed|ext|structs|cached);@#[path = \"$work/\2.rs\"] \1mod \2;@" | sed '/^#\[cfg(test)\]$/d; /^mod tests;$/d; /^mod vectors;$/d; /^mod [a-z]*_tests;$/d; /^mod preset_files;$/d; /^mod view_names;$/d'
+    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|stream|typed|defaults|json|streaming|expr|views|hashing|hashing_toy|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@" | sed '/^#\[cfg(test)\]$/d; /^mod tests;$/d; /^mod vectors;$/d; /^mod [a-z]*_tests;$/d; /^mod preset_files;$/d; /^mod view_names;$/d'
 } > "$work/lib.rs"
 cat >> "$work/lib.rs" <<EOF
 

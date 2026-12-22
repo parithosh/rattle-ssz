@@ -71,16 +71,18 @@ An item must also have no way to change through a shared reference, such as a `C
 
 ## How fast, and how to measure it
 
-All times are from one core of a 2.6 GHz Xeon with AVX-512, with the proved AVX-512 build of commit 552a508. Lighthouse is v8.3.3 (57c2abc1), and Silver is 81d5b27.
+All times are from one core of a 2.6 GHz Xeon with AVX-512, with the proved AVX-512 build. Lighthouse is v8.3.3 (57c2abc1), and Silver is 81d5b27.
 
 **A real block.** Mainnet's finalized Fulu state at slot 15,925,280 has 2,425,626 validators. The next block changes 529 balances, 21,325 participation flags, three roots, one eth1 vote and the small fields.
 
 | | Ours | Silver | Lighthouse |
 |---|---|---|---|
-| The block's writes and the new root | 9.3 ms | 3.1 ms, with its commit | 81 ms |
-| The root when nothing changed | 0.012 ms | 0.032 ms | 0.33 ms |
-| Memory for the state and its hashes | 178 bytes a validator | not measured | 389 bytes a validator |
-| Memory for each further state, a block later | 3.8 MB | not measured | 4.4 MB |
+| The block's writes and the new root | 6.9 ms | 2.7 ms, with its commit | 81 ms |
+| The root when nothing changed | 0.012 ms | 0.030 ms | 0.33 ms |
+| Memory for the state and its hashes | 204 bytes a validator | not measured | 389 bytes a validator |
+| Memory for each further state, a block later | 10.6 MB | not measured | 4.4 MB |
+
+Numbers sit in pages of 128 chunks, and each page keeps the hashes above its chunks, so that a root hashes only what is over a changed chunk. A write to a shared page copies the page and those hashes, 8 KB in all. That is most of what a further state takes.
 
 Our memory is what the process's resident memory grew by. Lighthouse's is what its allocator handed out.
 
@@ -88,8 +90,8 @@ Our memory is what the process's resident memory grew by. Lighthouse's is what i
 
 | 100,000 validators | Ours | Silver, with its commit |
 |---|---|---|
-| Fulu: nothing changed, one balance, a slot | 12, 32, 1,521 µs | 24, 32, 523 µs |
-| Gloas: nothing changed, one balance, a slot | 18, 32, 1,536 µs | 65, 78, 626 µs |
+| Fulu: nothing changed, one balance, a slot | 12, 30, 890 µs | 24, 32, 523 µs |
+| Gloas: nothing changed, one balance, a slot | 18, 30, 913 µs | 65, 78, 626 µs |
 
 To measure again:
 

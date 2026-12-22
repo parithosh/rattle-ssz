@@ -3,6 +3,7 @@
 //! Lists that keep the hashes of their trees, and share what is unchanged with their clones.
 
 ghost { use Rattle.ssz.specs.Cached };
+ghost { use Rattle.ssz.specs.CachedPages as Pages };
 ghost { use Rattle.ssz.specs.Structs };
 ghost { use Rattle.ssz.specs.StructsList };
 ghost { from std.List use map };
@@ -13,12 +14,14 @@ pub mod deneb;
 pub mod electra;
 pub mod fulu;
 pub mod gloas;
+pub(crate) mod pages;
 
 use std::sync::Arc;
 use crate::{Error, Root, Schema, append_bytes, merkle::padding};
 use crate::packed::hash::{Plan, Ref, finish, finish_rows, start};
 use crate::sha256::pair;
 use crate::structs::{Fixed, ZEROS, fit_depth, uint64_root};
+use pages::{Page, Work, refresh};
 
 /// An SSZ type of one width, as an item of a list that keeps its hashes. Nothing here names a type that is private to
 /// this crate, so that a client can implement it for its own.
@@ -304,12 +307,28 @@ fn plan_run<T: Item>(items: &[T], depth: u32, plan: &mut Plan) -> Ref
     plan.reduce(&refs, 1usize << depth)
 }
 
-/// The levels under a leaf node: 32 chunks of numbers, which fill one call of the wide hash kernel, or 16 records.
+/// The levels under a page: 128 chunks.
+const PAGE: u32 = 7;
+
+/// A leaf node of the tree, as a node in a plan of hashes.
+#[total]
+fn plan_page<T: Item>(page: &Page<T>, depth: u32, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × Cached.Good T-Item.schema T-Item.width (Cached.run depth page.now None) }
+    ensures built { specs.Builds plan.old plan.new result (specs.root (Cached.tree T-Item.schema T-Item.value (Cached.run depth page.now None))) }
+    ensures sized { Cached.Sized T-Item.schema T-Item.width (map T-Item.value page.now) }
+{
+    if depth == PAGE {
+        if let Some(h) = page.top() { return plan.leaf(h); }
+    }
+    plan_run(page.items(), depth, plan)
+}
+
+/// The levels under a leaf node: a page of numbers, or 16 records.
 #[total]
 fn leaf_depth<T: Item>() -> u32
     ensures { result < 16 }
 {
-    if T::basic() { 5 } else { 4 }
+    if T::basic() { PAGE } else { 4 }
 }
 
 /// How many of `n` items go under `depth` levels.
@@ -328,7 +347,7 @@ fn room<T: Item>(depth: u32, n: usize) -> usize
 /// in it changed since. No node can hold a hash that isn't its own.
 #[keyed_by(Item)]
 pub(crate) struct Node<T: Item> {
-    items: Vec<T>,
+    items: Page<T>,
     kids: Option<(Arc<Node<T>>, Arc<Node<T>>)>,
     depth: u32,
     /// How many items are under it.
@@ -355,7 +374,7 @@ impl<T: Item> Clone for Node<T> {
     #[total]
     fn clone(&self) -> Node<T> {
         let kids = match &self.kids { Some((l, r)) => Some((l.clone(), r.clone())), None => None };
-        Node { items: T::copies(&self.items), kids, depth: self.depth, len: self.len, hash: self.hash }
+        Node { items: self.items.copy(), kids, depth: self.depth, len: self.len, hash: self.hash }
     }
 }
 
@@ -365,7 +384,15 @@ impl<T: Item> Node<T> {
     fn leaf(items: Vec<T>, depth: u32) -> Node<T>
         ensures { result ≡ Cached.run depth items None }
     {
-        let len = items.len();
+        Node::over(Page::new(items, depth == PAGE), depth)
+    }
+
+    /// A page as a node of its own.
+    #[total]
+    fn over(items: Page<T>, depth: u32) -> Node<T>
+        ensures { result ≡ Cached.run depth items None }
+    {
+        let len = items.items().len();
         Node { items, kids: None, depth, len, hash: None }
     }
 
@@ -385,7 +412,7 @@ impl<T: Item> Node<T> {
         let (a, b) = items.split_at(cut);
         let l = Node::build(a, depth - 1);
         let r = Node::build(b, depth - 1);
-        Node { items: Vec::new(), kids: Some((Arc::new(l), Arc::new(r))), depth, len: items.len(), hash: None }
+        Node { items: Page::new(Vec::new(), false), kids: Some((Arc::new(l), Arc::new(r))), depth, len: items.len(), hash: None }
     }
 
     /// The subtree with these items instead, or nothing if it has them already. What didn't change stays shared, with
@@ -396,7 +423,7 @@ impl<T: Item> Node<T> {
         ensures { elim result [ None ↦ Cached.items self.now ≡ items.now | Some it ↦ (Cached.items it ≡ items.now) × (Cached.height it ≡ Cached.height self.now) × Cached.Good T-Item.schema T-Item.width it ] }
     {
         match &self.kids {
-            None => if same_run(&self.items, items) { None } else { Some(Node::leaf(T::copies(items), self.depth)) },
+            None => if same_run(self.items.items(), items) { None } else { Some(Node::over(self.items.renew(items), self.depth)) },
             Some((l, r)) => {
                 let (a, b) = items.split_at(l.len);
                 let left = l.with(a);
@@ -404,7 +431,7 @@ impl<T: Item> Node<T> {
                 if left.is_none() && right.is_none() { return None; }
                 let l = match left { Some(x) => Arc::new(x), None => l.clone() };
                 let r = match right { Some(x) => Arc::new(x), None => r.clone() };
-                Some(Node { items: Vec::new(), kids: Some((l, r)), depth: self.depth, len: items.len(), hash: None })
+                Some(Node { items: Page::new(Vec::new(), false), kids: Some((l, r)), depth: self.depth, len: items.len(), hash: None })
             }
         }
     }
@@ -415,7 +442,7 @@ impl<T: Item> Node<T> {
         ensures { out.new ≡ out.old ++ Cached.items self.now }
     {
         match &self.kids {
-            None => out.append(&mut T::copies(&self.items)),
+            None => out.append(&mut T::copies(self.items.items())),
             Some((l, r)) => { l.collect(out); r.collect(out); }
         }
     }
@@ -427,7 +454,7 @@ impl<T: Item> Node<T> {
         ensures { (Cached.items result ≡ Cached.items self) × (Cached.height result ≡ Cached.height self + 1) × Cached.Good T-Item.schema T-Item.width result }
     {
         let (depth, len) = (self.depth, self.len);
-        Node { items: Vec::new(), kids: Some((Arc::new(self), Arc::new(Node::leaf(Vec::new(), depth)))), depth: depth + 1, len, hash: None }
+        Node { items: Page::new(Vec::new(), false), kids: Some((Arc::new(self), Arc::new(Node::leaf(Vec::new(), depth)))), depth: depth + 1, len, hash: None }
     }
 
     #[total]
@@ -435,7 +462,7 @@ impl<T: Item> Node<T> {
         ensures { elim result [ Some x ↦ get_elem? (Cached.items self.now) i ≡ Some x.now | None ↦ length (Cached.items self.now) ≤ i ] }
     {
         match &self.kids {
-            None => if i < self.items.len() { Some(&self.items[i]) } else { None },
+            None => { let items = self.items.items(); if i < items.len() { Some(&items[i]) } else { None } }
             Some((l, r)) => if i < l.len { l.get(i) } else { r.get(i - l.len) },
         }
     }
@@ -450,7 +477,7 @@ impl<T: Item> Node<T> {
     {
         self.hash = None;
         match &mut self.kids {
-            None => &mut self.items[i],
+            None => self.items.slot(i),
             Some((l, r)) => {
                 let left = l.len;
                 if i < left { Arc::make_mut(l).slot(i) } else { Arc::make_mut(r).slot(i - left) }
@@ -466,7 +493,7 @@ impl<T: Item> Node<T> {
     {
         self.hash = None;
         self.len = len;
-        if self.kids.is_none() && self.items.is_empty() && self.depth > leaf_depth::<T>() {
+        if self.kids.is_none() && self.items.items().is_empty() && self.depth > leaf_depth::<T>() {
             let below = self.depth - 1;
             self.kids = Some((Arc::new(Node::leaf(Vec::new(), below)), Arc::new(Node::leaf(Vec::new(), below))));
         }
@@ -490,7 +517,7 @@ impl<T: Item> Node<T> {
         ensures { let a = StructsList.uniform_writes T-Item.schema (specs.values (map T-Item.value (Cached.items self.now))) in a.0 × StructsList.Widths T-Item.width a.1 × (out.new ≡ out.old ++ StructsList.joined a.1) }
     {
         match &self.kids {
-            None => write_run(&self.items, out),
+            None => write_run(self.items.items(), out),
             Some((l, r)) => { l.write(out); r.write(out); }
         }
     }
@@ -503,7 +530,7 @@ impl<T: Item> Node<T> {
         // A node that keeps its hash has no need of the walk.
         if self.hash.is_some() { return; }
         match &self.kids {
-            None => valid_run(&self.items),
+            None => valid_run(self.items.items()),
             Some((l, r)) => { l.valid(); r.valid(); }
         }
     }
@@ -520,7 +547,7 @@ impl<T: Item> Node<T> {
         }
         T::width();
         let node = match &self.kids {
-            None => plan_run(&self.items, self.depth, plan),
+            None => plan_page(&self.items, self.depth, plan),
             Some((l, r)) => {
                 let a = l.plan(plan, refs);
                 let b = r.plan(plan, refs);
@@ -553,6 +580,58 @@ impl<T: Item> Node<T> {
         rest
     }
 
+    /// Takes the hashes out of each stale page, to hash the pages side by side. The node's items
+    /// start at `at`.
+    #[total]
+    fn open(&mut self, at: usize, out: &mut Vec<Work>)
+        ensures { (self.new ≡ self.old) × Pages.Added (Pages.Pending T-Item.schema T-Item.width T-Item.value (Cached.items self.old) at) (map (λ w. (w.at, w.n)) out.old) (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) out.old) (map (λ w. (w.at, w.n)) out.new) (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) out.new) }
+    {
+        if self.hash.is_some() { return; }
+        match &mut self.kids {
+            None => {
+                let low = self.items.lows();
+                if let Some(inner) = self.items.take() { out.push(Work { at, n: self.len, inner, low }); }
+            }
+            Some((l, r)) => {
+                let mid = match at.checked_add(l.len) { Some(mid) => mid, None => return };
+                if l.hash.is_none() { Arc::make_mut(l).open(at, out); }
+                if r.hash.is_none() { Arc::make_mut(r).open(mid, out); }
+            }
+        }
+    }
+
+    /// Puts back what `open` took, last page first.
+    #[total]
+    fn put(&mut self, at: usize, works: &mut Vec<Work>)
+        requires { Pages.Every (Pages.Maybe T-Item.schema T-Item.width T-Item.value (Cached.items self.old) at) (map (λ w. (w.at, w.n)) works.old) (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.old) }
+        ensures { (self.new ≡ self.old) × Pages.Left (map (λ w. (w.at, w.n)) works.old) (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.old) (map (λ w. (w.at, w.n)) works.new) (map (λ w. (w.inner.hashes, w.inner.fresh, map (λ e. (e.0, e.1, e.2)) w.low)) works.new) }
+    {
+        if self.hash.is_some() { return; }
+        match &mut self.kids {
+            None => {
+                if let Some(w) = works.pop() {
+                    if w.at == at && w.n == self.len { self.items.give(w.inner); } else { works.push(w); }
+                }
+            }
+            Some((l, r)) => {
+                let mid = match at.checked_add(l.len) { Some(mid) => mid, None => return };
+                if r.hash.is_none() { Arc::make_mut(r).put(mid, works); }
+                if l.hash.is_none() { Arc::make_mut(l).put(at, works); }
+            }
+        }
+    }
+
+    /// Hashes the stale pages of numbers.
+    #[total]
+    fn settle(&mut self)
+        ensures { self.new ≡ self.old }
+    {
+        let mut works = Vec::new();
+        self.open(0, &mut works);
+        refresh(&mut works);
+        self.put(0, &mut works);
+    }
+
     /// About how many chunks a root would have to hash.
     #[total]
     fn stale(&self) -> usize {
@@ -560,7 +639,7 @@ impl<T: Item> Node<T> {
             return 0;
         }
         match &self.kids {
-            None => (self.items.len().saturating_mul(T::width()) / 32).saturating_add(1),
+            None => if T::basic() { 32 } else { self.items.items().len().saturating_mul(T::width()) / 32 + 1 },
             Some((l, r)) => l.stale().saturating_add(r.stale()).saturating_add(1),
         }
     }
@@ -582,6 +661,7 @@ impl<T: Item> Node<T> {
                 if r.hash.is_none() { Arc::make_mut(r).root(); }
             }
         }
+        if T::basic() { self.settle(); }
         let mut plan = start(size.saturating_mul(32));
         let mut refs = Vec::new();
         self.plan(&mut plan, &mut refs);

@@ -7,6 +7,7 @@ ghost { from native.List use get_elem?, replicate };
 
 use crate::{Error, Schema, Value, bitlist_length, codec::list_count};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The largest input whose records share one copy of it.
 const SHARED_LIMIT: usize = 1 << 20;
@@ -26,18 +27,18 @@ impl core::marker::Model for Bytes {
     ghost any = { [] };
 }
 
-/// Variable children: none, or a range of a vector that several records may share.
+/// Variable children: none, or a vector of them, or one of a vector that several records may share.
 struct Kids<'a> {
     all: Option<Rc<Vec<(usize, Packed<'a>)>>>,
-    start: usize,
-    len: usize,
-    ghost fits: { elim all [ None ↦ ⊤ | Some w ↦ start + len ≤ length w ] },
-    ghost below: { elim all [ None ↦ ⊤ | Some w ↦ (j : ℕ) (x : ℕ × specs.Record) → get_elem? w j ≡ Some x → specs.schema_size x.1.kind ≤ specs.kids_max (take len (drop start w)) ] },
+    // Zero for them all, or one past the place of the only one. A pair of numbers would have every record take more room.
+    pick: usize,
+    ghost fits: { elim all [ None ↦ ⊤ | Some w ↦ pick ≤ length w ] },
+    ghost below: { elim all [ None ↦ ⊤ | Some w ↦ (j : ℕ) (x : ℕ × specs.Record) → get_elem? w j ≡ Some x → specs.schema_size x.1.kind ≤ specs.kids_max (specs.picked pick w) ] },
 }
 
 impl<'a> core::marker::Model for Kids<'a> {
     ghost Value = { List (ℕ × specs.Record) };
-    ghost Kids = { λ all start len. elim all [ None ↦ [] | Some w ↦ take len (drop start w) ] };
+    ghost Kids = { λ all pick. elim all [ None ↦ [] | Some w ↦ specs.picked pick w ] };
     ghost any = { [] };
 }
 
@@ -51,18 +52,17 @@ impl<'a> Kids<'a> {
     fn owned(own: Vec<(usize, Packed<'a>)>) -> Kids<'a>
         ensures { result ≡ own }
     {
-        let len = own.len();
-        if len == 0 { return Kids { all: None, start: 0, len: 0 }; }
-        Kids { all: Some(Rc::new(own)), start: 0, len }
+        if own.is_empty() { return Kids { all: None, pick: 0 }; }
+        Kids { all: Some(Rc::new(own)), pick: 0 }
     }
 
-    /// The range of one child of a vector whose children are all of one schema.
+    /// One child of a vector whose children are all of one schema.
     #[total]
     fn one(all: &Rc<Vec<(usize, Packed<'a>)>>, at: usize) -> Kids<'a>
         requires { (at < length all.now) × ((j k : ℕ) (x y : ℕ × specs.Record) → get_elem? all.now j ≡ Some x → get_elem? all.now k ≡ Some y → x.1.kind ≡ y.1.kind) }
         ensures { result ≡ take 1 (drop at all.now) }
     {
-        Kids { all: Some(all.clone()), start: at, len: 1 }
+        Kids { all: Some(all.clone()), pick: if at < all.len() { at + 1 } else { 0 } }
     }
 
     #[total]
@@ -71,7 +71,7 @@ impl<'a> Kids<'a> {
     {
         match &self.all {
             None => &[],
-            Some(w) => w.as_slice().split_at(self.start).1.split_at(self.len).0,
+            Some(w) => if self.pick == 0 { w.as_slice() } else { w.as_slice().split_at(self.pick - 1).1.split_at(1).0 },
         }
     }
 }
@@ -122,6 +122,9 @@ pub struct Packed<'a> {
     fixed_bytes: Bytes,
     fields: Kids<'a>,
     size: usize,
+    // The schema's plan, which `unpack` made, for the root to follow: a value has it at its top, and a signed value in
+    // its message too.
+    tab: Option<Arc<Vec<(usize, usize, usize)>>>,
     ghost order: { specs.Ordered schema.now (length fixed_bytes) 0 (map (λ x. (x.0, x.1)) fields) },
     ghost extent: { (size ≡ length fixed_bytes + length fields * 4 + length (specs.insert_tail (map (λ x. (x.0, x.1)) fields))) × (size < 2 ^ 32) },
     ghost exact: { size ≡ length (specs.packed_wire fixed_bytes (map (λ x. (x.0, x.1)) fields)) },
@@ -130,11 +133,12 @@ pub struct Packed<'a> {
     ghost traversable: { specs.Traversable schema.now (specs.packed_wire fixed_bytes (map (λ x. (x.0, x.1)) fields)) },
     ghost shape: { let fs : specs.Inserts = map (λ x. (x.0, x.1)) fields in specs.layout schema.now (specs.packed_wire fixed_bytes fs) ≡ (fixed_bytes, fs) },
     ghost unpacked: { specs.Unpacked schema.now fixed_bytes (map (λ x. (x.0, x.1)) fields) },
+    ghost guide: { elim tab [ None ↦ ⊤ | Some t ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) t) 0 schema.now × specs.NativeSchema schema.now ] },
 }
 
 impl<'a> core::marker::Model for Packed<'a> {
     ghost Value = { specs.Record };
-    ghost Packed = { λ schema fixed_bytes fields size. specs.packed_record schema.now fixed_bytes (map (λ x. (x.0, x.1)) fields) };
+    ghost Packed = { λ schema fixed_bytes fields size tab. specs.packed_record schema.now fixed_bytes (map (λ x. (x.0, x.1)) fields) };
     ghost any = { specs.packed_record specs.boolean [] [] };
 }
 
@@ -147,7 +151,7 @@ impl Drop for Packed<'_> {
 /// prepares it once, and each `unpack` then neither checks nor walks the schema again.
 pub struct Prepared<'a> {
     schema: &'a Schema,
-    plan: Vec<(usize, usize, usize)>,
+    plan: Arc<Vec<(usize, usize, usize)>>,
     planned: bool,
     width: Option<usize>,
     ghost ready: { specs.Valid schema.now × specs.NativeSchema schema.now × specs.Positive (specs.fixed schema.now) × (specs.fixed_err schema.now ≡ None) × (width ≡ specs.fixed schema.now) × ((planned ≡ true) → specs.PlanFor (map (λ x. (x.0, x.1, x.2)) plan) 0 schema.now) },
@@ -177,7 +181,9 @@ impl<'a> Prepared<'a> {
         let mut copy = Vec::with_capacity(bytes.len());
         crate::append_bytes(&mut copy, bytes);
         let wire = Rc::new(copy);
-        schema.unpack_valid(bytes, Some(&wire), 0, None, Some(self.width), plan)
+        let mut record = match schema.unpack_valid(bytes, Some(&wire), 0, None, Some(self.width), plan) { Ok(r) => r, Err(e) => return Err(e) };
+        if self.planned { record.tab = Some(self.plan.clone()); }
+        Ok(record)
     }
 }
 
@@ -200,7 +206,9 @@ impl Schema {
         let mut copy = Vec::with_capacity(bytes.len());
         crate::append_bytes(&mut copy, bytes);
         let wire = Rc::new(copy);
-        self.unpack_valid(bytes, Some(&wire), 0, None, Some(width), plan)
+        let mut record = match self.unpack_valid(bytes, Some(&wire), 0, None, Some(width), plan) { Ok(r) => r, Err(e) => return Err(e) };
+        if planned.is_some() { record.tab = Some(Arc::new(t)); }
+        Ok(record)
     }
 
     /// Check this schema once and plan what `unpack` reads, for `Prepared::unpack`.
@@ -210,10 +218,10 @@ impl Schema {
     {
         let mut t = Vec::with_capacity(256);
         if let Some((w, _)) = self.plan(&mut t) {
-            return Ok(Prepared { schema: self, plan: t, planned: true, width: if w == 0 { None } else { Some(w) } });
+            return Ok(Prepared { schema: self, plan: Arc::new(t), planned: true, width: if w == 0 { None } else { Some(w) } });
         }
         match self.fixed() {
-            Ok(w) => Ok(Prepared { schema: self, plan: Vec::new(), planned: false, width: w }),
+            Ok(w) => Ok(Prepared { schema: self, plan: Arc::new(Vec::new()), planned: false, width: w }),
             Err(e) => Err(e),
         }
     }
@@ -232,7 +240,7 @@ impl Schema {
         if let (Self::Container(parts), Some((ws, _))) = (self, hint) {
             if width.is_none() && parts.len() == 3 && size >= 3 {
                 if let Some(layout) = self.pack_three(bytes, wire, at, 3, true, ws, leading_three(ws, bytes), hint) {
-                    return Ok(Packed { schema: self, fixed_bytes: layout.0, fields: Kids::owned(layout.1), size });
+                    return Ok(Packed { schema: self, fixed_bytes: layout.0, fields: Kids::owned(layout.1), size, tab: None });
                 }
             }
         }
@@ -258,7 +266,7 @@ impl Schema {
                 let Some((&id, tail)) = bytes.split_first() else { return Err(Error::Length); };
                 let option = match kind.option(id) { Ok(s) => s, Err(e) => return Err(e) };
                 if let Err(e) = option.unpack(tail) { return Err(e); }
-                return Ok(Packed { schema: self, fixed_bytes: Bytes::shared(bytes, wire, at), fields: Kids::owned(Vec::new()), size });
+                return Ok(Packed { schema: self, fixed_bytes: Bytes::shared(bytes, wire, at), fields: Kids::owned(Vec::new()), size, tab: None });
             }
             Self::Container(parts) => Some(parts.len()),
             Self::Vector(_, n) => Some(*n),
@@ -275,7 +283,7 @@ impl Schema {
             if let Err(e) = kind.check_leaf(bytes) { return Err(e); }
             (Bytes::shared(bytes, wire, at), Vec::new())
         };
-        Ok(Packed { schema: self, fixed_bytes, fields: Kids::owned(fields), size })
+        Ok(Packed { schema: self, fixed_bytes, fields: Kids::owned(fields), size, tab: None })
     }
 
     /// Lay out common variable leaves directly while decoding a parent's offsets.
@@ -292,7 +300,7 @@ impl Schema {
             Self::BitList(_) => if self.check_leaf(bytes).is_err() { return None; },
             _ => return None,
         }
-        Some(Packed { schema: self, fixed_bytes: Bytes::shared(bytes, wire, at), fields: Kids::owned(Vec::new()), size })
+        Some(Packed { schema: self, fixed_bytes: Bytes::shared(bytes, wire, at), fields: Kids::owned(Vec::new()), size, tab: None })
     }
 
     /// One walk that checks the common schemas, as `fixed` does, and plans what `unpack` reads: in preorder, each
@@ -608,6 +616,11 @@ impl Schema {
                 if width.is_some() {
                     crate::append_bytes(&mut bs, *part);
                 } else {
+                    // A signed value: what gets hashed is the message.
+                    let child = match below {
+                        Some((t, c)) if count == 2 && matches!(plan, Some((_, 0))) && matches!(field, Self::Container(_)) => with_plan(child, t, c),
+                        _ => child,
+                    };
                     fields.push((bs.len(), child));
                 }
             }
@@ -644,6 +657,7 @@ impl Schema {
     }
 
     /// The cursor past child `i`'s plan: a container's next field's plan follows it, a list's items share one.
+    #[inline(always)]
     #[total]
     fn plan_next(&self, plan: Option<(&[(usize, usize, usize)], usize)>, cursor: usize, i: usize, _child: &Schema) -> usize
         requires { elim plan [ None ↦ ⊤ | Some q ↦ specs.Cursor (map (λ x. (x.0, x.1, x.2)) q.0.now) q.1 self.now i cursor ] × (specs.child self.now i ≡ Some _child.now) }
@@ -747,7 +761,7 @@ impl Schema {
                             if first == fixed && *slot == 0 && kid.fields.all.is_none() && Rc::ptr_eq(&kid.fixed_bytes.wire, wire)
                                 && kid.fixed_bytes.start == at + fixed && kid.fixed_bytes.len == size - fixed {
                                 let bs = Bytes::shared(bytes.split_at(4).1.split_at(*a + *b).0, Some(wire), at + 4);
-                                return Some(Packed { schema: self, fixed_bytes: bs, fields: Kids::one(kids, j), size });
+                                return Some(Packed { schema: self, fixed_bytes: bs, fields: Kids::one(kids, j), size, tab: None });
                             }
                         }
                     }
@@ -906,8 +920,26 @@ fn fixed_total(widths: &[Option<usize>]) -> usize {
     total
 }
 
+/// The record with its schema's plan, which is at `c` in `t`.
+#[total]
+fn with_plan<'s>(mut value: Packed<'s>, t: &[(usize, usize, usize)], c: usize) -> Packed<'s>
+    requires { specs.PlanFor (map (λ x. (x.0, x.1, x.2)) t.now) c value.kind × specs.NativeSchema value.kind }
+    ensures { result ≡ value }
+{
+    let mut own = Vec::with_capacity(t.len() - c);
+    let mut rest = t.split_at(c).1;
+    while !rest.is_empty() {
+        let (node, more) = rest.split_first().unwrap();
+        own.push(*node);
+        rest = more;
+    }
+    value.tab = Some(Arc::new(own));
+    value
+}
+
 /// What a plan says of the schema at `i`: its fixed width, the width at which it accepts any bytes, and how many
 /// nodes its subtree holds.
+#[inline(always)]
 #[total]
 fn planned(t: &[(usize, usize, usize)], i: usize, _s: &Schema) -> (Option<usize>, Option<usize>, usize)
     requires { specs.NodeAt (map (λ x. (x.0, x.1, x.2)) t.now) i _s.now }

@@ -1,0 +1,1195 @@
+-- Borrowed views: SSZ bytes checked in place, then read where they lie. A container's check walks its members in
+-- the order `decode_kind` refuses them: the fields written in place, the offset table, then the parts at offsets.
+-- The walks here are over a container's members, first to last, as the views' field lists are; each is tied to
+-- `decode_kind` and `read_value`'s own clause for containers.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use ltb, eqb
+from native.List use drop_of_length-le, length, take, drop, get_elem?, get_elem?-eq-none, length-append, length-drop, take-take, drop-take, drop-drop, take-nil, drop-nil, length-take_of_le, take_of_length-le
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc
+from std.Path use ◌≡◌, refl, ap, ap₂, ◌∙◌, subst, sym
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Logic use ◌⊎◌, inl, inr, ◌↔◌, ◌≢◌
+from std.Option use Option, some, none
+from package.Rattle.ssz.specs use Slot, inline_bytes, pointer, head_size, starts, widths, interleave, split, Framed, framed_ok,
+    parse_fields, accept_fields_ok, AcceptFields, accept_fields_ok_iff, starts_prefix, widths_append
+from package.Rattle.ssz.specs use Schema, Value, container, members, field, no_fields, fixed, field_widths, child, member_at,
+    members_at, members_length, child_smaller, field_count, section_size, slot_size, combine, has_none, is_none_option, Valid, Children
+from package.Rattle.ssz.specs use ErrKind, err_length, err_offset, decode_kind, smaller_kind, kind_child, member_smaller,
+    inline_kind, inline_raw, inline_kind_raw, decode_parts_err, slots_kind, table_kind, sized_kind, has_offsets, kind_body, kind_step,
+    read_value, of_little_endian, accepted_kind, Positive
+from package.Rattle.ssz.specs.Structs use struct_slots, struct_parts, field_reads, read_struct_at
+from package.Rattle.ssz.specs.StructsList use rows, rows_length, rows_step, uniform_reads, list_fixed_shape, vector_fixed_shape, list_var_shape, read_list_fixed, read_list_var, read_vector_fixed, uniform_parts_read
+from package.Rattle.ssz.specs use uniform_children, item_end_first
+from package.Rattle.ssz.specs use first_start
+from native.Nat use mul-div_cancel_left, mul-mod_right, suc-mul, mul-le-mul_right
+from package.Rattle.ssz.specs use item_ends, Listed, listed_start, listed_head, accepted_pointers, accept_pointers, item_end_inner, item_end_last,
+    item_ends_last, framed_end, framed_advance, framed_refuse, starts_length, pointer_slots
+from native.List use get_or, length-eq-zero_iff
+from package.Rattle.ssz.specs use list_of, vector_of, countable_ok, countable_ok_iff, Countable, count_bound, list_count, list_count_err,
+    homogeneous, fixed_width, pointers, table_width, progressive_of, read_child, sequence, more_values, none_value, values
+from native.Nat use div-add-mod', mul_comm
+
+-- ---- the members' slots
+
+abbrev pub slot_of : Option ℕ → Slot
+slot_of (some n) = inline_bytes n
+slot_of none = pointer
+
+abbrev pub member_slots : List Schema → List Slot
+member_slots [] = []
+member_slots (s ∷ ss) = slot_of (fixed s) ∷ member_slots ss
+
+-- The offset written at `h`.
+abbrev pub at4 : List ℕ → ℕ → ℕ
+at4 b h = of_little_endian (take 4 (drop h b))
+
+-- ---- the walks, from header position `h`
+
+-- The first refusal of a field written in place.
+abbrev pub list_inline : List Schema → List ℕ → ℕ → Option ErrKind
+list_inline [] b h = none
+list_inline (s ∷ ss) b h = elim (fixed s) [
+    some n ↦ elim (decode_kind s (take n (drop h b))) [ some e ↦ some e | none ↦ list_inline ss b (h + n) ]
+  | none ↦ list_inline ss b (h + 4) ]
+
+-- Each field written in place reads.
+abbrev pub InlineReads : List Schema → List ℕ → ℕ → Type 0
+InlineReads [] b h = Unit {0}
+InlineReads (s ∷ ss) b h = elim (fixed s) [
+    some n ↦ (read_value s (take n (drop h b))).0 × InlineReads ss b (h + n)
+  | none ↦ InlineReads ss b (h + 4) ]
+
+-- Where the next part at an offset starts: the next offset, else the end of the bytes.
+abbrev pub list_next : List Schema → List ℕ → ℕ → ℕ
+list_next [] b h = length b
+list_next (s ∷ ss) b h = elim (fixed s) [ some n ↦ list_next ss b (h + n) | none ↦ at4 b h ]
+
+-- The offsets from `h` on: the first equal to `prev` (where `first`), the others never falling below the one before
+-- and within the bytes.
+abbrev pub list_table : List Schema → List ℕ → ℕ → ℕ → Bool → Bool
+list_table [] b h prev first = cond first (eqb (length b) prev) true
+list_table (s ∷ ss) b h prev first = elim (fixed s) [
+    some n ↦ list_table ss b (h + n) prev first
+  | none ↦ let o = at4 b h in
+        cond first (cond (eqb o prev) (list_table ss b (h + 4) o false) false)
+            (cond (ltb o prev) false (cond (ltb (length b) o) false (list_table ss b (h + 4) o false))) ]
+
+-- The first refusal of a part at an offset.
+abbrev pub list_parts : List Schema → List ℕ → ℕ → Option ErrKind
+list_parts [] b h = none
+list_parts (s ∷ ss) b h = elim (fixed s) [
+    some n ↦ list_parts ss b (h + n)
+  | none ↦ let o = at4 b h in let e = list_next ss b (h + 4) in
+        elim (decode_kind s (take (e - o) (drop o b))) [ some k ↦ some k | none ↦ list_parts ss b (h + 4) ] ]
+
+-- Each part at an offset reads.
+abbrev pub PartsRead : List Schema → List ℕ → ℕ → Type 0
+PartsRead [] b h = Unit {0}
+PartsRead (s ∷ ss) b h = elim (fixed s) [
+    some n ↦ PartsRead ss b (h + n)
+  | none ↦ let o = at4 b h in let e = list_next ss b (h + 4) in
+        (read_value s (take (e - o) (drop o b))).0 × PartsRead ss b (h + 4) ]
+
+-- Every part in turn, in place or at an offset.
+abbrev pub list_all : List Schema → List ℕ → ℕ → Option ErrKind
+list_all [] b h = none
+list_all (s ∷ ss) b h = elim (fixed s) [
+    some n ↦ elim (decode_kind s (take n (drop h b))) [ some e ↦ some e | none ↦ list_all ss b (h + n) ]
+  | none ↦ let o = at4 b h in let e = list_next ss b (h + 4) in
+        elim (decode_kind s (take (e - o) (drop o b))) [ some k ↦ some k | none ↦ list_all ss b (h + 4) ] ]
+
+-- ---- the members' slots are the container's
+
+abbrev pub member_widths : List Schema → List (Option ℕ)
+member_widths [] = []
+member_widths (s ∷ ss) = fixed s ∷ member_widths ss
+
+abbrev pub fixed_of : Option Schema → Option ℕ
+fixed_of none = none
+fixed_of (some s) = fixed s
+
+widths_snoc : (ss : List Schema) (k : ℕ) → k < length ss →
+    take (suc k) (member_widths ss) ≡ take k (member_widths ss) ++ [ fixed_of (get_elem? ss k) ]
+widths_snoc [] k lt = absurd (omega only lt)
+widths_snoc (s ∷ ss) zero lt = refl
+widths_snoc (s ∷ ss) (suc k) lt = ap (λ xs. fixed s ∷ xs) (widths_snoc ss k (omega only lt))
+
+widths_prefix : (ss : List Schema) (k : ℕ) → k < suc (length ss) →
+    field_widths (container (members ss)) k ≡ take k (member_widths ss)
+widths_prefix ss zero le = refl
+widths_prefix ss (suc k) le =
+    let ih = widths_prefix ss k (omega only le) in
+    let at = members_at ss k in
+    let step = widths_snoc ss k (omega only le) in
+    grind (ih, at, step)
+
+member_widths_length : (ss : List Schema) → length (member_widths ss) ≡ length ss
+member_widths_length [] = refl
+member_widths_length (s ∷ ss) = ap suc (member_widths_length ss)
+
+slots_widths : (ss : List Schema) → widths (member_widths ss) ≡ member_slots ss
+slots_widths [] = refl
+slots_widths (s ∷ ss) =
+    elim (fixed s) as (λ o. fixed s ≡ o → widths (member_widths (s ∷ ss)) ≡ member_slots (s ∷ ss)) [
+      some n ↦ λ e. grind (e, slots_widths ss)
+    | none ↦ λ e. grind (e, slots_widths ss) ] refl
+
+pub member_slots_struct : (ss : List Schema) → struct_slots ss ≡ member_slots ss
+member_slots_struct ss =
+    let all = widths_prefix ss (length ss) omega in
+    let whole = take_of_length-le (member_widths ss) {i = length ss} (omega only (member_widths_length ss)) in
+    grind (all, whole, slots_widths ss)
+
+-- ---- where the parts start
+
+pub next_starts : (ss : List Schema) (b : List ℕ) (h : ℕ) →
+    starts (member_slots ss) (drop h b) ++ [ length b ] ≡
+        list_next ss b h ∷ drop 1 (starts (member_slots ss) (drop h b) ++ [ length b ])
+next_starts [] b h = refl
+next_starts (s ∷ ss) b h =
+    elim (fixed s) as (λ o. fixed s ≡ o → starts (member_slots (s ∷ ss)) (drop h b) ++ [ length b ] ≡
+        list_next (s ∷ ss) b h ∷ drop 1 (starts (member_slots (s ∷ ss)) (drop h b) ++ [ length b ])) [
+      some n ↦ λ e. grind (e, drop-drop n h b, next_starts ss b (h + n))
+    | none ↦ λ e. grind (e, drop-drop 4 h b) ] refl
+
+
+-- ---- the offset table
+
+pub framed_table : (ss : List Schema) (b : List ℕ) (h prev : ℕ) → prev < suc (length b) →
+    framed_ok prev (starts (member_slots ss) (drop h b) ++ [ length b ]) (drop prev b) ≡ list_table ss b h prev false
+framed_table [] b h prev le =
+    grind (length-drop prev b, drop-drop (length b - prev) prev b, length-drop (length b) b)
+framed_table (s ∷ ss) b h prev le =
+    elim (fixed s) as (λ o. fixed s ≡ o → framed_ok prev (starts (member_slots (s ∷ ss)) (drop h b) ++ [ length b ]) (drop prev b) ≡
+        list_table (s ∷ ss) b h prev false) [
+      some n ↦ λ e. grind (e, drop-drop n h b, framed_table ss b (h + n) prev le)
+    | none ↦ λ e.
+        let o = at4 b h in
+        let cases : (o < prev) ⊎ ((prev < suc o) × (length b < o)) ⊎ ((prev < suc o) × (o < suc (length b))) = omega in
+        elim cases [
+          inl low ↦ grind (e, low)
+        | inr rest ↦ elim rest [
+            inl high ↦ grind (e, high, length-drop prev b)
+          | inr fits ↦ grind (e, fits, length-drop prev b, drop-drop 4 h b, drop-drop (o - prev) prev b,
+                framed_table ss b (h + 4) o fits.1) ] ] ] refl
+
+pub table_first : (ss : List Schema) (b : List ℕ) (h prev : ℕ) → prev < suc (length b) →
+    list_table ss b h prev true ≡
+        cond (eqb (list_next ss b h) prev) (framed_ok prev (drop 1 (starts (member_slots ss) (drop h b) ++ [ length b ])) (drop prev b)) false
+table_first [] b h prev le =
+    let cases : (length b ≡ prev) ⊎ (length b ≢ prev) = grind in
+    elim cases [ inl same ↦ grind (same, length-drop prev b) | inr other ↦ grind (other) ]
+table_first (s ∷ ss) b h prev le =
+    elim (fixed s) as (λ o. fixed s ≡ o → list_table (s ∷ ss) b h prev true ≡
+        cond (eqb (list_next (s ∷ ss) b h) prev) (framed_ok prev (drop 1 (starts (member_slots (s ∷ ss)) (drop h b) ++ [ length b ])) (drop prev b)) false) [
+      some n ↦ λ e. grind (e, drop-drop n h b, table_first ss b (h + n) prev le)
+    | none ↦ λ e.
+        let o = at4 b h in
+        let cases : (o ≡ prev) ⊎ (o ≢ prev) = grind in
+        elim cases [
+          inl same ↦ grind (e, same, drop-drop 4 h b, framed_table ss b (h + 4) o (rw (same) le))
+        | inr other ↦ grind (e, other) ] ] refl
+
+pub accept_table : (ss : List Schema) (b : List ℕ) → head_size (member_slots ss) < suc (length b) →
+    accept_fields_ok (member_slots ss) b ≡ list_table ss b 0 (head_size (member_slots ss)) true
+accept_table ss b room =
+    let sl = member_slots ss in let p = head_size sl in
+    grind (starts_prefix sl b, next_starts ss b 0, table_first ss b 0 p room)
+
+-- ---- the fields written in place
+
+pub inline_walk : (ss d : List Schema) (i h : ℕ) (b : List ℕ) → ((j : ℕ) → get_elem? ss (i + j) ≡ get_elem? d j) →
+    inline_raw (smaller_kind (container (members ss))) (container (members ss)) i (member_slots d) (drop h b) ≡ list_inline d b h
+inline_walk ss [] i h b at = refl
+inline_walk ss (s ∷ d) i h b at =
+    let p = container (members ss) in
+    let here : member_at (members ss) i ≡ some s = grind (members_at ss i, at 0) in
+    let kid = kind_child p s (child_smaller p i s here) in
+    let shift : (j : ℕ) → get_elem? ss (suc i + j) ≡ get_elem? d j = λ j. grind (at (suc j)) in
+    elim (fixed s) as (λ o. fixed s ≡ o → inline_raw (smaller_kind p) p i (member_slots (s ∷ d)) (drop h b) ≡ list_inline (s ∷ d) b h) [
+      some n ↦ λ e. grind (e, here, kid, drop-drop n h b, inline_walk ss d (suc i) (h + n) b shift)
+    | none ↦ λ e. grind (e, drop-drop 4 h b, inline_walk ss d (suc i) (h + 4) b shift) ] refl
+
+-- ---- the parts, walked from the header: at `h` in place, at `t` the next at an offset
+
+abbrev pub Walk : List Schema → List ℕ → ℕ → ℕ → List (List ℕ) → Type 0
+Walk d b h t ys =
+    let sl = member_slots d in let qs = drop 1 (starts sl (drop h b) ++ [ length b ]) in
+    (ys ≡ interleave sl (take (head_size sl) (drop h b)) (split t qs (drop t b))) × (t ≡ list_next d b h) × Framed t qs (drop t b) ×
+    (t < suc (length b))
+
+-- The walk has a part for each member.
+pub walk_nil : (s : Schema) (d : List Schema) (b : List ℕ) (h t : ℕ) → Walk (s ∷ d) b h t [] → ⊥
+walk_nil s d b h t (parts, here, framed, inside) =
+    elim (fixed s) as (λ o. fixed s ≡ o → ⊥) [
+      some n ↦ λ e. grind (e, parts)
+    | none ↦ λ e. grind (e, parts, next_starts d b (h + 4), drop-drop 4 h b) ] refl
+
+-- A step over a field in place.
+pub walk_inline : (s : Schema) (d : List Schema) (b : List ℕ) (h t n : ℕ) (y : List ℕ) (ys : List (List ℕ)) → fixed s ≡ some n →
+    Walk (s ∷ d) b h t (y ∷ ys) → (y ≡ take n (drop h b)) × Walk d b (h + n) t ys
+walk_inline s d b h t n y ys ew (parts, here, framed, inside) =
+    let hs = head_size (member_slots d) in
+    (grind (ew, parts, take-take n (n + hs) (drop h b)),
+     (grind (ew, parts, drop-take n (n + hs) (drop h b), drop-drop n h b), grind (ew, here), grind (ew, framed, drop-drop n h b), inside))
+
+-- A step over a part at an offset: it runs from the offset at `h` to the next start.
+pub walk_pointer : (s : Schema) (d : List Schema) (b : List ℕ) (h t : ℕ) (y : List ℕ) (ys : List (List ℕ)) → fixed s ≡ none →
+    Walk (s ∷ d) b h t (y ∷ ys) →
+    let e = list_next d b (h + 4) in (t ≡ at4 b h) × (t < suc e) × (e < suc (length b)) × (y ≡ take (e - t) (drop t b)) × Walk d b (h + 4) e ys
+walk_pointer s d b h t y ys ew (parts, here, framed, inside) =
+    let sl = member_slots d in let hs = head_size sl in
+    let e = list_next d b (h + 4) in
+    let rest = next_starts d b (h + 4) in
+    let qs' = drop 1 (starts sl (drop (h + 4) b) ++ [ length b ]) in
+    let table : drop 1 (starts (member_slots (s ∷ d)) (drop h b) ++ [ length b ]) ≡ e ∷ qs' = grind (ew, drop-drop 4 h b, rest) in
+    let fr : Framed t (e ∷ qs') (drop t b) = subst (λ v. Framed t v (drop t b)) table framed in
+    let le : t < suc e = fr.0 in
+    let tail : drop (e - t) (drop t b) ≡ drop e b = grind (drop-drop (e - t) t b, le) in
+    (grind (ew, here), le, grind (fr.1, length-drop t b, le, inside),
+     grind (ew, parts, table),
+     (grind (ew, parts, table, tail, drop-take 4 (4 + hs) (drop h b), drop-drop 4 h b), refl, subst (λ v. Framed e qs' v) tail fr.2,
+      grind (fr.1, length-drop t b, le, inside)))
+
+-- The parts' refusal is the walk's.
+pub parts_walk : (ss d : List Schema) (i h t : ℕ) (b : List ℕ) (ys : List (List ℕ)) →
+    ((j : ℕ) → get_elem? ss (i + j) ≡ get_elem? d j) → Walk d b h t ys →
+    decode_parts_err (smaller_kind (container (members ss))) (container (members ss)) i ys ≡ list_all d b h
+parts_walk ss [] i h t b ys at w = grind (w.0)
+parts_walk ss (s ∷ d) i h t b [] at w = absurd (walk_nil s d b h t w)
+parts_walk ss (s ∷ d) i h t b (y ∷ ys) at w =
+    let p = container (members ss) in
+    let here : member_at (members ss) i ≡ some s = grind (members_at ss i, at 0) in
+    let kid = kind_child p s (child_smaller p i s here) in
+    let shift : (j : ℕ) → get_elem? ss (suc i + j) ≡ get_elem? d j = λ j. grind (at (suc j)) in
+    elim (fixed s) as (λ o. fixed s ≡ o → decode_parts_err (smaller_kind p) p i (y ∷ ys) ≡ list_all (s ∷ d) b h) [
+      some n ↦ λ e. let st = walk_inline s d b h t n y ys e w in
+        grind (e, here, kid, st.0, parts_walk ss d (suc i) (h + n) t b ys shift st.1)
+    | none ↦ λ e. let st = walk_pointer s d b h t y ys e w in
+        grind (e, here, kid, st.0, st.3, parts_walk ss d (suc i) (h + 4) (list_next d b (h + 4)) b ys shift st.4) ] refl
+
+-- The parts read where the walk's reads do.
+pub reads_walk : (d : List Schema) (h t : ℕ) (b : List ℕ) (ys : List (List ℕ)) → Walk d b h t ys →
+    InlineReads d b h → PartsRead d b h → (field_reads ys d).0
+reads_walk [] h t b ys w _ _ = grind (w.0)
+reads_walk (s ∷ d) h t b [] w _ _ = absurd (walk_nil s d b h t w)
+reads_walk (s ∷ d) h t b (y ∷ ys) w inline parts =
+    elim (fixed s) as (λ o. fixed s ≡ o → (field_reads (y ∷ ys) (s ∷ d)).0) [
+      some n ↦ λ e. let st = walk_inline s d b h t n y ys e w in
+        let ok : (read_value s y).0 = rw (st.0) (grind (e, inline)) in
+        (ok, reads_walk d (h + n) t b ys st.1 (grind (e, inline)) (grind (e, parts)))
+    | none ↦ λ e. let st = walk_pointer s d b h t y ys e w in
+        let ok : (read_value s y).0 = rw (st.3, st.0) (grind (e, parts)) in
+        (ok, reads_walk d (h + 4) (list_next d b (h + 4)) b ys st.4 (grind (e, inline)) (grind (e, parts))) ] refl
+
+-- The walk starts at the header's start, the first part at its end, where the table is accepted.
+pub walk_top : (ss : List Schema) (b : List ℕ) → AcceptFields (member_slots ss) b →
+    Walk ss b 0 (head_size (member_slots ss)) (parse_fields (member_slots ss) b)
+walk_top ss b (enough, origin, framed) =
+    let sl = member_slots ss in let p = head_size sl in
+    let same = starts_prefix sl b in
+    let next = next_starts ss b 0 in
+    (grind (same), grind (same, next, origin), grind (same, framed), enough)
+
+-- Where no field in place is refused, the walk's refusal is the first part's at an offset.
+pub all_parts : (d : List Schema) (b : List ℕ) (h : ℕ) → list_inline d b h ≡ none → list_all d b h ≡ list_parts d b h
+all_parts [] b h quiet = refl
+all_parts (s ∷ d) b h quiet =
+    elim (fixed s) as (λ o. fixed s ≡ o → list_all (s ∷ d) b h ≡ list_parts (s ∷ d) b h) [
+      some n ↦ λ e.
+        elim (decode_kind s (take n (drop h b))) as (λ k. decode_kind s (take n (drop h b)) ≡ k → list_all (s ∷ d) b h ≡ list_parts (s ∷ d) b h) [
+          some k ↦ λ bad. absurd (grind (e, bad, quiet))
+        | none ↦ λ fine. grind (e, fine, all_parts d b (h + n) (grind (e, fine, quiet))) ] refl
+    | none ↦ λ e. grind (e, all_parts d b (h + 4) (grind (e, quiet))) ] refl
+
+-- Members all of a fixed width: no offsets, the parts are the fields in place, and the header is the width.
+pub all_fixed : (d : List Schema) (w : ℕ) (b : List ℕ) (h prev : ℕ) → fixed (members d) ≡ some w →
+    (head_size (member_slots d) ≡ w) × (list_all d b h ≡ list_inline d b h) × (list_table d b h prev true ≡ eqb (length b) prev) ×
+    ((x : ℕ) → PartsRead d b x)
+all_fixed [] w b h prev e = (grind (e), refl, refl, λ x. tt)
+all_fixed (s ∷ d) w b h prev e =
+    elim (fixed s) as (λ o. fixed s ≡ o → (head_size (member_slots (s ∷ d)) ≡ w) × (list_all (s ∷ d) b h ≡ list_inline (s ∷ d) b h) ×
+        (list_table (s ∷ d) b h prev true ≡ eqb (length b) prev) × ((x : ℕ) → PartsRead (s ∷ d) b x)) [
+      some n ↦ λ es.
+        elim (fixed (members d)) as (λ o. fixed (members d) ≡ o → (head_size (member_slots (s ∷ d)) ≡ w) ×
+            (list_all (s ∷ d) b h ≡ list_inline (s ∷ d) b h) × (list_table (s ∷ d) b h prev true ≡ eqb (length b) prev) ×
+            ((x : ℕ) → PartsRead (s ∷ d) b x)) [
+          some r ↦ λ ed. let ih = all_fixed d r b (h + n) prev ed in
+            (grind (es, ed, e, ih.0), grind (es, ih.1), grind (es, ih.2), λ x. grind (es, ih.3 (x + n)))
+        | none ↦ λ ed. absurd (grind (es, ed, e)) ] refl
+    | none ↦ λ es. absurd (grind (es, e)) ] refl
+
+-- ---- a container's refusal and acceptance, by the walks
+
+pub container_kind : (ss : List Schema) (b : List ℕ) → length b < 2 ^ 32 →
+    decode_kind (container (members ss)) b ≡ elim (fixed (members ss)) [
+        some w ↦ cond (eqb (length b) w) (list_inline ss b 0) (some err_length)
+      | none ↦ cond (ltb (length b) (head_size (member_slots ss))) (some err_length) (elim (list_inline ss b 0) [
+            some e ↦ some e
+          | none ↦ cond (list_table ss b 0 (head_size (member_slots ss)) true) (list_parts ss b 0) (some err_offset) ]) ]
+container_kind ss b small =
+    let p = container (members ss) in let er = smaller_kind p in
+    let sl = member_slots ss in let hp = head_size sl in
+    let slots : widths (field_widths p (field_count (members ss))) ≡ sl = grind (members_length ss, member_slots_struct ss) in
+    let in_place : inline_kind er p 0 sl (parse_fields sl b) ≡ list_inline ss b 0 =
+        inline_kind_raw er p sl b ∙ inline_walk ss ss 0 0 b (λ j. grind) in
+    let parts : AcceptFields sl b → decode_parts_err er p 0 (parse_fields sl b) ≡ list_all ss b 0 =
+        λ acc. parts_walk ss ss 0 0 hp b (parse_fields sl b) (λ j. grind) (walk_top ss b acc) in
+    let accept : hp < suc (length b) → accept_fields_ok sl b ≡ list_table ss b 0 hp true = accept_table ss b in
+    let flag : (a : Bool) → accept_fields_ok sl b ≡ a → elim a [ true ↦ AcceptFields sl b | false ↦ Unit {0} ] =
+        λ a. elim a as (λ c. accept_fields_ok sl b ≡ c → elim c [ true ↦ AcceptFields sl b | false ↦ Unit {0} ]) [
+          true ↦ λ yes. (accept_fields_ok_iff sl b).0 yes | false ↦ λ no. tt ] in
+    elim (fixed (members ss)) as (λ o. fixed (members ss) ≡ o → decode_kind p b ≡ elim o [
+        some w ↦ cond (eqb (length b) w) (list_inline ss b 0) (some err_length)
+      | none ↦ cond (ltb (length b) hp) (some err_length) (elim (list_inline ss b 0) [
+            some e ↦ some e
+          | none ↦ cond (list_table ss b 0 hp true) (list_parts ss b 0) (some err_offset) ]) ]) [
+      some w ↦ λ ew.
+        let cases : (length b ≡ w) ⊎ (length b ≢ w) = grind in
+        elim cases [
+          inl same ↦
+            let fx = all_fixed ss w b 0 hp ew in
+            let room : hp < suc (length b) = grind (fx.0, same) in
+            let yes : accept_fields_ok sl b ≡ true = grind (accept room, fx.2, fx.0, same) in
+            grind (ew, same, slots, fx.0, yes, parts (flag true yes), fx.1)
+        | inr other ↦ grind (ew, other) ]
+    | none ↦ λ ew.
+        let cases : (length b < hp) ⊎ (hp < suc (length b)) = omega in
+        elim cases [
+          inl short ↦ grind (ew, short, slots)
+        | inr room ↦
+            elim (list_inline ss b 0) as (λ k. list_inline ss b 0 ≡ k → decode_kind p b ≡ cond (ltb (length b) hp) (some err_length)
+                (elim k [ some e ↦ some e | none ↦ cond (list_table ss b 0 hp true) (list_parts ss b 0) (some err_offset) ])) [
+              some k ↦ λ bad. grind (ew, room, slots, in_place, bad)
+            | none ↦ λ quiet.
+                elim (accept_fields_ok sl b) as (λ a. accept_fields_ok sl b ≡ a → decode_kind p b ≡ cond (ltb (length b) hp) (some err_length)
+                    (cond (list_table ss b 0 hp true) (list_parts ss b 0) (some err_offset))) [
+                  true ↦ λ yes. grind (ew, room, slots, in_place, quiet, yes, accept room, parts (flag true yes), all_parts ss b 0 quiet)
+                | false ↦ λ no. grind (ew, room, slots, in_place, quiet, no, accept room) ] refl ] refl ] ] refl
+
+-- Members whose fixed widths are positive: a header has room for each.
+abbrev pub Wide : List Schema → Type 0
+Wide [] = Unit {0}
+Wide (s ∷ d) = elim (fixed s) [ some n ↦ (0 < n) × Wide d | none ↦ Wide d ]
+
+pub wide_head : (d : List Schema) → Wide d → length d < suc (head_size (member_slots d))
+wide_head [] w = omega
+wide_head (s ∷ d) w =
+    elim (fixed s) as (λ o. fixed s ≡ o → length (s ∷ d) < suc (head_size (member_slots (s ∷ d)))) [
+      some n ↦ λ e. let ok : (0 < n) × Wide d = grind (e, w) in grind (e, ok.0, wide_head d ok.1)
+    | none ↦ λ e. grind (e, wide_head d (grind (e, w))) ] refl
+
+valid_member : (ss : List Schema) (i : ℕ) (s : Schema) → Valid (members ss) → get_elem? ss i ≡ some s → Valid s
+valid_member [] i s v miss = absurd (grind (miss))
+valid_member (t ∷ ss) zero s v hit = grind (v, hit)
+valid_member (t ∷ ss) (suc i) s v hit = valid_member ss i s v.1 hit
+
+get_inside : (ss : List Schema) (k : ℕ) → k < length ss → get_elem? ss k ≡ none → ⊥
+get_inside [] k lt miss = absurd (omega only lt)
+get_inside (s ∷ ss) zero lt miss = grind (miss)
+get_inside (s ∷ ss) (suc k) lt miss = get_inside ss k (omega only lt) miss
+
+pub valid_children : (ss : List Schema) (k : ℕ) → Valid (members ss) → k < suc (length ss) → Children (container (members ss)) k
+valid_children ss zero v le = tt
+valid_children ss (suc k) v le =
+    elim (get_elem? ss k) as (λ o. get_elem? ss k ≡ o → Children (container (members ss)) (suc k)) [
+      some s ↦ λ hit. (valid_children ss k v (omega only le), grind (members_at ss k, hit, valid_member ss k s v hit))
+    | none ↦ λ miss. absurd (get_inside ss k (omega only le) miss) ] refl
+
+pub container_reads : (ss : List Schema) (b : List ℕ) → length b < 2 ^ 32 → Valid (container (members ss)) → Wide ss →
+    elim (fixed (members ss)) [
+        some w ↦ length b ≡ w
+      | none ↦ (head_size (member_slots ss) < suc (length b)) × (list_table ss b 0 (head_size (member_slots ss)) true ≡ true) × PartsRead ss b 0 ] →
+    InlineReads ss b 0 → (read_value (container (members ss)) b).0
+container_reads ss b small valid wide shape inline =
+    let p = container (members ss) in let sl = member_slots ss in let hp = head_size sl in
+    let at = read_struct_at ss b (parse_fields sl b) (grind (member_slots_struct ss)) in
+    let kids = valid_children ss (length ss) valid.1 omega in
+    let count = wide_head ss wide in
+    let fields : AcceptFields sl b → PartsRead ss b 0 → (field_reads (parse_fields sl b) ss).0 =
+        λ acc parts. reads_walk ss 0 hp b (parse_fields sl b) (walk_top ss b acc) inline parts in
+    let accepted : accept_fields_ok sl b ≡ true → AcceptFields sl b = (accept_fields_ok_iff sl b).0 in
+    elim (fixed (members ss)) as (λ o. fixed (members ss) ≡ o → elim o [
+        some w ↦ length b ≡ w
+      | none ↦ (hp < suc (length b)) × (list_table ss b 0 hp true ≡ true) × PartsRead ss b 0 ] → (read_value p b).0) [
+      some w ↦ λ ew same.
+        let fx = all_fixed ss w b 0 hp ew in
+        let room : hp < suc (length b) = grind (fx.0, same) in
+        let acc = accepted (grind (accept_table ss b room, fx.2, fx.0, same)) in
+        at.0.1 (small, valid, grind (ew, same), (grind (count, fx.0, same), kids, grind (acc, member_slots_struct ss), fields acc (fx.3 0)))
+    | none ↦ λ ew (room, table, parts).
+        let acc = accepted (grind (accept_table ss b room, table)) in
+        at.0.1 (small, valid, grind (ew), (grind (count, room), kids, grind (acc, member_slots_struct ss), fields acc parts)) ] refl shape
+
+-- ---- facts the field lists' code needs
+
+pub section_head : (d : List Schema) → section_size (members d) ≡ head_size (member_slots d)
+section_head [] = refl
+section_head (s ∷ d) =
+    elim (fixed s) as (λ o. fixed s ≡ o → section_size (members (s ∷ d)) ≡ head_size (member_slots (s ∷ d))) [
+      some n ↦ λ e. grind (e, section_head d)
+    | none ↦ λ e. grind (e, section_head d) ] refl
+
+pub container_valid : (d : List Schema) → Valid (members d) → has_none (members d) ≡ false → 0 < section_size (members d) →
+    section_size (members d) < 2 ^ 32 → Valid (container (members d))
+container_valid [] v n pos small = absurd (omega only pos)
+container_valid (s ∷ d) v n pos small = (λ same. grind (same), v, small, n)
+
+pub fixed_head : (d : List Schema) (w : ℕ) → fixed (members d) ≡ some w → w ≡ head_size (member_slots d)
+fixed_head d w e = sym (all_fixed d w [] 0 0 e).0
+
+-- After an offset accepted, the next start is no lower and within the bytes.
+pub table_next : (d : List Schema) (b : List ℕ) (h prev : ℕ) → prev < suc (length b) → list_table d b h prev false ≡ true →
+    (prev < suc (list_next d b h)) × (list_next d b h < suc (length b))
+table_next [] b h prev le ok = (le, omega)
+table_next (s ∷ d) b h prev le ok =
+    elim (fixed s) as (λ o. fixed s ≡ o → (prev < suc (list_next (s ∷ d) b h)) × (list_next (s ∷ d) b h < suc (length b))) [
+      some n ↦ λ e. grind (e, table_next d b (h + n) prev le (grind (e, ok)))
+    | none ↦ λ e. let o = at4 b h in
+        let cases : (o < prev) ⊎ ((prev < suc o) × (length b < o)) ⊎ ((prev < suc o) × (o < suc (length b))) = omega in
+        elim cases [ inl low ↦ absurd (grind (e, low, ok)) | inr rest ↦ elim rest [
+          inl high ↦ absurd (grind (e, high, ok)) | inr fits ↦ grind (e, fits) ] ] ] refl
+
+-- The first offset equal to the header's end, it is also no lower than it.
+pub table_relax : (d : List Schema) (b : List ℕ) (h prev : ℕ) → prev < suc (length b) → list_table d b h prev true ≡ true →
+    list_table d b h prev false ≡ true
+table_relax [] b h prev le ok = refl
+table_relax (s ∷ d) b h prev le ok =
+    elim (fixed s) as (λ o. fixed s ≡ o → list_table (s ∷ d) b h prev false ≡ true) [
+      some n ↦ λ e. grind (e, table_relax d b (h + n) prev le (grind (e, ok)))
+    | none ↦ λ e. let o = at4 b h in
+        let cases : (o ≡ prev) ⊎ (o ≢ prev) = grind in
+        elim cases [ inl same ↦ grind (e, same, ok, le) | inr other ↦ absurd (grind (e, other, ok)) ] ] refl
+
+pub cons_wide : (s : Schema) (d : List Schema) → Positive (fixed s) → Wide d → Wide (s ∷ d)
+cons_wide s d pos w =
+    elim (fixed s) as (λ o. fixed s ≡ o → Positive o → Wide (s ∷ d)) [
+      some n ↦ λ e p. grind (e, p, w)
+    | none ↦ λ e p. grind (e, w) ] refl pos
+
+pub width_positive : (n : ℕ) → Positive (some (suc n))
+width_positive n = omega
+
+-- An accepted offset: no lower than the one before, within the bytes, and below the next start.
+pub table_pointer : (s : Schema) (d : List Schema) (b : List ℕ) (h prev : ℕ) → fixed s ≡ none →
+    list_table (s ∷ d) b h prev false ≡ true →
+    (prev < suc (at4 b h)) × (at4 b h < suc (length b)) × (list_table d b (h + 4) (at4 b h) false ≡ true) ×
+    (at4 b h < suc (list_next d b (h + 4))) × (list_next d b (h + 4) < suc (length b))
+table_pointer s d b h prev e ok =
+    let o = at4 b h in
+    let cases : (o < prev) ⊎ ((prev < suc o) × (length b < o)) ⊎ ((prev < suc o) × (o < suc (length b))) = omega in
+    elim cases [ inl low ↦ absurd (grind (e, low, ok)) | inr rest ↦ elim rest [
+      inl high ↦ absurd (grind (e, high, ok))
+    | inr fits ↦ let more : list_table d b (h + 4) o false ≡ true = grind (e, fits, ok) in
+        let nx = table_next d b (h + 4) o fits.1 more in (fits.0, fits.1, more, nx.0, nx.1) ] ]
+
+-- Fields in place that read are not refused.
+pub inline_quiet : (d : List Schema) (b : List ℕ) (h : ℕ) → InlineReads d b h → list_inline d b h ≡ none
+inline_quiet [] b h ok = refl
+inline_quiet (s ∷ d) b h ok =
+    elim (fixed s) as (λ o. fixed s ≡ o → list_inline (s ∷ d) b h ≡ none) [
+      some n ↦ λ e. let r : (read_value s (take n (drop h b))).0 × InlineReads d b (h + n) = grind (e, ok) in
+        grind (e, accepted_kind s (take n (drop h b)) r.0, inline_quiet d b (h + n) r.1)
+    | none ↦ λ e. grind (e, inline_quiet d b (h + 4) (grind (e, ok))) ] refl
+
+-- ---- lists and vectors: items of one schema
+
+abbrev pub uniform_err : Schema → List (List ℕ) → Option ErrKind
+uniform_err s [] = none
+uniform_err s (x ∷ xs) = elim (decode_kind s x) [ some e ↦ some e | none ↦ uniform_err s xs ]
+
+pub uniform_parts_err : (p s : Schema) (i : ℕ) (xs : List (List ℕ)) → ((j : ℕ) → j < length xs → child p (i + j) ≡ some s) →
+    decode_parts_err (smaller_kind p) p i xs ≡ uniform_err s xs
+uniform_parts_err p s i [] all = refl
+uniform_parts_err p s i (x ∷ xs) all =
+    let here : child p i ≡ some s = grind (all 0 omega) in
+    let kid = kind_child p s (child_smaller p i s here) in
+    grind (here, kid, uniform_parts_err p s (suc i) xs (λ j lt. grind (all (suc j) omega)))
+
+split_len : (p : ℕ) (qs b : List ℕ) → length (split p qs b) ≡ length qs
+split_len p [] b = refl
+split_len p (q ∷ qs) b = ap suc (split_len q qs (drop (q - p) b))
+
+pointers_interleave : (n : ℕ) (h : List ℕ) (vs : List (List ℕ)) → length vs ≡ n → length (interleave (pointers n) h vs) ≡ n
+pointers_interleave zero h vs size = refl
+pointers_interleave (suc n) h [] size = absurd (grind (size))
+pointers_interleave (suc n) h (v ∷ vs) size = ap suc (pointers_interleave n (drop 4 h) vs (grind (size)))
+
+pointers_starts : (n : ℕ) (h : List ℕ) → length (starts (pointers n) h) ≡ n
+pointers_starts zero h = refl
+pointers_starts (suc n) h = ap suc (pointers_starts n (drop 4 h))
+
+pub parse_pointers_count : (n : ℕ) (b : List ℕ) → length (parse_fields (pointers n) b) ≡ n
+parse_pointers_count n b =
+    let hp = head_size (pointers n) in let st = starts (pointers n) (take hp b) in
+    let qs = drop 1 (st ++ [ length b ]) in
+    let size : length qs ≡ n = grind (length-drop 1 (st ++ [ length b ]), length-append st [ length b ], pointers_starts n (take hp b)) in
+    pointers_interleave n (take hp b) (split hp qs (drop hp b)) (split_len hp qs (drop hp b) ∙ size)
+
+pub list_fixed_kind : (s : Schema) (m w : ℕ) (b : List ℕ) → Valid s → fixed s ≡ some w → 0 < w → length b < 2 ^ 32 →
+    decode_kind (list_of s m) b ≡ cond (countable_ok (some w) m b) (uniform_err s (rows w (length b / w) b)) (some err_length)
+list_fixed_kind s m w b valid hit pos small =
+    let p = list_of s m in let n = length b / w in
+    elim (countable_ok (some w) m b) as (λ c. countable_ok (some w) m b ≡ c →
+        decode_kind p b ≡ cond c (uniform_err s (rows w n b)) (some err_length)) [
+      true ↦ λ yes.
+        let count = (countable_ok_iff (some w) m b).0 yes in
+        let sh = list_fixed_shape s m w b valid hit count in
+        let ss = widths (field_widths p n) in
+        let accept : accept_fields_ok ss b ≡ true = (accept_fields_ok_iff ss b).1 sh.1 in
+        let size : length b ≡ n * w = grind (div-add-mod' (length b) w, count) in
+        let head : head_size ss ≡ n * w = grind (homogeneous p s n (λ j lt. grind (count_bound (some w) m b count)), hit, fixed_width w n) in
+        let items = uniform_parts_err p s 0 (rows w n b) (λ j lt. grind (rows_length w n b, count_bound (some w) m b count)) in
+        grind (hit, yes, sh.0, accept, size, head, items)
+    | false ↦ λ no. grind (hit, no) ] refl
+
+pub vector_fixed_kind : (s : Schema) (k w : ℕ) (b : List ℕ) → fixed s ≡ some w → length b < 2 ^ 32 →
+    decode_kind (vector_of s k) b ≡ cond (eqb (length b) (w * k)) (uniform_err s (rows w k b)) (some err_length)
+vector_fixed_kind s k w b hit small =
+    let p = vector_of s k in
+    let cases : (length b ≡ w * k) ⊎ (length b ≢ w * k) = grind in
+    elim cases [
+      inl size ↦
+        let sh = vector_fixed_shape s k w b hit size in
+        let ss = widths (field_widths p k) in
+        let accept : accept_fields_ok ss b ≡ true = (accept_fields_ok_iff ss b).1 sh.1 in
+        let head : head_size ss ≡ k * w = grind (homogeneous p s k (λ j lt. grind), hit, fixed_width w k) in
+        let items = uniform_parts_err p s 0 (rows w k b) (λ j lt. grind (rows_length w k b)) in
+        grind (hit, size, sh.0, accept, head, items, mul_comm w k)
+    | inr other ↦ grind (hit, other) ]
+
+pub list_var_kind : (s : Schema) (m : ℕ) (b : List ℕ) → Valid s → fixed s ≡ none → length b < 2 ^ 32 →
+    let n = list_count none b in
+    decode_kind (list_of s m) b ≡ cond (countable_ok none m b)
+        (cond (accept_fields_ok (pointers n) b) (uniform_err s (parse_fields (pointers n) b)) (some err_offset))
+        (some (list_count_err none m b))
+list_var_kind s m b valid hit small =
+    let p = list_of s m in let n = list_count none b in
+    elim (countable_ok none m b) as (λ c. countable_ok none m b ≡ c → decode_kind p b ≡ cond c
+        (cond (accept_fields_ok (pointers n) b) (uniform_err s (parse_fields (pointers n) b)) (some err_offset))
+        (some (list_count_err none m b))) [
+      true ↦ λ yes.
+        let count = (countable_ok_iff none m b).0 yes in
+        let sh = list_var_shape s m b valid hit count in
+        let room : 4 * n < suc (length b) = grind (count) in
+        let items = uniform_parts_err p s 0 (parse_fields (pointers n) b)
+            (λ j lt. grind (count_bound none m b count, parse_pointers_count n b)) in
+        grind (hit, yes, sh.0, room, table_width n, items)
+    | false ↦ λ no. grind (hit, no) ] refl
+
+pub vector_var_kind : (s : Schema) (k : ℕ) (b : List ℕ) → fixed s ≡ none → length b < 2 ^ 32 →
+    decode_kind (vector_of s k) b ≡ cond (ltb (length b) (4 * k)) (some err_length)
+        (cond (accept_fields_ok (pointers k) b) (uniform_err s (parse_fields (pointers k) b)) (some err_offset))
+vector_var_kind s k b hit small =
+    let p = vector_of s k in
+    let same : widths (field_widths p k) ≡ pointers k = grind (homogeneous p s k (λ j lt. grind), hit) in
+    let items = uniform_parts_err p s 0 (parse_fields (pointers k) b) (λ j lt. grind (parse_pointers_count k b)) in
+    grind (hit, same, table_width k, items)
+
+pub one_plus_positive : (n : ℕ) → Positive (some (1 + n))
+one_plus_positive n = omega
+
+-- A vector of items of a fixed width is that wide, `n` times over.
+pub vector_positive : (s : Schema) (n : ℕ) → 0 < n → Positive (fixed s) → Positive (fixed (vector_of s n))
+vector_positive s n pos ps =
+    elim (fixed s) as (λ o. fixed s ≡ o → Positive o → Positive (fixed (vector_of s n))) [
+      some w ↦ λ e p. grind (e, p, pos)
+    | none ↦ λ e p. grind (e) ] refl ps
+
+-- ---- the loops over items
+
+-- Rows of width `w` checked so far: `rest` is still to check.
+abbrev pub CheckRows : Schema → ℕ → List ℕ → List ℕ → Type 0
+CheckRows s w b rest =
+    let all = rows w (length b / w) b in let tail = rows w (length rest / w) rest in
+    (length rest % w ≡ 0) × (length rest < suc (length b)) × (uniform_err s all ≡ uniform_err s tail) ×
+    ((uniform_reads s tail).0 → (uniform_reads s all).0)
+
+pub rows_start : (s : Schema) (w : ℕ) (b : List ℕ) → length b % w ≡ 0 → CheckRows s w b b
+rows_start s w b rem = (rem, omega, refl, λ ok. ok)
+
+pub rows_next : (s : Schema) (w : ℕ) (b rest : List ℕ) → 0 < w → 0 < length rest → CheckRows s w b rest →
+    (w < suc (length rest)) × ((read_value s (take w rest)).0 → CheckRows s w b (drop w rest)) ×
+    ((e : ErrKind) → decode_kind s (take w rest) ≡ some e → uniform_err s (rows w (length b / w) b) ≡ some e)
+rows_next s w b rest pos nonempty (rem, inside, err, reads) =
+    let st = rows_step w rest pos rem nonempty in
+    (st.2,
+     λ ok. (st.1, grind (length-drop w rest, inside), grind (err, st.0, accepted_kind s (take w rest) ok),
+        λ tail. reads (rw (st.0) (ok, tail))),
+     λ e bad. grind (err, st.0, bad))
+
+pub rows_end : (s : Schema) (w : ℕ) (b rest : List ℕ) → CheckRows s w b rest → length rest ≡ 0 →
+    (uniform_reads s (rows w (length b / w) b)).0
+rows_end s w b rest (rem, inside, err, reads) empty = reads (grind (empty))
+
+-- A list's offsets checked so far: the `k`-th is `prev`.
+abbrev pub ItemsTable : ℕ → List ℕ → ℕ → ℕ → Type 0
+ItemsTable n b k prev =
+    let T = item_ends n b in
+    (k < n) × (prev ≡ get_or T k 0) × (prev < suc (length b)) × (4 * n < suc (length b)) × (get_or T 0 0 ≡ 4 * n) ×
+    (Framed (4 * n) (drop 1 T) (drop (4 * n) b) ↔ Framed prev (drop (suc k) T) (drop prev b))
+
+pub table_start : (n : ℕ) (b : List ℕ) → 0 < n → 4 * n < suc (length b) → get_or (item_ends n b) 0 0 ≡ 4 * n →
+    ItemsTable n b 0 (4 * n)
+table_start n b pos room first = (pos, sym first, room, room, first, ((λ f. f), (λ f. f)))
+
+pub table_step : (n : ℕ) (b : List ℕ) (k prev next : ℕ) → ItemsTable n b k prev → suc k < n →
+    next ≡ at4 b (4 * (k + 1)) → prev < suc next → next < suc (length b) → ItemsTable n b (k + 1) next
+table_step n b k prev next inv lt at lo hi =
+    let e : next ≡ get_or (item_ends n b) (suc k) 0 = grind (at, item_end_inner n k b lt inv.3) in
+    let adv = framed_advance n b k (k + 1) prev next omega lt inv.2 e lo hi in
+    (grind (lt), grind (e), hi, inv.3, inv.4, (λ f. adv.0 (inv.5.0 f), λ g. inv.5.1 (adv.1 g)))
+
+pub table_bad : (n : ℕ) (b : List ℕ) (k prev next : ℕ) → ItemsTable n b k prev → suc k < n →
+    next ≡ at4 b (4 * (k + 1)) → (next < prev) ⊎ (length b < next) → accept_fields_ok (pointers n) b ≡ false
+table_bad n b k prev next inv lt at out =
+    let e : next ≡ get_or (item_ends n b) (suc k) 0 = grind (at, item_end_inner n k b lt inv.3) in
+    let bad : AcceptFields (pointers n) b → ⊥ = λ acc.
+        let a = accepted_pointers n b acc in
+        let r = framed_refuse n b k prev next lt inv.2 e (inv.5.0 a.2) in
+        elim out [ inl low ↦ absurd (omega only (low, r.0)) | inr high ↦ absurd (omega only (high, r.1)) ] in
+    elim (accept_fields_ok (pointers n) b) as (λ c. accept_fields_ok (pointers n) b ≡ c → c ≡ false) [
+      true ↦ λ yes. absurd (bad ((accept_fields_ok_iff (pointers n) b).0 yes)) | false ↦ λ no. refl ] refl
+
+pub table_done : (n : ℕ) (b : List ℕ) (k prev : ℕ) → ItemsTable n b k prev → n < suc (suc k) → AcceptFields (pointers n) b
+table_done n b k prev inv last =
+    let T = item_ends n b in
+    let kn : suc k ≡ n = omega only (inv.0, last) in
+    let tail : drop (suc k) T ≡ [ length b ] = grind (item_ends_last n b (omega only (inv.0)), kn) in
+    let fr = subst (λ v. Framed prev v (drop prev b)) (sym tail) (framed_end prev b inv.2) in
+    accept_pointers n b inv.3 inv.4 (inv.5.1 fr)
+
+-- A list's items checked so far: the `i`-th starts at `start`.
+abbrev pub ItemsWalk : Schema → ℕ → List ℕ → ℕ → ℕ → Type 0
+ItemsWalk s n b i start =
+    let T = item_ends n b in let xs = parse_fields (pointers n) b in
+    let ys = split start (drop (suc i) T) (drop start b) in
+    (i < suc n) × (i + length ys ≡ n) × Listed n b i start ys × AcceptFields (pointers n) b ×
+    (uniform_err s xs ≡ uniform_err s ys) × ((uniform_reads s ys).0 → (uniform_reads s xs).0)
+
+pub walk_items_start : (s : Schema) (n : ℕ) (b : List ℕ) → AcceptFields (pointers n) b → ItemsWalk s n b 0 (4 * n)
+walk_items_start s n b acc =
+    let l0 = listed_start n b acc in
+    let count = parse_pointers_count n b in
+    (omega, grind (l0.parts, count), subst (λ v. Listed n b 0 (4 * n) v) l0.parts l0, acc, grind (l0.parts), λ ok. subst (λ v. (uniform_reads s v).0) (sym l0.parts) ok)
+
+-- The next item runs from `start` to the next offset, or to the end after the last.
+pub walk_items_next : (s : Schema) (n : ℕ) (b : List ℕ) (i start e : ℕ) → ItemsWalk s n b i start → i < n →
+    e ≡ cond (ltb (i + 1) n) (at4 b (4 * (i + 1))) (length b) →
+    (start < suc e) × (e < suc (length b)) ×
+    ((read_value s (take (e - start) (drop start b))).0 → ItemsWalk s n b (suc i) e) ×
+    ((k : ErrKind) → decode_kind s (take (e - start) (drop start b)) ≡ some k → uniform_err s (parse_fields (pointers n) b) ≡ some k)
+walk_items_next s n b i start e (le, count, listed, acc, err, reads) lt at =
+    let T = item_ends n b in
+    let ys = split start (drop (suc i) T) (drop start b) in
+    let hd = listed_head n b i start ys listed (omega only (count, lt)) in
+    let fits = (accepted_pointers n b acc).0 in
+    let end_e : e ≡ get_or T (suc i) 0 =
+        let cases : (suc i < n) ⊎ (n ≡ suc i) = omega in
+        elim cases [ inl inner ↦ grind (at, inner, item_end_inner n i b inner fits)
+                   | inr last ↦ grind (at, last, item_end_last n b) ] in
+    let x = take (e - start) (drop start b) in
+    let rest = split e (drop (suc (suc i)) T) (drop e b) in
+    let shape : ys ≡ x ∷ rest = grind (hd.2, end_e) in
+    (grind (hd.0, end_e), grind (hd.1, end_e),
+     λ ok. (omega only (lt), grind (count, shape), subst (λ v. Listed n b (suc i) v rest) (sym end_e) (grind (hd.3, end_e)), acc,
+            grind (err, shape, accepted_kind s x ok), λ tail. reads (rw (shape) (ok, tail))),
+     λ k bad. grind (err, shape, bad))
+
+pub walk_items_end : (s : Schema) (n : ℕ) (b : List ℕ) (i start : ℕ) → ItemsWalk s n b i start → n < suc i →
+    (uniform_reads s (parse_fields (pointers n) b)).0
+walk_items_end s n b i start (le, count, listed, acc, err, reads) done =
+    reads (grind (count, le, done, length-eq-zero_iff (split start (drop (suc i) (item_ends n b)) (drop start b))))
+
+-- ---- a list's or a vector's check, in the pieces its code takes
+
+pub list_fixed_ok : (s : Schema) (m w : ℕ) (b : List ℕ) → Valid (list_of s m) → fixed s ≡ some w → 0 < w → length b < 2 ^ 32 →
+    length b % w ≡ 0 → length b / w < suc m →
+    ((uniform_reads s (rows w (length b / w) b)).0 → (read_value (list_of s m) b).0) ×
+    (decode_kind (list_of s m) b ≡ uniform_err s (rows w (length b / w) b))
+list_fixed_ok s m w b valid hit pos small rem le =
+    let count : Countable (some w) m b = (pos, rem, le) in
+    let r = read_list_fixed s m w b valid.0 hit pos in
+    (λ each. r.0.1 count small each,
+     grind (list_fixed_kind s m w b valid.0 hit pos small, (countable_ok_iff (some w) m b).1 count))
+
+pub list_var_ok : (s : Schema) (m : ℕ) (b : List ℕ) → Valid (list_of s m) → fixed s ≡ none → length b < 2 ^ 32 →
+    3 < length b → 0 < at4 b 0 → at4 b 0 < suc (length b) → at4 b 0 % 4 ≡ 0 → at4 b 0 / 4 < suc m →
+    let c = at4 b 0 / 4 in let xs = parse_fields (pointers c) b in
+    ((AcceptFields (pointers c) b × (uniform_reads s xs).0) → (read_value (list_of s m) b).0) ×
+    (decode_kind (list_of s m) b ≡ cond (accept_fields_ok (pointers c) b) (uniform_err s xs) (some err_offset))
+list_var_ok s m b valid hit small long pos inside rem le =
+    let first : first_start b ≡ at4 b 0 = refl in
+    let count : Countable none m b = inr (long, pos, inside, rem, le) in
+    let r = read_list_var s m b valid hit in
+    (λ acc. r.0.1 count acc.0 small acc.1,
+     grind (list_var_kind s m b valid.0 hit small, (countable_ok_iff none m b).1 count))
+
+pub vector_fixed_ok : (s : Schema) (k w : ℕ) (b : List ℕ) → Valid (vector_of s k) → fixed s ≡ some w → 0 < w → length b < 2 ^ 32 →
+    length b ≡ w * k →
+    (length b / w ≡ k) × (length b % w ≡ 0) ×
+    ((uniform_reads s (rows w k b)).0 → (read_value (vector_of s k) b).0) ×
+    (decode_kind (vector_of s k) b ≡ uniform_err s (rows w k b))
+vector_fixed_ok s k w b valid hit pos small size =
+    let r = read_vector_fixed s k w b valid hit pos in
+    (grind (size, mul-div_cancel_left k pos), grind (size, mul-mod_right w k),
+     λ each. r.0.1 size small each,
+     grind (vector_fixed_kind s k w b hit small, size))
+
+-- A vector of items of variable size reads its parts, where its offsets frame them.
+pub read_vector_var : (s : Schema) (k : ℕ) (b : List ℕ) → Valid (vector_of s k) → fixed s ≡ none → length b < 2 ^ 32 →
+    4 * k < suc (length b) → AcceptFields (pointers k) b → (uniform_reads s (parse_fields (pointers k) b)).0 →
+    (read_value (vector_of s k) b).0
+read_vector_var s k b valid hit small room acc each =
+    let p = vector_of s k in
+    let all : (j : ℕ) → j < k → child p j ≡ some s = λ j lt. grind in
+    let same : widths (field_widths p k) ≡ pointers k = grind (homogeneous p s k all, hit) in
+    let parts = parse_fields (pointers k) b in
+    let count = parse_pointers_count k b in
+    let reads = uniform_parts_read p s 0 parts (λ j lt. grind (all j (omega only (lt, count)))) in
+    rw (hit) (small, rw (hit) at valid, tt, (omega only (room), uniform_children p s k valid.1 all, rw (same) acc, rw (same, reads) each))
+
+pub vector_var_ok : (s : Schema) (k : ℕ) (b : List ℕ) → Valid (vector_of s k) → fixed s ≡ none → length b < 2 ^ 32 →
+    4 * k < suc (length b) → at4 b 0 ≡ 4 * k →
+    let xs = parse_fields (pointers k) b in
+    (get_or (item_ends k b) 0 0 ≡ 4 * k) ×
+    ((AcceptFields (pointers k) b × (uniform_reads s xs).0) → (read_value (vector_of s k) b).0) ×
+    (decode_kind (vector_of s k) b ≡ cond (accept_fields_ok (pointers k) b) (uniform_err s xs) (some err_offset))
+vector_var_ok s k b valid hit small room first =
+    let ends : get_or (item_ends k b) 0 0 ≡ 4 * k = grind (item_end_first k b valid.0 room, first) in
+    (ends, λ acc. read_vector_var s k b valid hit small room acc.0 acc.1,
+     grind (vector_var_kind s k b hit small, room))
+
+-- An offset table whose first offset is not the header's end is refused.
+pub vector_var_bad : (s : Schema) (k : ℕ) (b : List ℕ) → Valid (vector_of s k) → fixed s ≡ none → length b < 2 ^ 32 →
+    4 * k < suc (length b) → at4 b 0 ≢ 4 * k → decode_kind (vector_of s k) b ≡ some err_offset
+vector_var_bad s k b valid hit small room other =
+    let bad : AcceptFields (pointers k) b → ⊥ = λ acc. let a = accepted_pointers k b acc in
+        other (grind (a.1, item_end_first k b valid.0 room)) in
+    let no : accept_fields_ok (pointers k) b ≡ false =
+        elim (accept_fields_ok (pointers k) b) as (λ c. accept_fields_ok (pointers k) b ≡ c → c ≡ false) [
+          true ↦ λ yes. absurd (bad ((accept_fields_ok_iff (pointers k) b).0 yes)) | false ↦ λ n. refl ] refl in
+    grind (vector_var_kind s k b hit small, room, no)
+
+-- ---- progressive types read and refuse as the type inside them
+
+abbrev pub unwrap : Schema → Schema
+unwrap (progressive_of s _) = s
+unwrap s = s
+
+pub unwrap_kind : (s : Schema) (b : List ℕ) → decode_kind s b ≡ decode_kind (unwrap s) b
+unwrap_kind (progressive_of t mask) b =
+    let p = progressive_of t mask in
+    let kid = kind_child p t omega in
+    let cases : (length b < 2 ^ 32) ⊎ (2 ^ 32 < suc (length b)) = omega in
+    elim cases [ inl small ↦ grind (kid, small) | inr big ↦ grind (kid, big) ]
+unwrap_kind s b = refl
+
+pub unwrap_read : (s : Schema) (b : List ℕ) → Valid s → (read_value (unwrap s) b).0 →
+    (read_value s b).0 × ((read_value s b).1 ≡ (read_value (unwrap s) b).1)
+unwrap_read (progressive_of t mask) b valid ok =
+    let p = progressive_of t mask in
+    let kid = read_child p t omega in
+    let r : (read_value t b).0 = ok in
+    let size : length b < 2 ^ 32 = grind (r) in
+    let width : elim (fixed t) [ none ↦ Unit {0} | some w ↦ length b ≡ w ] = grind (r) in
+    (grind (kid, size, valid, width, r), grind (kid))
+unwrap_read s b valid ok = (ok, refl)
+
+pub unwrap_valid : (s : Schema) → Valid s → Valid (unwrap s)
+unwrap_valid (progressive_of t mask) v = v.1
+unwrap_valid s v = v
+
+pub unwrap_fixed : (s : Schema) → fixed s ≡ fixed (unwrap s)
+unwrap_fixed (progressive_of t mask) = refl
+unwrap_fixed s = refl
+
+pub unwrap_container : (s : Schema) (d : List Schema) → unwrap s ≡ container (members d) → is_none_option s ≡ false
+unwrap_container (progressive_of t mask) d e = refl
+unwrap_container s d e = grind (e)
+
+-- A valid container of members of positive width has a positive width.
+pub container_positive : (d : List Schema) → Valid (container (members d)) → Wide d → Positive (fixed (members d))
+container_positive d valid wide =
+    elim (fixed (members d)) as (λ o. fixed (members d) ≡ o → Positive o) [
+      some w ↦ λ e. let hw = fixed_head d w e in let count = wide_head d wide in
+        let nonempty : 0 < length d = grind (valid.0) in grind (hw, count, nonempty)
+    | none ↦ λ e. tt ] refl
+
+pub unwrap_back : (s : Schema) (b : List ℕ) → (read_value s b).0 → (read_value (unwrap s) b).0
+unwrap_back (progressive_of t mask) b ok =
+    let kid = read_child (progressive_of t mask) t omega in grind (kid, ok)
+unwrap_back s b ok = ok
+
+-- A named type's width: positive, as its members' widths are.
+pub named_positive : (s : Schema) (d : List Schema) → unwrap s ≡ container (members d) → Valid s →
+    (Valid (members d) → Wide d) → Positive (fixed s)
+named_positive s d shape valid wide =
+    let v : Valid (container (members d)) = rw (shape) at (unwrap_valid s valid) in
+    rw (unwrap_fixed s, shape) (container_positive d v (wide v.1))
+
+-- ---- a field, where it lies
+
+-- The offsets from `h` on are in order: each part at an offset ends no lower than it starts, and within the bytes.
+abbrev pub Ordered : List Schema → List ℕ → ℕ → Type 0
+Ordered [] b h = Unit {0}
+Ordered (s ∷ ss) b h = elim (fixed s) [
+    some n ↦ Ordered ss b (h + n)
+  | none ↦ (at4 b h < suc (list_next ss b (h + 4))) × (list_next ss b (h + 4) < suc (length b)) × Ordered ss b (h + 4) ]
+
+pub table_ordered : (d : List Schema) (b : List ℕ) (h prev : ℕ) → prev < suc (length b) → list_table d b h prev false ≡ true → Ordered d b h
+table_ordered [] b h prev le ok = tt
+table_ordered (s ∷ d) b h prev le ok =
+    elim (fixed s) as (λ o. fixed s ≡ o → Ordered (s ∷ d) b h) [
+      some n ↦ λ e. grind (e, table_ordered d b (h + n) prev le (grind (e, ok)))
+    | none ↦ λ e. let tp = table_pointer s d b h prev e ok in
+        grind (e, tp.3, tp.4, table_ordered d b (h + 4) (at4 b h) tp.1 tp.2) ] refl
+
+-- Member `i`'s part, walking from `h`.
+abbrev pub list_part : List Schema → List ℕ → ℕ → ℕ → List ℕ
+list_part [] b h i = []
+list_part (s ∷ ss) b h zero = elim (fixed s) [
+    some n ↦ take n (drop h b)
+  | none ↦ let o = at4 b h in take (list_next ss b (h + 4) - o) (drop o b) ]
+list_part (s ∷ ss) b h (suc i) = elim (fixed s) [ some n ↦ list_part ss b (h + n) i | none ↦ list_part ss b (h + 4) i ]
+
+abbrev pub nth_value : Value → ℕ → Value
+nth_value (more_values v vs) zero = v
+nth_value (more_values v vs) (suc i) = nth_value vs i
+nth_value _ _ = none_value
+
+-- Field `i` of a container's value.
+abbrev pub field_value : Value → ℕ → Value
+field_value (sequence vs) i = nth_value vs i
+field_value _ _ = none_value
+
+pub walk_field : (d : List Schema) (b : List ℕ) (h t : ℕ) (ys : List (List ℕ)) (i : ℕ) (s : Schema) → Walk d b h t ys →
+    (field_reads ys d).0 → get_elem? d i ≡ some s →
+    (read_value s (list_part d b h i)).0 × (nth_value (values (field_reads ys d).1) i ≡ (read_value s (list_part d b h i)).1)
+walk_field [] b h t ys i s w ok hit = absurd (grind (hit))
+walk_field (r ∷ d) b h t [] i s w ok hit = absurd (walk_nil r d b h t w)
+walk_field (r ∷ d) b h t (y ∷ ys) zero s w ok hit =
+    elim (fixed r) as (λ o. fixed r ≡ o → (read_value s (list_part (r ∷ d) b h zero)).0 ×
+        (nth_value (values (field_reads (y ∷ ys) (r ∷ d)).1) zero ≡ (read_value s (list_part (r ∷ d) b h zero)).1)) [
+      some n ↦ λ e. let st = walk_inline r d b h t n y ys e w in grind (e, hit, st.0, ok)
+    | none ↦ λ e. let st = walk_pointer r d b h t y ys e w in grind (e, hit, st.0, st.3, ok) ] refl
+walk_field (r ∷ d) b h t (y ∷ ys) (suc i) s w ok hit =
+    elim (fixed r) as (λ o. fixed r ≡ o → (read_value s (list_part (r ∷ d) b h (suc i))).0 ×
+        (nth_value (values (field_reads (y ∷ ys) (r ∷ d)).1) (suc i) ≡ (read_value s (list_part (r ∷ d) b h (suc i))).1)) [
+      some n ↦ λ e. let st = walk_inline r d b h t n y ys e w in
+        grind (e, walk_field d b (h + n) t ys i s st.1 ok.1 hit)
+    | none ↦ λ e. let st = walk_pointer r d b h t y ys e w in
+        grind (e, walk_field d b (h + 4) (list_next d b (h + 4)) ys i s st.4 ok.1 hit) ] refl
+
+-- A container that reads: its offsets are in order, and each field reads from its part, as the container's value says.
+pub read_field : (d : List Schema) (b : List ℕ) (i : ℕ) (s : Schema) → (read_value (container (members d)) b).0 →
+    get_elem? d i ≡ some s →
+    (head_size (member_slots d) < suc (length b)) × Ordered d b 0 ×
+    (read_value s (list_part d b 0 i)).0 × (field_value (read_value (container (members d)) b).1 i ≡ (read_value s (list_part d b 0 i)).1)
+read_field d b i s ok hit =
+    let sl = member_slots d in let hp = head_size sl in
+    let at = read_struct_at d b (parse_fields sl b) (grind (member_slots_struct d)) in
+    let parts = at.0.0 ok in
+    let acc : AcceptFields sl b = grind (parts.3.2, member_slots_struct d) in
+    let room : hp < suc (length b) = acc.0 in
+    let table : list_table d b 0 hp true ≡ true = grind (accept_table d b room, (accept_fields_ok_iff sl b).1 acc) in
+    let f = walk_field d b 0 hp (parse_fields sl b) i s (walk_top d b acc) parts.3.3 hit in
+    (room, table_ordered d b 0 hp room (table_relax d b 0 hp room table), f.0, grind (at.1, f.1))
+
+-- A named type is valid exactly when its members are valid fields of a positive width below 2 ^ 32.
+pub named_valid : (s : Schema) (d : List Schema) → unwrap s ≡ container (members d) → (Valid (unwrap s) → Valid s) →
+    (Valid (members d) → Wide d) →
+    ((Valid s × (is_none_option s ≡ false)) ↔
+        ((Valid (members d) × (has_none (members d) ≡ false)) × (0 < section_size (members d)) × (section_size (members d) < 2 ^ 32)))
+named_valid s d shape wrap wide =
+    (λ v. let c : Valid (container (members d)) = rw (shape) at (unwrap_valid s v.0) in
+        let w = wide c.1 in let count = wide_head d w in
+        let nonempty : 0 < length d = grind (c.0) in
+        ((c.1, c.3), grind (section_head d, count, nonempty), c.2),
+     λ r. (wrap (rw (shape) (container_valid d r.0.0 r.0.1 r.1 r.2)), unwrap_container s d shape))
+
+pub part_next : (s : Schema) (ss : List Schema) (b : List ℕ) (h i : ℕ) → 0 < i →
+    list_part (s ∷ ss) b h i ≡ elim (fixed s) [ some n ↦ list_part ss b (h + n) (i - 1) | none ↦ list_part ss b (h + 4) (i - 1) ]
+part_next s ss b h zero pos = absurd (omega only pos)
+part_next s ss b h (suc i) pos = grind
+
+-- ---- items of a list or a vector
+
+abbrev pub value_count : Value → ℕ
+value_count (more_values v vs) = suc (value_count vs)
+value_count _ = 0
+
+-- How many items a sequence's value has.
+abbrev pub item_count : Value → ℕ
+item_count (sequence vs) = value_count vs
+item_count _ = 0
+
+-- The items of a sequence's value.
+abbrev pub item_value : Value → ℕ → Value
+item_value (sequence vs) i = nth_value vs i
+item_value _ _ = none_value
+
+pub uniform_count : (s : Schema) (xs : List (List ℕ)) → value_count (values (uniform_reads s xs).1) ≡ length xs
+uniform_count s [] = refl
+uniform_count s (x ∷ xs) = ap suc (uniform_count s xs)
+
+pub uniform_item : (s : Schema) (xs : List (List ℕ)) (i : ℕ) (x : List ℕ) → (uniform_reads s xs).0 → get_elem? xs i ≡ some x →
+    (read_value s x).0 × (nth_value (values (uniform_reads s xs).1) i ≡ (read_value s x).1)
+uniform_item s [] i x ok hit = absurd (grind (hit))
+uniform_item s (y ∷ xs) zero x ok hit = grind (hit, ok)
+uniform_item s (y ∷ xs) (suc i) x ok hit = uniform_item s xs i x ok.1 hit
+
+-- Row `i` of rows `w` wide.
+pub rows_at : (w n : ℕ) (b : List ℕ) (i : ℕ) → i < n → get_elem? (rows w n b) i ≡ some (take w (drop (i * w) b))
+rows_at w zero b i lt = absurd (omega only lt)
+rows_at w (suc n) b zero lt = grind
+rows_at w (suc n) b (suc i) lt =
+    let ih = rows_at w n (drop w b) i (omega only lt) in
+    grind (ih, drop-drop (i * w) w b, suc-mul i w)
+
+-- A list of items `w` wide that reads: how many, and each item where it lies.
+pub list_rows_value : (s : Schema) (m w : ℕ) (b : List ℕ) → Valid s → fixed s ≡ some w → 0 < w → (read_value (list_of s m) b).0 →
+    let v = (read_value (list_of s m) b).1 in
+    (length b % w ≡ 0) × (item_count v ≡ length b / w) ×
+    ((i : ℕ) → i < length b / w → (read_value s (take w (drop (i * w) b))).0 × (item_value v i ≡ (read_value s (take w (drop (i * w) b))).1))
+list_rows_value s m w b valid hit pos ok =
+    let r = read_list_fixed s m w b valid hit pos in
+    let got = r.0.0 ok in
+    let eq = r.1 got.0 in
+    (got.0.1, grind (eq, uniform_count s (rows w (length b / w) b), rows_length w (length b / w) b),
+     λ i lt. let u = uniform_item s (rows w (length b / w) b) i (take w (drop (i * w) b)) got.1 (rows_at w (length b / w) b i lt) in
+        (u.0, grind (eq, u.1)))
+
+-- Item `j` from the `k`-th on of a list's items at offsets, between its two ends.
+listed_item : (n : ℕ) (b : List ℕ) (k t : ℕ) (ys : List (List ℕ)) (j : ℕ) → Listed n b k t ys → t ≡ get_or (item_ends n b) k 0 →
+    j < length ys →
+    let T = item_ends n b in
+    (get_or T (k + j) 0 < suc (get_or T (suc (k + j)) 0)) × (get_or T (suc (k + j)) 0 < suc (length b)) ×
+    (get_elem? ys j ≡ some (take (get_or T (suc (k + j)) 0 - get_or T (k + j) 0) (drop (get_or T (k + j) 0) b)))
+listed_item n b k t [] j l at lt = absurd (grind (lt))
+listed_item n b k t (y ∷ ys) zero l at lt =
+    let hd = listed_head n b k t (y ∷ ys) l omega in
+    (grind (hd.0, at), grind (hd.1), grind (hd.2, at))
+listed_item n b k t (y ∷ ys) (suc j) l at lt =
+    let T = item_ends n b in
+    let hd = listed_head n b k t (y ∷ ys) l omega in
+    let rest : ys ≡ split (get_or T (suc k) 0) (drop (suc (suc k)) T) (drop (get_or T (suc k) 0) b) = grind (hd.2) in
+    let l' = subst (λ v. Listed n b (suc k) (get_or T (suc k) 0) v) (sym rest) hd.3 in
+    let ih = listed_item n b (suc k) (get_or T (suc k) 0) ys j l' refl (grind (lt)) in
+    let same : suc k + j ≡ k + suc j = omega in
+    (grind (ih.0, same), grind (ih.1, same), grind (ih.2, same))
+
+-- A list of items at offsets that reads: how many, and each item between its offsets.
+pub list_var_value : (s : Schema) (m : ℕ) (b : List ℕ) → Valid (list_of s m) → fixed s ≡ none → (read_value (list_of s m) b).0 →
+    let v = (read_value (list_of s m) b).1 in let n = list_count none b in let T = item_ends n b in
+    (4 * n < suc (length b)) × (item_count v ≡ n) × (get_or T 0 0 ≡ 4 * n) × (0 < length b → 3 < length b) ×
+    ((i : ℕ) → i < n → (get_or T i 0 < suc (get_or T (suc i) 0)) × (get_or T (suc i) 0 < suc (length b)) ×
+        (read_value s (take (get_or T (suc i) 0 - get_or T i 0) (drop (get_or T i 0) b))).0 ×
+        (item_value v i ≡ (read_value s (take (get_or T (suc i) 0 - get_or T i 0) (drop (get_or T i 0) b))).1))
+list_var_value s m b valid hit ok =
+    let n = list_count none b in let T = item_ends n b in
+    let r = read_list_var s m b valid hit in
+    let got = r.0.0 ok in
+    let eq = r.1 got.0 in
+    let acc = got.1 in
+    let ap = accepted_pointers n b acc in
+    let xs = parse_fields (pointers n) b in
+    let count = parse_pointers_count n b in
+    let l0 = listed_start n b acc in
+    (ap.0, grind (eq, uniform_count s xs, count), ap.1, λ pos. elim got.0 [ inl e ↦ absurd (grind (e, pos)) | inr c ↦ c.0 ],
+     λ i lt.
+        let x = take (get_or T (suc i) 0 - get_or T i 0) (drop (get_or T i 0) b) in
+        let at = listed_item n b 0 (4 * n) xs i l0 (sym ap.1) (grind (count, lt)) in
+        let u = uniform_item s xs i x got.2 (grind (at.2)) in
+        (grind (at.0), grind (at.1), u.0, grind (eq, u.1)))
+
+-- A vector of items `w` wide that reads: each item where it lies.
+pub vector_rows_value : (s : Schema) (k w : ℕ) (b : List ℕ) → Valid (vector_of s k) → fixed s ≡ some w → 0 < w →
+    (read_value (vector_of s k) b).0 → let v = (read_value (vector_of s k) b).1 in
+    (length b ≡ w * k) × (item_count v ≡ k) ×
+    ((i : ℕ) → i < k → (read_value s (take w (drop (i * w) b))).0 × (item_value v i ≡ (read_value s (take w (drop (i * w) b))).1))
+vector_rows_value s k w b valid hit pos ok =
+    let r = read_vector_fixed s k w b valid hit pos in
+    let got = r.0.0 ok in
+    let eq = r.1 got.0 in
+    (got.0, grind (eq, uniform_count s (rows w k b), rows_length w k b),
+     λ i lt. let u = uniform_item s (rows w k b) i (take w (drop (i * w) b)) got.1 (rows_at w k b i lt) in
+        (u.0, grind (eq, u.1)))
+
+-- A vector of items at offsets that reads: each item between its offsets.
+pub vector_var_value : (s : Schema) (k : ℕ) (b : List ℕ) → Valid (vector_of s k) → fixed s ≡ none → (read_value (vector_of s k) b).0 →
+    let v = (read_value (vector_of s k) b).1 in let T = item_ends k b in
+    (4 * k < suc (length b)) × (item_count v ≡ k) ×
+    ((i : ℕ) → i < k → (get_or T i 0 < suc (get_or T (suc i) 0)) × (get_or T (suc i) 0 < suc (length b)) ×
+        (read_value s (take (get_or T (suc i) 0 - get_or T i 0) (drop (get_or T i 0) b))).0 ×
+        (item_value v i ≡ (read_value s (take (get_or T (suc i) 0 - get_or T i 0) (drop (get_or T i 0) b))).1))
+vector_var_value s k b valid hit ok =
+    let p = vector_of s k in let T = item_ends k b in
+    let all : (j : ℕ) → j < k → child p j ≡ some s = λ j lt. grind in
+    let same : widths (field_widths p k) ≡ pointers k = grind (homogeneous p s k all, hit) in
+    let xs = parse_fields (pointers k) b in
+    let count = parse_pointers_count k b in
+    let reads = uniform_parts_read p s 0 xs (λ j lt. grind (all j (omega only (lt, count)))) in
+    let got = rw (hit) at ok in
+    let acc : AcceptFields (pointers k) b = rw (same) at got.3.2 in
+    let each : (uniform_reads s xs).0 = rw (same, reads) at got.3.3 in
+    let eq : (read_value p b).1 ≡ sequence (values (uniform_reads s xs).1) = rw (same, reads) refl in
+    let ap = accepted_pointers k b acc in
+    let l0 = listed_start k b acc in
+    (ap.0, grind (eq, uniform_count s xs, count),
+     λ i lt.
+        let x = take (get_or T (suc i) 0 - get_or T i 0) (drop (get_or T i 0) b) in
+        let at = listed_item k b 0 (4 * k) xs i l0 (sym ap.1) (grind (count, lt)) in
+        let u = uniform_item s xs i x each (grind (at.2)) in
+        (grind (at.0), grind (at.1), u.0, grind (eq, u.1)))
+
+-- ---- an item's bytes, as the accessors cut them
+
+-- The `i`-th end of `n` items at offsets is the offset written at `4 * i`.
+pub end_at : (n i : ℕ) (b : List ℕ) → i < n → 4 * n < suc (length b) → get_or (item_ends n b) i 0 ≡ at4 b (4 * i)
+end_at n zero b lt fits = item_end_first n b lt fits
+end_at n (suc j) b lt fits = item_end_inner n j b lt fits
+
+-- The end after it: the next offset, or the end of the bytes after the last.
+pub end_next : (n i : ℕ) (b : List ℕ) → i < n → 4 * n < suc (length b) →
+    get_or (item_ends n b) (suc i) 0 ≡ cond (ltb (i + 1) n) (at4 b (4 * (i + 1))) (length b)
+end_next n i b lt fits =
+    let cases : (suc i < n) ⊎ (n ≡ suc i) = omega in
+    elim cases [ inl inner ↦ grind (item_end_inner n i b inner fits, inner)
+               | inr last ↦ grind (item_end_last n b, last) ]
+
+-- Item `i` of items `w` wide, in its bytes.
+pub fixed_item : (s : Schema) (w n i : ℕ) (b : List ℕ) → 0 < w → length b ≡ n * w → i < n →
+    (i * w + w < suc (length b))
+fixed_item s w n i b pos size lt =
+    let le : suc i * w ≤ n * w = mul-le-mul_right w (omega only lt) in
+    grind (le, suc-mul i w, size)
+
+-- Item `i` of `n` items at offsets: where it starts and ends, in its bytes.
+pub var_item : (n i : ℕ) (b : List ℕ) → i < n → 4 * n < suc (length b) →
+    let T = item_ends n b in let st = at4 b (4 * i) in let en = cond (ltb (i + 1) n) (at4 b (4 * (i + 1))) (length b) in
+    (4 * i + 4 < suc (length b)) × (i + 1 < n → 4 * (i + 1) + 4 < suc (length b)) ×
+    (get_or T i 0 ≡ st) × (get_or T (suc i) 0 ≡ en)
+var_item n i b lt fits = (omega, λ more. omega, end_at n i b lt fits, end_next n i b lt fits)
+
+pub vector_count : (s : Schema) (k : ℕ) (b : List ℕ) → Valid (vector_of s k) → Positive (fixed s) → (read_value (vector_of s k) b).0 →
+    item_count (read_value (vector_of s k) b).1 ≡ k
+vector_count s k b valid pos ok =
+    elim (fixed s) as (λ o. fixed s ≡ o → Positive o → item_count (read_value (vector_of s k) b).1 ≡ k) [
+      some w ↦ λ e p. (vector_rows_value s k w b valid e p ok).1
+    | none ↦ λ e p. (vector_var_value s k b valid e ok).1 ] refl pos
+
+-- ---- one pass over a list's items at offsets: each offset in order, each item as soon as its end is known
+
+-- The first `i` items between their ends.
+abbrev pub items_upto : ℕ → List ℕ → ℕ → List (List ℕ)
+items_upto n b zero = []
+items_upto n b (suc i) = items_upto n b i ++
+    [ take (get_or (item_ends n b) (suc i) 0 - get_or (item_ends n b) i 0) (drop (get_or (item_ends n b) i 0) b) ]
+
+pub uniform_err_snoc : (s : Schema) (xs : List (List ℕ)) (x : List ℕ) →
+    uniform_err s (xs ++ [ x ]) ≡ elim (uniform_err s xs) [ some e ↦ some e | none ↦ decode_kind s x ]
+uniform_err_snoc s [] x = elim (decode_kind s x) as (λ k. decode_kind s x ≡ k → uniform_err s [ x ] ≡ k) [
+    some e ↦ λ h. grind (h) | none ↦ λ h. grind (h) ] refl
+uniform_err_snoc s (y ∷ ys) x =
+    elim (decode_kind s y) as (λ k. decode_kind s y ≡ k → uniform_err s ((y ∷ ys) ++ [ x ]) ≡ elim (uniform_err s (y ∷ ys)) [ some e ↦ some e | none ↦ decode_kind s x ]) [
+      some e ↦ λ h. grind (h)
+    | none ↦ λ h. grind (h, uniform_err_snoc s ys x) ] refl
+
+pub uniform_reads_snoc : (s : Schema) (xs : List (List ℕ)) (x : List ℕ) →
+    (uniform_reads s xs).0 → (read_value s x).0 → (uniform_reads s (xs ++ [ x ])).0
+uniform_reads_snoc s [] x ok r = (r, tt)
+uniform_reads_snoc s (y ∷ ys) x ok r = (ok.0, uniform_reads_snoc s ys x ok.1 r)
+
+-- Items checked so far: none refused, and each reads; or the first refusal.
+abbrev pub ItemsSeen : Schema → List (List ℕ) → Option ErrKind → Type 0
+ItemsSeen s xs none = (uniform_err s xs ≡ none) × (uniform_reads s xs).0
+ItemsSeen s xs (some e) = uniform_err s xs ≡ some e
+
+pub seen_start : (s : Schema) → ItemsSeen s [] none
+seen_start s = (refl, tt)
+
+pub seen_quiet : (s : Schema) (xs : List (List ℕ)) (x : List ℕ) → ItemsSeen s xs none → (read_value s x).0 → ItemsSeen s (xs ++ [ x ]) none
+seen_quiet s xs x seen ok = (grind (uniform_err_snoc s xs x, seen.0, accepted_kind s x ok), uniform_reads_snoc s xs x seen.1 ok)
+
+pub seen_first : (s : Schema) (xs : List (List ℕ)) (x : List ℕ) (e : ErrKind) → ItemsSeen s xs none → decode_kind s x ≡ some e →
+    ItemsSeen s (xs ++ [ x ]) (some e)
+seen_first s xs x e seen bad = grind (uniform_err_snoc s xs x, seen.0, bad)
+
+pub seen_again : (s : Schema) (xs : List (List ℕ)) (x : List ℕ) (e : ErrKind) → ItemsSeen s xs (some e) → ItemsSeen s (xs ++ [ x ]) (some e)
+seen_again s xs x e seen = grind (uniform_err_snoc s xs x, seen)
+
+-- The items a walk has left, after the first `k`: with them, the first `k` are all `n` of them.
+items_rest : (n : ℕ) (b : List ℕ) (k t : ℕ) (ys : List (List ℕ)) → Listed n b k t ys → t ≡ get_or (item_ends n b) k 0 →
+    k + length ys ≡ n → items_upto n b k ++ ys ≡ items_upto n b n
+items_rest n b k t [] l at count = grind (count, append-nil (items_upto n b k))
+items_rest n b k t (y ∷ ys) l at count =
+    let T = item_ends n b in
+    let hd = listed_head n b k t (y ∷ ys) l omega in
+    let rest : ys ≡ split (get_or T (suc k) 0) (drop (suc (suc k)) T) (drop (get_or T (suc k) 0) b) = grind (hd.2) in
+    let first : y ≡ take (get_or T (suc k) 0 - get_or T k 0) (drop (get_or T k 0) b) = grind (hd.2, at) in
+    let l' = subst (λ v. Listed n b (suc k) (get_or T (suc k) 0) v) (sym rest) hd.3 in
+    let ih = items_rest n b (suc k) (get_or T (suc k) 0) ys l' refl (grind (count)) in
+    grind (ih, first, append_assoc (items_upto n b k) [ y ] ys)
+
+-- An accepted table's parts are the items between its ends.
+pub parse_items : (n : ℕ) (b : List ℕ) → AcceptFields (pointers n) b → parse_fields (pointers n) b ≡ items_upto n b n
+parse_items n b acc =
+    let l0 = listed_start n b acc in
+    let ap = accepted_pointers n b acc in
+    items_rest n b 0 (4 * n) (parse_fields (pointers n) b) l0 (sym ap.1) (grind (parse_pointers_count n b))
+
+-- One pass: the offsets so far in order (`Framed` from the `i`-th end on is what is left to check), and the items so
+-- far seen.
+abbrev pub OnePass : Schema → ℕ → List ℕ → ℕ → ℕ → Option ErrKind → Type 0
+OnePass s n b i start seen =
+    let T = item_ends n b in
+    (i < suc n) × (start ≡ get_or T i 0) × (start < suc (length b)) × (4 * n < suc (length b)) × (get_or T 0 0 ≡ 4 * n) ×
+    (Framed (4 * n) (drop 1 T) (drop (4 * n) b) ↔ Framed start (drop (suc i) T) (drop start b)) ×
+    ItemsSeen s (items_upto n b i) seen
+
+pub pass_start : (s : Schema) (n : ℕ) (b : List ℕ) → 0 < n → 4 * n < suc (length b) → get_or (item_ends n b) 0 0 ≡ 4 * n →
+    OnePass s n b 0 (4 * n) none
+pass_start s n b pos room first = (omega, sym first, room, room, first, ((λ f. f), (λ f. f)), seen_start s)
+
+-- The next item ends at the next offset, or at the end of the bytes after the last: where that end is in order, the
+-- pass goes on once the item is seen.
+pub pass_step : (s : Schema) (n : ℕ) (b : List ℕ) (i start e : ℕ) (seen seen' : Option ErrKind) → OnePass s n b i start seen →
+    i < n → e ≡ cond (ltb (i + 1) n) (at4 b (4 * (i + 1))) (length b) → start < suc e → e < suc (length b) →
+    let x = take (e - start) (drop start b) in
+    ItemsSeen s (items_upto n b i ++ [ x ]) seen' → OnePass s n b (suc i) e seen'
+pass_step s n b i start e seen seen' (le, at, inside, room, first, frame, items) lt end lo hi now =
+    let T = item_ends n b in
+    let ends : get_or T (suc i) 0 ≡ e = grind (end_next n i b lt room, end) in
+    let cases : (suc i < n) ⊎ (n ≡ suc i) = omega in
+    let fr : Framed (4 * n) (drop 1 T) (drop (4 * n) b) ↔ Framed e (drop (suc (suc i)) T) (drop e b) = elim cases [
+        inl inner ↦ let adv = framed_advance n b i (suc i) start e refl inner inside (grind (ends)) lo hi in
+            ((λ f. adv.0 (frame.0 f)), (λ g. frame.1 (adv.1 g)))
+      | inr last ↦
+            let tail : drop (suc i) T ≡ [ length b ] = grind (item_ends_last n b (omega only (last)), last) in
+            let e_len : e ≡ length b = grind (ends, item_end_last n b, last) in
+            let none_left : drop (suc (suc i)) T ≡ [] = grind (tail, drop-drop 1 (suc i) T) in
+            let here : Framed start (drop (suc i) T) (drop start b) = rw (tail) (framed_end start b inside) in
+            let there : Framed e (drop (suc (suc i)) T) (drop e b) = rw (none_left, e_len) (grind (length-drop (length b) b, length-eq-zero_iff (drop (length b) b))) in
+            ((λ f. there), (λ g. frame.1 here)) ] in
+    (omega only (lt), sym ends, hi, room, first, fr, grind (now, at, ends))
+
+-- An offset out of order: the table is refused.
+pub pass_bad : (s : Schema) (n : ℕ) (b : List ℕ) (i start next : ℕ) (seen : Option ErrKind) → OnePass s n b i start seen →
+    i + 1 < n → next ≡ at4 b (4 * (i + 1)) → (next < start) ⊎ (length b < next) → accept_fields_ok (pointers n) b ≡ false
+pass_bad s n b i start next seen (le, at, inside, room, first, frame, items) lt e out =
+    let inv : ItemsTable n b i start = (omega only (lt), at, inside, room, first, frame) in
+    table_bad n b i start next inv (omega only (lt)) e out
+
+-- After the last item: the table is accepted, and its parts are the items seen.
+pub pass_done : (s : Schema) (n : ℕ) (b : List ℕ) (i start : ℕ) (seen : Option ErrKind) → OnePass s n b i start seen → n < suc i →
+    AcceptFields (pointers n) b × ItemsSeen s (parse_fields (pointers n) b) seen
+pass_done s n b i start seen (le, at, inside, room, first, frame, items) done =
+    let T = item_ends n b in
+    let iz : i ≡ n = omega only (le, done) in
+    let tail : drop (suc i) T ≡ [] = grind (iz, drop_of_length-le T {i = suc n} (grind (length-append (starts (pointers n) (take (4 * n) b)) [ length b ], starts_length (pointers n) (take (4 * n) b), pointer_slots n))) in
+    let st : start ≡ length b = grind (at, iz, item_end_last n b) in
+    let fr : Framed start (drop (suc i) T) (drop start b) = rw (tail, st) (grind (length-drop (length b) b, length-eq-zero_iff (drop (length b) b))) in
+    let acc = accept_pointers n b room first (frame.1 fr) in
+    let all : ItemsSeen s (items_upto n b n) seen = subst (λ v. ItemsSeen s (items_upto n b v) seen) iz items in
+    (acc, rw (parse_items n b acc) all)
