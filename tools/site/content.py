@@ -272,7 +272,7 @@ def index_page(t, libs, s):
 
 <h2>Three questions people ask first</h2>
 <div class="readers">
- <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that runs, down to the SHA-256 instructions, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. An independent audit read our statements as a skeptic, and we fixed what it found. <a href="proofs.html">The proofs</a></p></div>
+ <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that Rattle builds, down to the SHA-256 instructions, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. A second AI agent read every statement as a skeptic, and <a href="https://github.com/parithosh/rattle-ssz/blob/main/docs/audit-2.md">what it found is public</a>. <a href="proofs.html">The proofs</a></p></div>
  <div class="reader"><h3>Can it do what dynamic-ssz does?</h3><p>Nearly all of it: presets at run time, streaming, views, progressive types, unions, proofs. It can’t be called from Go. <a href="adoption.html#features">Feature by feature</a></p></div>
  <div class="reader"><h3>Is it fast?</h3><p>It hashes states in about three quarters of libssz’s time and is level on small blocks. libssz decodes small states a little faster. <a href="performance.html">Every number</a></p></div>
 </div>

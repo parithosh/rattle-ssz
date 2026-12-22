@@ -337,7 +337,9 @@ In detail:
   [refine/Shipped.antt](../refine/Shipped.antt) states, at EthLib's own
   descriptions such as `E.deneb_mainnet_state`, what we write, read, refuse
   and root, for every Deneb, Electra, Fulu and Gloas block, signed block and
-  state and Gloas's payload envelopes, at both presets.
+  state and Gloas's payload envelopes, at both presets. The theorems below on
+  per-node roots, `buildProof`, `buildMultiproof`, paths, JSON, defaults and
+  summaries still name fields by our rule, not by EthLib's names.
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
 - Roots: `roots_all` proves that our tree root equals EthLib's
   `hash_tree_root` of the embedded value for every `Shared` schema that is
