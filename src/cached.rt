@@ -62,6 +62,14 @@ pub trait Item: Sized {
         ensures { result ≡ items.now }
     ;
 
+    /// Whether the two are known to be equal: `true` lets a list skip a write that changes nothing.
+    #[total]
+    fn same(&self, _other: &Self) -> bool
+        ensures { result ≡ true → self.now ≡ _other.now }
+    {
+        false
+    }
+
     /// Nothing at run time: every item writes, at the width.
     fn valid(&self)
         ensures { let w = specs.write_value schema (value self.now) in w.0 × (length w.1 ≡ width) × specs.NativeValue (value self.now) }
@@ -100,6 +108,9 @@ impl Item for u8 {
     ghost width = { 1 };
 
     by_fixed!(true);
+
+    #[total]
+    fn same(&self, other: &u8) -> bool { *self == *other }
 }
 
 impl Item for u64 {
@@ -108,6 +119,9 @@ impl Item for u64 {
     ghost width = { 8 };
 
     by_fixed!(true);
+
+    #[total]
+    fn same(&self, other: &u64) -> bool { *self == *other }
 }
 
 impl Item for bool {
@@ -116,6 +130,9 @@ impl Item for bool {
     ghost width = { 1 };
 
     by_fixed!(true);
+
+    #[total]
+    fn same(&self, other: &bool) -> bool { *self == *other }
 }
 
 impl Item for [u8; 32] {
@@ -124,6 +141,9 @@ impl Item for [u8; 32] {
     ghost width = { 32 };
 
     by_fixed!(false);
+
+    #[total]
+    fn same(&self, other: &[u8; 32]) -> bool { crate::equal_root(self, other) }
 }
 
 impl Item for Validator {
@@ -590,6 +610,19 @@ impl<T: Item> List<T> {
         if i < self.node.len { Some(self.node.slot(i)) } else { None }
     }
 
+    /// Writes one item, if the list has it. A write of an equal item forgets no hash.
+    #[total]
+    pub fn set(&mut self, i: usize, x: T) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ (i < length (Cached.entries self.old)) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x)) | Err e ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
+    {
+        match self.node.get(i) {
+            None => return Err(Error::Length),
+            Some(y) => if y.same(&x) { return Ok(()); },
+        }
+        *self.node.slot(i) = x;
+        Ok(())
+    }
+
     /// Adds an item at the end, unless the list is full.
     #[total]
     pub fn push(&mut self, x: T) -> Result<(), Error>
@@ -699,6 +732,19 @@ impl<T: Item> Vector<T> {
         ensures { elim result [ Some x ↦ (get_elem? self.old i ≡ Some x.old) × (self.new ≡ set self.old i x.new) | None ↦ (length self.old ≤ i) × (self.new ≡ self.old) ] }
     {
         if i < self.node.len { Some(self.node.slot(i)) } else { None }
+    }
+
+    /// Writes one item, if the vector has it. A write of an equal item forgets no hash.
+    #[total]
+    pub fn set(&mut self, i: usize, x: T) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ (i < length self.old) × (self.new ≡ set self.old i x) | Err e ↦ (length self.old ≤ i) × (self.new ≡ self.old) ] }
+    {
+        match self.node.get(i) {
+            None => return Err(Error::Length),
+            Some(y) => if y.same(&x) { return Ok(()); },
+        }
+        *self.node.slot(i) = x;
+        Ok(())
     }
 
     #[total]
@@ -944,6 +990,19 @@ impl<T: Item> ProgressiveList<T> {
         ensures { elim result [ Some x ↦ (get_elem? (Cached.entries self.old) i ≡ Some x.old) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x.new)) | None ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
     {
         if i < self.len { Some(lend(&mut self.trees, i)) } else { None }
+    }
+
+    /// Writes one item, if the list has it. A write of an equal item forgets no hash.
+    #[total]
+    pub fn set(&mut self, i: usize, x: T) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ (i < length (Cached.entries self.old)) × (self.new ≡ Cached.listing (Cached.limit self.old) (set (Cached.entries self.old) i x)) | Err e ↦ (length (Cached.entries self.old) ≤ i) × (self.new ≡ self.old) ] }
+    {
+        match find(&self.trees, i) {
+            None => return Err(Error::Length),
+            Some(y) => if y.same(&x) { return Ok(()); },
+        }
+        *lend(&mut self.trees, i) = x;
+        Ok(())
     }
 
     /// Adds an item at the end, unless the list is full.

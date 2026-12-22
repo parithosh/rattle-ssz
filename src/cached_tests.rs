@@ -87,7 +87,7 @@ struct Pair<C, T> {
     plain: Vec<T>,
 }
 
-const OPS: [&str; 6] = ["set", "push", "root", "fork", "drop", "recode"];
+const OPS: [&str; 7] = ["set", "lend", "push", "root", "fork", "drop", "recode"];
 
 /// The operations of a run, each with even odds.
 fn pick_ops(r: &mut Rng) -> Vec<&'static str> {
@@ -103,6 +103,7 @@ trait Cached<T>: Sized {
     fn size(&self) -> (usize, usize);
     fn at(&self, i: usize) -> Option<&T>;
     fn lend(&mut self, i: usize) -> Option<&mut T>;
+    fn put(&mut self, i: usize, x: T) -> bool;
     fn add(&mut self, x: T) -> bool;
     fn root(&mut self) -> Root;
     fn look(&self) -> Root;
@@ -119,6 +120,7 @@ macro_rules! cached {
             fn size(&self) -> (usize, usize) { (self.len(), self.limit()) }
             fn at(&self, i: usize) -> Option<&T> { self.get(i) }
             fn lend(&mut self, i: usize) -> Option<&mut T> { self.get_mut(i) }
+            fn put(&mut self, i: usize, x: T) -> bool { self.set(i, x).is_ok() }
             fn add(&mut self, x: T) -> bool { self.push(x).is_ok() }
             fn root(&mut self) -> Root { self.hash_tree_root() }
             fn look(&self) -> Root { $list::root(self) }
@@ -156,6 +158,13 @@ fn list_run<T: Sample, L: Cached<T>>(seed: u64, limit: usize, start: usize, step
         let p = &mut live[k];
         match op {
             "set" => {
+                let i = r.below(p.plain.len() + 1);
+                // Half of the writes change nothing.
+                let x = if r.below(2) == 0 { p.plain.get(i).cloned() } else { None }.unwrap_or_else(|| T::random(&mut r));
+                assert_eq!(p.cached.put(i, x.clone()), i < p.plain.len(), "LIST-BOUNDS {at}");
+                if let Some(y) = p.plain.get_mut(i) { *y = x; }
+            }
+            "lend" => {
                 let i = r.below(p.plain.len() + 1);
                 let x = T::random(&mut r);
                 match (p.cached.lend(i), p.plain.get_mut(i)) {
@@ -256,11 +265,15 @@ fn vector_runs<T: Sample>(leaf: usize) {
                 let op = if ops.is_empty() { "none" } else { ops[r.below(ops.len())] };
                 let at = format!("seed {seed} count {count} ops {ops:?} step {step} {op}");
                 match op {
-                    "set" => {
-                        let i = r.below(count);
+                    "set" | "lend" => {
+                        let i = r.below(count + 1);
                         let x = T::random(&mut r);
-                        *p.cached.get_mut(i).unwrap() = x.clone();
-                        p.plain[i] = x;
+                        if op == "set" {
+                            assert_eq!(p.cached.set(i, x.clone()).is_ok(), i < count, "VECTOR-BOUNDS {at}");
+                        } else if let Some(y) = p.cached.get_mut(i) {
+                            *y = x.clone();
+                        }
+                        if i < count { p.plain[i] = x; }
                     }
                     "root" => { p.cached.hash_tree_root(); }
                     "fork" => other = Pair { cached: p.cached.clone(), plain: p.plain.clone() },

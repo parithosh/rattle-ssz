@@ -4,7 +4,7 @@
 
 `ssz_decode`, `ssz_encode` and `hash_tree_root` have the contracts of a plain list with the same items. `hash_tree_root(&mut self)` also promises that the value is unchanged. `root(&self)` gives the same root through a shared reference but keeps no hash, so take `hash_tree_root` before you clone or share a list. Otherwise each copy hashes the changed part again.
 
-`get_mut` forgets the hashes above the item when it lends it, whether or not you change it. Use `get` to read.
+`set` writes one item and does nothing if it is already there. `get_mut` forgets the hashes above the item when it lends it, whether or not you change it, so use `get` to read.
 
 ## What an item type must promise
 
@@ -19,6 +19,7 @@ These lists hold any type that implements `Item`, which names only public types.
 | `root` | The item's hash tree root |
 | `copies` | The same items in the same order. A `Clone` that changes something breaks this |
 | `parts` | `None`, or the schemas of the record's fields, in order. Their count must be a power of two, and every field of a fixed size |
+| `same` | True only if the two items are equal. The default, `false`, is always right, and `set` then never skips a write |
 | `valid` | Does nothing. It carries the proof that every value encodes |
 
 An item must also have no way to change through a shared reference, such as a `Cell`. A list can't see such a change, so it would keep the old hash.
