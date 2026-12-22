@@ -35,27 +35,27 @@ def silver_section():
     for case, name in (('fulu-state-100k', 'Fulu state, 100,000 validators'), ('gloas-state-100k', 'Gloas state, 100,000 validators')):
         items.append((name, 'received bytes to root', hbars([
             (US, total(case, '0ebda3d-structs')), ('libssz', total(case, 'libssz-noavx')), ('Silver', time_of(r[(case, 'LoadRoot')], 'silver'))])))
-    check = panels([(f'{kb} KB block', 'check only', hbars([('ours, unproved', a), ('Silver', s)], us=('ours, unproved',)))
-                    for kb, a, s in ((35, 112, 177), (107, 160, 243), (263, 285, 457), (625, 338, 564))], 230)
+    check = panels([(f'{kb} KB block', 'check only', hbars([('rattle-ssz', a), ('Silver', s)]))
+                    for kb, a, s in ((35, 185, 180), (107, 245, 245), (263, 406, 455), (625, 491, 541))], 230)
     return section('silver', 'Against Gattaca’s Silver, we hash faster from received bytes, and Silver updates its cached state faster',
         f"""<p>Silver is a client, not a library. It never decodes a block. It checks the offsets in the bytes it received and reads fields where they lie. So a fair race starts at received bytes and ends at a root: we decode and hash, Silver hashes in place, and we still finish first.</p>
 <div class="fig">{panels(items, 280)}</div>
 <h3>Checking bytes without decoding them</h3>
-<p>This is a different job from decoding, so it gets its own chart and never counts as a decode win. Silver’s accept of a live block takes under half a microsecond because it builds nothing. It does check the SSZ structure; it doesn’t give you values. We are adding the same thing. The chart shows our prototype, <strong>which isn’t proved yet</strong>.</p>
+<p>This is a different job from decoding, so it gets its own chart and never counts as a decode win. Silver’s accept of a live block takes under half a microsecond because it builds nothing. It does check the SSZ structure; it doesn’t give you values. We now have the same thing, proved for every Deneb to Gloas container. The chart shows it with a faster loop that is proved but not merged yet.</p>
 <div class="fig">{check}<div class="cap">Real mainnet Fulu blocks. Silver’s times include one more offset compare, for the signature around the block.</div></div>""")
 
 def cached_section():
     ms = lambda v: f'{v:g} ms'; us = lambda v: f'{v:,.0f} µs'; by = lambda v: f'{v:.0f} bytes'
     items = [
-        ('A real block', 'its writes to a mainnet state, then the root', hbars([(US, 9.34), ('Silver', 3.13), ('Lighthouse', 81)], fmt=ms)),
+        ('A real block', 'its writes to a mainnet state, then the root', hbars([(US, 6.9), ('Silver', 2.7), ('Lighthouse', 81)], fmt=ms)),
         ('Nothing changed', 'ask for the same root again', hbars([(US, 12), ('Silver', 32), ('Lighthouse', 326)], fmt=us)),
-        ('One slot', 'Fulu, 100,000 validators', hbars([(US, 1521), ('Silver', 523)], fmt=us)),
-        ('Memory', 'per validator, state and hashes', hbars([(US, 178), ('Lighthouse', 389)], fmt=by)),
+        ('One slot', 'Fulu, 100,000 validators', hbars([(US, 890), ('Silver', 523)], fmt=us)),
+        ('Memory', 'per validator, state and hashes', hbars([(US, 204), ('Lighthouse', 389)], fmt=by)),
     ]
-    return section('cached', 'A cached state takes 9 ms to follow a real block: Lighthouse needs 81, Silver 3',
+    return section('cached', 'A cached state takes 7 ms to follow a real block: Lighthouse needs 81, Silver 3',
         f"""<p>A client doesn’t hash its whole state on every block. It keeps the tree’s hashes and redoes what changed. We now have proved lists and beacon states that do this for all four forks. The test is a real one: mainnet’s state at slot 15,925,280, with 2,425,626 validators, and the writes of the block after it.</p>
-<div class="fig">{panels(items, 250)}<div class="cap">One core, our AVX-512 build of commit 552a508, Lighthouse v8.3.3, Silver 81d5b27. Lighthouse here is its own state type, timed outside the client. Silver’s memory wasn’t measured. Its times include the commit that makes a version readable.</div></div>
-<p>Silver wins by keeping flat pages with the hashes inside them, where ours walks a tree. We have copied that idea: the new page layout passes our quick proof check, but not yet the full one, and hasn’t been timed. The unproved prototype took about 5.3 ms.</p>""")
+<div class="fig">{panels(items, 250)}<div class="cap">One core, our AVX-512 build of commit c9f4b1d, Lighthouse v8.3.3, Silver 81d5b27. Lighthouse here is its own state type, timed outside the client. Silver’s memory wasn’t measured. Its times include the commit that makes a version readable.</div></div>
+<p>Silver keeps its hashes in flat pages. We took that idea into our tree, proved it, and went from 8.8 ms to 6.9 in the same session. The rest of the gap is mostly in the writes: ours take 2.9 ms and Silver’s 0.1, because a write to a state that shares its pages with an older one copies the page. That sharing also has a price in memory. Each further state costs 10.6 MB a block later, where Lighthouse’s costs 4.4.</p>""")
 
 HISTORY = '5a547b8 087f27a a696062 3057dac cdf29cb 41011f6 47594ad 000d5d5 cce7b00 89935d8 49e2648 f80370a bba4519 0ebda3d'.split()
 TRIED = [
@@ -117,7 +117,7 @@ def packed_section():
     return section('packed', 'For schemas chosen at run time, states are fast and small blocks trail by up to a fifth',
         f"""<p>Everything above uses native structs, generated ahead of time for each container. Our other path, the packed record, takes any schema at run time, as dynamic-ssz’s reflection does. It checks the bytes and keeps them, so it has no named fields, and we don’t compare its unpacking with anyone’s decoding. Its roots can be compared.</p>
 <div class="fig">{forest([('Root from the packed record', rows)])}</div>
-<p>A change waiting to be merged brings Electra blocks level and Gloas blocks to about 1.06 to 1.09.</p>""")
+<p>These times are from commit 0ebda3d. A change merged since then brings Electra blocks level and Gloas blocks to about 1.06 to 1.09.</p>""")
 
 def portable_section(s):
     t = {(v, c, o): med(x) for (l, v, c, o), x in s.items() if l == US}

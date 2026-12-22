@@ -223,7 +223,7 @@ def then_and_now(s):
         ('Decode a mainnet state into real fields', x(dec[1]), x(ratio(codec[('state-mainnet', 'Unmarshal')], '0ebda3d-structs'))),
         ('Hash a mainnet block', x(root('block-mainnet')), x(ratio(lean[('block-mainnet', 'HashTreeRoot')], '0ebda3d-structs'))),
         ('Hash a mainnet state', x(root('state-mainnet')), x(ratio(lean[('state-mainnet', 'HashTreeRoot')], '0ebda3d-structs'))),
-        ('State root after a block', 'from scratch every time', '9 ms on a full mainnet state'),
+        ('State root after a block', 'from scratch every time', '7 ms on a full mainnet state'),
         ('Gloas', 'an old draft, v1.6.1', 'v1.7.0, blocks and states'),
         ('Official test cases passed', '768', '17,826'),
     ]
@@ -234,15 +234,14 @@ DONE = [
     ('Proofs of the whole codec', 'Decode, encode, root, Merkle proofs, JSON, streaming and views, for every schema.'),
     ('Native structs', 'Every Deneb to Gloas block and state type, generated together with its proof.'),
     ('Gloas at v1.7.0', 'Checked against the official vectors and against EthLib’s own descriptions.'),
-    ('Cached states', 'Proved lists and beacon states for all four forks.'),
+    ('Cached states', 'Proved lists and beacon states for all four forks, now with hashes kept in pages.'),
+    ('Reading without decoding', 'Check a received block and read its fields in place, proved for all 139 container types.'),
     ('dynamic-ssz features', 'Streaming, views, extended types, spec expressions, unions, progressive types.'),
     ('Pruned, and guarded', 'About 13,000 lines went, and a script now stops any theorem from changing unnoticed.'),
 ]
 NOW = [
-    ('Faster cached states', 'New page layout. The quick proof check passes. Full check and timing next.'),
-    ('Reading without decoding', 'The quick proof check passes for all four forks. Full check next, then hashing from the bytes.'),
+    ('Hashing from received bytes', 'Checking and reading a block without decoding it is proved. Hashing it in place is next.'),
     ('Lighthouse on our cached lists', 'Works, all rerun tests pass. Careful timings are running.'),
-    ('Packed roots of small blocks', 'Proved and checked in full, waiting for my review before it is merged.'),
     ('Fuzzing on ffuzz.ai', 'A six-hour run is under way. About $7 of the $30 is spent, and it has found nothing new so far.'),
 ]
 LATER = [
@@ -254,9 +253,9 @@ LATER = [
 ]
 
 TOPICS = [
-    ('Can we match Silver on cached states?', 'Working on it', 'part',
-     'After a real block, Silver has the new root in 3.1 ms and we need 9.3. We are three times slower there, and three times faster when nothing changed. Silver stores the hashes in flat pages. Our prototype of the same idea took about 5.3 ms, so I expect to close more than half of the gap, not all of it.',
-     'Next: time the proved version.'),
+    ('Can we match Silver on cached states?', 'Not in this version', 'no',
+     'After a real block, Silver has the new root in 2.7 ms and we need 6.9, down from 8.8. When nothing changed we are faster. Our proved page layout can’t reach Silver’s time, because our states share pages and a write copies them.',
+     'Next: nothing for this version. Going further needs another design.'),
     ('Encoding a large state right after its root', 'Working on it', 'part',
      'In a plain loop we are within 5% of libssz here. Take a root first, as a client might, and we need 1.2 to 1.4 times its time, about a millisecond more. Decoding after a root still wins.',
      'Next: find the cause.'),
@@ -287,7 +286,7 @@ def index_page(t, libs, s):
     def meter(a, v, m, lab): return f'<div>{esc(a)}</div><div style="display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:10px;align-items:center"><div class="b"><i style="width:{100 * v / m:.1f}%"></i></div><div class="num">{lab}</div></div>'
     return f"""<div class="caps" style="margin-top:40px">Status, 22 December 2026</div>
 <h1 style="margin-top:8px">The proofs hold, and we match or beat libssz in {f + tie} of {n} comparisons</h1>
-<p class="lede">rattle-ssz is an SSZ library in Rattle, a dialect of Rust whose compiler checks proofs about the code. Five pieces of work are under way: faster cached states, reading without decoding, the Lighthouse trial, faster small blocks for run-time schemas, and a long fuzzing run. The final benchmark comes after them. <strong>Nothing is waiting for a decision from you.</strong></p>
+<p class="lede">rattle-ssz is an SSZ library in Rattle, a dialect of Rust whose compiler checks proofs about the code. Still under way: hashing straight from received bytes, the Lighthouse trial, a faster encode after a root, and a long fuzzing run. The final benchmark comes after them. <strong>Nothing is waiting for a decision from you.</strong></p>
 <div class="keys">
  <div class="key"><div class="v num">{nnot} rejected</div><div class="d">of {ndecl:,} declarations, when the checker reads the whole proof</div></div>
  <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level within 3%, {slow} slower</div></div>
@@ -346,7 +345,7 @@ BLOCKERS = [
     ('Cheaper list access', 'part', 'Next', 'Writes walk down from the top of a mostly empty tree. This is why block processing is slower.'),
     ('Traits and a derive macro', 'no', 'Large', 'So a client keeps its own types. Today blocks are copied both ways.'),
     ('Missing containers', 'no', 'Medium', '26 of Fulu’s 60 and 29 of Gloas’s 73, plus blinded blocks and forks before Deneb.'),
-    ('Reading without decoding', 'part', 'In progress', 'Clients want to check a gossip message before they build anything.'),
+    ('Reading without decoding', 'ok', 'Done', 'Check a gossip message and read its fields before building anything.'),
     ('Friendlier errors', 'no', 'Small', 'Ours say what went wrong, but not where.'),
 ]
 
