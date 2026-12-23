@@ -78,6 +78,12 @@ def dumbbell(items, unit):
 
 LEG = f'<div class="legend"><span><b style="background:{REST}"></b>Lighthouse</span><span><b style="background:{OURS}"></b>Lighthouse with rattle-ssz</span></div>'
 
+def epochs(net):
+    ep = defaultdict(dict)
+    for r in rows('epochs'):
+        if r['network'] == net and not r['phase'].startswith('shadow'): ep[(r['phase'], r['epoch'])][isours(r['node'])] = num(r['epoch_ms'])
+    return [(k, v[False], v[True]) for k, v in sorted(ep.items(), key=lambda x: x[0][1]) if len(v) == 2]
+
 def summary(net):
     """metric -> (plain, ours, n), the median of each phase averaged over the phases, so that both CPU halves count alike."""
     d = defaultdict(list)
@@ -85,7 +91,13 @@ def summary(net):
         if r['network'] == net and not r['phase'].startswith('shadow'):
             a, b = num(r['plain_median_ms']), num(r['ours_median_ms'])
             if a and b: d[r['metric']].append((a, b, int(float(r['ours_count'] or 0))))
-    return {k: (sum(x[0] for x in v) / len(v), sum(x[1] for x in v) / len(v), sum(x[2] for x in v)) for k, v in d.items()}
+    out = {k: (sum(x[0] for x in v) / len(v), sum(x[1] for x in v) / len(v), sum(x[2] for x in v)) for k, v in d.items()}
+    for key, col in (('Block import, whole', 'import_ms'), ('state transition of the block', 'transition_ms'), ('state root', 'state_root_ms')):  # the charts' own medians, where every block is known
+        ps = pairs(net, col); full = next((k for k in out if k.lower().startswith(key.lower()[:22])), None)
+        if ps and full: out[full] = (med([a for _, a, _ in ps]), med([b for _, _, b in ps]), len(ps))
+    ep = epochs(net)
+    if ep and 'Epoch processing' in out: out['Epoch processing'] = (med([a for _, a, _ in ep]), med([b for _, _, b in ep]), len(ep))
+    return out
 
 def headline():
     """Numbers for the overview: blocks compared, and the median import on each network."""
@@ -105,24 +117,21 @@ def network(net):
     if len(imp) < 50: return ''
     a, b = med([x for _, x, _ in imp]), med([x for _, _, x in imp]); win = sum(x > y for _, x, y in imp) / len(imp)
     top = next(t for t in (200, 300, 400, 500, 600, 800, 1000, 1500, 2000) if t >= p95([max(x, y) for _, x, y in imp]) * 1.1)
-    ep = defaultdict(dict)
-    for r in rows('epochs'):
-        if r['network'] == net and not r['phase'].startswith('shadow'): ep[(r['phase'], r['epoch'])][isours(r['node'])] = num(r['epoch_ms'])
-    ep = [(k, v[False], v[True]) for k, v in sorted(ep.items(), key=lambda x: x[0][1]) if len(v) == 2]
+    ep = epochs(net)
     small = ''
     for title, ps in (('Applying the block', tr), ('State root', ro)):
         t = next(t for t in (30, 40, 60, 80, 100, 120, 160, 200, 300, 400, 600) if t >= p95([max(x, y) for _, x, y in ps]) * 1.15)
         small += f'<div class="panel"><div class="pt">{title}</div><div class="ps">{med([x for _, x, _ in ps]):.0f} ms to {med([y for _, _, y in ps]):.0f} ms, median</div>{spread([([x for _, x, _ in ps], REST), ([y for _, _, y in ps], OURS)], t, t / 4, title)}</div>'
-    epochs = ''
+    eps = ''
     if ep:
         ea, eb = med([x for _, x, _ in ep]), med([y for _, _, y in ep])
-        epochs = f'<h3>Epoch by epoch</h3><p>Every 32 slots the client goes through all validators. That takes {eb / 1000:.2f} s with ours and {ea / 1000:.2f} s without, over {len(ep)} epochs.</p><div class="fig">{LEG}{dumbbell([(f"Epoch {int(k[1]):,}", x / 1000, y / 1000) for k, x, y in ep][-16:], " s")}</div>'
-    return f"""<h2 id="{net}">{NAME[net]}: a block is imported in {b:.0f} ms, and in {a:.0f} ms without us</h2>
+        eps = f'<h3>Epoch by epoch</h3><p>Every 32 slots the client goes through all validators. The chart shows the last 16. That takes {eb / 1000:.2f} s with ours and {ea / 1000:.2f} s without, over {len(ep)} epochs.</p><div class="fig">{LEG}{dumbbell([(f"Epoch {int(k[1]):,}", x / 1000, y / 1000) for k, x, y in ep][-16:], " s")}</div>'
+    return f"""<h2 id="{net}">{NAME[net]}: {b:.0f} ms to import a block, {a:.0f} ms without us</h2>
 <p>{len(imp):,} blocks, each timed on both nodes. Ours was faster on {100 * win:.0f}% of them.</p>
 <div class="fig">{LEG}{scatter(imp, top, top / 4, f'Import time of every block on {NAME[net]}')}<div class="cap">Import time of every block as it arrived. The lines are the medians. Dots above {top} ms sit on the edge.</div></div>
 <h3>What each block saved</h3><div class="fig">{saved(imp, f'Time saved on each block on {NAME[net]}')}<div class="cap">One bar per block, sorted. Above the line our node was faster. The tallest bars are cut.</div></div>
 <h3>Where the time goes</h3><div class="fig">{LEG}<div class="sm" style="grid-template-columns:repeat(auto-fill,minmax(min(400px,100%),1fr))">{small}</div><div class="cap">How the times spread, in milliseconds.</div></div>
-{epochs}"""
+{eps}"""
 
 SHOW = [('state root', 'State root'), ('state transition of the block', 'Applying the block'), ('Database: state to diff buffer (encode)', 'Encoding the state for the database'), ('Epoch processing', 'Epoch processing'),
         ('Block import, whole', 'Whole block import'), ('Database: diff computed', 'Diffing states for the database'), ('Database: fork choice encoded', 'Encoding fork choice'), ('Attestation, gossip check', 'Checking an attestation'),
@@ -147,10 +156,10 @@ def page():
     hs = headline(); total = sum(h[1] for h in hs)
     net, _, a, b = hs[0]
     return f"""<h1>On a live chain, Lighthouse imports a block in {100 * (1 - b / a):.0f}% less time with rattle-ssz</h1>
-<p class="lede">Two Lighthouse nodes follow the same chain on the same machine, two CPU cores each. One is unmodified. In the other, blocks and the beacon state run on our library. They agreed on every block and state root.</p>
+<p class="lede">Two Lighthouse nodes follow the same chain on the same machine, two CPU cores each. Hoodi is a public testnet. One node is unmodified. In the other, blocks and the beacon state run on our library. They agreed on every block and state root.</p>
 {''.join(network(n) for n in ('mainnet', 'hoodi'))}
 <h2 id="ledger">Every timing, the slow ones too</h2>
 <p>Our time over plain Lighthouse’s, so below 1 we are faster. Green is faster, brown is slower.</p>
-<div class="fig">{ledger()}<div class="cap">Medians, the halves of a run averaged. The nodes swap CPU cores halfway, and network identities too, so neither gets the better pair. The data column row follows the identity, not the library: each node was slower at it in one half.</div></div>
+<div class="fig">{ledger()}<div class="cap">Medians. The nodes swap CPU cores halfway, and network identities too, so neither gets the better pair. The data column row follows the identity, not the library: each node was slower at it in one half.</div></div>
 <h2>How we ran it</h2>
 <p>Lighthouse v8.4.0-rc.2, checkpoint synced, without history and without validators. A stand-in execution client answers “syncing”, so both nodes follow the chain optimistically. Our library is built by ordinary rustc here, without the proved machine code. The patch, the scripts and every sample are on the <a href="https://github.com/parithosh/rattle-ssz/tree/live-node">live-node</a> branch.</p>"""

@@ -18,10 +18,10 @@ def silver_section():
         items.append((name, 'received bytes to root', hbars([(US, tot(O)), ('libssz', time_of(r[(case, 'HashTreeRoot')], 'libssz-noavx') + time_of(r[(case, 'Unmarshal')], *LIBSSZ)), ('Silver', time_of(r[(case, theirs)], 'silver'))])))
     check = panels([(f'{kb} KB block', 'check only', hbars([('rattle-ssz', a), ('Silver', s)])) for kb, a, s in ((35, 185, 180), (107, 245, 245), (263, 406, 455), (625, 491, 541))], 230)
     return section('silver', 'Against Gattaca’s Silver, we get from received bytes to a root faster',
-        f"""<p>Silver is a client, not a library. It never decodes a block: it checks the bytes and reads fields where they lie. So the fair race starts at received bytes and ends at a root. We decode and then hash, and still finish first.</p>
+        f"""<p>Silver is a client, not a library. It never decodes a block: it checks the bytes and reads fields where they lie. So the fair race starts at received bytes and ends at a root. We decode and then hash, and are ahead of Silver on all four.</p>
 <div class="fig">{panels(items, 280)}<div class="cap">On a state, Silver’s load also builds its indexes and hash trees, which later roots reuse.</div></div>
 <h3>Checking bytes without decoding them</h3>
-<p>We can do that too, proved for every container. It is a different job from decoding, so it has its own chart and never counts as a decode win.</p>
+<p>We can do that too, and it is proved for every container. It is less work than decoding, so it has its own chart.</p>
 <div class="fig">{check}<div class="cap">Real mainnet Fulu blocks. Silver’s times include one more offset compare, for the signature around the block.</div></div>""")
 
 def cached_section():
@@ -33,7 +33,7 @@ def cached_section():
         ('Memory', 'per validator, state and hashes', hbars([(US, 204), ('Lighthouse', 389)], fmt=by)),
     ]
     return section('cached', 'A cached state takes 7 ms to follow a real block: Lighthouse needs 81, Silver 3',
-        f"""<p>A client doesn’t hash its whole state on every block. It keeps the tree’s hashes and redoes what changed. We now have proved lists and beacon states that do this for all four forks. The test is a real one: mainnet’s state at slot 15,925,280, with 2,425,626 validators, and the writes of the block after it.</p>
+        f"""<p>A client doesn’t hash its whole state on every block. It keeps the tree’s hashes and redoes what changed. We have proved lists and beacon states that do this from Deneb to Gloas. The test is mainnet’s state at slot 15,925,280, with 2,425,626 validators, and the writes of the block after it.</p>
 <div class="fig">{panels(items, 250)}<div class="cap">One core, our AVX-512 build of commit c9f4b1d, Lighthouse v8.3.3, Silver 81d5b27. Lighthouse here is its own state type, timed outside the client. Silver’s memory wasn’t measured. Its times include the commit that makes a version readable.</div></div>
 <p>Silver keeps its hashes in flat pages. We took that idea into our tree, proved it, and went from 8.8 ms to 6.9 in the same session. The rest of the gap is mostly in the writes: ours take 2.9 ms and Silver’s 0.1, because a write to a state that shares its pages with an older one copies the page. That sharing also has a price in memory. Each further state costs 10.6 MB a block later, where Lighthouse’s costs 4.4.</p>""")
 
@@ -97,7 +97,7 @@ def forks_section():
     f, q = raw('final'), raw('final-silver')
     row = lambda name, note, d, c: (name, note, [time_of(d[(c, 'HashTreeRoot')], O), time_of(d[(c, 'HashTreeRoot')], 'libssz-noavx')])
     big = grouped([row('Deneb', 'mainnet fixture', f, 'state-mainnet'), row('Fulu', '100,000 validators', q, 'fulu-state-100k'), row('Gloas', '100,000 validators', q, 'gloas-state-100k')], [(US, OURS), ('libssz', REST)], label='Large state roots by fork')
-    return section('forks', 'The state root costs about the same on every fork', f"""<p>The full root of a decoded state, with nothing cached. What drives the cost is how many validators the state holds, not which fork it belongs to.</p><div class="fig">{big}<div class="cap">The states hold different data, so compare the two bars of a fork, not one fork with another.</div></div>""")
+    return section('forks', 'State roots take about three quarters of libssz’s time on every fork', f"""<p>The full root of a decoded state, with nothing cached. The number of validators drives the cost.</p><div class="fig">{big}<div class="cap">The Deneb state holds other data than the two beside it, so compare the bars within a fork.</div></div>""")
 
 def packed_section():
     fin = raw('final')
@@ -118,7 +118,7 @@ def portable_section(s):
     b = {v: t[(v, 'block-mainnet', 'HashTreeRoot')] / lib[('block-mainnet', 'HashTreeRoot')] for v in ('avx512', 'portable')}
     r = [t[('portable', c, 'HashTreeRoot')] / lib[(c, 'HashTreeRoot')] for c in ('state-mainnet', 'state-minimal')]
     return section('builds', 'Without AVX-512, libssz hashes faster',
-        f"""<p>This is the weak spot. libssz uses the CPU’s SHA instructions. Rattle’s verified assembly has none, so we hash many blocks side by side instead, and that needs wide registers. On a CPU without AVX-512 a mainnet block’s root takes {b['portable']:.1f} times libssz’s time, and a state’s {min(r):.1f} to {max(r):.1f} times. Decoding and encoding don’t change. The Cargo crate can use the SHA instructions, but there that code is tested, not proved.</p>
+        f"""<p>libssz uses the CPU’s SHA instructions. Rattle’s verified assembly has none, so we hash many blocks side by side instead, and that needs wide registers. On a CPU without AVX-512 a mainnet block’s root takes {b['portable']:.1f} times libssz’s time, and a state’s {min(r):.1f} to {max(r):.1f} times. Decoding and encoding don’t change. The Cargo crate can use the SHA instructions, but there that code is tested, not proved.</p>
 <div class="fig">{st}<div class="cap">Proved builds run on x86-64 Linux only, the one target Rattle has. The same source passes its tests on ARM64 and RISC-V when ordinary rustc compiles it, but then rustc is trusted.</div></div>""")
 
 def page(t, libs, s):
@@ -131,9 +131,7 @@ def page(t, libs, s):
     best = {(c, o): min((t[(l, c, o)], l) for l in libs if l != US and (l, c, o) in t) for c in CASES for o in OPS}
     n = lambda o: sum(t[(US, c, o)] < best[(c, o)][0] for c in CASES)
     return f"""<h1>We match or beat libssz in {f + tie} of {f + tie + sl} comparisons</h1>
-<p class="lede">libssz is the fastest rival in nearly everything we measured, so the page starts there. Every dot is one block or state. Left of the gray band we are faster, right of it libssz is. That makes {f} faster, {tie} level and {sl} slower. Both sides build or read a full native value, on a CPU with AVX-512.</p>
-<div class="fig">{forkheat(g)}<div class="cap">Our time over libssz’s, the median over that kind of input. Below 1 we are faster.</div></div>
-<h3>Every input</h3>
+<p class="lede">libssz is the fastest rival in nearly everything we measured. Every dot is one block or state. Left of the gray band we are faster, right of it libssz is. That makes {f} faster, {tie} level and {sl} slower. Both sides build or read a full native value, on a CPU with AVX-512.</p>
 <div class="fig">{forest(g)}<div class="cap">Median of the alternating rounds of an input, our time over the faster of libssz’s two builds. Blocks and states come from the benchmark’s fixtures, the consensus test vectors and mainnet. </div></div>
 <p>{'Where we still trail: ' + '; '.join(slow) + '. ' if slow else ''}In these cases both libraries mostly copy bytes. We are testing whether part of the difference comes from how the runs warm up.</p>
 <p><strong>Large states, right after a root.</strong> These loops repeat one operation, so the CPU’s caches are warm. A client often takes a root first, which slows both libraries down. We stay ahead there too, with {after('Unmarshal')} of libssz’s time to decode and {after('Marshal')} to encode, on the mainnet state and a 17 MB Gloas state.</p>
@@ -142,7 +140,7 @@ def page(t, libs, s):
 <p>Each cell is a library’s time over the best time in its column. 1.00 marks the winner, and darker is better.</p><div class="fig">{heat(t, libs)}</div>
 <h3>The same numbers as times</h3><p>Bars past six times ours are cut and marked with an arrow.</p><div class="fig">{small_multiples(t, libs)}</div>
 <h3>Decode, hash, encode</h3><p>What it costs to take a value in, root it and write it out again. Hashing dominates.</p><div class="fig">{stacked(t, libs)}</div>
-<div class="cap">Each library ran on its own here, so differences under 10% mean little; the paired runs above settle the close ones. Every Rust library was built twice, with and without AVX, and the faster build counts: on this cloud machine, SHA code built with AVX ran over 100 times slower. The benchmark’s fourth fixture, a minimal-preset block, follows an older limit that our types no longer have, so it is left out. dynamic-ssz appears twice, as generated code and as reflection.</div>''')}
+<div class="cap">Each library ran on its own here, so differences under 10% mean little; the paired runs above settle the close ones. Every Rust library was built twice, with and without AVX, and the faster build counts: built with AVX, the SHA instructions that several libraries use ran over 100 times slower on this machine. Ours don’t use them. The benchmark’s fourth fixture, a minimal-preset block, follows an older limit that our types no longer have, so it is left out. dynamic-ssz appears twice, as generated code and as reflection.</div>''')}
 {forks_section()}
 {threads_section()}
 {cached_section()}
