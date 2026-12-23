@@ -19,7 +19,13 @@ from std.Option use none
 from Rattle.ssz.specs.StructsList use progressive_list_node, progressive_basic_node, progressive_bits_node, progressive_bytes_node, grown_mixed
 from Rattle.ssz.specs.StructsExotic use progressive_write
 from Rattle.ssz.specs use progressive, mix_node, bit_list
-from Rattle.ssz.specs.StructsList use read_parts_start
+from Rattle.ssz.specs.Header use next_reads, upto_next, reads_values
+from Rattle.ssz.specs.Borrowed use pass_bad, pass_step, pass_done, seen_quiet, OnePass, items_upto, parse_items, at4
+from Rattle.ssz.specs.StructsList use uniform_reads
+from Rattle.ssz.specs use accept_fields_ok_iff, AcceptFields
+from native.List use drop-take
+from native.Bool use ltb
+from std.Bool use cond
 from Rattle.ssz.specs.StructsList use write_list_var, write_list_var_small, write_list_var_length, read_list_var
 from Rattle.ssz.specs.StructsList use bitvector_node, bitlist_node, basic_list_node, basic_vector_node
 from Rattle.ssz.specs use forest_keep, forest_push, table, Holds
@@ -708,80 +714,72 @@ structs-write_var_list-returns generics known =
     known.end-out ∙ e2 ∙ ap (λ o. o ++ joined a.1) e1 ∙ append_assoc known.args.out.old (header (pointers k) a.1 (4 * k)) (joined a.1)
         ∙ ap (λ wire. known.args.out.old ++ wire) (sym (l.0 le))
 
-pub structs-read_var_list-loop-i-preserved {𝓁} : needs.structs-read_var_list-loop-i-preserved-goal {𝓁}
-structs-read_var_list-loop-i-preserved generics known =
-    let inv = known.loop-i.invariant in let i = known.loop-i.i in
-    (grind (inv.0, known.loop-i-test.is, known.i.is),
-     grind (known.push.ensures.value, inv.1, replicate_snoc i none, known.i.is))
+pub structs-read_var_list-returns-then-next-size {𝓁} : needs.structs-read_var_list-returns-then-next-size-goal {𝓁}
+structs-read_var_list-returns-then-next-size generics known =
+    let V = generics.T-VariableIn in let b = known.args.bytes.now in let fs = known.facts.ensures.value in
+    let s = V.schema known.args.on in let n = known.in-Ok.field-0 in let l = known.loop-i in let inv = l.invariant in
+    let lc = rw known.in-Ok.is at known.list_count.ensures.value in
+    let next = known.offset_at-next.result in
+    let out : (next < l.start) ⊎ (length b < next) = elim known.after-if-next-start-then-add-count.branch [
+        inl way ↦ inl way.if-next-start.is
+      | inr way ↦ inr (grind (way.if-next-size.is, known.len-size.ensures.value)) ] in
+    let bad = pass_bad s n b l.i l.start next none inv.0 known.if-add-count.is (grind (known.offset_at-next.ensures.value)) out in
+    let rl = read_list_var s known.args.limit b (fs.1, fs.3) fs.0 in
+    λ ok. let acc = subst (λ v. AcceptFields (pointers v) b) (sym lc.1) (rl.0.0 ok).1 in
+        absurd (grind (bad, (accept_fields_ok_iff (pointers n) b).1 acc))
 
 pub structs-read_var_list-returns-in-Err-2 {𝓁} : needs.structs-read_var_list-returns-in-Err-2-goal {𝓁}
 structs-read_var_list-returns-in-Err-2 generics known =
     let V = generics.T-VariableIn in let b = known.args.bytes.now in let fs = known.facts.ensures.value in
-    let lc = rw known.in-Ok.is at known.list_count.ensures.value in
-    let inv = known.loop-i.invariant in
-    let same : known.loop-i.i ≡ known.in-Ok.field-0 = grind (inv.0, known.loop-i-test.is) in
-    let ss : widths known.deref.result.now ≡ pointers (list_count none b) =
-        grind (known.deref.ensures.value, inv.1, same, widths_none known.in-Ok.field-0, lc.1) in
-    let bad = rw (ss) at (rw known.in-Err-parse_fields.is at known.parse_fields.ensures.value).0 in
-    let rl = read_list_var (V.schema known.args.on) known.args.limit b (fs.1, fs.3) fs.0 in
-    λ ok. bad (rl.0.0 ok).1
+    let s = V.schema known.args.on in let n = known.in-Ok.field-0 in let l = known.loop-i in let inv = l.invariant in
+    let lc = rw known.in-Ok.is at known.list_count.ensures.value in let e = known.if-add-count.end in
+    let at : e ≡ cond (ltb (l.i + 1) n) (at4 b (4 * (l.i + 1))) (length b) = elim known.if-add-count.branch [
+        inl way ↦ grind (way.end-is, way.offset_at-next.ensures.value, way.if-add-count.is)
+      | inr way ↦ grind (way.end-is, way.if-add-count.is, known.len-size.ensures.value) ] in
+    let part : known.split_at-2.result.1.now ≡ take (e - l.start) (drop l.start b) =
+        grind (known.split_at.ensures.front, known.split_at-2.ensures.rest, drop-take l.start e b) in
+    let bad = rw (known.in-Err-read.is, part) at known.read.ensures.value in
+    let rl = read_list_var s known.args.limit b (fs.1, fs.3) fs.0 in
+    λ ok. let r = rl.0.0 ok in
+        let acc = subst (λ v. AcceptFields (pointers v) b) (sym lc.1) r.1 in
+        let all = subst (λ v. (uniform_reads s (parse_fields (pointers v) b)).0) (sym lc.1) r.2 in
+        bad (next_reads s n b l.i l.start e acc all known.loop-i-test.is inv.0.3 inv.0.1 at)
 
-pub structs-read_var_list-loop-rest-init {𝓁} : needs.structs-read_var_list-loop-rest-init-goal {𝓁}
-structs-read_var_list-loop-rest-init generics known =
+pub structs-read_var_list-loop-i-preserved {𝓁} : needs.structs-read_var_list-loop-i-preserved-goal {𝓁}
+structs-read_var_list-loop-i-preserved generics known =
     let V = generics.T-VariableIn in let b = known.args.bytes.now in
-    let lc = rw known.in-Ok.is at known.list_count.ensures.value in
-    let inv = known.loop-i.invariant in
-    let same : known.loop-i.i ≡ known.in-Ok.field-0 = grind (inv.0, known.loop-i-test.is) in
-    let ss : widths known.deref.result.now ≡ pointers (list_count none b) =
-        grind (known.deref.ensures.value, inv.1, same, widths_none known.in-Ok.field-0, lc.1) in
-    let ok = rw known.in-Ok-parse_fields.is at known.parse_fields.ensures.value in
-    let parts : map (λ it. it.now) known.as_slice-rest.result.now ≡ parse_fields (pointers (list_count none b)) b =
-        grind (known.as_slice-rest.ensures.value, ok.1, ss) in
-    rw (known.with_capacity-out.ensures.value, parts) (read_parts_start (V.schema known.args.on) (parse_fields (pointers (list_count none b)) b))
-
-pub structs-read_var_list-returns-in-Err-3 {𝓁} : needs.structs-read_var_list-returns-in-Err-3-goal {𝓁}
-structs-read_var_list-returns-in-Err-3 generics known =
-    let V = generics.T-VariableIn in let b = known.args.bytes.now in let fs = known.facts.ensures.value in
-    let P = parse_fields (pointers (list_count none b)) b in
-    let x = known.unwrap-x.result.0.now in let more = known.unwrap-x.result.1.now in
-    let cons : known.loop-rest.rest.now ≡ x ∷ more = grind (known.split_first.ensures.value, known.unwrap-x.ensures.value) in
-    let inv = rw cons at known.loop-rest.invariant in
-    let step = read_parts_step (V.schema known.args.on) P (map V.value known.loop-rest.out) x.now (map (λ it. it.now) more) inv in
-    let bad = rw known.in-Err-read.is at known.read.ensures.value in
-    let rl = read_list_var (V.schema known.args.on) known.args.limit b (fs.1, fs.3) fs.0 in
-    λ ok. step.1 bad (rl.0.0 ok).2
-
-pub structs-read_var_list-loop-rest-preserved {𝓁} : needs.structs-read_var_list-loop-rest-preserved-goal {𝓁}
-structs-read_var_list-loop-rest-preserved generics known =
-    let V = generics.T-VariableIn in let b = known.args.bytes.now in
-    let P = parse_fields (pointers (list_count none b)) b in
-    let x = known.unwrap-x.result.0.now in let more = known.unwrap-x.result.1.now in
-    let cons : known.loop-rest.rest.now ≡ x ∷ more = grind (known.split_first.ensures.value, known.unwrap-x.ensures.value) in
-    let inv = rw cons at known.loop-rest.invariant in
-    let step = read_parts_step (V.schema known.args.on) P (map V.value known.loop-rest.out) x.now (map (λ it. it.now) more) inv in
-    let good = rw known.in-Ok-read.is at known.read.ensures.value in
-    let next = step.0 good.0 in
-    let done : map V.value known.borrow-push-in-Ok.new ≡ map V.value known.loop-rest.out ++ [ (read_value (V.schema known.args.on) x.now).1 ] =
-        rw (known.push-in-Ok.ensures.value, map-append V.value known.loop-rest.out [ known.in-Ok-read.field-0 ], good.1) refl in
-    rw (done) next
+    let s = V.schema known.args.on in let n = known.in-Ok.field-0 in let l = known.loop-i in let inv = l.invariant in
+    let e = known.if-add-count.end in
+    let at : e ≡ cond (ltb (l.i + 1) n) (at4 b (4 * (l.i + 1))) (length b) = elim known.if-add-count.branch [
+        inl way ↦ grind (way.end-is, way.offset_at-next.ensures.value, way.if-add-count.is)
+      | inr way ↦ grind (way.end-is, way.if-add-count.is, known.len-size.ensures.value) ] in
+    let bounds : (l.start < suc e) × (e < suc (length b)) = elim known.if-add-count.branch [
+        inl way ↦ (grind (way.end-is, way.if-next-start.is), grind (way.end-is, way.if-next-size.is, known.len-size.ensures.value))
+      | inr way ↦ (grind (way.end-is, known.len-size.ensures.value, inv.0.2), grind (way.end-is, known.len-size.ensures.value)) ] in
+    let x = take (e - l.start) (drop l.start b) in
+    let part : known.split_at-2.result.1.now ≡ x = grind (known.split_at.ensures.front, known.split_at-2.ensures.rest, drop-take l.start e b) in
+    let good = rw (known.in-Ok-read.is, part) at known.read.ensures.value in
+    let st = pass_step s n b l.i l.start e none none inv.0 known.loop-i-test.is at bounds.0 bounds.1 (seen_quiet s (items_upto n b l.i) x inv.0.6 good.0) in
+    let vs : map V.value known.borrow-push.new ≡ (uniform_reads s (items_upto n b (suc l.i))).1 =
+        rw (known.push.ensures.value, map-append V.value l.out [ known.in-Ok-read.field-0 ], upto_next n b l.i l.start e known.loop-i-test.is inv.0.3 inv.0.1 at,
+            reads_values s (items_upto n b l.i) x, inv.2, good.1) refl in
+    let same : suc l.i ≡ known.i.result = omega only (known.i.is) in
+    (subst (λ v. OnePass s n b v e none) same st, known.len-size.ensures.value, subst (λ v. map V.value known.borrow-push.new ≡ (uniform_reads s (items_upto n b v)).1) same vs)
 
 pub structs-read_var_list-returns {𝓁} : needs.structs-read_var_list-returns-goal {𝓁}
 structs-read_var_list-returns generics known =
     let V = generics.T-VariableIn in let b = known.args.bytes.now in let fs = known.facts.ensures.value in
-    let P = parse_fields (pointers (list_count none b)) b in
+    let s = V.schema known.args.on in let n = known.in-Ok.field-0 in let l = known.loop-i in let inv = l.invariant in
     let lc = rw known.in-Ok.is at known.list_count.ensures.value in
-    let inv = known.loop-i.invariant in
-    let same : known.loop-i.i ≡ known.in-Ok.field-0 = grind (inv.0, known.loop-i-test.is) in
-    let ss : widths known.deref.result.now ≡ pointers (list_count none b) =
-        grind (known.deref.ensures.value, inv.1, same, widths_none known.in-Ok.field-0, lc.1) in
-    let accept = rw (ss) at (rw known.in-Ok-parse_fields.is at known.parse_fields.ensures.value).0 in
-    let empty : known.loop-rest.rest.now ≡ [] = grind (known.is_empty.ensures.value, known.loop-rest-test.is, length-eq-zero_iff known.loop-rest.rest.now) in
-    let fin = read_parts_done (V.schema known.args.on) P (map V.value known.loop-rest.out) (rw empty at known.loop-rest.invariant) in
-    let rl = read_list_var (V.schema known.args.on) known.args.limit b (fs.1, fs.3) fs.0 in
+    let done = pass_done s n b l.i l.start none inv.0 (grind (known.loop-i-test.is)) in
+    let same : l.i ≡ n = omega only (known.loop-i-test.is, inv.0.0) in
+    let vs : map V.value l.out ≡ (uniform_reads s (parse_fields (pointers n) b)).1 =
+        inv.2 ∙ ap (λ v. (uniform_reads s (items_upto n b v)).1) same ∙ ap (λ v. (uniform_reads s v).1) (sym (parse_items n b done.0)) in
+    let rl = read_list_var s known.args.limit b (fs.1, fs.3) fs.0 in
     let small : length b < 2 ^ 32 = grind (known.if-len-truncating_cast.is, known.len.ensures.value) in
-    (rl.0.1 lc.0 accept small fin.0, sym (rl.1 lc.0 ∙ ap (λ v. sequence (values v)) fin.1))
-
--- ---- a deposit's proof: 33 roots
+    let acc = subst (λ v. AcceptFields (pointers v) b) lc.1 done.0 in
+    let all = subst (λ v. (uniform_reads s (parse_fields (pointers v) b)).0) lc.1 done.1.1 in
+    (rl.0.1 lc.0 acc small all, sym (rl.1 lc.0 ∙ ap (λ v. sequence (values v)) (sym (subst (λ v. map V.value l.out ≡ (uniform_reads s (parse_fields (pointers v) b)).1) lc.1 vs))))
 
 pub structs-impl-Fixed-for-DepositProof-write-returns {𝓁} : needs.structs-impl-Fixed-for-DepositProof-write-returns-goal {𝓁}
 structs-impl-Fixed-for-DepositProof-write-returns known =
@@ -1269,31 +1267,30 @@ structs-write_items-loop-items-preserved generics known =
 
 pub structs-write_items-loop-items-2-preserved {𝓁} : needs.structs-write_items-loop-items-2-preserved-goal {𝓁}
 structs-write_items-loop-items-2-preserved generics known =
-    let F = generics.T-Fixed in
-    let items = known.loop-items-2.items.now in let x = known.unwrap-x.result.0.now in let rest = known.unwrap-x.result.1.now in
-    let cons : items ≡ x ∷ rest = grind (known.split_first-2.ensures.value, known.unwrap-x.ensures.value) in
-    let inv = rw cons at known.loop-items-2.invariant in
-    let o = known.loop-items-2.out in
-    let step = λ (ok : (write_value F.schema (F.value x)).0) (len : length (write_value F.schema (F.value x)).1 ≡ F.width).
-        wrote_rows_step F.schema F.width (map F.value known.args.items.now) (F.value x) (map F.value rest) known.args.out.old o inv ok len in
-    elim known.if-w-le2048.branch [
+    let F = generics.T-Fixed in let all = map F.value known.args.items.now in
+    let items = known.loop-items-2.items.now in let o = known.loop-items-2.out in
+    elim known.after-if-w-gt0.branch [
       inl way ↦
-        let z = way.split_at-then-w-le2048.result.0.now in
-        let sp = way.split_at_mut-slot.ensures in
-        let v = way.valid-then-w-le2048.ensures.value in
-        let grown : way.borrow-append_bytes-then-w-le2048.new ≡ o ++ z = way.append_bytes-then-w-le2048.ensures.value in
-        let start : way.len-start-then-w-le2048.result ≡ length o = way.len-start-then-w-le2048.ensures.value in
-        let before : way.deref_mut-then-w-le2048.result.old ≡ o ++ z = grind (way.deref_mut-then-w-le2048.ensures.before, grown) in
-        let front : way.split_at_mut-slot.result.0.old ≡ o = rw (before, start) at sp.front ∙ take_left o z in
-        let after : way.borrow-deref_mut-then-w-le2048.new ≡ way.split_at_mut-slot.result.0.new ++ way.split_at_mut-slot.result.1.new =
-            grind (way.deref_mut-then-w-le2048.ensures.after, sp.writes_back) in
-        let kept : way.split_at_mut-slot.result.0.new ≡ way.split_at_mut-slot.result.0.old = grind in
-        let out : known.if-w-le2048.out ≡ o ++ (write_value F.schema (F.value x)).1 =
-            way.out-is ∙ after ∙ ap₂ (λ a b. a ++ b) (kept ∙ front) (way.end-slot ∙ way.put-then-w-le2048.ensures.value) in
-        rw (out) (step v.0 v.1)
+        let run = way.split_at-run.result.0.now in let rest = way.split_at-run.result.1.now in
+        let k = way.if-len-most.value in
+        let cut : items ≡ run ++ rest = sym (take-append-drop k items) ∙ sym (ap₂ (λ a b. a ++ b) way.split_at-run.ensures.front way.split_at-run.ensures.rest) in
+        let inv = rw (cut, map-append F.value run rest) at known.loop-items-2.invariant in
+        let z = way.split_at-then-w-len.result.0.now in let sp = way.split_at_mut.ensures in let put = way.put_items.ensures.value in
+        let grown : way.borrow-append_bytes-then-w-len.new ≡ o ++ z = way.append_bytes-then-w-len.ensures.value in
+        let start : way.len-start-then-w-len.result ≡ length o = way.len-start-then-w-len.ensures.value in
+        let before : way.deref_mut-then-w-len.result.old ≡ o ++ z = grind (way.deref_mut-then-w-len.ensures.before, grown) in
+        let front : way.split_at_mut.result.0.old ≡ o = rw (before, start) at sp.front ∙ take_left o z in
+        let after : way.borrow-deref_mut-then-w-len.new ≡ way.split_at_mut.result.0.new ++ way.split_at_mut.result.1.new =
+            grind (way.deref_mut-then-w-len.ensures.after, sp.writes_back) in
+        let out : known.after-if-w-gt0.out ≡ o ++ joined (uniform_writes F.schema (values (map F.value run))).1 =
+            way.out-is ∙ after ∙ ap₂ (λ a b. a ++ b) (way.end-value.0 ∙ front) (way.end-value.1.0 ∙ put.2) in
+        rw (out, way.items-is) (wrote_rows_many F.schema F.width all (map F.value run) (map F.value rest) known.args.out.old o inv put.0 put.1)
     | inr way ↦
+        let x = way.unwrap-x.result.0.now in let rest = way.unwrap-x.result.1.now in
+        let cons : items ≡ x ∷ rest = grind (way.split_first-else-w-gt0.ensures.value, way.unwrap-x.ensures.value) in
+        let inv = rw cons at known.loop-items-2.invariant in
         let w = way.write.ensures.value in
-        rw (way.out-is, w.1) (step w.0 w.2) ]
+        rw (way.out-is, w.1, way.items-is) (wrote_rows_step F.schema F.width all (F.value x) (map F.value rest) known.args.out.old o inv w.0 w.2) ]
 
 pub structs-write_items-returns {𝓁} : needs.structs-write_items-returns-goal {𝓁}
 structs-write_items-returns generics known =

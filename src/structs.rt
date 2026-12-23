@@ -13,6 +13,7 @@ ghost { from native.List use replicate };
 ghost { from std.List use map };
 ghost { from std.Bool use cond };
 
+use crate::borrowed::offset_at;
 use crate::packed::hash::{Plan, Ref, finish, part, start, strip_marker};
 use crate::{Error, Root, Schema, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding};
 use crate::sha256::pair;
@@ -64,9 +65,7 @@ pub(crate) fn array<const N: usize>(bytes: &[u8]) -> [u8; N]
     requires { length bytes.now ≡ N }
     ensures { result ≡ bytes.now }
 {
-    let mut out = [0u8; N];
-    out.copy_from_slice(bytes);
-    out
+    match <[u8; N]>::try_from(bytes) { Ok(out) => out, Err(_) => [0; N] }
 }
 
 /// A little-endian uint64 from exactly eight bytes.
@@ -507,7 +506,7 @@ impl Fixed for DepositProof {
 
     #[total]
     fn read(bytes: &[u8]) -> Result<DepositProof, Error> {
-        match read_vector(bytes, 33) {
+        match read_vector_bytes(bytes, 33) {
             Ok(roots) => Ok(DepositProof { roots }),
             Err(e) => Err(e),
         }
@@ -637,6 +636,23 @@ pub(crate) fn read_vector<T: Fixed + Drop>(bytes: &[u8], count: usize) -> Result
     Ok(out)
 }
 
+/// The items' wires, `w` bytes each, one after another in `room`.
+#[inline(always)]
+#[total]
+fn put_items<T: Fixed>(mut items: &[T], w: usize, mut room: &mut [u8])
+    requires { (w ≡ T-Fixed.width) × (length room.old ≡ length items.now * w) }
+    ensures { let a = StructsList.uniform_writes T-Fixed.schema (specs.values (map T-Fixed.value items.now)) in a.0 × StructsList.Widths T-Fixed.width a.1 × (room.new ≡ StructsList.joined a.1) }
+{
+    while !items.is_empty() {
+        let (x, rest) = items.split_first().unwrap();
+        let (slot, more) = room.split_at_mut(w);
+        x.valid();
+        x.put(slot);
+        items = rest;
+        room = more;
+    }
+}
+
 /// The items' wires, one after another.
 #[total]
 pub(crate) fn write_items<T: Fixed>(mut items: &[T], out: &mut Vec<u8>)
@@ -686,18 +702,19 @@ pub(crate) fn write_items<T: Fixed>(mut items: &[T], out: &mut Vec<u8>)
         }
     }
     while !items.is_empty() {
-        let (x, rest) = items.split_first().unwrap();
-        if w <= 2048 {
-            // Grow the output by the item's bytes and put it there.
+        if w > 0 && w <= ZEROS.len() {
+            // Grow the output by the bytes of all the items that fit and put them there.
+            let most = ZEROS.len() / w;
+            let (run, rest) = items.split_at(if items.len() < most { items.len() } else { most });
             let start = out.len();
-            append_bytes(out, ZEROS.split_at(w).0);
-            let (_, slot) = out.split_at_mut(start);
-            x.valid();
-            x.put(slot);
+            append_bytes(out, ZEROS.split_at(run.len() * w).0);
+            put_items(run, w, out.split_at_mut(start).1);
+            items = rest;
         } else {
+            let (x, rest) = items.split_first().unwrap();
             x.write(out);
+            items = rest;
         }
-        items = rest;
     }
 }
 
@@ -1803,6 +1820,23 @@ pub(crate) fn write_var_list<C: Copy, T: VariableIn<C>>(items: &[T], limit: usiz
     }
 }
 
+/// The refusal of a list whose item gives `e`: the offsets come first, where one is out of order.
+#[inline(never)]
+#[total]
+fn offsets_first(bytes: &[u8], count: usize, e: Error) -> Error {
+    let mut rest = bytes;
+    let mut i = 0;
+    let mut last = 0;
+    while i < count {
+        let (next, more) = crate::front_offset(rest);
+        if next < last || next > bytes.len() { return Error::Offset; }
+        last = next;
+        rest = more;
+        i += 1;
+    }
+    e
+}
+
 /// A list of items of variable size, read from its offsets and parts.
 #[total]
 pub(crate) fn read_var_list<C: Copy, T: VariableIn<C> + Drop>(bytes: &[u8], limit: usize, on: C) -> Result<Vec<T>, Error>
@@ -1811,22 +1845,25 @@ pub(crate) fn read_var_list<C: Copy, T: VariableIn<C> + Drop>(bytes: &[u8], limi
     T::facts(on);
     if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
     let count = match crate::codec::list_count(None, limit, bytes) { Ok(n) => n, Err(e) => return Err(e) };
-    let mut widths = Vec::with_capacity(count);
-    let mut i = 0;
-    while i < count {
-        widths.push(None);
-        i += 1;
-    }
-    let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
+    // One pass: each item is read as soon as its end is known.
+    let size = bytes.len();
     let mut out = Vec::with_capacity(count);
-    let mut rest = parts.as_slice();
-    while !rest.is_empty() {
-        let (x, more) = rest.split_first().unwrap();
-        match T::read(x, on) {
+    let mut i = 0;
+    let mut start = 4 * count;
+    while i < count {
+        let end = if i + 1 < count {
+            let next = offset_at(bytes, 4 * (i + 1));
+            if next < start || next > size { return Err(Error::Offset); }
+            next
+        } else {
+            size
+        };
+        match T::read(bytes.split_at(end).0.split_at(start).1, on) {
             Ok(v) => out.push(v),
-            Err(e) => return Err(e),
+            Err(e) => return Err(offsets_first(bytes, count, e)),
         }
-        rest = more;
+        start = end;
+        i += 1;
     }
     Ok(out)
 }

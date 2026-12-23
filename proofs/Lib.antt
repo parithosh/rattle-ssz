@@ -99,6 +99,8 @@ from std.List use append-nil, append_assoc, map, map-append
 from Rattle.ssz.specs use unpack_bits, bit_at
 from Rattle.ssz.specs use word_bound, full_byte, last_byte, pack_bits
 from Rattle.ssz.specs use widths, starts, starts_prefix, of_little_endian, table_ready
+from Rattle.ssz.specs.Header use cutting_start, cutting_step, cutting_refuse, cutting_done, no_offsets, take-suc-set, Cutting, zeros_after
+from Rattle.ssz.specs use AcceptTable
 from Rattle.ssz.specs use payload
 from native.List use length-append
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
@@ -2016,6 +2018,85 @@ codec-impl-Schema-progressive_mask-returns known = grind (members_length, length
 
 pub append_bytes-returns {𝓁} : needs.append_bytes-returns-goal {𝓁}
 append_bytes-returns known = grind (equal_appends known.extend_from_slice.ensures.value)
+
+pub append_offsets-as_flattened-allowed {𝓁} : needs.append_offsets-as_flattened-allowed-goal {𝓁}
+append_offsets-as_flattened-allowed generics known =
+    let wide : 2 ^ 32 ≤ 2 ^ usize_bits = grind only (usize_bits_cases) in
+    let few : length known.args.offsets.now < 64 = grind (known.ranges.offsets-length, known.requires) in
+    λ bad. absurd (omega only (bad, wide, few))
+
+pub front-returns-then-n-len {𝓁} : needs.front-returns-then-n-len-goal {𝓁}
+front-returns-then-n-len known =
+    let b = known.args.bytes.now in let n = known.args.n in
+    let past : length b ≤ n = grind (known.if-n-len.is, known.len.ensures.value) in
+    (sym (take_of_length-le b {i = n} past), sym (drop_of_length-le b {i = n} past))
+
+pub little-returns {𝓁} : needs.little-returns-goal {𝓁}
+little-returns known =
+    let b = known.args.bytes.now in
+    let whole : known.borrow-split_at_mut.new ≡ b ++ replicate (4 - length b) 0 =
+        grind (known.split_at_mut.ensures.writes_back, known.end-value, known.copy_from_slice.ensures.value, known.split_at_mut.ensures.rest, known.len.ensures.value, drop-replicate {A = ℕ} (length b) 4 0) in
+    grind (known.from_le_bytes.ensures.value, whole, zeros_after b (4 - length b))
+
+pub cuts-returns-then-starts-head {𝓁} : needs.cuts-returns-then-starts-head-goal {𝓁}
+cuts-returns-then-starts-head generics known =
+    λ table. absurd (known.if-starts-head.is (grind (table.1, known.element-starts.is, get_elem?-eq-get_or known.args.starts, get_or-append known.args.starts [ length known.args.bytes.now ] 0 0)))
+
+pub cuts-loop-i-init {𝓁} : needs.cuts-loop-i-init-goal {𝓁}
+cuts-loop-i-init generics known =
+    let os = known.args.starts in let b = known.args.bytes.now in
+    let first : get_or os 0 0 ≡ known.args.head = grind (known.element-starts.is, known.if-starts-head.is, get_elem?-eq-get_or os) in
+    (cutting_start os b known.args.head (grind (known.if-eq0.is, known.ranges.starts-length)) first (grind (known.if-head-len.is, known.len.ensures.value)),
+     grind (known.split_at-tail.ensures.rest, first))
+
+pub cuts-returns-then-sub-len {𝓁} : needs.cuts-returns-then-sub-len-goal {𝓁}
+cuts-returns-then-sub-len generics known =
+    let os = known.args.starts in let b = known.args.bytes.now in let l = known.loop-i in let inv = l.invariant in
+    let next = known.element-starts-3.value in
+    let r : AcceptTable known.args.head (os ++ [ length b ]) b → (get_or os (l.i - 1) 0 < suc next) × (next < suc (length b)) =
+        λ table. cutting_refuse os b known.args.head l.i _ next _ inv.0 (grind (known.loop-i-test.is, known.ranges.starts-length))
+            (grind (known.element-starts-3.is, get_elem?-eq-get_or os)) table in
+    let at : known.element-starts-2.value ≡ get_or os (l.i - 1) 0 = grind (known.element-starts-2.is, get_elem?-eq-get_or os) in
+    elim known.after-if-next-at-2.branch [
+      inl way ↦ λ table. absurd (grind ((r table).0, at, way.if-next-at.is))
+    | inr way ↦ λ table. absurd (grind ((r table).1, at, way.if-sub-len.is, way.if-next-at.is, way.len-else-next-at.ensures.value, inv.1, length-drop (get_or os (l.i - 1) 0) b)) ]
+
+pub cuts-loop-i-preserved {𝓁} : needs.cuts-loop-i-preserved-goal {𝓁}
+cuts-loop-i-preserved generics known =
+    let os = known.args.starts in let b = known.args.bytes.now in let l = known.loop-i in let inv = l.invariant in
+    let next = get_or os l.i 0 in let prev = get_or os (l.i - 1) 0 in let part = known.split_at-part.result.0 in
+    let at : known.element-starts-2.value ≡ prev = grind (known.element-starts-2.is, get_elem?-eq-get_or os) in
+    let to : known.element-starts-3.value ≡ next = grind (known.element-starts-3.is, get_elem?-eq-get_or os) in
+    let lo : prev < suc next = grind (at, to, known.if-next-at.is) in
+    let hi : next < suc (length b) = grind (at, to, known.if-sub-len.is, known.len-else-next-at.ensures.value, inv.1, length-drop prev b, inv.0.3) in
+    let done = map (λ it. it.now) (take (l.i - 1) l.parts) in
+    let st = cutting_step os b known.args.head l.i prev next done inv.0 (grind (known.loop-i-test.is, known.ranges.starts-length)) refl lo hi in
+    let cut : part.now ≡ take (next - prev) (drop prev b) = grind (known.split_at-part.ensures.front, inv.1, at, to) in
+    let tail : known.split_at-part.result.1.now ≡ drop next b = grind (known.split_at-part.ensures.rest, inv.1, at, to, lo, drop-drop (next - prev) prev b) in
+    let k : suc (l.i - 1) ≡ l.i = omega only (inv.0.0) in
+    let new = set l.parts (l.i - 1) part in
+    let grown = take-suc-set l.parts (l.i - 1) part (grind (known.loop-i-test.is, known.ranges-loop-i.parts-length)) in
+    let out : map (λ it. it.now) (take l.i new) ≡ done ++ [ take (next - prev) (drop prev b) ] =
+        ap (λ v. map (λ it. it.now) (take v new)) (sym k) ∙ ap (map (λ it. it.now)) grown ∙ map-append (λ it. it.now) (take (l.i - 1) l.parts) [ part ] ∙ ap (λ v. done ++ [ v ]) cut in
+    let here : Cutting os b known.args.head (suc l.i) next (map (λ it. it.now) (take l.i new)) = subst (λ v. Cutting os b known.args.head (suc l.i) next v) (sym out) st in
+    let i' : suc l.i ≡ known.i.result = omega only (known.i.is) in
+    let w' : l.i ≡ known.i.result - 1 = omega only (known.i.is) in
+    let both = subst (λ v. Cutting os b known.args.head (suc l.i) (get_or os v 0) (map (λ it. it.now) (take v new)) × (known.split_at-part.result.1.now ≡ drop (get_or os v 0) b)) w' (here, tail) in
+    (subst (λ v. Cutting os b known.args.head v (get_or os (known.i.result - 1) 0) (map (λ it. it.now) (take (known.i.result - 1) new))) i' both.0, both.1)
+
+pub cuts-returns {𝓁} : needs.cuts-returns-goal {𝓁}
+cuts-returns generics known =
+    let os = known.args.starts in let b = known.args.bytes.now in let l = known.loop-i in let inv = l.invariant in
+    let all : l.i ≡ length os = grind (known.loop-i-test.is, inv.0.1, known.ranges.starts-length) in
+    let done = cutting_done os b known.args.head l.i _ _ inv.0 all in
+    let size = known.ranges-loop-i.parts-length in
+    let k : generics.K ≡ l.i = grind (all, known.ranges.starts-length) in
+    let n : suc (l.i - 1) ≡ l.i = omega only (inv.0.0) in
+    let whole : take (suc (l.i - 1)) (set l.parts (l.i - 1) l.tail) ≡ set l.parts (l.i - 1) l.tail =
+        take_of_length-le (set l.parts (l.i - 1) l.tail) {i = suc (l.i - 1)} (grind (length-set l.parts (l.i - 1) l.tail, size, k, n)) in
+    let out : map (λ it. it.now) (set l.parts (l.i - 1) l.tail) ≡ map (λ it. it.now) (take (l.i - 1) l.parts) ++ [ l.tail.now ] =
+        rw (← whole, take-suc-set l.parts (l.i - 1) l.tail (grind (size, k, inv.0.0)), map-append (λ it. it.now) (take (l.i - 1) l.parts) [ l.tail ]) refl in
+    rw (k) (done.0, out ∙ grind (done.1, inv.1))
 
 pub extract_fields-loop-widths-preserved {𝓁} : needs.extract_fields-loop-widths-preserved-goal {𝓁}
 extract_fields-loop-widths-preserved known =

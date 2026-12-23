@@ -1462,6 +1462,13 @@ def checked_type(name, variable_item, fixed_item=False):
               f'        ensures {{ out.new ≡ out.old ++ (specs.write_value ({S}) self.now).1 }}\n    {{')
     wfacts = []    # (kind, known name, field index)
     offs = []      # per pointer j: the known facts that give its offset
+    run = []       # offsets that stand next to each other, to append at once
+
+    def flush():
+        if run:
+            rt.append(f'        crate::append_offsets(out, &[{", ".join(f"crate::encode_uint32({o})" for o in run)}]);')
+            wfacts.append(('append', wn.call('append_offsets'), None))
+            run.clear()
     if WITH:
         rt.append('        preset.good();')
     for i, (f, s) in enumerate(zip(names, fields)):
@@ -1469,13 +1476,13 @@ def checked_type(name, variable_item, fixed_item=False):
             j = ptrs.index(i)
             if j == 0:
                 if steady:
-                    rt.append(f'        crate::append_bytes(out, &crate::encode_uint32({num_rt(head)}));')
+                    run.append(num_rt(head))
                     enc = wn.call('encode_uint32')
                     offs.append(('const', enc))
                 else:
                     pk = f'{picks_in(num_rt(head))[0]}-o0'
                     rt.append(f'        let o0 = {num_rt(head)};')
-                    rt.append(f'        crate::append_bytes(out, &crate::encode_uint32(o0 as u32));')
+                    run.append('o0 as u32')
                     enc = wn.call('encode_uint32')
                     offs.append(('pick', enc, pk))
             else:
@@ -1495,11 +1502,11 @@ def checked_type(name, variable_item, fixed_item=False):
                 aokn, aerrn = wn.ok('add')
                 amn = wn.call('match-add')
                 rt.append(f'        let o{j} = match crate::add({prevo}, s{j}) {{ Ok(t) => t, Err(_) => 0 }};')
-                rt.append(f'        crate::append_bytes(out, &crate::encode_uint32(o{j} as u32));')
+                run.append(f'o{j} as u32')
                 enc = wn.call('encode_uint32')
                 offs.append(('add', enc, q, sc, okn, errn, mn, ad, aokn, aerrn, amn, j, sd, spk))
-            wfacts.append(('append', wn.call('append_bytes'), i))
         else:
+            flush()
             c = write_call(s, f)
             ex = []
             for x in picks_in(c[0]):
@@ -1510,6 +1517,7 @@ def checked_type(name, variable_item, fixed_item=False):
                 wfacts.append(('deref', ex[-1], i))
             wfacts.append(('fixed' if c[3] else 'write', wn.call(c[1]), i, ex))
             rt.append(f'        {c[0]};')
+    flush()
     for i in ptrs:
         c = write_call(fields[i], names[i])
         ex = []
@@ -1530,17 +1538,18 @@ def checked_type(name, variable_item, fixed_item=False):
     if WITH:
         rt.append('        preset.good();')
     rt.append('        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }')
-    wl = ', '.join('None' if w is None else f'Some({num_rt(w)})' for w in ws)
-    wpicks = [dn.call(x) for x in picks_in(wl)]
-    rt.append(f'        let widths = [{wl}];')
-    dn.call('parse_fields')
-    dn.ok('parse_fields')
-    rt.append('        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };')
-    rt.append(f'        if parts.len() != {n} {{ return Err(Error::Length); }}')
-    for i in range(n):
-        src = 'parts' if i == 0 else 'rest'
-        nxt = '_' if i == n - 1 else 'rest'
-        rt.append(f'        let (x{i}, {nxt}) = {src}.split_first().unwrap();')
+    # Each part of the header in turn, then the parts at its offsets.
+    fronts = []   # per field: the preset numbers that its part of the header takes
+    for i, w in enumerate(ws):
+        src, nxt = 'bytes' if i == 0 else 'h', '_' if i == n - 1 else 'h'
+        wpicks = [dn.call(x) for x in picks_in(num_rt(w))] if w is not None else []
+        rt.append(f'        let (o{i}, {nxt}) = crate::front_offset({src});' if w is None else f'        let (x{i}, {nxt}) = crate::front({src}, {num_rt(w)});')
+        dn.call('front_offset' if w is None else 'front')
+        fronts.append(wpicks)
+    hpicks = [dn.call(x) for x in picks_in(num_rt(head, f'{F}_{snake(name)}_head'))]
+    rt.append(f'        let [{", ".join(f"x{i}" for i in ptrs)}] = match crate::cuts(bytes, {num_rt(head, f"{F}_{snake(name)}_head")}, [{", ".join(f"o{i}" for i in ptrs)}]) {{ Ok(p) => p, Err(e) => return Err(e) }};')
+    dn.call('cuts')
+    dn.ok('cuts')
     # Each field's preset number, named once, so that the claim below and the read's contract say the same.
     lims = {}
     for i, (f, s) in enumerate(zip(names, fields)):
@@ -1554,7 +1563,7 @@ def checked_type(name, variable_item, fixed_item=False):
         t = rspec(spec(fields[i], NUMBERS if WITH else 'minimal'))
         # The bound of the field itself is the last in its text.
         return f'lim{i}'.join(t.rsplit(lims[i][1], 1)) if i in lims else t
-    rt.append(f'        prove! {{ (specs.read_value ({S}) bytes.now).0 → {" × ".join(f"(specs.read_value ({rs_(i)}) x{i}.now.now).0" for i in range(n))} }};')
+    rt.append(f'        prove! {{ (specs.read_value ({S}) bytes.now).0 → {" × ".join(f"(specs.read_value ({rs_(i)}) x{i}.now).0" for i in range(n))} }};')
     dfacts = {}
     for i, (f, s) in enumerate(zip(names, fields)):
         c = read_call(s, f"x{i}")
@@ -1896,31 +1905,44 @@ def checked_type(name, variable_item, fixed_item=False):
                   '    let s = known.fields_of-self in @M@\n'
                   f'    let u = {L}_unwrite {MG} {mv} (rw s.is at known.requires) in grind (u.{upos[i]}{ex})\n')
 
-    if n > 40:
-        # Past what the default tactic takes in: bytes without a layout read as nothing.
-        pf.append(f'pub {p}-read_at-returns-in-Err {{𝓁}} : needs.{p}-read_at-returns-in-Err-goal {{𝓁}}\n{p}-read_at-returns-in-Err known =\n'
-                  '    let bad = rw known.in-Err.is at known.parse_fields.ensures.value in\n'
-                  f'    λ ok. let a = {L}_reject {f'({KP})' if WITH else KP}{" known.good.ensures.value" if WITH else ""} known.args.bytes.now ok in absurd (bad.0 (grind (a{"".join(f", known.{x}.ensures.value" for x in wpicks)})))\n')
-    # read_at: the parts, their widths, and the fields read from them
-    wpf = ''.join(f', known.{x}.ensures.value' for x in wpicks)
-    common = ['    let b = known.args.bytes.now in @M@',
-              '    let pf = rw known.in-Ok.is at known.parse_fields.ensures.value in',
-              f'    let accept : AcceptFields (widths {wd}) b = grind (pf.0{wpf}) in',
-              f'    let pmap : map (λ it. it.now) known.in-Ok.field-0 ≡ parse_fields (widths {wd}) b = grind (pf.1{wpf}) in',
-              '    let bytes = bytes_of_items b known.ranges.bytes-items in']
-    pf.append(f'pub {p}-read_at-returns-then-len-ne{n} {{𝓁}} : needs.{p}-read_at-returns-then-len-ne{n}-goal {{𝓁}}\n{p}-read_at-returns-then-len-ne{n} known =\n'
-              + '\n'.join(common) + '\n'
-              f'    λ ok. absurd (known.if-len-ne{n}.is (grind (known.len-2.ensures.value, pmap, {L}_count {MG} b accept bytes, length-map known.in-Ok.field-0 (λ it. it.now))))\n')
-    X = [f'known.unwrap-x{i}.result.0.now.now' for i in range(n)]
-    chain = []
-    for i in range(n):
-        src = 'known.deref.result.now' if i == 0 else f'known.unwrap-x{i - 1}.result.1.now'
-        sf = 'split_first' if i == 0 else f'split_first-{i + 1}'
-        chain.append(f'    let c{i} : {src} ≡ known.unwrap-x{i}.result.0.now ∷ known.unwrap-x{i}.result.1.now = grind (known.{sf}.ensures.value, known.unwrap-x{i}.ensures.value) in')
+    # read_at: the header's parts one after another, and what they make of the bytes
+    hd = [f'known.front-x{i}' if W[i] is not None else f'known.front_offset-o{i}' for i in range(n)]
+    several = lambda xs: f'[ {", ".join(xs)} ]' if xs else '[]'
+    os_k = several([f'{hd[i]}.result.0' for i in ptrs])
+    X = [f'{hd[i]}.result.0.now' if W[i] is not None else f'known.element-value{"" if i == ptrs[0] else f"-{ptrs.index(i) + 1}"}.value.now' for i in range(n)]
+    after_ = lambda i: 'b' if i == 0 else f'{hd[i - 1]}.result.1.now'
+
+    def nested(fixed, pointer, t):
+        """One step for each field, from the last back to the first."""
+        for i in reversed(range(n)):
+            ex = ''.join(f', known.{x}.ensures.value' for x in fronts[i])
+            t = (fixed if W[i] is not None else pointer)(i, ex, t)
+        return t
+    starts_ = nested(lambda i, ex, t: f'(at_fixed ({W[i]}) _ {after_(i)} {after_(i + 1)} _ (grind only ({hd[i]}.ensures.value{ex})) {t})',
+                     lambda i, ex, t: f'(at_offset _ _ {after_(i)} {after_(i + 1)} _ ({hd[i]}.ensures.value.0) ({hd[i]}.ensures.value.1) {t})', '(at_end _)')
+    hw = ''.join(f', known.{x}.ensures.value' for x in hpicks)
+    head_k = f'known.{hpicks[0]}.result' if hpicks else num_rt(head)
+    before_ = ['    let b = known.args.bytes.now in @M@',
+               f'    let ws = {wd} in',
+               f'    let hs : Heads ws b {os_k} = {starts_} in',
+               f'    let size : {head_k} ≡ head_size (widths ws) = grind{f" ({hw[2:]})" if hw else ""} in']
+    pf.append(f'pub {p}-read_at-returns-in-Err {{𝓁}} : needs.{p}-read_at-returns-in-Err-goal {{𝓁}}\n{p}-read_at-returns-in-Err known =\n' + '\n'.join(before_) + '\n'
+              '    let bad = rw known.in-Err.is at known.cuts.ensures.value in\n'
+              f'    λ ok. absurd (bad (header_table ws b {head_k} _ size hs ({L}_reject {MG} b ok)))\n')
+    parts_ = nested(lambda i, ex, t: f'(part_fixed ({W[i]}) _ {after_(i)} {after_(i + 1)} _ _ _ (grind only ({hd[i]}.ensures.value{ex})) (grind only ({hd[i]}.ensures.value{ex})) {t})',
+                    lambda i, ex, t: f'(part_offset _ {after_(i)} {after_(i + 1)} _ _ _ ({hd[i]}.ensures.value.1) {t})', '(part_end _ _)')
+    elements_ = f'(elements_end known.in-Ok.field-0 {len(ptrs)} (grind only (pf.1, length-map known.in-Ok.field-0 (λ it. it.now))))'
+    for k, i in reversed(list(enumerate(ptrs))):
+        elements_ = f'(elements_step known.in-Ok.field-0 {k} _ _ {X[i][:-10]}.is {elements_})'
     xl_k = '[ ' + ', '.join(X) + ' ]'
-    after = common + chain + [
-        f'    let cnt : length known.deref.result.now ≡ {n} = grind (known.len-2.ensures.value, known.if-len-ne{n}.is, known.deref.ensures.value) in',
-        f'    let all : parse_fields (widths {wd}) b ≡ {xl_k} = grind (pmap, known.deref.ensures.value, cnt, {", ".join(f"c{i}" for i in range(n))}, length-eq-zero_iff known.unwrap-x{n - 1}.result.1.now) in']
+    after = before_ + [
+        '    let pf = rw known.in-Ok.is at known.cuts.ensures.value in',
+        f'    let accept : AcceptFields (widths ws) b = header_accepts ws b {head_k} _ size hs pf.0 in',
+        f'    let cut_ : known.in-Ok.field-0 ≡ {several([X[i][:-4] for i in ptrs])} = {elements_} in',
+        f'    let cut : {several([X[i] for i in ptrs])} ≡ split {head_k} (drop 1 ({os_k} ++ [ length b ])) (drop {head_k} b) = subst (λ v. map (λ it. it.now) v ≡ split {head_k} (drop 1 ({os_k} ++ [ length b ])) (drop {head_k} b)) cut_ pf.1 in',
+        f'    let laid : Parts ws b {several([X[i] for i in ptrs])} {xl_k} = {parts_} in',
+        f'    let all : parse_fields (widths ws) b ≡ {xl_k} = header_parts ws b {head_k} _ _ _ size hs laid cut in',
+        '    let bytes = bytes_of_items b known.ranges.bytes-items in']
     inl_i = [i for i in range(n) if W[i] is not None]
     for i in range(n):
         if kind(fields[i]) != 'fixed':
@@ -2836,7 +2858,10 @@ from native.Nat use mod-eq_of_lt
 from std.Logic use inl, inr
 from std.Path use refl, sym
 from native.List use length-map, length-eq-zero_iff
-from Rattle.ssz.specs use AcceptFields, parse_fields, widths
+from Rattle.ssz.specs use AcceptFields, parse_fields, widths, head_size, split
+from native.List use drop
+from std.Path use subst
+from Rattle.ssz.specs.Header use at_fixed, at_offset, part_fixed, part_offset, header_table, header_accepts, header_parts, elements_step, elements_end, Heads, Parts, at_end, part_end
 from std.Option use some, none
 from Rattle.ssz.specs.StructsBits use bytes_of_items
 from Rattle.ssz.specs use typed_round_trip, root, build_tree

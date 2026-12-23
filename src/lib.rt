@@ -142,6 +142,65 @@ fn offset(bytes: &[u8], pos: usize) -> Result<usize, Error>
     }
 }
 
+/// The first `n` bytes and the rest; all of them and none where there are fewer.
+#[inline(always)]
+#[total]
+fn front(bytes: &[u8], n: usize) -> (&[u8], &[u8])
+    ensures { (result.0.now ≡ take n bytes.now) × (result.1.now ≡ drop n bytes.now) }
+{
+    if n > bytes.len() { return (bytes, &[]); }
+    bytes.split_at(n)
+}
+
+/// The offset in the first four bytes, and the rest. Fewer bytes read as if zeros followed them.
+#[inline(always)]
+#[total]
+fn front_offset(bytes: &[u8]) -> (usize, &[u8])
+    ensures { (result.0 ≡ specs.of_little_endian (take 4 bytes.now)) × (result.1.now ≡ drop 4 bytes.now) }
+{
+    match bytes.split_first_chunk::<4>() {
+        Some((word, rest)) => (u32::from_le_bytes(*word) as usize, rest),
+        None => (little(bytes), &[]),
+    }
+}
+
+/// The number that fewer than four bytes write.
+#[inline(never)]
+#[total]
+fn little(bytes: &[u8]) -> usize
+    requires { length bytes.now < 4 }
+    ensures { result ≡ specs.of_little_endian bytes.now }
+{
+    let mut word = [0u8; 4];
+    word.split_at_mut(bytes.len()).0.copy_from_slice(bytes);
+    u32::from_le_bytes(word) as usize
+}
+
+/// The parts at a header's offsets `starts`, each up to the next and the last up to the end, where the header takes `head`
+/// bytes. It allocates nothing.
+#[inline(always)]
+#[total]
+fn cuts<'a, const K: usize>(bytes: &'a [u8], head: usize, starts: [usize; K]) -> Result<[&'a [u8]; K], Error>
+    ensures { elim result [ Ok parts ↦ specs.AcceptTable head (starts ++ [ length bytes.now ]) bytes.now × (map (λ it. it.now) parts ≡ specs.split head (drop 1 (starts ++ [ length bytes.now ])) (drop head bytes.now)) | Err e ↦ specs.AcceptTable head (starts ++ [ length bytes.now ]) bytes.now → ⊥ ] }
+{
+    if head > bytes.len() { return Err(Error::Length); }
+    let mut parts = [bytes; K];
+    if K == 0 { return if head == bytes.len() { Ok(parts) } else { Err(Error::Offset) }; }
+    if starts[0] != head { return Err(Error::Offset); }
+    let mut tail = bytes.split_at(head).1;
+    let mut i = 1;
+    while i < K {
+        let (at, next) = (starts[i - 1], starts[i]);
+        if next < at || next - at > tail.len() { return Err(Error::Offset); }
+        let (part, rest) = tail.split_at(next - at);
+        parts[i - 1] = part;
+        tail = rest;
+        i += 1;
+    }
+    parts[K - 1] = tail;
+    Ok(parts)
+}
+
 #[total]
 fn framed(mut pos: usize, mut ends: &[usize], mut tail: &[u8]) -> bool
     ensures { (result ≡ true) ↔ specs.Framed pos ends.now tail.now }
@@ -272,6 +331,16 @@ fn append_bytes(out: &mut Vec<u8>, bytes: &[u8])
     ensures { out.new ≡ out.old ++ bytes.now }
 {
     out.extend_from_slice(bytes);
+}
+
+/// Appends the bytes of neighbouring offsets at once.
+#[inline(always)]
+#[total]
+fn append_offsets<const K: usize>(out: &mut Vec<u8>, offsets: &[[u8; 4]; K])
+    requires { K < 64 }
+    ensures { out.new ≡ out.old ++ specs.payload offsets.now }
+{
+    append_bytes(out, offsets.as_flattened());
 }
 
 #[total]
