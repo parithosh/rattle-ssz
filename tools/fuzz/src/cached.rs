@@ -330,7 +330,8 @@ impl<X: Sample, C: Kind<X>> Pair<C, X> {
 
 fn list<X: Sample, C: Kind<X>>(tape: &mut Tape, on: u32, name: &str) {
     // The model hashes a record many times, so few cases have many.
-    let chunks = if tape.chance(6) { 1400 } else if X::width() > 32 { 90 } else { 350 };
+    // Our own large item hashes slowest, as its root is the model's.
+    let chunks = if X::width() > 1000 { 40 } else if tape.chance(6) { 1400 } else if X::width() > 32 { 90 } else { 350 };
     let count = edge::<X>(tape, chunks).max(C::FIXED as usize);
     let limit = match tape.below(8) {
         0 | 1 => count,
