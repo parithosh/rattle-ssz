@@ -1,33 +1,27 @@
-> **INTERIM, not the final results.** The timings come from three rattle-ssz versions. See [INTERIM.md](INTERIM.md).
-
 # Methods
 
-The final clean run of every rattle-ssz benchmark, on a fresh Amp orb, at
-site-draft 5e893fe (typed structs with generated proved hashing, the faster
-encode, single-pair hashing, the hash plan, parity features and extended
-types). It repeats the bench-clean campaign ([../bench-clean/METHODS.md](../bench-clean/METHODS.md))
-and adds RoundTrip, the generated native structs and held-out Electra/Fulu
-inputs. The medians are in [RESULTS.md](RESULTS.md), generated from the raw
-CSVs by [summarize.py](summarize.py). The machine and versions are in
-[env.txt](env.txt).
+The final clean benchmark of rattle-ssz at commit 33277dc, on one Amp orb, beside
+the Go and Rust SSZ libraries, dynamic-ssz and Silver. It extends the bench-clean
+campaign ([../bench-clean/METHODS.md](../bench-clean/METHODS.md)). The medians
+are in [RESULTS.md](RESULTS.md), which [summarize.py](summarize.py) generates from
+the raw CSVs. The machine and versions are in [env.txt](env.txt).
+
+Differences below about 10% are decided by the paired rounds (`second-machine/pairs-*.csv`),
+never by medians from different hours: the machine's speed drifts by up to that much.
 
 ## What changed since bench-clean
 
-- **Code**: site-draft 5e893fe instead of main 0212667. One bench binary per
-  build (`bench/src/main.rs` at 5e893fe) serves every set: packed, native
-  structs, the generic `Value` path, forks and held-out cases.
-- **Builds**: main-portable on this orb; main-avx512 and all history
-  binaries on the hub orb (see History).
-- **Machine**: a smaller orb of the same CPU model, see below. Timing still
-  uses one pinned logical CPU, but this orb has only one physical core.
-- **Rust competitors**: branch `rust-competitors` c3eb1f4 (was 79929e15).
-  The libraries and their pins are unchanged; c3eb1f4 adds a RoundTrip op to
-  the shared harness and the held-out Electra, Fulu and Gloas cases to the
-  libssz binary.
-- **New sets**: `roundtrip.csv`, struct ops in `rattle-typed.csv`,
-  `heldout.csv`, and paired runs in `second-machine/` (now on the same orb,
-  the name is kept so tools/site reads it). History adds the five site-draft
-  merges, in both builds.
+- **Code**: 33277dc instead of main 0212667. One binary per build serves every
+  set. Its bench program includes `bench-after-root.patch`, which adds the
+  operations of the `afterroot` phase.
+- **Main contestant**: our native structs (`rattle-ssz`). bench-clean timed the
+  packed record under that name; it is now `rattle-ssz-packed`, with its own tables.
+- **Machine**: a smaller orb of the same CPU model, see below.
+- **Rust competitors**: branch `rust-competitors` c3eb1f4 (was 79929e15), with the
+  same library pins. It adds RoundTrip and the held-out cases.
+- **New sets**: paired rounds for every close comparison, held-out Electra and Fulu
+  inputs, the official Gloas v1.7.0 inputs, Silver, large states right after a root,
+  and history up to 0ebda3d.
 
 ## Machine and timing discipline
 
@@ -38,8 +32,8 @@ CSVs by [summarize.py](summarize.py). The machine and versions are in
   6.1.190.
 - Every timed process ran with `taskset -c 1`. Nothing else was scheduled
   on the orb while timing (no builds, no services besides the measurement
-  script itself, Bazel servers shut down). All builds finished before the
-  first timed run. CPU 0 still runs the kernel, the orb's agent and the
+  script itself, Bazel servers shut down). No build ran while
+  anything was timed. CPU 0 still runs the kernel, the orb's agent and the
   measurement script. This orb has **2 vCPUs on one physical core**, so
   CPU 0 is CPU 1's SMT sibling and there are no other cores to absorb
   background work. Before the first timed run every process on the orb,
@@ -53,18 +47,24 @@ CSVs by [summarize.py](summarize.py). The machine and versions are in
 
 | set | file | samples | what one sample is |
 |---|---|---|---|
-| Go libraries | `go.csv` (from `go-raw/`) | 10 per case and op | one `go test -bench` result line (`-count=10`, default 1 s benchtime) |
-| Rust libraries | `rust.csv` | 10 per library, flag variant, case and op | one process run: doubling loop until a batch takes at least 1 s; sample = batch time / iterations |
-| rattle-ssz packed | `rattle.csv` | 10 per build, case and op | same doubling loop, one process run |
-| RoundTrip | `roundtrip.csv` | 10 per library (Rust: per flag variant), build and case | same |
-| rattle-ssz structs and Value path | `rattle-typed.csv` | 10 per build, case and op | same |
+| Go libraries | `go.csv` (from `go-raw/`) | 10 per case and op | one `go test -bench` result line (`-count=10`, 1 s benchtime) |
+| Rust libraries | `rust.csv` | 10 per library, flag variant, case and op | one process: the batch doubles until it takes at least 1 s; sample = batch time / calls |
+| rattle-ssz | `rattle.csv` | 10 per path, build, case and op | same |
+| RoundTrip | `roundtrip.csv` | 10 per library, build and case | same |
+| the old generic path | `rattle-typed.csv` | 10 per build, case and op | same |
 | held-out | `heldout.csv` | 10 per library, build, case and op | same |
-| rattle-ssz forks | `rattle-forks.csv` | 10 per build, fork and op | same |
-| rattle-ssz history | `rattle-history.csv` | 5 per commit, build, case and op | same |
-| paired | `second-machine/*.raw` | 5 to 15 rounds | one process run per contestant per round, order rotated each round (`ab.py`) |
+| forks | `rattle-forks.csv` | 10 per path, build, fork and op | same |
+| history | `rattle-history.csv` (packed), `rattle-history-structs.csv` | 5 per commit, build, case and op | same |
+| paired rounds | `second-machine/pairs-{deneb,heldout,gloas,silver}.csv` | 12 rounds, 8 for states | one process per contestant and op in each round, in rotating order |
+| after a root | `second-machine/pairs-afterroot.csv` | 12 rounds | one process; the median of 40 calls, each timed alone |
 
-Each CSV row is `library,variant,case,op,sample_ns`; `*.raw` rows are
-`name,case,op,round,ns`. The tables use the median.
+Because the batch doubles, the reported batch always follows about as many calls of the same
+operation, so every contestant is warmed up on it. The rows have the columns `library`, `variant`,
+`case`, `op`, `sample_ns`, `kind` and `how`; paired rows add `round`.
+
+A paired ratio is ours over the rival's in the same round. RESULTS.md gives its median and
+quartiles. "Tie" means that the quartiles include 1. The rival is the faster of libssz's two
+builds for that case and operation.
 
 ## Kinds of work
 
@@ -96,68 +96,49 @@ expected-root check happen before the timer starts. For blocks, every
 library roots the BeaconBlock `message`, not the signed envelope, as the Go
 suite does.
 
-- **Unmarshal**: bytes to the library's value. Go: a fresh struct per
-  iteration. Rust: the library's native Deneb type. rattle-ssz:
-  `schema.unpack(&bytes) -> Packed`, a validated record that keeps fixed
-  fields contiguous and splits out variable children; it is not a tree of
-  native structs (see the struct ops below).
-- **Marshal**: value to a new byte buffer (`Vec` / `[]byte`), every
-  iteration. rattle-ssz: `packed.encode()`.
+- **Unmarshal**: bytes to the library's value. Go: a fresh struct per iteration. Rust: the library's
+  native type. rattle-ssz structs: `<T>::ssz_decode(&bytes, minimal)`. Packed: `schema.unpack(&bytes)`,
+  which validates and keeps a copy of the bytes; it builds no native struct.
+- **Marshal**: value to a new byte buffer in every call. Structs: `value.ssz_encode(minimal)`.
+  Packed: `packed.encode()`, which returns the bytes it kept.
 - **HashTreeRoot**: the root of a decoded value. Lighthouse and Grandine
   values cache roots inside themselves, so the Rust harness hashes a freshly
   decoded value on every call, with the clock stopped during that decode and
   the drop (`harness::measure_fresh`). ssz_rs, libssz, Lighthouse blocks and
   rattle-ssz keep no hash state between calls and use the plain loop. The Go
   suite reuses one decoded value; none of the Go libraries cache roots in it.
-  rattle-ssz: `packed.hash_tree_root()` (for blocks,
-  `packed.variable(0).hash_tree_root()`).
+  Structs: `value.hash_tree_root(minimal)`. Packed: `packed.hash_tree_root()`.
 - **RoundTrip**: decode, root and re-encode in one loop iteration
   (rattle-ssz: `unpack`, root, `encode`; Rust: the harness's decode, root and
   encode). pk910/ssz-benchmark has no such benchmark, so there is no Go row.
   Lighthouse and Grandine roots inside RoundTrip are of the value just
   decoded in that iteration, so no cache survives.
 
-### Native structs and the generic Value path
+### Native structs, the packed record and the generic path
 
-`Packed` is a validated record, not native structs. 5e893fe also generates
-native Rust structs for Deneb, Electra, Fulu and Gloas blocks and states
-(`ssz::structs`), with proved encode, decode and a generated plan of hashes
-for the root. `rattle-typed.csv` times, from the same binary:
+One binary holds all three. The structs are the like-for-like comparison with the rivals' native
+types. In `rattle.csv`, `heldout.csv` and `rattle-forks.csv` they are `rattle-ssz`, run through the
+operations `StructUnmarshal`, `StructMarshal` and `StructHashTreeRoot`, or with `SSZ_STRUCTS=1`.
+`rattle-typed.csv` keeps the old recursive `Value` path for reference
+(`TypedUnmarshal`, `TypedMarshal`, `TypedHashTreeRoot`, `Expand`).
 
-- **StructUnmarshal**: `<T>::ssz_decode(&bytes, minimal)` to
-  `SignedBeaconBlock` / `BeaconState` (Deneb), or the fork's `BeaconBlock` /
-  `BeaconState` for held-out cases.
-- **StructMarshal**: `value.ssz_encode(minimal)`.
-- **StructHashTreeRoot**: `value.hash_tree_root(minimal)` (for Deneb blocks,
-  of `message`).
-- **TypedUnmarshal / TypedMarshal / TypedHashTreeRoot / Expand**: the old
-  generic path on the recursive `Value` (`schema.decode`, `schema.encode`,
-  `schema.hash_tree_root`, `packed.expand()`), kept for reference.
-- **Unmarshal / Marshal / HashTreeRoot**: the packed ops again, so the three
-  paths come from one binary in one window.
+### Held-out and official inputs
 
-The struct ops are the like-for-like comparison with the rivals' native
-types. In `ab.py` runs, `ours-structs` is the same AVX-512 binary started
-with `SSZ_STRUCTS=1`, which runs the struct ops under the suite's op names.
+- **Electra and Fulu**: consensus-specs `ssz_static` mainnet `ssz_random` cases 0 to 4, with each
+  case's root from `roots.yaml` (archive sha256 5368ad5f…a14d4a, not committed). The code was never
+  tuned on them. `fulu-block-N` has the same bytes as `electra-block-N`, read with the Fulu type.
+- **Gloas**: the ten official v1.7.0 `ssz_random` blocks and states, and `gloas-state-big`, the
+  17 MB Deneb mainnet state carried into Gloas. libssz 054c12e and dynamic-ssz v1.4.0 both give every one of these roots.
+- **Silver's set**: a live Fulu block, and Fulu and Gloas states with Silver's own `sanity` validators
+  or 100,000 validators, because Silver decompresses every BLS key it loads and so needs valid ones.
+  See [silver/README.md](silver/README.md).
 
-### Held-out Electra and Fulu inputs
+### Large states right after a root
 
-consensus-specs `tests/mainnet/electra/ssz_static/{BeaconBlock,BeaconState}/ssz_random/case_0..4`,
-snappy-decoded, with each case's root from `roots.yaml` as `-meta.json`
-(archive sha256 5368ad5f…a14d4a, not committed). The code was never tuned on
-them. The blocks are unsigned `BeaconBlock`s, so the root is of the whole
-value. `fulu-block-N` cases run the same bytes as `electra-block-N`, decoded
-with the Fulu block schema and struct (Fulu's block is byte-identical to
-Electra's); libssz decodes them as `electra::BeaconBlock`, as its harness at
-c3eb1f4 does. There are no Fulu state fixtures. Gloas held-out cases are not
-run: libssz cannot decode Gloas at its pinned revision, and no Gloas
-fixtures were supplied.
-
-Compared: rattle-ssz packed and structs (AVX-512 build only) and libssz
-`native` and `noavx`. `heldout.csv` has 10 samples per series;
-`second-machine/heldout.txt` and `.raw` hold 5 paired rounds of `ab.py`
-(AVX-512 build only), where each round runs every contestant once per case
-and op in rotating order.
+`pairs-afterroot.csv` times decode and encode of two large states with no root in between, and
+directly after the root of another copy, as a client would. The root is off the clock.
+libssz's plain native build takes about 10 s per root here, so its variant `native-codec` compiles
+only the two hashing crates without AVX (`rust-after-root.patch`, `rustc-noavx-merkle.sh`).
 
 ### Fork progression
 
@@ -165,43 +146,25 @@ and op in rotating order.
 `Value`, then build the fork's BeaconState (schemas from src/forks.rt) by
 field name: fields whose names appear in Deneb keep their value, and new
 fields take `Schema::default_value()`. Field names come from
-consensus-specs v1.6.1, whose Gloas BeaconState matches src/forks.rt (43
-fields). The state is encoded once before timing; the timed ops are the
-packed Unmarshal, Marshal and HashTreeRoot. Only fork-deneb has an external
+consensus-specs v1.7.0. The state is encoded once before timing; the timed
+operations run on the structs and on the packed record. Only fork-deneb has an external
 expected root (the fixture's); for the other forks the binary checks that
 the packed root equals the recursive `schema.hash_tree_root(&value)`.
 
 ### History
 
-Every commit of bench-clean's history (portable before 89935d8, which
-introduced the AVX-512 build; both at 89935d8; AVX-512 after), then the
-site-draft merges a460880, 226cb8a, bc0539e and 94def69 (AVX-512) and
-5e893fe (both builds, the same binaries as the main sets). Each binary is
-that commit's own `//bench:deneb`, 5 samples per case and op. Variants are
-`build@commit`.
-
-**Every rattle-ssz binary except main-portable was built on the hub orb**
-(16 vCPUs, warm Bazel cache), with the same Rattle 3237c149 and prebuilt
-compiler and checker, the same defines (`--define=processor=avx512` for
-AVX-512, none for portable) and each commit's own `bench/src/main.rs`.
-main-avx512 (5e893fe, sha256 56e36c4f…) comes from the hub's full gated
-eval build, which checked every proof and passed `//:ssz_test`. The 2-vCPU
-orb used here needed 45 to 80 minutes per build, so only main-portable was
-built on it (its proofs and `//:ssz_test` passed here). Every binary's sha256
-is in env.txt, and each validated the Deneb fixtures (exact bytes and root)
-on this orb before timing, as every timed run does again; main-avx512 also
-validated every held-out case on all three paths.
+Every commit of bench-clean's history, then a460880, 226cb8a, bc0539e, 94def69, 5e893fe, f80370a,
+aafe555, bba4519, bc903aa and 0ebda3d, each with its own `//bench:deneb`, 5 samples per series.
+Variants are `build@commit`. Structs exist from 94def69 on. Versions before bba4519 could still hold
+block-minimal as a struct; no later version can, so those rows are in
+`rattle-history-structs-block-minimal.csv` and are not charted. 33277dc itself is in `rattle.csv`.
 
 ## Builds and flags
 
-- **rattle-ssz**: Bazel `//bench:deneb` (`rattle_binary`, `o3`,
-  `whole_program`), Rattle at 3237c149 with the prebuilt compiler and
-  checker from the climb kit (`tools/climb/satellite.sh` steps 1 to 4 and
-  the cache warm; the proxy and swarm steps were skipped). AVX-512 build:
-  `--define=processor=avx512` (processor `x86-64-v4+vbmi2+vnni+vpopcntdq`,
-  crate feature `avx512`). Portable build: no define (x86-64-v3, portable
-  Rattle bodies of every `asm fn`). Both builds check every proof, and
-  `bazel test //:ssz_test` passed in both builds before timing.
+- **rattle-ssz**: Bazel `//bench:deneb` (`rattle_binary`, `o3`, `whole_program`) with Rattle 3237c149.
+  AVX-512 build: `--define=processor=avx512`; portable build: no define (x86-64-v3). Both 33277dc
+  binaries come from full proved builds on the project's build orb, which checked every proof and
+  passed the tests. Their sha256 values are in env.txt.
 - **Rust competitors**: branch `rust-competitors` c3eb1f4,
   `bench/rust-competitors`: `cargo build --release --locked -p <lib>-bench`
   per library (no feature unification across libraries), profile
@@ -224,23 +187,32 @@ validated every held-out case on all three paths.
   re-encoding gives the exact fixture bytes and that the root equals the
   fixture's `htr`; after timing it checks the timed op's result again
   (Unmarshal: root of the decoded value; Marshal: bytes; HashTreeRoot: root;
-  RoundTrip: both). The rattle-ssz binary checks all three paths (packed,
-  `Value`, native structs) against the bytes and root before every run.
-- `run.log` records any failed run, which produces no row; the count is on
-  its last line.
+  RoundTrip: both). The rattle-ssz binary checks the packed, generic and struct paths
+  before every run. Both 33277dc binaries also passed on all 35 cases before the final run.
+- `run.log` records any failed run, which produces no row. The final run has none. The two "FAILED validate"
+  lines for `live.signed` are a source file without an expected root, not a case.
 
 ## Reproducing
 
-`measure.sh` is the timing script (phases `go rust rattle typed heldout
-forks history ab`, in that order, all on CPU 1); `rust-build.sh` builds the
-two Rust flag variants; `ab.py` is tools/climb/ab.py; `summarize.py` writes
-`go.csv` and `RESULTS.md`. Paths in the scripts are the orb's
-(`~/ssz-benchmark`, `~/rc` for the rust-competitors harness, `~/heldout`,
-`~/bins` and `~/hist/bin` for rattle-ssz bench binaries built with Bazel at
-each commit).
+`measure.sh` runs the phases, all on CPU 1. `rust-build.sh` builds the Rust variants, `pair.py` runs the
+paired rounds, `kinds.py` names the work, and `summarize.py` writes `RESULTS.md`. Paths are the orb's.
 
-Run order: see run.log. To be written for the final binary.
+Go and Rust ran on 2026-12-21 and 22, before the final binary existed. History followed on 12-22, then the
+final run at 33277dc in this order: ab, afterroot, gloas, silver, rattle, heldout, typed, forks. libssz was
+timed again beside ours in every paired phase. `run.log` has the times.
 
 ## Caveats a reader should weigh
 
-To be written for the final binary; until then see INTERIM.md.
+- **One core.** CPU 0 is the hardware sibling of the timed CPU 1. It ran only the kernel, the orb's agent
+  and the scripts, but it can still take time from CPU 1. The host may run other tenants.
+- **Noise.** Many series spread by more than 10%; RESULTS.md lists them. Read small differences from the
+  paired rounds only.
+- **libssz's native build hashes slowly here**, because its SHA-NI code is compiled together with AVX. Roots
+  are compared with its build without AVX, the faster one.
+- **Fast and slow processes.** Decode of the 17 MB states falls into a fast or a slow group per process, at
+  about 1.5 and 1.8 ms, for every version of ours. The cause is unknown.
+- **Silver does different work** on some operations: its accept builds nothing, and its state load also
+  builds columns, a key index and every hash tree. The tables say so in each row.
+- **Two libraries keep caches.** Lighthouse and Grandine root a freshly decoded value in every call.
+- **Older data.** `second-machine/*.raw` and `interim-data/` come from earlier rattle-ssz versions.
+  [interim-data/README.md](interim-data/README.md) says which.
