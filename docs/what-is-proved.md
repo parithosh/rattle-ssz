@@ -401,11 +401,12 @@ In detail:
   a limit no value reaches changes nothing. So
   [refine/Shipped.antt](../refine/Shipped.antt) states, at EthLib's own
   descriptions such as `E.deneb_mainnet_state`, what we write, read, refuse
-  and root, for every Deneb, Electra, Fulu and Gloas block, signed block and
-  state and Gloas's payload envelopes, at both presets. The theorems below on
+  and root, for every block, signed block and state from phase0 to Gloas and
+  Gloas's payload envelopes, at both presets: 52 types. The descriptions of the
+  forks before Deneb are constants in [refine/Beacon.antt](../refine/Beacon.antt). The theorems below on
   per-node roots, `buildProof`, `buildMultiproof`, JSON, defaults and
   summaries still name fields by our rule, not by EthLib's names. For paths,
-  the same module states at each of the 28 descriptions that every path we
+  the same module states at each of the 52 descriptions that every path we
   index has EthLib's index, by EthLib's field names (`Indexes`).
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
 - `Schema::value_root` roots a value without serializing it, so it takes values
