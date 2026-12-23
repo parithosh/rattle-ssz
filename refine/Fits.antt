@@ -6,7 +6,7 @@ from std.List use List, [], ◌∷◌
 from std.Option use Option, some, none
 from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
 from std.Logic use ◌↔◌, ◌⊎◌, inl, inr
-from native.Bool use eqb, leb
+from native.Bool use eqb, leb, ltb
 from native.List use length, replicate, length-replicate
 from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
     container, progressive_of, union_of, compatible_union, no_fields, none_option, field, field_count, Valid
@@ -26,7 +26,11 @@ from Refine.Embed use Naming, desc, descs, embed, embeds, ml_bools, bytes, bit_a
 from Refine.Codec use pow256, Shape, Shared, beq_self, ble_true, bytes_size, embeds_length, true_ne_false, if_true, if_false
 from Refine.Decode use ml_bools_length
 from Refine.Inherit use WellFormedAt
-from Refine.Coverage use Fits
+from Refine.Coverage use Fits, default_fits
+from Rattle.ssz.specs.Progressive use norm_schema, norm_value, normed, normed_count, normed_prog, child_or, option_or, is_pbl, byte_numbers, byte_numbers_count,
+    norm_valid, norm_default, norm_native, Chained
+from Rattle.ssz.specs use child, member_at, select
+from Refine.Progressive use desc_at, embed_at, Covered, widths_norm
 from Refine.Domain use widths_ok
 from Refine.WellFormed use canon, well_formed_canon
 from ml.Base.Explicit use Eqᵖ
@@ -334,3 +338,116 @@ mutual
       ap (fits_fields (field t s ss)) r.4
       ∙ ap₂ (λ x y. x && y) (default_passes s r.0 sh.0 va.0 r.2) (fields_pass ss r.1 sh.1 va.1 r.3)
   fields_pass _ vs sh va h = absurd (grind (sh))
+
+-- ---- progressive byte lists, which EthLib has as progressive lists of uint8 (Refine.Progressive's domain `Covered`)
+
+all_bytes : (bs : List ℕ) → every (fits (unsigned 1)) (byte_numbers bs) ≡ true
+all_bytes [] = refl
+all_bytes (b ∷ bs) = all_bytes bs
+
+every_norm : (p e : Schema) (n : ℕ) → ((j : ℕ) → j < n → child_or p j ≡ e) → ((v : Value) → fits (norm_schema e) (norm_value e v) ≡ fits e v) →
+    (vs : Value) (i : ℕ) → i + value_count vs ≤ n → every (fits (norm_schema e)) (normed true p i vs) ≡ every (fits e) vs
+every_norm p e n at one (more_values v vs) i room =
+    ap₂ (λ x y. x && y)
+        (ap (λ c. fits (norm_schema e) (normed false c 0 v)) (at i (omega only (room))) ∙ one v)
+        (every_norm p e n at one vs (suc i) (omega only (room)))
+every_norm p e n at one empty_values i room = refl
+every_norm p e n at one v i room = grind
+
+when_both : (b x y : Bool) → (b ≡ true → x ≡ y) → b && x ≡ b && y
+when_both true x y same = same refl
+when_both false x y same = refl
+
+within : (e : Schema) (n j : ℕ) → j < n → elim (cond (ltb j n) (some e) none) as (λ _. Schema) [ none ↦ none_option | some t ↦ t ] ≡ e
+within e n j lt = grind only (lt)
+
+abbrev Linked : Schema → Schema → ℕ → Type 0
+Linked p rest i = (j : ℕ) → child p (i + j) ≡ member_at rest j
+
+linked_next : (p : Schema) (tag : ℕ) (s rest : Schema) (i : ℕ) → Linked p (field tag s rest) i → Linked p rest (suc i)
+linked_next p tag s rest i link j = (let e : suc i + j ≡ i + suc j = omega in ap (child p) e) ∙ link (suc j)
+
+linked_here : (p : Schema) (tag : ℕ) (s rest : Schema) (i : ℕ) → Linked p (field tag s rest) i → child_or p i ≡ s
+linked_here p tag s rest i link =
+    ap (λ o. elim o as (λ _. Schema) [ none ↦ none_option | some t ↦ t ]) ((let e : i ≡ i + 0 = omega in ap (child p) e) ∙ link 0)
+
+picked_norm : (b : Bool) (s ss : Schema) (id : ℕ) (v : Value) → fits (norm_schema s) (norm_value s v) ≡ fits s v →
+    fits_option (norm_schema ss) id (normed false (option_or ss id) 0 v) ≡ fits_option ss id v →
+    (let w = normed false (elim (cond b (some s) (select ss id)) as (λ _. Schema) [ none ↦ none_option | some t ↦ t ]) 0 v in
+        cond b (fits (norm_schema s) w) (fits_option (norm_schema ss) id w)) ≡ cond b (fits s v) (fits_option ss id v)
+picked_norm true s ss id v one more = one
+picked_norm false s ss id v one more = more
+
+mutual
+  fits_norm : (s : Schema) (v : Value) → Valid s → fits (norm_schema s) (norm_value s v) ≡ fits s v
+  fits_norm (progressive_of (byte_list n) m) (octets bs) va =
+      ap₂ (λ x y. leb x n && y) (byte_numbers_count bs) (all_bytes bs) ∙ grind
+  fits_norm (progressive_of (byte_list n) m) v va = grind
+  fits_norm (progressive_of s m) v va = ap (fits (norm_schema s)) (normed_prog s m v refl va.0) ∙ fits_norm s v va.1
+  fits_norm (vector_of e n) (sequence vs) va =
+      ap (λ c. eqb c n && every (fits (norm_schema e)) (normed true (vector_of e n) 0 vs)) (normed_count (vector_of e n) 0 vs)
+      ∙ when_both (eqb (value_count vs) n) (every (fits (norm_schema e)) (normed true (vector_of e n) 0 vs)) (every (fits e) vs)
+          (λ ok. every_norm (vector_of e n) e n (within e n) (λ v. fits_norm e v va.1) vs 0 (grind (ok)))
+  fits_norm (list_of e n) (sequence vs) va =
+      ap (λ c. leb c n && every (fits (norm_schema e)) (normed true (list_of e n) 0 vs)) (normed_count (list_of e n) 0 vs)
+      ∙ when_both (leb (value_count vs) n) (every (fits (norm_schema e)) (normed true (list_of e n) 0 vs)) (every (fits e) vs)
+          (λ ok. every_norm (list_of e n) e n (within e n) (λ v. fits_norm e v va.0) vs 0 (grind (ok)))
+  fits_norm (container ss) (sequence vs) va =
+      fields_norm (container ss) ss vs 0 va.1 (λ j. let e : 0 + j ≡ j = omega in ap (member_at ss) e)
+  fits_norm (compatible_union ss) (compat_selected id v) va = option_norm ss id v va.1
+  fits_norm (union_of ss) v va = refl
+  fits_norm s v va = grind
+
+  fields_norm : (p rest : Schema) (vs : Value) (i : ℕ) → Valid rest → Linked p rest i → fits_fields (norm_schema rest) (normed true p i vs) ≡ fits_fields rest vs
+  fields_norm p (field tag s rest) (more_values v vs) i va link =
+      ap₂ (λ x y. x && y)
+          (ap (λ c. fits (norm_schema s) (normed false c 0 v)) (linked_here p tag s rest i link) ∙ fits_norm s v va.0)
+          (fields_norm p rest vs (suc i) va.1 (linked_next p tag s rest i link))
+  fields_norm p rest vs i va link = grind
+
+  option_norm : (ss : Schema) (id : ℕ) (v : Value) → Valid ss →
+      fits_option (norm_schema ss) id (normed false (option_or ss id) 0 v) ≡ fits_option ss id v
+  option_norm (field tag s ss) id v va = picked_norm (eqb tag id) s ss id v (fits_norm s v va.0) (option_norm ss id v va.1)
+  option_norm ss id v va = grind
+
+-- So for every schema that `Covered` takes, which all 28 shipped types meet (`Apt` at the normal form: integers of the
+-- type's widths), `Schema::fits` answers what EthLib's `Value.fits` answers of the value as EthLib has it.
+pub fits_exact_covered : (ν : Naming) (s : Schema) (v : Value) → Covered s → Valid s → NativeValue v → ValueBytes v →
+    Apt (norm_schema s) (norm_value s v) → fits s v ≡ Value-fits (desc_at ν s) (embed_at s v)
+fits_exact_covered ν s v covered valid native raw apt =
+    let n = norm_native false s 0 v native raw in
+    sym (fits_norm s v valid) ∙ fits_exact ν (norm_schema s) (norm_value s v) covered (norm_valid s valid) n.0 n.1 apt
+
+pub fits_iff_covered : (s : Schema) (v : Value) → Covered s → Valid s → widths_ok s ≡ true → NativeValue v → ValueBytes v →
+    (fits s v ≡ true) ↔ (Apt (norm_schema s) (norm_value s v) × Fits (desc_at canon s) (embed_at s v))
+fits_iff_covered s v covered valid widths native raw =
+    let n = norm_native false s 0 v native raw in
+    let same = fits_norm s v valid in
+    let r = fits_iff_canon (norm_schema s) (norm_value s v) covered (norm_valid s valid) (widths_norm s widths) n.0 n.1 in
+    ((λ h. r.0 (same ∙ h)), (λ h. sym same ∙ r.1 h))
+
+-- The domain's chains of fields end, and stand only in containers.
+mutual
+  chained_one : (s : Schema) → Shape false (norm_schema s) → Chained false s
+  chained_one (container ss) sh = chained_all ss sh
+  chained_one (vector_of s _) sh = chained_one s sh
+  chained_one (list_of s _) sh = chained_one s sh
+  chained_one (progressive_of (byte_list _) _) sh = tt
+  chained_one (progressive_of s _) sh = chained_one s (grind (sh))
+  chained_one (field _ _ _) sh = absurd sh
+  chained_one s sh = tt
+
+  chained_all : (ss : Schema) → Shape true (norm_schema ss) → Chained true ss
+  chained_all no_fields sh = tt
+  chained_all (field _ s rest) sh = (chained_one s sh.0, chained_all rest sh.1)
+  chained_all ss sh = absurd (grind (sh))
+
+-- And the default of each, where the type has one.
+pub default_passes_covered : (s : Schema) (v : Value) → Covered s → Valid s → default_of s ≡ some v → fits s v ≡ true
+default_passes_covered s v covered valid hit =
+    sym (fits_norm s v valid) ∙ default_passes (norm_schema s) (norm_value s v) covered (norm_valid s valid) (norm_default s valid (chained_one s covered) v hit)
+
+pub default_fits_covered : (ν : Naming) (s : Schema) (v : Value) → Covered s → Valid s → default_of s ≡ some v →
+    Fits (desc_at ν s) (embed_at s v)
+default_fits_covered ν s v covered valid hit =
+    default_fits ν (norm_schema s) covered (norm_valid s valid) (norm_value s v) (norm_default s valid (chained_one s covered) v hit)
