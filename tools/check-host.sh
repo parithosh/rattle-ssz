@@ -5,19 +5,20 @@
 set -euo pipefail
 fixtures=$(realpath "${1:?pass the extracted fixtures/ssz directory}")
 cd "$(dirname "$0")/../src"
+POOL=$PWD/../tools/crate/pool.rs
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 python3 ../tools/vectors.py "$fixtures" > "$work/vectors.rs"
 diff -u vectors.rs "$work/vectors.rs"
 strip_contracts() {
-    sed 's/^[ ]*ensures {.*};$/;/; /^[ ]*\(ensures\|requires\) {$/,/^[ ]*}$/d; /^#!\[dialect/d; /^[ ]*#\[total\]/d; /^[ ]*ghost /d; /^[ ]*ensures /d; /^[ ]*requires /d; /^[ ]*total_if /d; /^[ ]*panics_only_if /d; /^impl.* core::marker::Model /,/^}/d; /^impl\(<[^>]*>\)\{0,1\} Drop for /,/^}/d; /^#\[keyed_by(/d; /^[ ]*for "x86-64[^"]*" {$/,/^    }$/d; s/^\(pub(crate) \)\{0,1\}asm fn /\1fn /; /^[ ]*prove! /d; s/ + Drop>/>/g' "$1"
+    sed 's/^[ ]*ensures {.*};$/;/; /^[ ]*\(ensures\|requires\) {$/,/^[ ]*}$/d; /^#!\[dialect/d; /^[ ]*#\[total\]/d; /^[ ]*#\[partial\]/d; /^[ ]*#\[never_panics\]/d; s/use pool::Pool;/use crate::pool::Pool;/; /^[ ]*ghost /d; /^[ ]*ensures /d; /^[ ]*requires /d; /^[ ]*total_if /d; /^[ ]*panics_only_if /d; /^impl.* core::marker::Model /,/^}/d; /^impl\(<[^>]*>\)\{0,1\} Drop for /,/^}/d; /^#\[keyed_by(/d; /^[ ]*for "x86-64[^"]*" {$/,/^    }$/d; s/^\(pub(crate) \)\{0,1\}asm fn /\1fn /; /^[ ]*prove! /d; s/ + Drop>/>/g' "$1"
 }
 strip_contracts merkle.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/merkle.rs"
 strip_contracts codec.rt > "$work/codec.rs"
 strip_contracts deneb.rt > "$work/deneb.rs"
 strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
-for m in gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive hashing hashing_toy contract_tests compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
+for m in gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive overlap hashing hashing_toy contract_tests compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
 for f in phase0 altair bellatrix capella deneb electra fulu gloas examples; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
 strip_contracts structs.rt | sed -E "s@^pub mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas|examples);@#[path = \"$work/structs_\1.rs\"] pub mod \1;@" > "$work/structs.rs"
@@ -28,7 +29,8 @@ strip_contracts borrowed.rt | sed '/^#\[keyed_by(/d' | sed -E "s@^pub mod (phase
 strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod hash;@" > "$work/packed.rs"
 {
     echo '#![feature(portable_simd)]'
-    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|paths|stream|typed|defaults|json|streaming|expr|tags|views|chunked|chunked_toy|recursive|hashing|hashing_toy|contract_tests|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@"
+    echo "#[path = \"$POOL\"] mod pool;"
+    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|paths|stream|typed|defaults|json|streaming|expr|tags|views|chunked|chunked_toy|recursive|overlap|hashing|hashing_toy|contract_tests|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@"
 } > "$work/lib.rs"
 case "${2:-}" in
     "") flags=() run=() ;;

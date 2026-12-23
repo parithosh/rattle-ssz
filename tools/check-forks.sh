@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Behavior only: check the consensus-spec-tests ssz_static fixtures (v1.7.0) of every container we generate for
-# every fork from phase0 to Gloas, both presets, through its native struct (a state also through the one that keeps its
-# hashes), and also through its schema where a
+# every fork from phase0 to Gloas, both presets, through its native struct (from Deneb on, a state also on four threads
+# and through the one that keeps its hashes), and also through its schema where a
 # constructor builds one: the packed record and the generic codec.
 # No fixture holds a blinded block, but its root is the full block's: each block and body is blinded, and must have the
 # official root and survive its own codec.
@@ -10,6 +10,7 @@ set -euo pipefail
 root=$(realpath "${1:?pass the consensus-spec-tests checkout or tests directory}")
 if [ -d "$root/tests" ]; then tests="$root/tests"; else tests="$root"; fi
 here=$(cd "$(dirname "$0")/.." && pwd)
+POOL=$here/tools/crate/pool.rs
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/fixtures"
@@ -132,7 +133,8 @@ for fork, name in sorted(seen & set(structs)):
             assert_eq!(c.ssz_encode(minimal).unwrap(), input, "cached encode {{line}}");
             assert_eq!(c.root(minimal).unwrap(), expected, "cached look {{line}}");
             assert_eq!(c.hash_tree_root(minimal).unwrap(), expected, "cached root {{line}}");
-            assert_eq!(c.root(minimal).unwrap(), expected, "cached again {{line}}");''' if name == 'BeaconState' and (here / f'src/cached/{fork}.rt').exists() else ''
+            assert_eq!(c.root(minimal).unwrap(), expected, "cached again {{line}}");
+            assert_eq!(v.hash_tree_root_threads(minimal, 4).unwrap(), expected, "threaded root {{line}}");''' if name == 'BeaconState' and (here / f'src/cached/{fork}.rt').exists() else ''
     view = name in views[fork] or fork in ('phase0', 'altair', 'bellatrix', 'capella')
     check = (f'''
             let w = borrowed::{fork}::{name}View::check(input, minimal).unwrap_or_else(|e| panic!("view check {{line}}: {{e:?}}"));
@@ -158,14 +160,14 @@ PY
 
 cd "$here/src"
 strip_contracts() {
-    sed 's/^[ ]*ensures {.*};$/;/; /^[ ]*\(ensures\|requires\) {$/,/^[ ]*}$/d; /^#!\[dialect/d; /^[ ]*#\[total\]/d; /^[ ]*ghost /d; /^[ ]*ensures /d; /^[ ]*requires /d; /^[ ]*total_if /d; /^[ ]*panics_only_if /d; /^impl.* core::marker::Model /,/^}/d; /^impl\(<[^>]*>\)\{0,1\} Drop for /,/^}/d; /^#\[keyed_by(/d; /^[ ]*for "x86-64[^"]*" {$/,/^    }$/d; s/^\(pub(crate) \)\{0,1\}asm fn /\1fn /; /^[ ]*prove! /d; s/ + Drop>/>/g' "$1"
+    sed 's/^[ ]*ensures {.*};$/;/; /^[ ]*\(ensures\|requires\) {$/,/^[ ]*}$/d; /^#!\[dialect/d; /^[ ]*#\[total\]/d; /^[ ]*#\[partial\]/d; /^[ ]*#\[never_panics\]/d; s/use pool::Pool;/use crate::pool::Pool;/; /^[ ]*ghost /d; /^[ ]*ensures /d; /^[ ]*requires /d; /^[ ]*total_if /d; /^[ ]*panics_only_if /d; /^impl.* core::marker::Model /,/^}/d; /^impl\(<[^>]*>\)\{0,1\} Drop for /,/^}/d; /^#\[keyed_by(/d; /^[ ]*for "x86-64[^"]*" {$/,/^    }$/d; s/^\(pub(crate) \)\{0,1\}asm fn /\1fn /; /^[ ]*prove! /d; s/ + Drop>/>/g' "$1"
 }
 strip_contracts merkle.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/merkle.rs"
 strip_contracts codec.rt > "$work/codec.rs"
 strip_contracts deneb.rt > "$work/deneb.rs"
 strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
-for m in gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive hashing hashing_toy compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
+for m in gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive overlap hashing hashing_toy compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
 for f in phase0 altair bellatrix capella deneb electra fulu gloas examples; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
 for f in phase0 altair bellatrix capella deneb electra fulu gloas; do strip_contracts borrowed/$f.rt | sed '/^#\[keyed_by(/d' > "$work/borrowed_$f.rs"; done
@@ -177,7 +179,8 @@ strip_contracts cached.rt | sed -E "s@^(pub(\(crate\))?) mod ([a-z]+);@#[path = 
 strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod hash;@" > "$work/packed.rs"
 {
     echo '#![feature(portable_simd)]'
-    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|paths|stream|typed|defaults|json|streaming|expr|tags|views|chunked|chunked_toy|recursive|hashing|hashing_toy|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@" | sed '/^#\[cfg(test)\]$/d; /^mod tests;$/d; /^mod vectors;$/d; /^mod [a-z]*_tests;$/d; /^mod preset_files;$/d; /^mod view_names;$/d'
+    echo "#[path = \"$POOL\"] mod pool;"
+    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|paths|stream|typed|defaults|json|streaming|expr|tags|views|chunked|chunked_toy|recursive|overlap|hashing|hashing_toy|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@" | sed '/^#\[cfg(test)\]$/d; /^mod tests;$/d; /^mod vectors;$/d; /^mod [a-z]*_tests;$/d; /^mod preset_files;$/d; /^mod view_names;$/d'
 } > "$work/lib.rs"
 cat >> "$work/lib.rs" <<EOF
 
