@@ -1,0 +1,254 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Threads ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.ssz.crate.needs as needs
+use Rattle.ssz.specs.Cached as C
+from Rattle.ssz.specs.Threads use Cut, cut_small, crown, crown_none, crown_one, crown_step, crown_tree, over, over_none, spined, spined_none, spined_step, spined_last, spined_root
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌
+from std.List use List, [], ◌∷◌, ◌++◌, map, map-append, append-nil, append_assoc
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Bool use true, false
+from native.Bool use ltb
+from native.Nat use pow-le-pow_right
+from native.List use get_elem?, length-take_of_le, take_of_length-le, drop_of_length-le, length, take, drop, take-append-drop, length-eq-zero_iff, length-map
+from RattleOwnership.References use RefValue
+from RattleLemmas.Quantifiers use AllZip
+from Rattle.ssz.specs use Schema, Value, root, build_tree, pair, zero_root, Builds, table
+from Rattle.ssz.specs use Schedule, Id, Adds, Sound, Ready, fetch, length_chunk, tree_root, sequence, values, vector_of
+from Rattle.ssz.specs.StructsBits use bytes_of_items
+from RattleStatements.ThisTarget use usize_bits_cases
+from std.Path use ap₂
+from native.Nat use mul-le-mul_right
+from native.List use get_or, length-append
+
+-- What the pool's threads return for the runs: each run's root.
+outputs : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (low : ℕ) (ps : List (RefValue (List A))) (rs : List (List ℕ)) →
+    AllZip (λ p r. (r ≡ over s v low p.now) × C.Sized s w (map v p.now)) ps rs → rs ≡ map (over s v low) (map (λ p. p.now) ps)
+outputs s w v low [] [] all = refl
+outputs s w v low [] (r ∷ rs) all = absurd all
+outputs s w v low (p ∷ ps) [] all = absurd all
+outputs s w v low (p ∷ ps) (r ∷ rs) all = grind only (all.0.0, outputs s w v low ps rs all.1)
+
+-- Every item writes, since those of each run do.
+all_sized : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (low k : ℕ) (xs : List A) (ps : List (RefValue (List A))) (rs : List (List ℕ)) →
+    Cut k xs (map (λ p. p.now) ps) → AllZip (λ p r. (r ≡ over s v low p.now) × C.Sized s w (map v p.now)) ps rs → C.Sized s w (map v xs)
+all_sized s w v low k xs [] rs cut all = subst (λ x. C.Sized s w (map v x)) (sym cut) ((tt, tt), tt)
+all_sized s w v low k xs (p ∷ ps) [] cut all = absurd all
+all_sized s w v low k xs (p ∷ ps) (r ∷ rs) cut all =
+    let front = subst (λ x. C.Sized s w (map v x)) cut.1 all.0.1 in
+    let back = all_sized s w v low k (drop k xs) ps rs cut.2 all.1 in
+    subst (λ x. C.Sized s w (map v x)) (take-append-drop k xs) ((C.sized_halves s w v (take k xs) (drop k xs)).0 front back)
+
+pub cached-threads-crown-returns-then-is_empty {𝓁} : needs.cached-threads-crown-returns-then-is_empty-goal {𝓁}
+cached-threads-crown-returns-then-is_empty known =
+    let a = known.args in
+    let nil : a.roots.now ≡ [] = grind (known.is_empty.ensures.value, known.if-is_empty.is, length-eq-zero_iff a.roots.now) in
+    known.padding.ensures.value ∙ sym (ap (crown a.low a.depth) nil ∙ crown_none a.low a.depth)
+
+-- The first of some roots.
+head_crown : (low : ℕ) (rs : List (List ℕ)) (x : List ℕ) → get_elem? rs 0 ≡ some x → crown low 0 rs ≡ x
+head_crown low [] x hit = absurd (grind)
+head_crown low (r ∷ rs) x hit = grind (crown_one low r rs)
+
+pub cached-threads-crown-returns-then-depth-eq0 {𝓁} : needs.cached-threads-crown-returns-then-depth-eq0-goal {𝓁}
+cached-threads-crown-returns-then-depth-eq0 known =
+    let a = known.args in
+    sym (ap (λ d. crown a.low d a.roots.now) known.if-depth-eq0.is ∙ head_crown a.low a.roots.now known.element-roots.value known.element-roots.is)
+
+pub cached-threads-crown-returns {𝓁} : needs.cached-threads-crown-returns-goal {𝓁}
+cached-threads-crown-returns known =
+    let a = known.args in let rs = a.roots.now in let d = a.depth - 1 in
+    let small = pow-le-pow_right {n = 2} omega {i = d} {j = 63} omega in
+    let half : known.half.result ≡ 2 ^ d = grind in
+    let c = known.if-truncating_cast-half.cut in
+    let cases : ((c ≡ 2 ^ d) × (2 ^ d < length rs)) ⊎ ((c ≡ length rs) × (length rs ≤ 2 ^ d)) =
+        elim known.if-truncating_cast-half.branch [ inl way ↦ inl (grind, grind) | inr way ↦ inr (grind, grind) ] in
+    let step = crown_step a.low d rs c (grind (length-eq-zero_iff rs)) cases in
+    let same : a.depth ≡ suc d = omega in
+    grind
+
+-- What `room` cuts off fills the subtree, or is all that there is.
+cut_room : {A : Type 0} → (most : ℕ) (xs a b : List A) (n : ℕ) → n ≡ elim (ltb most (length xs)) [ true ↦ most | false ↦ length xs ] →
+    a ≡ take n xs → b ≡ drop n xs → (a ≡ take most xs) × (b ≡ drop most xs) × (length a ≤ most) × ((b ≡ []) ⊎ (length a ≡ most)) × (a ++ b ≡ xs)
+cut_room most xs a b n cut front rest =
+    let cases : (most < length xs) ⊎ (length xs ≤ most) = omega in
+    let join : a ++ b ≡ xs = rw (front, rest) (take-append-drop n xs) in
+    elim cases [
+        inl lt ↦ let e : n ≡ most = grind in
+            let la : length a ≡ most = grind (front, e, length-take_of_le most xs omega) in
+            (front ∙ ap (λ i. take i xs) e, rest ∙ ap (λ i. drop i xs) e, omega only (la), inr la, join)
+      | inr le ↦ let e : n ≡ length xs = grind in
+            let fa : a ≡ xs = front ∙ take_of_length-le xs {i = n} (omega only (e)) in
+            let nb : b ≡ [] = rest ∙ drop_of_length-le xs {i = n} (omega only (e)) in
+            (fa ∙ sym (take_of_length-le xs {i = most} le), nb ∙ sym (drop_of_length-le xs {i = most} le), grind (fa), inl nb, join) ]
+
+pub cached-threads-spine_root-returns-then-is_empty-clause-root {𝓁} : needs.cached-threads-spine_root-returns-then-is_empty-clause-root-goal {𝓁}
+cached-threads-spine_root-returns-then-is_empty-clause-root generics known =
+    let I = generics.T-Item in let a = known.args in
+    let nil : a.items.now ≡ [] = grind (known.is_empty.ensures.value, known.if-is_empty.is, length-eq-zero_iff a.items.now) in
+    known.padding.ensures.value ∙ sym (ap (spined I.schema I.value a.depth) nil ∙ spined_none I.schema I.value a.depth)
+
+pub cached-threads-runs-loop-rest-preserved {𝓁} : needs.cached-threads-runs-loop-rest-preserved-goal {𝓁}
+cached-threads-runs-loop-rest-preserved generics known = λ tail rest.
+    let I = generics.T-Item in let l = known.loop-rest in let a = known.args in let k = C.pack I.schema I.width * 2 ^ a.low in
+    let two = known.split_at-one.result in
+    let some_left : 0 < length l.rest.now = grind (known.is_empty.ensures.value, known.loop-rest-test.is) in
+    let c = cut_room k l.rest.now two.0.now two.1.now known.room.result (grind (known.room.ensures.value, known.len.ensures.value)) known.split_at-one.ensures.front known.split_at-one.ensures.rest in
+    let more = l.invariant (two.0.now ∷ tail) (some_left, c.0, subst (λ y. Cut k y tail) c.1 rest) in
+    let same : map (λ r. r.now) known.borrow-push.new ++ tail ≡ map (λ r. r.now) l.out ++ (two.0.now ∷ tail) =
+        ap (λ o. map (λ r. r.now) o ++ tail) known.push.ensures.value ∙ ap (λ o. o ++ tail) (map-append (λ r. r.now) l.out [ two.0 ])
+          ∙ append_assoc (map (λ r. r.now) l.out) [ two.0.now ] tail in
+    subst (Cut k a.items.now) (sym same) more
+
+pub cached-threads-runs-returns {𝓁} : needs.cached-threads-runs-returns-goal {𝓁}
+cached-threads-runs-returns generics known =
+    let I = generics.T-Item in let l = known.loop-rest in let a = known.args in let k = C.pack I.schema I.width * 2 ^ a.low in
+    let empty : l.rest.now ≡ [] = grind (known.is_empty.ensures.value, known.loop-rest-test.is, length-eq-zero_iff l.rest.now) in
+    subst (Cut k a.items.now) (append-nil (map (λ r. r.now) l.out)) (l.invariant [] empty)
+
+-- A closure's contract is lifted.
+lowered : {X Y : Type 0} → (R Q : X → Y → Type 0) → ((x : X) (y : Y) → R x y → Q x y) → (xs : List X) (ys : List Y) → AllZip R xs ys → AllZip Q xs ys
+lowered R Q f [] [] all = tt
+lowered R Q f [] (y ∷ ys) all = absurd all
+lowered R Q f (x ∷ xs) [] all = absurd all
+lowered R Q f (x ∷ xs) (y ∷ ys) all = (f x y all.0, lowered R Q f xs ys all.1)
+
+run_at : {A : Type 0} → (ps : List (RefValue (List A))) (i : ℕ) (d : RefValue (List A)) → i < length ps → get_or (map (λ p. p.now) ps) i [] ≡ (get_or ps i d).now
+run_at [] i d lt = absurd (omega only (lt))
+run_at (p ∷ ps) zero d lt = refl
+run_at (p ∷ ps) (suc i) d lt = run_at ps i d (omega only (lt))
+
+pub cached-threads-tree_root-map-roots-requires-clause-accepts {𝓁} : needs.cached-threads-tree_root-map-roots-requires-clause-accepts-goal {𝓁}
+cached-threads-tree_root-map-roots-requires-clause-accepts generics known = λ i d inside reference same.
+    let I = generics.T-Item in let low = known.if-depth-lt12.low in let k = C.pack I.schema I.width * 2 ^ low in
+    let ps = known.deref.result.now in
+    let parts : ps ≡ known.runs-parts.result = grind (known.deref.ensures.value) in
+    let cut = subst (λ x. Cut k known.args.items.now (map (λ r. r.now) x)) (sym parts) known.runs-parts.ensures.value in
+    let few : length (get_or ps i d).now ≤ k = cut_small k known.args.items.now (map (λ r. r.now) ps) i (get_or ps i d).now cut (run_at ps i d inside) in
+    let small : low < 16 = elim known.if-depth-lt12.branch [ inl way ↦ omega only (way.if-depth-lt12.is, way.low-is) | inr way ↦ omega only (way.low-is) ] in
+    record { lower = subst (λ x. C.Good I.schema I.width (C.run low x none)) (sym (ap (λ r. r.now) same)) (few, omega only (small), inr small) }
+
+pub cached-threads-tree_root-returns-clause-sized {𝓁} : needs.cached-threads-tree_root-returns-clause-sized-goal {𝓁}
+cached-threads-tree_root-returns-clause-sized generics known =
+    let I = generics.T-Item in let low = known.if-depth-lt12.low in let k = C.pack I.schema I.width * 2 ^ low in
+    let ps = known.deref.result.now in
+    let parts : ps ≡ known.runs-parts.result = grind (known.deref.ensures.value) in
+    let cut = subst (λ x. Cut k known.args.items.now (map (λ r. r.now) x)) (sym parts) known.runs-parts.ensures.value in
+    let each = lowered _ (λ p r. (r ≡ over I.schema I.value low p.now) × C.Sized I.schema I.width (map I.value p.now)) (λ _ _ h. h.lower) ps known.map-roots.result known.map-roots.ensures.value in
+    all_sized I.schema I.width I.value low k known.args.items.now ps known.map-roots.result cut each
+
+pub cached-threads-tree_root-returns-clause-root {𝓁} : needs.cached-threads-tree_root-returns-clause-root-goal {𝓁}
+cached-threads-tree_root-returns-clause-root generics known =
+    let I = generics.T-Item in let low = known.if-depth-lt12.low in let k = C.pack I.schema I.width * 2 ^ low in
+    let a = known.args in let d = a.depth - low in let ps = known.deref.result.now in let runs = map (λ r. r.now) ps in
+    let parts : ps ≡ known.runs-parts.result = grind (known.deref.ensures.value) in
+    let cut = subst (λ x. Cut k a.items.now (map (λ r. r.now) x)) (sym parts) known.runs-parts.ensures.value in
+    let each = lowered _ (λ p r. (r ≡ over I.schema I.value low p.now) × C.Sized I.schema I.width (map I.value p.now)) (λ _ _ h. h.lower) ps known.map-roots.result known.map-roots.ensures.value in
+    let sized = all_sized I.schema I.width I.value low k a.items.now ps known.map-roots.result cut each in
+    let made = outputs I.schema I.width I.value low ps known.map-roots.result each in
+    let roots : known.deref-2.result.now ≡ known.map-roots.result = grind (known.deref-2.ensures.value) in
+    let up : low + d ≡ a.depth = omega only (known.sub.passed) in
+    let fits = subst (λ i. length a.items.now ≤ C.pack I.schema I.width * 2 ^ i) (sym up) known.requires.fits.1 in
+    known.crown.ensures.value ∙ ap (crown low d) (roots ∙ made)
+      ∙ crown_tree I.schema I.width I.value low d a.items.now runs known.width.ensures.value.1 sized cut fits
+      ∙ ap (λ i. over I.schema I.value i a.items.now) up
+
+-- ---- progressive lists
+
+pub cached-threads-spine_root-returns-clause-sized {𝓁} : needs.cached-threads-spine_root-returns-clause-sized-goal {𝓁}
+cached-threads-spine_root-returns-clause-sized generics known =
+    let I = generics.T-Item in let a = known.args in let two = known.split_at-first.result in
+    let join : two.0.now ++ two.1.now ≡ a.items.now = rw (known.split_at-first.ensures.front, known.split_at-first.ensures.rest) (take-append-drop known.room.result a.items.now) in
+    let back : C.Sized I.schema I.width (map I.value two.1.now) = elim known.if-is_empty-2.branch [
+        inl way ↦ let nil : two.1.now ≡ [] = grind (known.is_empty-2.ensures.value, way.if-is_empty-2.is, length-eq-zero_iff two.1.now) in
+            subst (λ x. C.Sized I.schema I.width (map I.value x)) (sym nil) ((tt, tt), tt)
+      | inr way ↦ way.spine_root-right.ensures.sized ] in
+    subst (λ x. C.Sized I.schema I.width (map I.value x)) join
+        ((C.sized_halves I.schema I.width I.value two.0.now two.1.now).0 known.tree_root-left.ensures.sized back)
+
+pub cached-threads-spine_root-returns-clause-root {𝓁} : needs.cached-threads-spine_root-returns-clause-root-goal {𝓁}
+cached-threads-spine_root-returns-clause-root generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let V = I.value in let a = known.args in let d = a.depth in
+    let two = known.split_at-first.result in let xa = two.0.now in let xb = two.1.now in let most = C.pack S W * 2 ^ d in
+    let it = known.width.ensures.value.1 in
+    let c = cut_room most a.items.now xa xb known.room.result (grind (known.room.ensures.value, known.len.ensures.value)) known.split_at-first.ensures.front known.split_at-first.ensures.rest in
+    let some_left : 0 < length a.items.now = grind (known.is_empty.ensures.value, known.if-is_empty.is) in
+    let one : 1 * 2 ^ d ≤ most = mul-le-mul_right (2 ^ d) (C.pack_pos S W it) in
+    let pos : 0 < length xa = elim c.3 [
+        inl nil ↦ let same : xa ≡ a.items.now = sym (append-nil xa) ∙ ap (λ x. xa ++ x) (sym nil) ∙ c.4 in omega only (some_left, ap length same)
+      | inr full ↦ omega only (full, one, pow-le-pow_right {n = 2} omega {i = 0} {j = d} omega) ] in
+    let sized = known.tree_root-left.ensures.sized in
+    let right : known.if-is_empty-2.right ≡ spined S V (d + 2) xb = elim known.if-is_empty-2.branch [
+        inl way ↦ let nil : xb ≡ [] = grind (known.is_empty-2.ensures.value, way.if-is_empty-2.is, length-eq-zero_iff xb) in
+            way.right-is ∙ way.padding-right.ensures.value ∙ sym (ap (spined S V (d + 2)) nil ∙ spined_none S V (d + 2))
+      | inr way ↦ way.right-is ∙ way.spine_root-right.ensures.root ] in
+    let got : known.pair.result ≡ pair (over S V d xa) (spined S V (d + 2) xb) =
+        known.pair.ensures.value ∙ ap₂ pair known.tree_root-left.ensures.root right in
+    let cases : (d < 64) ⊎ (d ≡ 64) = omega only (known.requires.fits.0) in
+    elim cases [
+      inl lt ↦ got ∙ sym (spined_step S W V d xa xb it lt known.requires.fits.1 pos sized c.2 c.3) ∙ ap (spined S V d) c.4
+    | inr eq ↦
+        let nil : xb ≡ [] = elim c.3 [
+            inl none' ↦ none'
+          | inr full ↦ let small : length a.items.now < 2 ^ 64 = elim usize_bits_cases [ inl e ↦ grind (known.ranges.items-length, e) | inr e ↦ grind (known.ranges.items-length, e) ] in
+              let part : length xa ≤ length a.items.now = omega only (ap length c.4, length-append xa xb) in
+              absurd (omega only (eq, C.shallow S W d (length a.items.now) it (omega only (full, part)) small)) ] in
+        let whole : xa ≡ a.items.now = sym (append-nil xa) ∙ ap (λ x. xa ++ x) (sym nil) ∙ c.4 in
+        let last = spined_last S W V xa it pos sized (subst (λ i. length xa ≤ C.pack S W * 2 ^ i) eq c.2) in
+        let turn : pair (over S V d xa) (zero_root 0) ≡ spined S V d xa =
+            subst (λ i. pair (over S V i xa) (zero_root 0) ≡ spined S V i xa) (sym eq) (sym last) in
+        got ∙ ap (pair (over S V d xa)) (ap (spined S V (d + 2)) nil ∙ spined_none S V (d + 2)) ∙ turn ∙ ap (spined S V d) whole ]
+
+-- ---- the lists, as nodes in a plan of hashes
+
+pub cached-threads-plan_list-tree_root-root-requires-clause-fits {𝓁} : needs.cached-threads-plan_list-tree_root-root-requires-clause-fits-goal {𝓁}
+cached-threads-plan_list-tree_root-root-requires-clause-fits generics known =
+    let I = generics.T-Item in let l = known.levels.ensures.value in
+    (l.1, subst (λ d. length known.args.items.now ≤ C.pack I.schema I.width * 2 ^ d) (sym l.0)
+        (omega only (known.requires.fits.1, C.span_room I.schema I.width known.args.limit known.width.ensures.value.1)))
+
+pub cached-threads-plan_vector-tree_root-root-requires-clause-fits {𝓁} : needs.cached-threads-plan_vector-tree_root-root-requires-clause-fits-goal {𝓁}
+cached-threads-plan_vector-tree_root-root-requires-clause-fits generics known =
+    let I = generics.T-Item in let l = known.levels.ensures.value in
+    (l.1, subst (λ d. length known.args.items.now ≤ C.pack I.schema I.width * 2 ^ d) (sym l.0)
+        (omega only (known.requires.fits.1, C.span_room I.schema I.width known.args.count known.width.ensures.value.1)))
+
+-- A leaf that holds a root, mixed with a count.
+mixed_leaf : (p q r : Schedule) (i j : Id) (x h : List ℕ) (n : ℕ) → Adds p q i x → (Sound q → Ready (table q) i → Adds q r j (pair (fetch (table q) i) (length_chunk n))) →
+    h ≡ pair x (length_chunk n) → Builds p r j h
+mixed_leaf p q r i j x h n leaf mix same =
+    let m = mix leaf.0 leaf.3.0 in
+    (m.0, (λ k y hit. m.1 k y (leaf.1 k y hit)), (m.3.0, m.3.1 ∙ ap (λ y. pair y (length_chunk n)) leaf.3.1 ∙ sym same))
+
+pub cached-threads-plan_list-returns {𝓁} : needs.cached-threads-plan_list-returns-goal {𝓁}
+cached-threads-plan_list-returns generics known =
+    let I = generics.T-Item in let a = known.args in let xs = a.items.now in let vs = map I.value xs in let w = known.width.ensures.value in
+    let len = length-map xs I.value in let t = known.tree_root-root.ensures in
+    let own = C.list_root I.schema I.width a.limit vs w.1 w.3 t.sized (omega only (len, known.requires.fits.1)) in
+    let top : known.tree_root-root.result ≡ over I.schema I.value (C.levels I.schema I.width a.limit) xs = t.root ∙ ap (λ d. over I.schema I.value d xs) known.levels.ensures.value.0 in
+    let count : length vs ≡ known.len.result = len ∙ sym known.len.ensures.value in
+    mixed_leaf a.plan.old known.borrow-leaf.new a.plan.new known.leaf-node.result known.mix.result known.tree_root-root.result _ known.len.result
+        (known.leaf-node.ensures.value known.requires.fits.0) known.mix.ensures.value (own ∙ ap₂ (λ x n. pair x (length_chunk n)) (sym top) count)
+
+pub cached-threads-progressive_plan_list-returns {𝓁} : needs.cached-threads-progressive_plan_list-returns-goal {𝓁}
+cached-threads-progressive_plan_list-returns generics known =
+    let I = generics.T-Item in let a = known.args in let xs = a.items.now in let w = known.width.ensures.value in let t = known.spine_root-root.ensures in
+    let own = spined_root I.schema I.width a.limit I.value xs w.1 w.3 t.sized known.requires.fits.1 in
+    mixed_leaf a.plan.old known.borrow-leaf.new a.plan.new known.leaf-node.result known.mix.result known.spine_root-root.result _ known.len.result
+        (known.leaf-node.ensures.value known.requires.fits.0) known.mix.ensures.value (own ∙ ap₂ (λ x n. pair x (length_chunk n)) (sym t.root) (sym known.len.ensures.value))
+
+pub cached-threads-plan_vector-returns {𝓁} : needs.cached-threads-plan_vector-returns-goal {𝓁}
+cached-threads-plan_vector-returns generics known =
+    let I = generics.T-Item in let S = I.schema in let W = I.width in let a = known.args in let xs = a.items.now in let vs = map I.value xs in let w = known.width.ensures.value in
+    let count : length vs ≡ a.count = length-map xs I.value ∙ known.requires.fits.1 in let t = known.tree_root-root.ensures in
+    let own = subst (λ k. root (build_tree (vector_of S k) (sequence (values vs)) false []) ≡ root (tree_root (C.levels S W k) (C.leaves S vs))) count (C.vector_root S W vs w.1 w.3 t.sized) in
+    let top : known.tree_root-root.result ≡ over S I.value (C.levels S W a.count) xs = t.root ∙ ap (λ d. over S I.value d xs) known.levels.ensures.value.0 in
+    let l = known.leaf.ensures.value known.requires.fits.0 in
+    (l.0, l.1, (l.3.0, l.3.1 ∙ top ∙ sym own))
+
+pub cached-threads-plan_bytes-returns {𝓁} : needs.cached-threads-plan_bytes-returns-goal {𝓁}
+cached-threads-plan_bytes-returns known =
+    let a = known.args in let xs = a.bytes.now in
+    subst (λ h. Builds a.plan.old a.plan.new known.plan_list.result h) (sym (C.bytes_root xs a.limit (bytes_of_items xs known.ranges.bytes-items) known.requires.1)) known.plan_list.ensures.value

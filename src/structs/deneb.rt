@@ -14,6 +14,8 @@ use super::{list_size, write_list, read_list, list_root, basic_list_root, vector
 use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
 use super::{checked_list_size, write_checked_list, read_checked_list, checked_list_root, native_checked_items};
 use super::{native_items, native_var_items};
+use crate::cached::threads::{self, Pool};
+use crate::packed::hash::part;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Eth1Data {
@@ -4749,6 +4751,44 @@ impl BeaconState {
         plan.reduce(&[r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r16, r17, r18, r19, r20, r21, r22, r23, r24, r25, r26, r27], 28)
     }
 
+    /// `plan_at`, with the longest lists hashed on the pool's threads.
+    #[partial]
+    #[never_panics]
+    pub(crate) fn plan_on(&self, minimal: bool, pool: &Pool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (specs.deneb_BeaconState minimal) self.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.deneb_BeaconState minimal) self.now false [])) }
+    {
+        let r0 = self.genesis_time.plan(plan);
+        let r1 = self.genesis_validators_root.plan(plan);
+        let r2 = self.slot.plan(plan);
+        let r3 = self.fork.plan(plan);
+        let r4 = self.latest_block_header.plan(plan);
+        let r5 = plan_vector(&self.block_roots, pick(minimal, 64, 8192), plan);
+        let r6 = plan_vector(&self.state_roots, pick(minimal, 64, 8192), plan);
+        let r7 = plan_list(&self.historical_roots, 16777216, plan);
+        let r8 = self.eth1_data.plan(plan);
+        let r9 = plan_list(&self.eth1_data_votes, pick(minimal, 32, 2048), plan);
+        let r10 = self.eth1_deposit_index.plan(plan);
+        let r11 = threads::plan_list(&self.validators, 1099511627776, pool, plan);
+        let r12 = threads::plan_list(&self.balances, 1099511627776, pool, plan);
+        let r13 = threads::plan_vector(&self.randao_mixes, pick(minimal, 64, 65536), pool, plan);
+        let r14 = plan_basic_vector(&self.slashings, pick(minimal, 64, 8192), plan);
+        let r15 = threads::plan_bytes(&self.previous_epoch_participation, 1099511627776, pool, plan);
+        let r16 = threads::plan_bytes(&self.current_epoch_participation, 1099511627776, pool, plan);
+        let r17 = self.justification_bits.plan(4, plan);
+        let r18 = self.previous_justified_checkpoint.plan(plan);
+        let r19 = self.current_justified_checkpoint.plan(plan);
+        let r20 = self.finalized_checkpoint.plan(plan);
+        let r21 = threads::plan_list(&self.inactivity_scores, 1099511627776, pool, plan);
+        let r22 = self.current_sync_committee.plan_at(minimal, plan);
+        let r23 = self.next_sync_committee.plan_at(minimal, plan);
+        let r24 = self.latest_execution_payload_header.plan_at(minimal, plan);
+        let r25 = self.next_withdrawal_index.plan(plan);
+        let r26 = self.next_withdrawal_validator_index.plan(plan);
+        let r27 = plan_rows(&self.historical_summaries, 16777216, plan);
+        plan.reduce(&[r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r16, r17, r18, r19, r20, r21, r22, r23, r24, r25, r26, r27], 28)
+    }
+
     /// Nothing at run time: the value reads back as itself.
     #[total]
     pub(crate) fn native_at(&self)
@@ -4819,6 +4859,21 @@ impl BeaconState {
         let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
         let mut plan = start(n);
         let r = self.plan_at(minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
+    }
+
+    /// `hash_tree_root`, on up to `threads` threads, this one among them. It starts the others anew for each call. With one
+    /// thread it is `hash_tree_root` itself, and where the system refuses a thread, those that there are do its work.
+    #[partial]
+    #[never_panics]
+    pub fn hash_tree_root_threads(&self, minimal: bool, threads: usize) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (specs.deneb_BeaconState minimal) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (specs.deneb_BeaconState minimal) self.now false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        if threads <= 1 { return self.hash_tree_root(minimal); }
+        if let Err(e) = self.size_at(minimal) { return Err(e); }
+        let pool = threads::pool(threads);
+        let mut plan = part();
+        let r = self.plan_on(minimal, &pool, &mut plan);
         Ok(finish(plan, r, crate::lanes::WIDE))
     }
 }

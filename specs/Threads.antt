@@ -1,0 +1,188 @@
+-- A list's tree in parts, for several threads: the items cut into runs that each fill a subtree of `low` levels, and
+-- the subtrees' roots reduced to the whole tree's.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌*◌, ◌^◌, ◌%◌
+from std.List use List, [], ◌∷◌, ◌++◌, map, map-append, append-nil
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
+from std.Logic use ◌⊎◌, inl, inr
+from std.Bool use cond, true, false
+from native.Bool use eqb
+from native.List use length, take, drop, get_or, take-append-drop, take_of_length-le, drop_of_length-le, take-take, drop-take, length-map, length-take, length-take_of_le, length-drop, map-take, map-drop, drop-drop, take_left, drop_left, length-append
+from native.Nat use pow-add, pow-suc, pow-le-pow_right, mul_comm, mul_assoc, mul-add, suc-mul, min-eq_left, mul-le-mul_right
+from package.Rattle.ssz.specs use Tree, spine, Schema, Value, root, pair, zero_root, tree_root, empty_tree, progressive
+from package.Rattle.ssz.specs use basic, fixed, build_tree, progressive_of, list_of, sequence, values, length_chunk
+from package.Rattle.ssz.specs.StructsList use progressive_list_node, progressive_basic_node, write_list_fixed
+from std.Option use some
+from package.Rattle.ssz.specs.Progressive use spine_step, spine_empty
+from package.Rattle.ssz.specs.Cached use Item, Sized, leaves, leaves_none, leaves_append, leaves_length, leaves_full, leaves_some, split_root, sized_halves, wrote, pack, pack_pos
+
+-- The list cut into runs of `k` items, of which only the last may be shorter.
+abbrev pub Cut : {A : Type 0} → ℕ → List A → List (List A) → Type 0
+Cut k xs [] = xs ≡ []
+Cut k xs (p ∷ ps) = (0 < length xs) × (p ≡ take k xs) × Cut k (drop k xs) ps
+
+-- A tree's root from the roots of its subtrees of `low` levels, `d` levels further down.
+unfoldable pub crown : ℕ → ℕ → List (List ℕ) → List ℕ
+crown low zero rs = get_or rs 0 (zero_root low)
+crown low (suc d) rs = cond (eqb (length rs) 0) (zero_root (low + suc d))
+    (pair (crown low d (take (2 ^ d) rs)) (crown low d (drop (2 ^ d) rs)))
+
+pub crown_none : (low d : ℕ) → crown low d [] ≡ zero_root (low + d)
+unfolding crown
+crown_none low zero = ap zero_root omega
+crown_none low (suc d) = refl
+
+pub crown_one : (low : ℕ) (r : List ℕ) (rs : List (List ℕ)) → crown low 0 (r ∷ rs) ≡ r
+unfolding crown
+crown_one low r rs = refl
+
+pub crown_step : (low d : ℕ) (rs : List (List ℕ)) (c : ℕ) → 0 < length rs →
+    ((c ≡ 2 ^ d) × (2 ^ d < length rs)) ⊎ ((c ≡ length rs) × (length rs ≤ 2 ^ d)) →
+    crown low (suc d) rs ≡ pair (crown low d (take c rs)) (crown low d (drop c rs))
+unfolding crown
+crown_step low d rs c pos (inl (cut, more)) = grind
+crown_step low d rs c pos (inr (cut, less)) =
+    let l : take (2 ^ d) rs ≡ take c rs = take_of_length-le rs {i = 2 ^ d} less ∙ sym (take_of_length-le rs {i = c} omega) in
+    let r : drop (2 ^ d) rs ≡ drop c rs = drop_of_length-le rs {i = 2 ^ d} less ∙ sym (drop_of_length-le rs {i = c} omega) in
+    grind
+
+crown_halves : (low d : ℕ) (rs : List (List ℕ)) → 0 < length rs →
+    crown low (suc d) rs ≡ pair (crown low d (take (2 ^ d) rs)) (crown low d (drop (2 ^ d) rs))
+unfolding crown
+crown_halves low d rs pos = grind
+
+abbrev nil_of : (A : Type 0) → List A
+nil_of A = []
+
+take_none : {A : Type 0} → (n : ℕ) → take n [] ≡ nil_of A
+take_none n = take_of_length-le [] {i = n} omega
+
+drop_none : {A : Type 0} → (n : ℕ) → drop n [] ≡ nil_of A
+drop_none n = drop_of_length-le [] {i = n} omega
+
+-- The first `n` runs are the runs of the items in them, and the other runs those of the rest.
+cut_split : {A : Type 0} → (k n : ℕ) (xs : List A) (ps : List (List A)) → 0 < k → Cut k xs ps →
+    Cut k (take (n * k) xs) (take n ps) × Cut k (drop (n * k) xs) (drop n ps)
+cut_split k zero xs ps pos c =
+    let none' : zero * k ≡ zero = omega in
+    (ap (λ i. take i xs) none', subst (λ i. Cut k (drop i xs) ps) (sym none') c)
+cut_split k (suc n) xs [] pos c = (rw (c) (take_none (suc n * k)), rw (c) (drop_none (suc n * k)))
+cut_split k (suc n) xs (p ∷ ps) pos c =
+    let ih = cut_split k n (drop k xs) ps pos c.2 in
+    let more : suc n * k ≡ n * k + k = suc-mul n k in
+    let t : take k (take (suc n * k) xs) ≡ take k xs = take-take k (suc n * k) xs ∙ ap (λ i. take i xs) (min-eq_left (omega only (more))) in
+    let d : drop k (take (suc n * k) xs) ≡ take (n * k) (drop k xs) = drop-take k (suc n * k) xs ∙ ap (λ i. take i (drop k xs)) (omega only (more)) in
+    let e : drop (suc n * k) xs ≡ drop (n * k) (drop k xs) = ap (λ i. drop i xs) (omega only (more)) ∙ sym (drop-drop (n * k) k xs) in
+    let some_left : 0 < length (take (suc n * k) xs) = grind in
+    ((some_left, c.1 ∙ sym t, subst (λ y. Cut k y (take n ps)) (sym d) ih.0), subst (λ y. Cut k y (drop n ps)) (sym e) ih.1)
+
+-- A run is no longer than `k`.
+pub cut_small : {A : Type 0} → (k : ℕ) (xs : List A) (ps : List (List A)) (i : ℕ) (p : List A) → Cut k xs ps → get_or ps i [] ≡ p → length p ≤ k
+cut_small k xs [] i p c hit = grind
+cut_small k xs (q ∷ ps) zero p c hit = grind (c.1, length-take k xs)
+cut_small k xs (q ∷ ps) (suc i) p c hit = cut_small k (drop k xs) ps i p c.2 hit
+
+-- The root of the tree of `d` levels over some items.
+abbrev pub over : {A : Type 0} → Schema → (A → Value) → ℕ → List A → List ℕ
+over s v d xs = root (tree_root d (leaves s (map v xs)))
+
+pub over_none : {A : Type 0} → (s : Schema) (v : A → Value) (d : ℕ) → over s v d [] ≡ zero_root d
+over_none s v d = grind (leaves_none s, empty_tree d)
+
+-- A tree's root is its halves' roots, paired: `Cached.halves_root`, at any depth.
+over_halves : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (e : ℕ) (xs ys : List A) → Item s w → Sized s w (map v xs) →
+    length xs ≤ pack s w * 2 ^ e → (ys ≡ []) ⊎ (length xs ≡ pack s w * 2 ^ e) →
+    over s v (suc e) (xs ++ ys) ≡ pair (over s v e xs) (over s v e ys)
+over_halves s w v e xs ys it sized le full =
+    let a = map v xs in let b = map v ys in let len = length-map xs v in
+    let small = leaves_length s w (2 ^ e) a it (wrote s w a sized) (grind (len, le)) in
+    let cat : map v (xs ++ ys) ≡ a ++ b = map-append v xs ys in
+    let split : leaves s (a ++ b) ≡ leaves s a ++ leaves s b = elim full [
+        inl nil ↦ grind (nil, append-nil a, leaves_none s, append-nil (leaves s a))
+      | inr eq ↦ leaves_append s w (2 ^ e) a b it (wrote s w a sized) (grind (len, eq)) ] in
+    let fill : (leaves s b ≡ []) ⊎ (length (leaves s a) ≡ 2 ^ e) = elim full [
+        inl nil ↦ inl (grind (nil, leaves_none s))
+      | inr eq ↦ inr (leaves_full s w (2 ^ e) a it (wrote s w a sized) (grind (len, eq))) ] in
+    let two = split_root e (leaves s a) (leaves s b) small fill in
+    grind (two, split, cat)
+
+-- The roots of the runs' subtrees make the root of the whole tree.
+pub crown_tree : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (low d : ℕ) (xs : List A) (ps : List (List A)) → Item s w →
+    Sized s w (map v xs) → Cut (pack s w * 2 ^ low) xs ps → length xs ≤ pack s w * 2 ^ (low + d) →
+    crown low d (map (over s v low) ps) ≡ over s v (low + d) xs
+crown_tree s w v low d xs [] it sized cut le =
+    crown_none low d ∙ sym (over_none s v (low + d)) ∙ ap (over s v (low + d)) (sym cut)
+crown_tree s w v low zero xs (p ∷ ps) it sized cut le =
+    let k = pack s w * 2 ^ low in let e : low + 0 ≡ low = omega in
+    let fits : length xs ≤ k = subst (λ i. length xs ≤ pack s w * 2 ^ i) e le in
+    let same : p ≡ xs = cut.1 ∙ take_of_length-le xs {i = k} fits in
+    crown_one low (over s v low p) (map (over s v low) ps) ∙ rw (same, e) refl
+crown_tree s w v low (suc d) xs (p ∷ ps) it sized cut le =
+    let k = pack s w * 2 ^ low in let n = 2 ^ d in let rs = map (over s v low) (p ∷ ps) in
+    let pos : 0 < k = grind (pack_pos s w it, pow-le-pow_right {n = 2} omega {i = 0} {j = low} omega, mul-le-mul_right (2 ^ low) (pack_pos s w it)) in
+    let wide : n * k ≡ pack s w * 2 ^ (low + d) = grind (pow-add 2 low d, mul_comm n k, mul_assoc (pack s w) (2 ^ low) n) in
+    let xa = take (n * k) xs in let xb = drop (n * k) xs in
+    let two = cut_split k n xs (p ∷ ps) pos cut in
+    let join : xa ++ xb ≡ xs = take-append-drop (n * k) xs in
+    let parts = (sized_halves s w v xa xb).1 (subst (λ x. Sized s w (map v x)) (sym join) sized) in
+    let cases : (length xs ≤ n * k) ⊎ (n * k ≤ length xs) = omega in
+    let la : length xa ≤ n * k = grind only (length-take (n * k) xs) in
+    let full : (xb ≡ []) ⊎ (length xa ≡ n * k) = elim cases [ inl few ↦ inl (drop_of_length-le xs {i = n * k} few) | inr more ↦ inr (length-take_of_le (n * k) xs more) ] in
+    let twice : pack s w * 2 ^ (low + suc d) ≡ n * k + n * k = grind (wide, pow-suc 2 (low + d), mul-add (pack s w) (2 ^ (low + d)) (2 ^ (low + d))) in
+    let lb : length xb ≤ n * k = omega only (length-drop (n * k) xs, le, twice) in
+    let ia = crown_tree s w v low d xa (take n (p ∷ ps)) it parts.0 two.0 (omega only (la, wide)) in
+    let ib = crown_tree s w v low d xb (drop n (p ∷ ps)) it parts.1 two.1 (omega only (lb, wide)) in
+    let up : low + suc d ≡ suc (low + d) = omega in
+    let half = over_halves s w v (low + d) xa xb it parts.0 (omega only (la, wide)) (elim full [ inl nil ↦ inl nil | inr eq ↦ inr (eq ∙ wide) ]) in
+    crown_halves low d rs omega
+      ∙ ap (λ x. pair (crown low d x) (crown low d (drop n rs))) (sym (map-take (over s v low) n (p ∷ ps)))
+      ∙ ap (λ x. pair (crown low d (map (over s v low) (take n (p ∷ ps)))) (crown low d x)) (sym (map-drop (over s v low) n (p ∷ ps)))
+      ∙ ap (λ x. pair x (crown low d (map (over s v low) (drop n (p ∷ ps))))) ia ∙ ap (pair (over s v (low + d) xa)) ib
+      ∙ sym half ∙ ap (over s v (suc (low + d))) join ∙ ap (λ i. over s v i xs) (sym up)
+
+-- ---- progressive lists
+
+abbrev pub spined : {A : Type 0} → Schema → (A → Value) → ℕ → List A → List ℕ
+spined s v d xs = root (progressive d (leaves s (map v xs)))
+
+pub spined_none : {A : Type 0} → (s : Schema) (v : A → Value) (d : ℕ) → spined s v d [] ≡ zero_root 0
+spined_none s v d = grind (leaves_none s, spine_empty d)
+
+-- The spine from depth `d` on: the tree of the first items, beside the spine of the rest.
+pub spined_step : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (d : ℕ) (xs ys : List A) → Item s w → d < 64 → d % 2 ≡ 0 → 0 < length xs →
+    Sized s w (map v xs) → length xs ≤ pack s w * 2 ^ d → (ys ≡ []) ⊎ (length xs ≡ pack s w * 2 ^ d) →
+    spined s v d (xs ++ ys) ≡ pair (over s v d xs) (spined s v (d + 2) ys)
+spined_step s w v d xs ys it lt even pos sized le full =
+    let a = map v xs in let b = map v ys in let len = length-map xs v in
+    let few = leaves_length s w (2 ^ d) a it (wrote s w a sized) (grind (len, le)) in
+    let some_left = leaves_some s w a it (wrote s w a sized) (grind (len, pos)) in
+    let cat : map v (xs ++ ys) ≡ a ++ b = map-append v xs ys in
+    let split : leaves s (a ++ b) ≡ leaves s a ++ leaves s b = elim full [
+        inl nil ↦ grind (nil, append-nil a, leaves_none s, append-nil (leaves s a))
+      | inr eq ↦ leaves_append s w (2 ^ d) a b it (wrote s w a sized) (grind (len, eq)) ] in
+    let cuts : (take (2 ^ d) (leaves s a ++ leaves s b) ≡ leaves s a) × (drop (2 ^ d) (leaves s a ++ leaves s b) ≡ leaves s b) = elim full [
+        inl nil ↦ let none' : leaves s b ≡ [] = grind (nil, leaves_none s) in
+            grind (none', append-nil (leaves s a), take_of_length-le (leaves s a) {i = 2 ^ d} few, drop_of_length-le (leaves s a) {i = 2 ^ d} few)
+      | inr eq ↦ let all = leaves_full s w (2 ^ d) a it (wrote s w a sized) (grind (len, eq)) in
+            grind (all, take_left (leaves s a) (leaves s b), drop_left (leaves s a) (leaves s b)) ] in
+    let step = spine_step d (leaves s a ++ leaves s b) lt even (omega only (length-append (leaves s a) (leaves s b), some_left)) in
+    grind (step, split, cat, cuts)
+
+top_spine : (ts : List Tree) → 0 < length ts → length ts ≤ 2 ^ 64 → root (progressive 64 ts) ≡ pair (root (tree_root 64 ts)) (zero_root 0)
+unfolding spine
+top_spine ts pos small = grind (take_of_length-le ts {i = 2 ^ 64} small)
+
+pub spined_last : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (xs : List A) → Item s w → 0 < length xs → Sized s w (map v xs) →
+    length xs ≤ pack s w * 2 ^ 64 → spined s v 64 xs ≡ pair (over s v 64 xs) (zero_root 0)
+spined_last s w v xs it pos sized le =
+    let a = map v xs in let len = length-map xs v in
+    top_spine (leaves s a) (leaves_some s w a it (wrote s w a sized) (grind (len, pos)))
+        (leaves_length s w (2 ^ 64) a it (wrote s w a sized) (grind (len, le)))
+
+-- A progressive list's root, from its spine's.
+pub spined_root : {A : Type 0} → (s : Schema) (w m : ℕ) (v : A → Value) (xs : List A) → Item s w → fixed s ≡ some w → Sized s w (map v xs) → length xs ≤ m →
+    root (build_tree (progressive_of (list_of s m) []) (sequence (values (map v xs))) false []) ≡ pair (spined s v 0 xs) (length_chunk (length xs))
+spined_root s w m v xs it hit ok le =
+    let vs = map v xs in let len = length-map xs v in
+    elim (basic s) as (λ b. basic s ≡ b → root (build_tree (progressive_of (list_of s m) []) (sequence (values vs)) false []) ≡ pair (spined s v 0 xs) (length_chunk (length xs))) [
+        false ↦ λ e. grind (progressive_list_node s m vs e (grind (len, le)), e, len)
+      | true ↦ λ e. grind (progressive_basic_node s m w vs e hit, (write_list_fixed s m w vs hit).0 (grind (len, le)), e, len) ] refl
