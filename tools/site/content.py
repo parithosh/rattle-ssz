@@ -260,7 +260,7 @@ LIMITS = [
     ('You trust what checks it.', 'Rattle’s checker and its model of the CPU, the translator from Lean, and EthLib’s reading of the specification. <a href="proofs.html#trust">The full list</a>'),
     ('An ordinary Rust build isn’t a proved build.', 'rustc can’t check our proofs, and the crate picks its SHA-256 code at run time from code that is tested, not proved.'),
     ('libssz still wins some.', 'Mostly decoding small states. <a href="performance.html">Every loss is on the chart</a>'),
-    ('Silver updates a cached state faster.', 'Silver is Gattaca’s client. After a real block it needs 2.7 ms and we need 6.9. Lighthouse needs 81.'),
+    ('Silver updates a cached state faster.', 'Silver is Gattaca’s client. After a real block it needs 2.6 ms and we need 7.0. Lighthouse needs 79.'),
 ]
 
 def index_page(t, libs, s):
