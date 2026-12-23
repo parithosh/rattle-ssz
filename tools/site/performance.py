@@ -35,7 +35,7 @@ def cached_section():
     ]
     return section('cached', 'A cached state follows a real block in 7 ms: Silver needs 3, Lighthouse 79',
         f"""<p>A client doesn’t hash its whole state on every block. It keeps the tree’s hashes and redoes what changed. We have proved lists and beacon states that do this from Deneb to Gloas. The test is mainnet’s state at slot 15,925,280, with 2,425,626 validators, and the writes of the block after it.</p>
-<div class="fig">{panels(items, 250)}<div class="cap">One core, our proved AVX-512 build, Lighthouse v8.3.3, Silver 81d5b27, taking turns for five rounds. Lighthouse here is its own state type, timed outside the client. We didn’t measure Silver’s memory or its 75,000 writes. Its times include the commit that makes a version readable.</div></div>
+<div class="fig">{panels(items, 250)}<div class="cap">One core, our proved AVX-512 build at f6f16b8, Lighthouse v8.3.3, Silver 81d5b27, taking turns for five rounds. Lighthouse here is its own state type, timed outside the client. We didn’t measure Silver’s memory or its 75,000 writes. Its times include the commit that makes a version readable.</div></div>
 <p><strong>Silver’s lead is in the writes.</strong> Ours take 3.0 ms and Silver’s 0.1, because a write to a state that shares its pages with an older one copies the page. Sharing costs memory too. Each further state takes 11.0 MB a block later, where Lighthouse’s takes 4.4.</p>""")
 
 HISTORY = '5a547b8 087f27a a696062 3057dac cdf29cb 41011f6 47594ad 000d5d5 cce7b00 89935d8 0744c7e 49e2648 a460880 226cb8a bc0539e 94def69 5e893fe f80370a aafe555 bba4519 bc903aa 0ebda3d'.split() + [REL]
@@ -85,7 +85,7 @@ def threads_section():
             v = {k: med(d[(k, f'{f} state of {n} validators')]) for k in (1, 2, 4, 8)}
             items.append((f'{f.capitalize()}, {name}', f'{v[1] / v[8]:.1f} times faster on 8 threads', hbars([(f'{k} thread' + ('s' if k > 1 else ''), x) for k, x in v.items()], us=(), fmt=lambda x: f'{x / 1e6:.0f} ms')))
     return section('threads', 'A big state’s root is up to 6.2 times faster on eight threads',
-        f"""<p>The caller says how many threads to use. The root is proved to be the same for any number of them, in whatever order they finish, whenever it returns.</p><div class="fig">{panels(items, 280)}<div class="cap">The full root of a decoded state, nothing cached, on a machine with 8 cores. This is the code on main, which hashes a million validators 18% faster on one thread than the release timed above. At 100,000 validators the gain is 2 to 7%.</div></div>""")
+        f"""<p>The caller says how many threads to use. The root is proved to be the same for any number of them, in whatever order they finish, whenever it returns.</p><div class="fig">{panels(items, 280)}<div class="cap">The full root of a decoded state, nothing cached, on a machine with 8 cores. Timed at commit efa9af7. The code that shares out the work hasn’t changed since.</div></div>""")
 
 def history_section(s):
     d = {'packed': load_samples(os.path.join(DATA, 'rattle-history.csv')), 'structs': load_samples(os.path.join(DATA, 'rattle-history-structs.csv'))}
