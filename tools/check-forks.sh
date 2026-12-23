@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Behavior only: check the consensus-spec-tests ssz_static fixtures (v1.7.0) of every container we generate for
-# Deneb, Electra, Fulu and Gloas, both presets, through its native struct (a state also through the one that keeps its
+# every fork from phase0 to Gloas, both presets, through its native struct (a state also through the one that keeps its
 # hashes), and also through its schema where a
-# constructor builds one (Deneb's blocks and state, everything later): the packed record and the generic codec.
+# constructor builds one: the packed record and the generic codec.
 # No fixture holds a blinded block, but its root is the full block's: each block and body is blinded, and must have the
 # official root and survive its own codec.
 #   tools/check-forks.sh /path/to/consensus-spec-tests
@@ -65,7 +65,7 @@ def snappy_raw(data):
 tests = pathlib.Path(sys.argv[1])
 out = pathlib.Path(sys.argv[2])
 here = pathlib.Path(sys.argv[3])
-FORKS = ('deneb', 'electra', 'fulu', 'gloas')
+FORKS = ('deneb', 'phase0', 'altair', 'bellatrix', 'capella', 'electra', 'fulu', 'gloas')
 # Each struct's codec, from its signatures: whether it takes the preset, and whether its root can fail.
 cases, structs = [], {}
 for fork in FORKS:
@@ -74,10 +74,15 @@ for fork in FORKS:
         preset = 'pub fn ssz_decode(bytes: &[u8], minimal: bool)' in body
         fallible = re.search(r'pub fn ssz_encode\(&self[^)]*\) -> Result', body) is not None
         structs[fork, name] = (preset, fallible)
+    # A fork before Deneb re-exports the types that are Deneb's.
+    shared = re.search(r'^pub use super::deneb::\{(.*)\};$', text, re.M)
+    structs |= {(fork, name): structs['deneb', name] for name in (shared[1].split(', ') if shared else ())}
 schemas = {(f, n): fn for fn, f, n in re.findall(
-    r'^pub fn (\w+)\(minimal: bool\) -> Schema\n    ensures \{ result ≡ Forks\.([a-z]+)_(\w+) minimal \}', (here / 'src/forks.rt').read_text(), re.M)}
+    r'^pub fn (\w+)\(minimal: bool\) -> Schema\n    ensures \{ result ≡ (?:Forks|specs)\.([a-z0-9]+)_(\w+) minimal \}', (here / 'src/forks.rt').read_text(), re.M)}
 schemas = {k: f'forks::{fn}' for k, fn in schemas.items()}
 schemas |= {('deneb', 'SignedBeaconBlock'): 'deneb::block', ('deneb', 'BeaconBlock'): 'deneb::message', ('deneb', 'BeaconState'): 'deneb::state'}
+# A shared type's schema is Deneb's.
+schemas |= {k: schemas['deneb', k[1]] for k in structs if k not in schemas}
 # Gloas also has fixtures of bare progressive lists. They have no struct: each is the schema of a container's field.
 FIELDS = {'AggregationBits': 'Attestation.aggregation_bits', 'Attestations': 'BeaconBlockBody.attestations',
           'AttesterSlashings': 'BeaconBlockBody.attester_slashings', 'AttestingIndices': 'IndexedAttestation.attesting_indices',
@@ -120,14 +125,15 @@ arms, refusals = [], []
 for fork, name in sorted(seen & set(structs)):
     p, fallible = structs[fork, name]
     m, u = ('minimal' if p else ''), ('.unwrap()' if fallible else '')
+    # The forks before Deneb have no state that keeps its hashes.
     # The state that keeps its hashes: decoded, encoded and rooted twice, the second time from what it kept.
     cached = f'''
             let mut c = cached::{fork}::BeaconState::ssz_decode(input, minimal).unwrap_or_else(|e| panic!("cached decode {{line}}: {{e:?}}"));
             assert_eq!(c.ssz_encode(minimal).unwrap(), input, "cached encode {{line}}");
             assert_eq!(c.root(minimal).unwrap(), expected, "cached look {{line}}");
             assert_eq!(c.hash_tree_root(minimal).unwrap(), expected, "cached root {{line}}");
-            assert_eq!(c.root(minimal).unwrap(), expected, "cached again {{line}}");''' if name == 'BeaconState' else ''
-    view = name in views.get(fork, ())
+            assert_eq!(c.root(minimal).unwrap(), expected, "cached again {{line}}");''' if name == 'BeaconState' and (here / f'src/cached/{fork}.rt').exists() else ''
+    view = name in views[fork] or fork in ('phase0', 'altair', 'bellatrix', 'capella')
     check = (f'''
             let w = borrowed::{fork}::{name}View::check(input, minimal).unwrap_or_else(|e| panic!("view check {{line}}: {{e:?}}"));
             assert!(w.as_bytes() == input && w.to_struct() == v, "view {{line}}");
@@ -147,7 +153,7 @@ for fork, name in sorted(seen & set(structs)):
 (out / 'refusal_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(refusals) + '\n        _ => assert!(schema(minimal, fork, typ).is_some(), "unknown {fork} {typ}"),\n}\n')
 (out / 'structs_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(arms) + '\n        _ => assert!(schema(minimal, fork, typ).is_some(), "unknown {fork} {typ}"),\n}\n')
 (out / 'schema_arms.rs').write_text('match (fork, typ) {\n' + ''.join(
-    f'    ("{f}", "{n}") => Some({lists.get((f, n)) or schemas[f, n] + "(minimal)"}),\n' for f, n in sorted(seen) if (f, n) in schemas | lists) + '    _ => None,\n}\n')
+    f'    ("{f}", "{n}") => Some({lists.get((f, n)) or schemas[f, n] + "(minimal)"}),\n' for f, n in sorted(seen)) + '    _ => None,\n}\n')
 PY
 
 cd "$here/src"
@@ -161,10 +167,10 @@ strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
 for m in gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive hashing hashing_toy compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
-for f in deneb electra fulu gloas examples; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
-for f in deneb electra fulu gloas; do strip_contracts borrowed/$f.rt | sed '/^#\[keyed_by(/d' > "$work/borrowed_$f.rs"; done
-strip_contracts borrowed.rt | sed '/^#\[keyed_by(/d' | sed -E "s@^pub mod (deneb|electra|fulu|gloas);@#[path = \"$work/borrowed_\1.rs\"] pub mod \1;@" > "$work/borrowed.rs"
-strip_contracts structs.rt | sed -E "s@^pub mod (deneb|electra|fulu|gloas|examples);@#[path = \"$work/structs_\1.rs\"] pub mod \1;@" > "$work/structs.rs"
+for f in phase0 altair bellatrix capella deneb electra fulu gloas examples; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
+for f in phase0 altair bellatrix capella deneb electra fulu gloas; do strip_contracts borrowed/$f.rt | sed '/^#\[keyed_by(/d' > "$work/borrowed_$f.rs"; done
+strip_contracts borrowed.rt | sed '/^#\[keyed_by(/d' | sed -E "s@^pub mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas);@#[path = \"$work/borrowed_\1.rs\"] pub mod \1;@" > "$work/borrowed.rs"
+strip_contracts structs.rt | sed -E "s@^pub mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas|examples);@#[path = \"$work/structs_\1.rs\"] pub mod \1;@" > "$work/structs.rs"
 cp lanes.rs "$work/lanes.rs"
 for f in cached/*.rt; do strip_contracts $f > "$work/cached_$(basename $f .rt).rs"; done
 strip_contracts cached.rt | sed -E "s@^(pub(\(crate\))?) mod ([a-z]+);@#[path = \"$work/cached_\3.rs\"] \1 mod \3;@" > "$work/cached.rs"

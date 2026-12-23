@@ -109,9 +109,9 @@ def parse(s):
             take()
             # Without a mask, a progressive list; with one, a progressive container.
             return (t, item, mask) if mask else ('prog', item)
-        if t.startswith(F + '_'):
+        if t.startswith((F + '_', 'deneb_')):
             assert take() == 'minimal'
-            return ('struct', t[len(F) + 1:])
+            return ('struct', t.split('_', 1)[1])
         raise ValueError(t)
 
     return expr()
@@ -119,6 +119,29 @@ def parse(s):
 
 F, SM = 'deneb', 'specs.'
 SCHEMAS, _ = parse_schemas()
+# The types of a fork before Deneb that are Deneb's: its modules re-export them.
+SHARED = {}
+
+
+def owner(name):
+    """The fork whose schema and struct a named type is."""
+    return 'deneb' if name in SHARED else F
+
+
+def share(fork):
+    """Add Deneb's types to those of an older fork, as far as its own reach them."""
+    own = dict(SCHEMAS)
+    configure('deneb')
+    deneb, names = dict(SCHEMAS), dict(FIELDS)
+    todo, found = [f for t in own.values() for f in t[1]], set()
+    while todo:
+        s = todo.pop()
+        if s[0] in ('list_of', 'vector_of'):
+            todo.append(s[1])
+        elif s[0] == 'struct' and s[1] not in own and s[1] not in found:
+            found.add(s[1])
+            todo += deneb[s[1]][1]
+    return {n: deneb[n] for n in deneb if n in found}, {n: names[n] for n in deneb if n in found}
 
 # A deposit's Merkle proof: 33 roots, as `DepositProof`, a type of one width whose every value writes.
 DEPOSIT_PROOF = ('vector_of', ('byte_vector', (32, 32)), (33, 33))
@@ -145,7 +168,7 @@ def spec(s, minimal='false'):
     if k == 'prog':
         return f'progressive_of ({spec(s[1], minimal)}) []'
     if k == 'struct':
-        return f'{F}_{s[1]} {minimal}'
+        return f'{owner(s[1])}_{s[1]} {minimal}'
     raise ValueError(s)
 
 
@@ -816,7 +839,7 @@ def cons_eq(n):
 
 def rspec(t):
     """A schema's AnTT text as a Rattle contract writes it."""
-    return re.sub(r'\b(unsigned|byte_vector|byte_list|bit_vector|bit_list|boolean|list_of|vector_of|progressive_of)\b', r'specs.\1', t).replace(F + '_', SM + F + '_')
+    return re.sub(r'\b(unsigned|byte_vector|byte_list|bit_vector|bit_list|boolean|list_of|vector_of|progressive_of)\b|\bdeneb_', lambda m: 'specs.' + m[0], t).replace(F + '_', F + '_' if F == 'deneb' else SM + F + '_')
 
 
 
@@ -2349,6 +2372,7 @@ def configure(fork):
     global F, SM, SCHEMAS
     F = fork
     FIELDS.clear()
+    SHARED.clear()
     if (ROOT / f'tools/structs/{fork}.ssz').exists():
         SM = f'{fork.capitalize()}Types.'
         SCHEMAS, names = read_description(ROOT / f'tools/structs/{fork}.ssz')
@@ -2356,6 +2380,14 @@ def configure(fork):
         return
     SM = 'specs.' if fork == 'deneb' else 'Forks.'
     SCHEMAS, names = parse_schemas()
+    if fork in OLD:
+        shared, shared_names = share(fork)
+        F, SM = fork, 'Forks.'
+        SCHEMAS, names = parse_schemas()
+        SHARED.update(shared)
+        SCHEMAS = shared | SCHEMAS
+        FIELDS.clear()
+        names |= shared_names
     FIELDS.update(names)
 
 
@@ -2489,7 +2521,7 @@ def packed_root(name):
 
 def generate(fork):
     configure(fork)
-    order = list(SCHEMAS)
+    order = [t for t in SCHEMAS if t not in SHARED]
     plain_types = [t for t in order if plain(('struct', t))]
     checked = [t for t in order if t not in plain_types and SCHEMAS[t][0] in ('container', 'pcontainer')]
     items = set()
@@ -2549,17 +2581,19 @@ def generate(fork):
         head = head.replace(f'the {Fork} schemas of specs/{schema_file}', f'tools/structs/{fork}.ssz') + 'use crate::sha256::pair;\nuse super::{uint64_root, NoneValue};\nuse super::{checked_vector_size, write_checked_vector, read_checked_vector, checked_vector_root, plan_checked_vector};\nuse super::{opt_size, opt_write, opt_read, opt_root, opt_plan, opt_native};\n'
     if fields_of:
         head += PROGRESSIVE_HEAD
+    if SHARED:
+        head += f'pub use super::deneb::{{{", ".join(SHARED)}}};\n'
     (ROOT / f'src/structs/{fork}.rt').write_text(head + '\n' + '\n'.join(rts))
     imports = ', '.join(f'{F}_{t}' for t in plain_types + checked + [t for t in exotic if t not in checked] + fields_of)
     sps = needed('\n'.join(sps), '\n'.join(rts + pfs))
-    (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) +
+    (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + shared_use('package.') +
         ('from package.Rattle.ssz.specs use progressive_of\n' if fields_of else '') + '\n' + sps)
     proofs = set(re.findall(r'[\w-]+', '\n'.join(pfs)))
     lemmas = ', '.join(l for l in [f'{F}_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
                        [f'{F}_{t}_{k}' for t in checked + fields_of for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count')] +
                        [f'{F}_{t}_native' for t in checked if t in PACKED_ROOT and SCHEMAS[t][0] == 'container'] +
                        [f'{F}_{t}_fixed' for t in checked if t in fixed_items] if l in proofs)
-    proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas)
+    proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas) + shared_use('')
     if fields_of:
         proof_head += 'from Rattle.ssz.specs use progressive_of\nfrom Rattle.ssz.specs.Structs use grown_progressive\nfrom Rattle.ssz.specs.StructsList use vector_wide\n'
     if exotic:
@@ -2569,6 +2603,11 @@ def generate(fork):
                        'from Rattle.ssz.specs.StructsExotic use union_write, compat_write, union_read, compat_read, union_read_none, progressive_write\n'
                        'from Rattle.ssz.specs use choices, none_option\nfrom std.Bool use true\n')
     (ROOT / f'proofs/Structs{Fork}.antt').write_text(proof_head + '\n' + '\n'.join(pfs))
+
+
+def shared_use(package):
+    """The import of the Deneb schemas that a fork shares."""
+    return f'from {package}Rattle.ssz.specs use {", ".join("deneb_" + t for t in SHARED)}\n' if SHARED else ''
 
 
 def needed(lemmas, users):
@@ -2609,12 +2648,14 @@ def byte_widths():
 
 # The forks whose states also come with lists that keep their hashes.
 STATES = ('deneb', 'electra', 'fulu', 'gloas')
+# The forks before Deneb: blocks and states, with every type that is Deneb's taken from there.
+OLD = ('phase0', 'altair', 'bellatrix', 'capella')
 
 
 def main():
     byte_widths()
     described = sorted(f.stem for f in (ROOT / 'tools/structs').glob('*.ssz'))
-    for fork in sys.argv[1:] or ['deneb', 'electra', 'fulu', 'gloas'] + described:
+    for fork in sys.argv[1:] or [*OLD, *STATES] + described:
         generate(fork)
         if fork in STATES:
             cached_state(fork)
