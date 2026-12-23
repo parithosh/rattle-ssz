@@ -62,7 +62,10 @@ fn main() {
             if shapes.contains(&2) && r.below(4) == 0 { at.push(walk(r, true)) }
             if shapes.contains(&3) && r.below(4) == 0 { let i = at[0]; at.push(i / 2) }
             let one = tree.prove(at[0]);
-            let many = tree.prove_many(&at);
+            let many = tree.prove_overlapping(&at);
+            // Where the strict functions take the request too, they give the same proof and the same verdict.
+            let strict = tree.prove_many(&at).map(|p| (p.leaves, p.helpers));
+            assert!(strict.is_none() || strict == many.as_ref().map(|p| (p.leaves.clone(), p.helpers.clone())));
             let mut out = json!({"schema": id, "wire": hex(&wire), "root": hex(&root), "swapped": hex(&tree.root_with(&Swapped)), "wide": wide, "swapped_one": tree.prove_with(at[0], &Swapped).map(|p| all(&p.siblings)), "indices": at, "shapes": shapes, "harms": harms,
                 "one": one.as_ref().map(|p| [vec![hex(&p.leaf)], all(&p.siblings)]),
                 "many": many.as_ref().map(|p| [all(&p.leaves), all(&p.helpers)])});
@@ -80,8 +83,10 @@ fn main() {
                         _ => { q.leaves.pop(); i /= 2 }
                     }
                 }
+                let many_ok = q.verify_overlapping(&js, root);
+                assert_eq!(q.verify(&js, root), many_ok && rattle_ssz::get_helper_indices(&js).is_ok());
                 out["damaged"] = json!({"index": i, "one": [vec![hex(&p.leaf)], all(&p.siblings)], "one_ok": p.verify(i, root),
-                    "indices": js, "many": [all(&q.leaves), all(&q.helpers)], "many_ok": q.verify(&js, root)});
+                    "indices": js, "many": [all(&q.leaves), all(&q.helpers)], "many_ok": many_ok});
             }
             println!("{out}");
         }

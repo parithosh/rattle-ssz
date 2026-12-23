@@ -18,19 +18,19 @@ strip_contracts codec.rt > "$work/codec.rs"
 strip_contracts deneb.rt > "$work/deneb.rs"
 strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
-for m in gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive hashing hashing_toy contract_tests compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
+for m in gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive overlap hashing hashing_toy contract_tests compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
-for f in deneb electra fulu gloas examples; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
-strip_contracts structs.rt | sed -E "s@^pub mod (deneb|electra|fulu|gloas|examples);@#[path = \"$work/structs_\1.rs\"] pub mod \1;@" > "$work/structs.rs"
+for f in phase0 altair bellatrix capella deneb electra fulu gloas examples; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
+strip_contracts structs.rt | sed -E "s@^pub mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas|examples);@#[path = \"$work/structs_\1.rs\"] pub mod \1;@" > "$work/structs.rs"
 for f in cached/*.rt; do strip_contracts $f > "$work/cached_$(basename $f .rt).rs"; done
 strip_contracts cached.rt | sed -E "s@^(pub(\(crate\))?) mod ([a-z]+);@#[path = \"$work/cached_\3.rs\"] \1 mod \3;@" > "$work/cached.rs"
-for f in deneb electra fulu gloas; do strip_contracts borrowed/$f.rt | sed '/^#\[keyed_by(/d' > "$work/borrowed_$f.rs"; done
-strip_contracts borrowed.rt | sed '/^#\[keyed_by(/d' | sed -E "s@^pub mod (deneb|electra|fulu|gloas);@#[path = \"$work/borrowed_\1.rs\"] pub mod \1;@" > "$work/borrowed.rs"
+for f in phase0 altair bellatrix capella deneb electra fulu gloas; do strip_contracts borrowed/$f.rt | sed '/^#\[keyed_by(/d' > "$work/borrowed_$f.rs"; done
+strip_contracts borrowed.rt | sed '/^#\[keyed_by(/d' | sed -E "s@^pub mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas);@#[path = \"$work/borrowed_\1.rs\"] pub mod \1;@" > "$work/borrowed.rs"
 strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod hash;@" > "$work/packed.rs"
 {
     echo '#![feature(portable_simd)]'
     echo "#[path = \"$POOL\"] mod pool;"
-    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|paths|stream|typed|defaults|json|streaming|expr|tags|views|chunked|chunked_toy|recursive|hashing|hashing_toy|contract_tests|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@"
+    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|paths|stream|typed|defaults|json|streaming|expr|tags|views|chunked|chunked_toy|recursive|overlap|hashing|hashing_toy|contract_tests|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@"
 } > "$work/lib.rs"
 case "${2:-}" in
     "") flags=() run=() ;;

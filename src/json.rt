@@ -1,6 +1,12 @@
 #![dialect(Rust)]
 
 ghost { use Rattle.ssz.specs.Json };
+ghost { use Rattle.ssz.specs.JsonNames };
+ghost { from Rattle.ssz.types use Error };
+ghost { use Rattle.ssz.specs.Views };
+ghost { from std.List use map };
+use crate::expr::{copy_bytes, same};
+use crate::views::{Names, find_names};
 use crate::{Error, Schema, Value};
 ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian, little_endian };
 ghost { from native.List use length };
@@ -450,4 +456,152 @@ fn read_fields(fields: &[Schema], docs: &[Json]) -> Result<Vec<Value>, Error>
         schemas = others;
     }
     Ok(out)
+}
+
+// ---- objects by name
+
+/// A JSON document whose objects name their members, in any order, as a JSON parser gives it. `Names` puts the
+/// members in field order, for `Schema::from_json`.
+#[derive(Debug, PartialEq)]
+pub enum NamedJson {
+    Bool(bool),
+    Text(Vec<u8>),
+    Array(Vec<NamedJson>),
+    Object(Vec<(Vec<u8>, NamedJson)>),
+    /// A union, as in `Json`: the selector's text and the document of its data.
+    Selection(Vec<u8>, Box<NamedJson>),
+}
+
+impl Drop for NamedJson {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for NamedJson {
+    ghost Value = { JsonNames.NamedDoc };
+    ghost Bool = { JsonNames.mark };
+    ghost Text = { JsonNames.words };
+    ghost Array = { λ ds. JsonNames.listed (JsonNames.run ds) };
+    ghost Object = { λ ms. JsonNames.record_of (JsonNames.member_run (map (λ x. (x.0, x.1)) ms)) };
+    ghost Selection = { JsonNames.picked };
+}
+
+impl Schema {
+    /// `from_json` of a document whose objects name their members: `names` has the schema's field names. A document
+    /// that lacks a field, or has a member that no field names or two of one name, is `Error::Type`.
+    #[total]
+    pub fn from_named_json(&self, names: &Names, doc: &NamedJson) -> Result<Value, Error>
+        ensures { elim (JsonNames.place names.now doc.now) [ None ↦ result ≡ Err Error.Type | Some d ↦ let r = Json.reading self.now d in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] ] }
+    {
+        let Some(placed) = place(names, doc) else { return Err(Error::Type); };
+        self.from_json(&placed)
+    }
+}
+
+/// The document with each object's members in the order of its fields.
+#[total]
+fn place(names: &Names, doc: &NamedJson) -> Option<Json>
+    ensures { result ≡ JsonNames.place names.now doc.now }
+{
+    match (names, doc) {
+        (Names::Leaf, _) => return plain(doc),
+        (Names::Items(item), NamedJson::Array(items)) => {
+            let Some(out) = place_items(item, items) else { return None; };
+            return Some(Json::Array(out));
+        }
+        (Names::Fields(fields), NamedJson::Object(members)) => {
+            if members.len() != fields.len() { return None; }
+            if !declared(fields, members) { return None; }
+            let Some(out) = place_fields(fields, members) else { return None; };
+            return Some(Json::Object(out));
+        }
+        _ => return None,
+    }
+}
+
+#[total]
+fn place_items(names: &Names, mut items: &[NamedJson]) -> Option<Vec<Json>>
+    ensures { JsonNames.each (JsonNames.place names.now) (JsonNames.run items.now) ≡ elim result [ None ↦ None | Some ds ↦ Some (Json.docs ds) ] }
+{
+    let mut out = Vec::new();
+    while !items.is_empty() {
+        let (item, rest) = items.split_first().unwrap();
+        let Some(d) = place(names, item) else { return None; };
+        out.push(d);
+        items = rest;
+    }
+    Some(out)
+}
+
+#[total]
+fn place_fields(mut fields: &[(Vec<u8>, Names)], members: &[(Vec<u8>, NamedJson)]) -> Option<Vec<Json>>
+    ensures { JsonNames.place_all (Views.name_list (map (λ x. (x.0, x.1)) fields.now)) (JsonNames.member_run (map (λ x. (x.0, x.1)) members.now)) ≡ elim result [ None ↦ None | Some ds ↦ Some (Json.docs ds) ] }
+{
+    let mut out = Vec::new();
+    while !fields.is_empty() {
+        let (field, rest) = fields.split_first().unwrap();
+        let Some(member) = find_member(&field.0, members) else { return None; };
+        let Some(d) = place(&field.1, member) else { return None; };
+        out.push(d);
+        fields = rest;
+    }
+    Some(out)
+}
+
+/// The first member with this name.
+#[total]
+fn find_member<'a>(name: &[u8], mut members: &'a [(Vec<u8>, NamedJson)]) -> Option<&'a NamedJson>
+    ensures { JsonNames.find_member name.now (JsonNames.member_run (map (λ x. (x.0, x.1)) members.now)) ≡ elim result [ None ↦ None | Some d ↦ Some d.now ] }
+{
+    loop {
+        let Some((first, rest)) = members.split_first() else { return None; };
+        if same(&first.0, name) { return Some(&first.1); }
+        members = rest;
+    }
+}
+
+/// Whether a field names each member.
+#[total]
+fn declared(fields: &[(Vec<u8>, Names)], mut members: &[(Vec<u8>, NamedJson)]) -> bool
+    ensures { result ≡ JsonNames.declared (Views.name_list (map (λ x. (x.0, x.1)) fields.now)) (JsonNames.member_run (map (λ x. (x.0, x.1)) members.now)) }
+{
+    loop {
+        let Some((first, rest)) = members.split_first() else { return true; };
+        if find_names(&first.0, fields).is_none() { return false; }
+        members = rest;
+    }
+}
+
+/// A document that the names say nothing of. Nothing orders an object's members there, so it may hold none.
+#[total]
+fn plain(doc: &NamedJson) -> Option<Json>
+    ensures { result ≡ JsonNames.plain doc.now }
+{
+    match doc {
+        NamedJson::Bool(b) => return Some(Json::Bool(*b)),
+        NamedJson::Text(t) => return Some(Json::Text(copy_bytes(t))),
+        NamedJson::Array(items) => {
+            let Some(out) = plain_items(items) else { return None; };
+            return Some(Json::Array(out));
+        }
+        NamedJson::Object(_) => return None,
+        NamedJson::Selection(t, data) => {
+            let Some(d) = plain(data) else { return None; };
+            return Some(Json::Selection(copy_bytes(t), Box::new(d)));
+        }
+    }
+}
+
+#[total]
+fn plain_items(mut items: &[NamedJson]) -> Option<Vec<Json>>
+    ensures { JsonNames.plain (JsonNames.run items.now) ≡ elim result [ None ↦ None | Some ds ↦ Some (Json.docs ds) ] }
+{
+    let mut out = Vec::new();
+    while !items.is_empty() {
+        let (item, rest) = items.split_first().unwrap();
+        let Some(d) = plain(item) else { return None; };
+        out.push(d);
+        items = rest;
+    }
+    Some(out)
 }

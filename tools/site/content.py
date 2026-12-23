@@ -118,7 +118,7 @@ ARROW = '<svg width="30" height="44" viewBox="0 0 30 44" aria-hidden="true"><lin
 FILES = ['refine/Shipped.antt', 'specs/Lib.antt', 'refine/Decode.antt', 'refine/Merkle.antt', 'refine/Statement.antt', 'specs/Lib.antt', 'refine/Gindex.antt', 'src/cached.rt', 'src/sha256.rt']
 THEOREMS = [
     ('Ethereum\u2019s own types: we do what EthLib does',
-     'pub deneb_mainnet_state : Matches E.deneb_mainnet_state (deneb_BeaconState false)\npub gloas_mainnet_signed_block : Matches E.gloas_mainnet_signed_block (gloas_SignedBeaconBlock false)\n… 26 more, one for each block and state from Deneb to Gloas, mainnet and minimal',
+     'pub deneb_mainnet_state : Matches E.deneb_mainnet_state (deneb_BeaconState false)\npub gloas_mainnet_signed_block : Matches E.gloas_mainnet_signed_block (gloas_SignedBeaconBlock false)\n… 50 more, one for each block and state from phase0 to Gloas, mainnet and minimal',
      'If you read one thing, read this. On the left is EthLib\u2019s own description of its beacon state, field names and all. On the right is the schema our library builds. Matches is six statements: we write what EthLib writes, refuse to write what it refuses, read what it reads and get the same value, read nothing it wouldn\u2019t, refuse for the same reason, and compute the same root.'),
     ('Encoding and decoding agree, for every schema',
      'pub typed_round_trip : (s : Schema) → RoundTrip s\npub typed_canonical : (s : Schema) → Canonical s',
@@ -134,7 +134,7 @@ THEOREMS = [
      'Two values of one schema with the same root are the same value, or you have found two different 64-byte messages with one SHA-256 hash. It assumes nothing about SHA-256: a collision is something the proof hands you, not something it rules out. We prove it twice, once by carrying EthLib\u2019s theorem over and once from our own model, and instantiate it for the Deneb, Electra, Fulu and Gloas beacon states.'),
     ('Merkle proofs cannot lie without a collision',
      'pub branch_sound : … → Branch i x ys (root t) → HasRoot (lookup t i) x ⊎ Collision\npub multiproof_sound : … → Collect [] is ls hs (root t) → Located t is ls ⊎ Collision',
-     'Say a light client holds a trusted state root and gets a branch for an index. If our verifier accepts, and that index exists in the state\u2019s tree, the leaf is the one really at that index, or the proof exposes a SHA-256 collision. The verifier only sees hashes, so knowing that the index exists, and that it names the field you want, is the caller\u2019s job: the caller supplies it, and for a list element also check the list length, which sits in the tree too. EthLib\u2019s verifier has the same contract, and both refuse the root index itself.'),
+     'Say a light client holds a trusted state root and gets a branch for an index. If our verifier accepts, and that index exists in the state\u2019s tree, the leaf is the one really at that index, or the proof exposes a SHA-256 collision. The verifier only sees hashes, so knowing that the index exists is the caller\u2019s job. EthLib\u2019s verifier has the same contract.'),
     ('Generalized indices are EthLib\u2019s, at every input',
      'refine/Gindex.antt: depth, parent, child, concat, sibling, path, branch, helpers\n    each equal to EthLib\u2019s gindexDepth, gindexParent, …, getHelperIndices',
      'Index arithmetic is where off-by-one bugs live. Each of our functions equals EthLib\u2019s at every input, and the code returns an overflow error exactly when the true result does not fit in 64 bits.'),
@@ -184,7 +184,7 @@ def proofs_page():
     breaks = [r for r in results if r['id'] not in CONTROL]
     caught = sum(r['verdict'] == 'rejected' for r in breaks)
     eth, model, ref = libs['ml'], libs['Rattle'], libs['Refine']
-    thms = ''.join(f'<div class="thm"><h3>{esc(t)}</h3><p>{esc(w)}</p><pre>{esc(s)}</pre><div class="muted" style="font-size:13px">In <a href="{GH}/{f}"><code>{f}</code></a></div></div>' for (t, s, w), f in zip(THEOREMS, FILES))
+    thms = ''.join(f'<div class="thm"><h3>{esc(t)}</h3><p>{esc(w)}</p><details{" open" if i == 0 else ""}><summary>The statement</summary><pre>{esc(s)}</pre></details><div class="muted" style="font-size:13px">In <a href="{GH}/{f}"><code>{f}</code></a></div></div>' for i, ((t, s, w), f) in enumerate(zip(THEOREMS, FILES)))
     fns, contracted, total_fns, asm = src_stats()
     hint = ' A second control breaks something that shouldn\u2019t matter: the hash planner works from a schedule that the code checks as it goes, so a wrong schedule may cost time but not a wrong root, and the build still passes.' if any(r['id'] == 'C6' for r in results) else ''
     stale = f' These results are from commit {TAMPER}. The run on the current commit is under way.' if TV != EV else ''
@@ -206,7 +206,7 @@ def proofs_page():
 </div>
 
 <h2>Three layers, each checked against the one above</h2>
-<p>A proof is only as good as what it proves things about. Ours runs from Ethereum\u2019s specification down to the code that ships, and the checker reads every step of it, including EthLib\u2019s SSZ library itself (all of it except two modules we don\u2019t use: its random-oracle bounds and its Lean typed-value classes). We don\u2019t take EthLib\u2019s Lean proofs on trust: they are translated and checked again alongside ours.</p>
+<p>A proof is only as good as what it proves things about. Ours runs from Ethereum\u2019s specification down to the code that Rattle builds, and the checker reads every step of it, including EthLib\u2019s SSZ library itself (all of it except two modules we don\u2019t use: its random-oracle bounds and its Lean typed-value classes). We don\u2019t take EthLib\u2019s Lean proofs on trust: they are translated and checked again alongside ours.</p>
 <div class="fig layers">
  <div class="layer"><div class="n">EthLib, Ethereum\u2019s SSZ specification</div><div class="c">{eth[1]:,} declarations</div><div class="w">ethereum/EthLib at 91199f4, translated from Lean and rechecked here. Its own README calls it \u201ca foundation for a later implementation-refinement proof\u201d. This is that proof.</div></div>
  <div class="link">{ARROW}<div><b>{ref[1]:,} declarations of refinement</b> show our model agrees with EthLib: encoding, decoding and its errors, roots, Merkle proofs, indices, defaults and JSON.</div></div>
@@ -220,27 +220,40 @@ def proofs_page():
 {shipped()}
 
 <h2>The theorems that matter</h2>
-<p>There are thousands of declarations, but most are plumbing. These nine carry the weight. Each comes with its statement as the checker reads it, trimmed where it gets long.</p>
+<p>These nine carry the weight. Open one to see it as the checker reads it, trimmed where it gets long.</p>
 {thms}
 
 <h2 id="coverage">How much of EthLib this reaches: {covered} of {total - counts["not_applicable"]} property groups hold for the code in full</h2>
-<p>EthLib\u2019s README lists what its proofs establish, in {total} groups. For each one, we asked whether it holds for our code. \u201cInherited\u201d means a refinement theorem carries EthLib\u2019s own proof over to us. \u201cOur own proof\u201d means we prove the same property directly and tie it to the code. Three groups are statements about the math, such as how many hashes a tree takes, that hold for our model but that no function in the library computes. The partial ones hold on part of the domain or miss one clause, and the tiles say which. Our schemas have no field names, so some of the theorems name fields by a rule of ours, which the appendix notes row by row.</p>
+<p>EthLib\u2019s README lists what its proofs establish, in {total} groups. For each one, we asked whether it holds for our code. \u201cInherited\u201d means a refinement theorem carries EthLib\u2019s own proof over to us. \u201cOur own proof\u201d means we prove the same property directly and tie it to the code. One group, how many hashes a tree takes, holds for our model only, because a contract speaks of a function\u2019s result and not of its steps. A partial one misses a clause, and its tile says which. Our schemas have no field names, so some of the theorems name fields by a rule of ours, which the appendix notes row by row.</p>
 <div class="fig">{chart}<div class="cap">The two typed-value groups are about EthLib\u2019s Lean type classes, which have no counterpart in a schema-driven library. Full theorem names are in the <a href="appendix.html#coverage">appendix</a>.</div></div>
 
 <h2 id="tamper">We planted {len(breaks)} bugs, and the checks caught all {caught}</h2>
-<p>A checker that accepts everything proves nothing. So we copied the published code, made one change at a time and reran the checks. Each change is a mistake someone could really make, from a wrong byte order to one wrong instruction in the assembly. The unchanged copy passes, as a control.{hint} A break only counts as caught if the checker fails for the right reason: each one has an expected diagnostic, such as the name of the theorem that should stop holding, and the run is scored against it. The assembly break changes one byte of the fused kernel the benchmark actually runs.</p>
+<p>A checker that accepts everything proves nothing. So we copied the published code, made one change at a time and reran the checks. The unchanged copy passes, as a control.{hint} A bug counts as caught only if the check fails for the reason we wrote down beforehand.</p>
 <div class="scroll"><table class="t"><tr><th>What we broke</th><th>Caught by</th><th>Result</th></tr>{rows}</table></div>
 <p class="muted">The exact diffs and the checker\u2019s error messages are in the <a href="appendix.html#tamper">appendix</a>.{stale}</p>
 
-<h2 id="audit">How to check this without reading 30,000 declarations</h2>
-<p>The checker reads everything, so a reviewer only has to read the statements. Three files hold what matters. <a href="{GH}/refine/Statement.antt"><code>refine/Statement.antt</code></a> states the root-binding theorem using only our model\u2019s definitions and EthLib\u2019s SHA-256. <a href="{GH}/specs/Lib.antt"><code>specs/Lib.antt</code></a> defines the model, write_value, read_value and build_tree, in a few hundred lines you can compare with the SSZ spec. The contracts in <a href="{GH}/src/lib.rt"><code>src/lib.rt</code></a> say which model function each public function computes. Then run two checks. <code>tools/check-spec.sh</code> checks the math, our model, the refinement and EthLib, and must report 0 rejected and the same three axioms. <code>bazel test</code> builds the code, which is when Rattle proves every contract; check-spec alone doesn\u2019t look at the code. A third script, <code>tools/theorems.py</code>, compares the public statements of two commits word for word, together with what trait contracts, invariants and the check scripts promise, so nobody can make a proof pass by quietly weakening what it says. It guards more than 4,000 of them. The <a href="appendix.html#premises">appendix</a> lists, for each public operation, which theorem reaches it and under which premises.</p>
+<h2 id="audit">You only have to read the statements</h2>
+<p>The checker reads the proofs, so a reviewer reads what is claimed. Start with these three files.</p>
+<div class="scroll"><table class="t"><tr><th>File</th><th>What it says</th></tr>
+<tr><td><a href="{GH}/refine/Shipped.antt"><code>refine/Shipped.antt</code></a></td><td>For each beacon block and state, that we do what EthLib does</td></tr>
+<tr><td><a href="{GH}/specs/Lib.antt"><code>specs/Lib.antt</code></a></td><td>What encoding, decoding and hashing mean, in a few hundred lines to compare with the SSZ specification</td></tr>
+<tr><td><a href="{GH}/src/lib.rt"><code>src/lib.rt</code></a></td><td>What each public function promises, in those terms</td></tr></table></div>
+<p>Then run two commands. <code>tools/check-spec.sh</code> checks the mathematics and must say that nothing was rejected. <code>bazel test</code> builds the code, which is when Rattle proves the contracts. A script, <code>tools/theorems.py</code>, compares every public promise of two commits word for word, so none can be weakened quietly.</p>
+<p>A second AI agent also read the public statements as a skeptic. It found three contracts that allowed wrong code, though ours was right. They are fixed, and its <a href="{GH}/docs/audit-2.md">whole report</a> is in the repository. It is no substitute for a person’s reading.</p>
 
-<h2 id="trust">What the proofs don\u2019t cover</h2>
-<p>The domain has edges. The refinement theorems cover every schema without legacy unions, which EthLib doesn\u2019t implement, and inputs under 4 GiB. Every beacon block and state from Deneb to Gloas is inside, for both presets; we haven\u2019t written the older forks. Gloas is as of consensus-specs v1.7.0, with its progressive containers.</p>
-<p>EthLib is the reference, and the English spec isn\u2019t. EthLib\u2019s authors list agreement with the prose spec as a review obligation, and we inherit that. The 384 ssz-specs vectors and the 30,252 consensus test cases we pass, 235 types across four forks and both presets, are a separate check on it. So is a comparison with EthLib\u2019s own descriptions of the blocks and states of all four forks: we prove that all 28 equal ours.</p>
-<p>Totality has limits. {total_fns:,} of {fns:,} functions are proved to always terminate. The other {fns - total_fns}, mostly in the hash planner and the struct codecs, are proved correct whenever they return. No proof bounds stack depth or memory: a deep enough schema or a large enough input can run out of either, and the process then aborts, which Rattle\u2019s model allows.</p>
-<p>Speed isn\u2019t proved. The benchmark harness and its numbers are ordinary code and measurements, and we claim nothing about constant time.</p>
-<p>Some things are trusted. Rattle\u2019s checker and its x86 and Linux models; the Lean-to-AnTT translator, with our small patches in <code>tools/translator-patches/</code>; the checker\u2019s native arithmetic extension, which answers in the checks of tens of thousands of terms; and the Python extractors that turn consensus-specs into our Deneb to Gloas constructors (the fork fixtures check their output).</p>"""
+<h2 id="trust">What the proofs don’t cover</h2>
+<div class="board">
+<div><h3>Outside the proof</h3><ul>
+<li><b>Speed, memory and stack</b>We measure the first and test the others. A schema nested very deep, or too large an input, can still abort the process.</li>
+<li><b>Always finishing</b>Proved for {total_fns:,} of {fns:,} functions. The other {fns - total_fns} are right whenever they return.</li>
+<li><b>Legacy unions, and data of 4 GiB or more</b>Our own model covers them. EthLib has no legacy unions, and the theorems against it stop at 4 GiB.</li>
+<li><b>The Cargo crate</b>rustc doesn’t check proofs. <a href="{GH}/docs/rustc-crate.md">What you trust there</a></li></ul></div>
+<div><h3>What you trust</h3><ul>
+<li><b>Rattle</b>Its checker with fast arithmetic built in, its front end, and its models of x86 and Linux.</li>
+<li><b>The translation of EthLib</b>From Lean, by Rattle’s translator with our small patches. The checker proves the translated theorems. Nothing proves they mean what the Lean ones mean.</li>
+<li><b>EthLib as the reading of the English specification</b>Two checks on that: 49,708 official test cases over 406 types, and every schema that the Python specification has, compared with it.</li>
+<li><b>Three axioms</b>The usual ones of classical mathematics.</li></ul></div>
+</div>"""
 
 LIMITS = [
     ('No client ships it.', 'It is days old. Proofs remove whole kinds of bugs, but not every reason to wait.'),
@@ -264,7 +277,7 @@ def index_page(t, libs, s):
  <div class="key"><div class="v num">{ndecl:,}</div><div class="d">declarations checked by machine, {nnot} rejected</div></div>
  <div class="key"><div class="v num">−{100 * (1 - ours / plain):.0f}%</div><div class="d">time to import a block in Lighthouse on {net}, over {seen:,} live blocks with no root different</div></div>
  <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level, {slow} slower</div></div>
- <div class="key"><div class="v num">30,252</div><div class="d">official test cases passed, every container that has them, four forks</div></div>
+ <div class="key"><div class="v num">49,708</div><div class="d">official test cases passed, on every fork from phase0 to Gloas</div></div>
 </div>
 
 {wheel()}
@@ -277,7 +290,7 @@ def index_page(t, libs, s):
 </div>
 
 <h2>On a live network</h2>
-<p>Two Lighthouse nodes, one chain, one machine. Each dot is a block. <a href="network.html">More about the run</a></p>
+<p>Two Lighthouse nodes, one chain, one machine. Each dot is a block. rustc built our library here, so this shows its speed in a client, not the proved machine code. <a href="network.html">More about the run</a></p>
 <div class="fig">{network.teaser()}</div>
 
 <h2>Against libssz, the fastest rival</h2>
@@ -288,7 +301,7 @@ def index_page(t, libs, s):
 
 BLOCKERS = [
     ('Keep your own types', 'ok', 'Tested', 'Derive macros and traits with the names of ethereum_ssz and tree_hash. What they write isn’t proved, but it calls proved functions.'),
-    ('Every container', 'ok', 'Proved', 'All 235 from Deneb to Gloas that have official test vectors, and the blinded and builder ones.'),
+    ('Every container', 'ok', 'Proved', 'All 387 that have official test vectors, from phase0 to Gloas, and the blinded and builder ones since Deneb.'),
     ('A state that remembers its hashes', 'ok', 'Proved', 'Lists and whole beacon states that rehash only what changed.'),
     ('Reading without decoding', 'ok', 'Proved', 'Check a gossip message and read its fields before building anything.'),
     ('Stable Rust', 'ok', 'Done', 'Version 1.88 or later, 64-bit only.'),
@@ -318,7 +331,7 @@ def adoption_page():
 
 <h2>Where it already makes sense</h2>
 <h3>As a referee for other libraries</h3>
-<p>Fuzz your library against ours. If the two disagree on an input the proofs cover, the bug is yours, or EthLib itself is wrong. You don’t have to switch anything.</p>
+<p>Fuzz your library against ours. If the two disagree, the bug is most likely yours, and <a href="proofs.html#trust">the list of what we trust</a> says what else it could be. You don’t have to switch anything.</p>
 <h3>Where a wrong answer is expensive</h3>
 <p>Light clients and bridges that verify Merkle proofs, and anything that decodes bytes from strangers.</p>
 
@@ -399,7 +412,7 @@ def appendix_page(t, libs, s):
 tools/check-spec.sh RATTLE ETHLIB_TREE                                  # the proof check, under a minute
 bazel test --override_module=rattle=RATTLE --define=processor=avx512 \\
     //:ssz_test //bench:deneb                                           # every contract, and the tests
-tools/check-forks.sh FIXTURES                                           # 30,252 consensus fixtures
+tools/check-forks.sh FIXTURES                                           # 49,708 consensus fixtures
 REPO=$PWD RATTLE=RATTLE ETHLIB=ETHLIB_TREE CLIMB=WORKDIR \\
     python3 tools/evidence/tamper.py HEAD OUT                           # the planted bugs
 # The benchmark: docs/bench-final/measure.sh on branch bench-final</pre>"""

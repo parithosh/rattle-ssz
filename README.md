@@ -50,7 +50,7 @@ rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at 
 
 ## What is proved
 
-- For every beacon block and state from Deneb to Gloas, encoding, decoding and hashing give what EthLib gives on its own type of that name, and refuse what it refuses, for data under 4 GiB. [refine/Shipped.antt](refine/Shipped.antt) states it for all 28, one line each.
+- For every beacon block and state from phase0 to Gloas, encoding, decoding and hashing give what EthLib gives on its own type of that name, and refuse what it refuses, for data under 4 GiB. [refine/Shipped.antt](refine/Shipped.antt) states it for all 52, one line each.
 - Encoding undoes decoding and decoding undoes encoding. Each value has one encoding.
 - SHA-256 is SHA-256, down to the AVX-512 machine code.
 - Two values of one type with one root are equal, or you hold a SHA-256 collision.
