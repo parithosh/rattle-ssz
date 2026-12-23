@@ -253,7 +253,8 @@ the loops to the mathematical recurrences.
   default on either side: where one is reached, `default_value` errs and
   EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
 - [JSON](../src/json.rt): `to_json` and `from_json` follow simple-serialize.md's
-  mapping, and `read_write` proves a written document reads back. A union of
+  mapping, except that a `Json` object here carries no field names, since a
+  `Schema` has none: its members are in field order. And `read_write` proves a written document reads back. A union of
   either kind is `{"selector": string, "data": …}`. A legacy union's `None`
   option is refused in both directions, because the specification does not say
   what its data is.
