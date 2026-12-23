@@ -488,7 +488,8 @@ fn list_root(mut roots: Vec<Root>, depth: u32) -> Root {
     sha256::pair(roots[0], count)
 }
 
-// A run is 4096 validators, 16,384 balances or 131,072 flags, so these lists end short of a run's end, at it and past it.
+// A run is 4096 validators, 16,384 balances or 131,072 flags, and one thread too hashes more than 16,384 validators in
+// runs. So these lists end short of a run's end, at it and past it.
 macro_rules! threaded_state {
     ($fork:ident, $schema:expr, $minimal:expr, $lens:expr) => {{
         let schema: Schema = $schema;
@@ -523,7 +524,7 @@ macro_rules! threaded_state {
 fn a_state_has_one_root_on_any_number_of_threads() {
     threaded_state!(deneb, deneb::state(true), true, [0, 1, 0, 2, 0]);
     threaded_state!(electra, forks::electra_beacon_state(true), true, [4097, 16384, 16385, 131072, 131073]);
-    threaded_state!(fulu, forks::fulu_beacon_state(false), false, [12289, 40000, 4, 0, 300000]);
+    threaded_state!(fulu, forks::fulu_beacon_state(false), false, [20481, 40000, 4, 0, 300000]);
     threaded_state!(gloas, forks::gloas_beacon_state(false), false, [21846, 87381, 5, 131073, 700000]);
     threaded_state!(gloas, forks::gloas_beacon_state(true), true, [1, 0, 85, 1, 341]);
 }
