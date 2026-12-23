@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd); work=$1 theirs=$2
 bugs=(
   'bitvector padding ignored|codec.rs|if !crate::bitvector_padding(last, n) { return Err(Error::Length); }|'
   'first offset not checked|lib.rs|pos <= bytes.len() \&\& first == pos|pos <= bytes.len() \&\& first >= pos'
-  'a list may hold one item too many|codec.rs|if count > max {|if count > max.saturating_add(1) {'
+  'a bit list may hold one bit too many|lib.rs|if n > limit as u64 {|if n > limit as u64 + 1 {'
   'sizes round down|tags.rs|if x.top % x.bottom == 0 { floor } else { floor + 1 }|floor'
   'a negative zero is a big integer|ext.rs|return !negative;|return true;'
   'a missing constant is no fallback|tags.rs|Reading::Unknown => Some(\*default)|Reading::Unknown => None'

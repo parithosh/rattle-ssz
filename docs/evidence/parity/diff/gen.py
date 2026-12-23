@@ -13,7 +13,7 @@ from fractions import Fraction
 seed, count, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 FEATURES = ['nested', 'vectors', 'lists', 'deep', 'bits', 'wide_uints', 'progressive', 'union', 'compatible', 'extended',
             'optional_list', 'expressions', 'fallbacks', 'views', 'arrays', 'pointers', 'wrapper', 'strings', 'time', 'basic_lists']
-MUTATIONS = ['bit', 'byte', 'truncate', 'extend', 'offset', 'insert', 'delete', 'zero', 'splice', 'swap', 'garbage', 'repeat']
+MUTATIONS = ['bit', 'byte', 'truncate', 'extend', 'offset', 'insert', 'delete', 'zero', 'splice', 'swap', 'garbage', 'repeat', 'overfull']
 NAMES = [f'P_{c}' for c in 'ABCDEFGH']
 rng = random.Random(seed)
 structs, schemas = [], []

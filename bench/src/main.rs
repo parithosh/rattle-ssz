@@ -246,11 +246,11 @@ fn two_presets(dir: &str, block: bool, op: &str) {
         // From a table of constants to the schema: what a new preset costs once.
         "PresetSchema" => {
             let mut table = deneb_constants();
-            let text = std::fs::read(std::env::var("PRESETS").unwrap()).unwrap();
+            let text = std::fs::read(std::env::var("PRESET").unwrap()).unwrap();
             assert_eq!(ssz::expr::load_preset(&text, &mut table), 0);
             let shape = if block { deneb_block() } else { ssz::expr::deneb_state() };
             let schema = measure(op, || shape.resolve(black_box(&table)).unwrap());
-            assert_eq!(schema.unpack(&a).unwrap().encode(), a);
+            assert_eq!(root(&schema.unpack(&b).unwrap(), block), roots.1);
         }
         _ => panic!("unknown operation"),
     }

@@ -6,7 +6,7 @@
 use rattle_ssz::ext::{ExtSchema, ExtValue};
 use parity_diff::{Env, Rng, ext, extended, fields, kind, last, length, names, tagged, value};
 use rattle_ssz::views::{project_view, reencode_view};
-use rattle_ssz::{Packed, Value, ValueDecoder};
+use rattle_ssz::{Packed, Schema, Value, ValueDecoder};
 use serde_json::Value as J;
 use std::io::Write;
 
@@ -124,6 +124,25 @@ fn damage(w: &mut Vec<u8>, how: &str, other: &[u8], r: &mut Rng) {
     }
 }
 
+/// The schema with some sizes and limits one higher, so that its encodings are well formed and one item too long.
+fn looser(s: &Schema, r: &mut Rng) -> Schema {
+    use Schema as S;
+    let mut more = |n: &usize| if r.below(3) == 0 { n.saturating_add(1) } else { *n };
+    match s {
+        S::ByteVector(n) => S::ByteVector(more(n)),
+        S::ByteList(n) => S::ByteList(more(n)),
+        S::BitVector(n) => S::BitVector(more(n)),
+        S::BitList(n) => S::BitList(more(n)),
+        S::Vector(t, n) => { let n = more(n); S::Vector(Box::new(looser(t, r)), n) }
+        S::List(t, n) => { let n = more(n); S::List(Box::new(looser(t, r)), n) }
+        S::Container(fs) => S::Container(fs.iter().map(|f| looser(f, r)).collect()),
+        S::Progressive(t, m) => S::Progressive(Box::new(looser(t, r)), m.clone()),
+        S::Union(os) => S::Union(os.iter().map(|(i, t)| (*i, looser(t, r))).collect()),
+        S::CompatibleUnion(os) => S::Union(os.iter().map(|(i, t)| (*i, looser(t, r))).collect()),
+        s => rattle_ssz::expr::copy_schema(s),
+    }
+}
+
 fn holds(ok: bool, name: &str, row: &J, preset: usize, wire: &[u8]) {
     if !ok { eprintln!("INVARIANT {name} violated: schema {} preset {preset} features {} mutations {} wire {wire:02x?}", row["id"], row["features"], row["mutations"]); }
 }
@@ -137,6 +156,7 @@ fn main() {
         let row: J = serde_json::from_str(line).unwrap();
         let id = row["id"].as_u64().unwrap() as u32;
         let j = &row["type"];
+        let legacy = extended(j) || j.to_string().contains("[\"union\"");
         for (preset, env) in row["presets"].as_array().unwrap().iter().enumerate() {
             let r = &mut Rng(seed ^ (id as u64) << 32 ^ (preset as u64) << 20);
             let env: Env = env.as_object().unwrap().iter().map(|(k, v)| (k.as_bytes().to_vec(), v.as_u64().unwrap())).collect();
@@ -151,7 +171,16 @@ fn main() {
                 let mut wire = match s.encode(&v) { Ok(w) => w, Err(e) => { holds(false, &format!("ENC-VALID {e:?}"), &row, preset, &[]); continue } };
                 let damaged = case % 3 != 0;
                 let whole = wire.clone();
-                if damaged { for _ in 0..1 + r.below(2) { let m = mutations[r.below(mutations.len())]; damage(&mut wire, m, &other, r) } }
+                if damaged { for _ in 0..1 + r.below(2) { 
+                    let m = mutations[r.below(mutations.len())];
+                    if m == "overfull" {
+                        let loose = looser(&wire_schema, r);
+                        let v = value(&loose, r);
+                        if let Ok(w) = loose.encode(&v) { wire = w }
+                    } else {
+                        damage(&mut wire, m, &other, r)
+                    }
+                 } }
                 let read = s.decode(&wire);
                 if !damaged { holds(read.as_ref() == Ok(&v), "ROUND-TRIP", &row, preset, &wire) }
                 let mut stream = ValueDecoder::new(&wire_schema);
@@ -159,6 +188,8 @@ fn main() {
                 for chunk in wire.chunks(1 + case % 13) { if fed.is_ok() { fed = stream.feed(&wire_schema, chunk) } }
                 let streamed = fed.and_then(|_| stream.finish(&wire_schema));
                 let plain = wire_schema.decode(&wire);
+                // A schema with a legacy union has no packed form, valid or not.
+                if !legacy { holds(wire_schema.unpack(&wire).is_ok() == plain.is_ok(), "PACKED-VERDICT", &row, preset, &wire) }
                 holds(streamed.is_ok() == plain.is_ok() && (streamed.is_err() || streamed == plain), "STREAM-DECODE", &row, preset, &wire);
                 out.write_all(&id.to_le_bytes()).unwrap();
                 out.write_all(&[preset as u8, (damaged && wire != whole) as u8]).unwrap();
