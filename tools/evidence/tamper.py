@@ -5,8 +5,9 @@ Usage: tamper.py COMMIT OUTDIR
 Spec cases run tools/check-spec.sh (our specs + the EthLib refinement + translated EthLib) on a scratch copy.
 Contract cases run Bazel with --define=processor=avx512, each on its own scratch copy: the controls
 `bazel test //:ssz_test //bench:deneb`, and the planted bugs `bazel build //bench:deneb` alone, whose verdict needs the
-theorem of //:ssz, the step that has to refuse them. Guard cases run tools/theorems.py. JOBS contract cases run at a time (default 1; a proof takes up to
-23 GB and 6 GB of disk, and the controls run two at once), and ONLY=C1,C7 runs just those cases.
+theorem of //:ssz, the step that has to refuse them. Guard cases run tools/theorems.py.
+JOBS contract cases run at a time (default 1; a proof takes up to 23 GB and 6 GB of disk, and the controls run two at
+once), and ONLY=C1,C7 runs just those cases.
 Each result is one JSON line in OUTDIR/results.jsonl, with the mutation's diff and the checker's own words.
 """
 import json, os, re, shutil, subprocess, sys, time
