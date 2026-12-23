@@ -4,7 +4,9 @@
 
 `ssz_decode`, `ssz_encode` and `hash_tree_root` have the contracts of a plain list with the same items. `hash_tree_root(&mut self)` also promises that the value is unchanged. `root(&self)` gives the same root through a shared reference but keeps no hash, so take `hash_tree_root` before you clone or share a list. Otherwise each copy hashes the changed part again.
 
-`set` writes one item and does nothing if it is already there. `get_mut` forgets the hashes above the item when it lends it, whether or not you change it, so use `get` to read. To change much of a list, take `to_vec`, change that, and give it back with `assign`: one pass over the list costs less than a walk down the tree for each item, and what didn't change stays shared.
+`set` writes one item and does nothing if it is already there. `get_mut` forgets the hashes above the item when it lends it, whether or not you change it, so use `get` to read. To change much of a list, take `to_vec`, change that, and give it back with `assign`: one pass over the list costs less than a walk down the tree for each item, and what didn't change stays shared. That holds too if items were taken off the end or up to a quarter more were added there.
+
+To read many items, take them a run at a time: `run(i)` gives those from place `i` on that lie one after another in memory. Add its length to `i` until it is empty.
 
 ## The four states
 
@@ -29,7 +31,9 @@ tools/structs.py writes the states and their proofs, so a new field needs no wor
 | ID | What must hold |
 |---|---|
 | `LIST-LEN`, `LIST-ITEMS`, `LIST-VEC` | Length, limit, each item and `to_vec` are those of the plain `Vec` |
+| `LIST-WALK` | A walk by `run` gives each item once, in order |
 | `LIST-WIRE`, `LIST-ROOT`, `LIST-LOOK` | `ssz_encode`, `hash_tree_root` and `root` are the generic codec's |
+| `LIST-POP` | `pop_front` takes off the first items, and nothing if there are too few |
 | `LIST-LENT` | `get_mut` lends the item that is there |
 | `LIST-BOUNDS`, `LIST-FULL`, `LIST-ASSIGN` | A write past the end, and a push or assignment past the limit, are refused and change nothing |
 | `LIST-DECODE` | What a list encodes, it decodes |
@@ -39,7 +43,7 @@ tools/structs.py writes the states and their proofs, so a new field needs no wor
 
 | On | Operations |
 |---|---|
-| Lists | `set` (half of them with the item that is there), `lend` (`get_mut`), `assign`, `push`, `root`, `fork` (clone), `drop`, `recode` (encode and decode) |
+| Lists | `set` (half of them with the item that is there), `lend` (`get_mut`), `assign`, `resize` (an assignment with items off the end or a few more), `push`, `pop` (`pop_front`), `root`, `fork` (clone), `drop`, `recode` (encode and decode) |
 | States | `slot`, `balance`, `validator` (up to 40 new ones), `roots`, `flags` (an epoch's turn of the participation lists), `votes`, `committee`, `extra` (an edit that only the fork has), `root`, `fork`, `recode` |
 
 A clone with a stale hash, and lists that cross a leaf, a power of two or a progressive subtree, are the cases most worth keeping in a new harness. `tools/check-forks.sh` also takes the consensus-spec-tests' states through the cached ones.

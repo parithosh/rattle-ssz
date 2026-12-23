@@ -37,11 +37,11 @@ rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at 
 
 ## What is proved
 
-- For every beacon block and state from Deneb to Gloas, encoding, decoding and hashing give what EthLib gives on its own type of that name, and refuse what it refuses. [refine/Shipped.antt](refine/Shipped.antt) states it for all 28, one line each.
+- For every beacon block and state from Deneb to Gloas, encoding, decoding and hashing give what EthLib gives on its own type of that name, and refuse what it refuses, for data under 4 GiB. [refine/Shipped.antt](refine/Shipped.antt) states it for all 28, one line each.
 - Encoding undoes decoding and decoding undoes encoding. Each value has one encoding.
 - SHA-256 is SHA-256, down to the AVX-512 machine code.
-- Two values with one root are equal, or you hold a SHA-256 collision.
-- Cached states, borrowed views, proofs and multiproofs keep the same promises.
+- Two values of one type with one root are equal, or you hold a SHA-256 collision.
+- Proofs and multiproofs are EthLib's, and cached states and borrowed views are proved to agree with the plain ones. [The audit](docs/audit-2.md) lists where those two still promise too little.
 
 [docs/what-is-proved.md](docs/what-is-proved.md) has every theorem by name, with its premises. [docs/ethlib-coverage.csv](docs/ethlib-coverage.csv) compares us with EthLib's own list, row by row.
 
@@ -54,7 +54,7 @@ You need a built [Rattle at 3237c14](https://github.com/anthropics/rattle/tree/3
 ```sh
 tools/check-spec.sh RATTLE ETHLIB_TREE       # the mathematics: must say 0 not admitted, and name the same three axioms
 bazel test --jobs=2 --override_module=rattle=RATTLE --define=processor=avx512 //:ssz_test //bench:deneb
-                                             # the code: Rattle proves every contract. About 20 minutes and 25 GB
+                                             # the code: Rattle proves every contract. About 26 minutes and 32 GB
 tools/check-forks.sh VECTORS                 # Ethereum's official test vectors, v1.7.0
 python3 tools/theorems.py OLD_TREE NEW_TREE  # whether a change altered any public promise
 python3 tools/evidence/tamper.py HEAD OUT    # plants bugs and shows that the checks catch them

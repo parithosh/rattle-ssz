@@ -1,0 +1,269 @@
+#![dialect(Rust)]
+
+//! Schema paths to generalized indices: `get_generalized_index` of consensus-specs' ssz/merkle-proofs.md.
+
+ghost { use Rattle.ssz.specs.Paths };
+ghost { use Rattle.ssz.specs.Views };
+ghost { from Rattle.ssz.types use Error };
+ghost { from std.List use map };
+use crate::codec::slot_index;
+use crate::expr::same;
+use crate::merkle::chunks_for;
+use crate::views::Names;
+use crate::{Error, Schema, gindex_child};
+
+/// One step from a type into a part of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PathPart {
+    /// A container's field, counted from 0. A progressive container's inactive slots are not counted.
+    Field(usize),
+    /// An element of a list or vector: a packed one leads to its chunk. A list's limit bounds it.
+    Element(usize),
+    /// The length mixed into a list's root.
+    Length,
+    /// The active fields mixed into a progressive container's root.
+    ActiveFields,
+    /// The selector mixed into a union's root.
+    Selector,
+    /// A union's data, as the option with this selector.
+    Payload(u8),
+}
+
+impl core::marker::Model for PathPart {
+    ghost Value = { specs.PathPart };
+    ghost Field = { specs.field_at };
+    ghost Element = { specs.element_at };
+    ghost Length = { specs.list_length };
+    ghost ActiveFields = { specs.active_fields };
+    ghost Selector = { specs.union_selector };
+    ghost Payload = { specs.union_payload };
+}
+
+// A node is `None` once its index needs more than 64 bits. The walk still goes on: a path that the schema does not
+// have is refused as such however deep it is.
+#[total]
+fn turn(at: Option<u64>, right: bool) -> Option<u64>
+    ensures { result ≡ Paths.extend at [ right ] }
+{
+    let Some(i) = at else { return None; };
+    match gindex_child(i, right) { Ok(j) => Some(j), Err(_) => None }
+}
+
+/// Leaf `i` of the binary tree of this depth at a node.
+#[total]
+fn leaf(mut at: Option<u64>, mut depth: u32, mut i: u64) -> Option<u64>
+    requires { depth ≤ 64 }
+    ensures { result ≡ Paths.extend at (specs.binary_path depth i) }
+{
+    while depth > 0 {
+        depth -= 1;
+        let half = 1u64 << depth;
+        at = turn(at, i / half > 0);
+        i %= half;
+    }
+    at
+}
+
+/// Chunk `i` of the progressive tree at a node: binary trees of 1, 4, 16, ... chunks down its right spine.
+#[total]
+fn spine(mut at: Option<u64>, mut i: u64) -> Option<u64>
+    ensures { result ≡ Paths.extend at (specs.spine_path 33 0 i) }
+{
+    let mut depth = 0;
+    while depth < 64 {
+        let width = 1u64 << depth;
+        if i < width { return leaf(turn(at, false), depth, i); }
+        at = turn(at, true);
+        i -= width;
+        depth += 2;
+    }
+    leaf(turn(at, false), 64, i)
+}
+
+#[total]
+fn levels(limit: usize) -> u32
+    ensures { (result ≡ specs.depth limit) × (result ≤ 64) }
+{
+    if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() }
+}
+
+/// The chunk of item `i` out of `n`, with `per` of them in a chunk.
+#[total]
+fn item(at: Option<u64>, prog: bool, list: bool, n: usize, i: usize, per: usize) -> Option<Option<u64>>
+    requires { 0 < per }
+    ensures { result ≡ elim (specs.item_path prog list n i per None) [ None ↦ None | Some p ↦ Some (Paths.extend at p.0) ] }
+{
+    if i >= n { return None; }
+    let at = if list { turn(at, false) } else { at };
+    let chunk = (i / per) as u64;
+    Some(if prog { spine(at, chunk) } else { leaf(at, levels(chunks_for(n, per)), chunk) })
+}
+
+impl Schema {
+    /// How many of this basic type share a chunk.
+    #[total]
+    fn per_chunk(&self) -> Option<usize>
+        ensures { (result ≡ Paths.per_chunk self.now) × elim result [ Some k ↦ 0 < k | None ↦ Unit {0} ] }
+    {
+        match self {
+            Self::Bool | Self::Uint8 => Some(32),
+            Self::Uint16 => Some(16),
+            Self::Uint32 => Some(8),
+            Self::Uint64 => Some(4),
+            Self::Uint128 => Some(2),
+            Self::Uint256 => Some(1),
+            _ => None,
+        }
+    }
+
+    /// Element `i` of a list or vector of these: its node, and its type unless it shares a chunk.
+    #[total]
+    fn element(&self, at: Option<u64>, prog: bool, list: bool, n: usize, i: usize) -> Option<(Option<u64>, Option<&Schema>)>
+        ensures { elim (specs.seq_path prog list self.now n i) [ None ↦ result ≡ None | Some p ↦ elim result [ None ↦ ⊥ | Some r ↦ (r.0 ≡ Paths.extend at p.0) × ((elim r.1 [ None ↦ None | Some s ↦ Some s.now ]) ≡ p.1) ] ] }
+    {
+        let (per, below) = match self.per_chunk() { Some(k) => (k, None), None => (1, Some(self)) };
+        match item(at, prog, list, n, i, per) { Some(node) => Some((node, below)), None => None }
+    }
+
+    #[total]
+    fn enter(&self, part: PathPart, at: Option<u64>) -> Option<(Option<u64>, Option<&Schema>)>
+        ensures { elim (specs.route_step self.now part) [ None ↦ result ≡ None | Some p ↦ elim result [ None ↦ ⊥ | Some r ↦ (r.0 ≡ Paths.extend at p.0) × ((elim r.1 [ None ↦ None | Some s ↦ Some s.now ]) ≡ p.1) ] ] }
+    {
+        match (self, part) {
+            (Self::Container(fields), PathPart::Field(i)) => {
+                if i >= fields.len() { return None; }
+                return Some((leaf(at, levels(fields.len()), i as u64), Some(&fields[i])));
+            }
+            (Self::Vector(item, n), PathPart::Element(i)) => return item.element(at, false, false, *n, i),
+            (Self::List(item, n), PathPart::Element(i)) => return item.element(at, false, true, *n, i),
+            (Self::ByteVector(n), PathPart::Element(i)) => return chunk(item(at, false, false, *n, i, 32)),
+            (Self::ByteList(n), PathPart::Element(i)) => return chunk(item(at, false, true, *n, i, 32)),
+            (Self::BitVector(n), PathPart::Element(i)) => return chunk(item(at, false, false, *n, i, 256)),
+            (Self::BitList(n), PathPart::Element(i)) => return chunk(item(at, false, true, *n, i, 256)),
+            (Self::List(_, _) | Self::ByteList(_) | Self::BitList(_), PathPart::Length) => return Some((turn(at, true), None)),
+            (Self::Union(_) | Self::CompatibleUnion(_), PathPart::Selector) => return Some((turn(at, true), None)),
+            (Self::Union(_) | Self::CompatibleUnion(_), PathPart::Payload(tag)) => {
+                let Ok(option) = self.option(tag) else { return None; };
+                return Some((turn(at, false), Some(option)));
+            }
+            (Self::Progressive(inner, mask), _) => return inner.enter_progressive(mask, part, at),
+            _ => return None,
+        }
+    }
+
+    /// `enter` for `Progressive(self, mask)`.
+    #[total]
+    fn enter_progressive(&self, mask: &[bool], part: PathPart, at: Option<u64>) -> Option<(Option<u64>, Option<&Schema>)>
+        ensures { elim (specs.route_step (specs.progressive_of self.now mask.now) part) [ None ↦ result ≡ None | Some p ↦ elim result [ None ↦ ⊥ | Some r ↦ (r.0 ≡ Paths.extend at p.0) × ((elim r.1 [ None ↦ None | Some s ↦ Some s.now ]) ≡ p.1) ] ] }
+    {
+        match (self, part) {
+            (Self::Container(fields), PathPart::Field(i)) => {
+                if i >= fields.len() { return None; }
+                return Some((spine(turn(at, false), slot_index(mask, i as u64)), Some(&fields[i])));
+            }
+            (Self::Container(_), PathPart::ActiveFields) => return Some((turn(at, true), None)),
+            (Self::List(item, n), PathPart::Element(i)) => return item.element(at, true, true, *n, i),
+            (Self::ByteList(n), PathPart::Element(i)) => return chunk(item(at, true, true, *n, i, 32)),
+            (Self::BitList(n), PathPart::Element(i)) => return chunk(item(at, true, true, *n, i, 256)),
+            (Self::List(_, _) | Self::ByteList(_) | Self::BitList(_), PathPart::Length) => return Some((turn(at, true), None)),
+            _ => return None,
+        }
+    }
+
+    /// The generalized index of the part that a path leads to, for `Node::prove`, `Node::prove_many` and the
+    /// verifiers. The empty path is the root, 1. `Error::Type` means that the schema has no such part, and
+    /// `Error::Overflow` that it has one whose index needs more than 64 bits. The schema is taken as it is, valid or
+    /// not. A position below a list's limit may lie past a value's length: only the value's length can tell.
+    #[total]
+    pub fn generalized_index(&self, mut path: &[PathPart]) -> Result<u64, Error>
+        ensures { let n = specs.get_generalized_index self.now path.now in elim result [ Ok i ↦ n ≡ Some i | Err e ↦ elim n [ None ↦ e ≡ Error.Type | Some j ↦ (e ≡ Error.Overflow) × (2 ^ 64 ≤ j) ] ] }
+    {
+        let mut at = Some(1);
+        let mut here = Some(self);
+        while !path.is_empty() {
+            let (&part, rest) = path.split_first().unwrap();
+            let Some(schema) = here else { return Err(Error::Type); };
+            let Some((node, below)) = schema.enter(part, at) else { return Err(Error::Type); };
+            at = node;
+            here = below;
+            path = rest;
+        }
+        match at { Some(i) => Ok(i), None => Err(Error::Overflow) }
+    }
+}
+
+/// A packed chunk has no parts.
+#[total]
+fn chunk<'a>(node: Option<Option<u64>>) -> Option<(Option<u64>, Option<&'a Schema>)>
+    ensures { elim node [ None ↦ result ≡ None | Some n ↦ result ≡ Some (n, None) ] }
+{
+    match node { Some(n) => Some((n, None)), None => None }
+}
+
+/// A step of a path whose fields may go by name. `Names` has the names, since a `Schema` has none.
+#[derive(Clone, Copy)]
+pub enum NamedPart<'a> {
+    Name(&'a [u8]),
+    Part(PathPart),
+}
+
+impl<'a> core::marker::Model for NamedPart<'a> {
+    ghost Value = { Paths.NamedPart };
+    ghost Name = { λ n. Paths.by_name n.now };
+    ghost Part = { Paths.by_place };
+}
+
+/// The first field with this name: its position, and the names below it.
+#[total]
+fn position<'a>(name: &[u8], mut names: &'a [(Vec<u8>, Names)]) -> Option<(usize, &'a Names)>
+    ensures { Paths.position 0 name.now (Views.name_list (map (λ x. (x.0, x.1)) names.now)) ≡ elim result [ None ↦ None | Some p ↦ Some (p.0, p.1.now) ] }
+{
+    let mut i = 0;
+    while !names.is_empty() {
+        let (first, rest) = names.split_first().unwrap();
+        if same(&first.0, name) { return Some((i, &first.1)); }
+        i += 1;
+        names = rest;
+    }
+    None
+}
+
+/// One step: by position, and the names below it. `None` has no names, like `Names::Leaf`.
+#[total]
+fn locate<'a>(names: Option<&'a Names>, step: NamedPart<'_>) -> Option<(PathPart, Option<&'a Names>)>
+    ensures { Paths.locate_step (elim names [ None ↦ Views.leaf | Some n ↦ n.now ]) step ≡ elim result [ None ↦ None | Some r ↦ Some (r.0, elim r.1 [ None ↦ Views.leaf | Some n ↦ n.now ]) ] }
+{
+    match (names, step) {
+        (Some(Names::Fields(fields)), NamedPart::Name(name)) => {
+            let Some((i, below)) = position(name, fields) else { return None; };
+            return Some((PathPart::Field(i), Some(below)));
+        }
+        (_, NamedPart::Name(_)) => return None,
+        (Some(Names::Fields(fields)), NamedPart::Part(PathPart::Field(i))) => {
+            if i >= fields.len() { return Some((PathPart::Field(i), None)); }
+            return Some((PathPart::Field(i), Some(&fields[i].1)));
+        }
+        (Some(Names::Items(item)), NamedPart::Part(PathPart::Element(i))) => return Some((PathPart::Element(i), Some(&**item))),
+        (_, NamedPart::Part(part)) => return Some((part, None)),
+    }
+}
+
+impl Schema {
+    /// `generalized_index` of a path that may name fields: `names` has the schema's names, as for `views::project`.
+    /// A name that `names` does not have there is `Error::Type`. Names repeated in one container stand for the first.
+    #[total]
+    pub fn named_index(&self, names: &Names, mut path: &[NamedPart<'_>]) -> Result<u64, Error>
+        ensures { let n = Paths.named_index self.now names.now path.now in elim result [ Ok i ↦ n ≡ Some i | Err e ↦ elim n [ None ↦ e ≡ Error.Type | Some j ↦ (e ≡ Error.Overflow) × (2 ^ 64 ≤ j) ] ] }
+    {
+        let mut parts = Vec::new();
+        let mut here = Some(names);
+        while !path.is_empty() {
+            let (&step, rest) = path.split_first().unwrap();
+            let Some((part, below)) = locate(here, step) else { return Err(Error::Type); };
+            parts.push(part);
+            here = below;
+            path = rest;
+        }
+        self.generalized_index(&parts)
+    }
+}

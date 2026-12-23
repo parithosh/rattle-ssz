@@ -237,7 +237,7 @@ def proofs_page():
 
 <h2 id="trust">What the proofs don\u2019t cover</h2>
 <p>The domain has edges. The refinement theorems cover every schema without legacy unions, which EthLib doesn\u2019t implement, and inputs under 4 GiB. Every beacon block and state from Deneb to Gloas is inside, for both presets; we haven\u2019t written the older forks. Gloas is as of consensus-specs v1.7.0, with its progressive containers.</p>
-<p>EthLib is the reference, and the English spec isn\u2019t. EthLib\u2019s authors list agreement with the prose spec as a review obligation, and we inherit that. The 384 ssz-specs vectors and the 17,826 consensus test cases we pass, 139 types across four forks and both presets, are a separate check on it. So is a comparison with EthLib\u2019s own descriptions of the blocks and states of all four forks: we prove that all 28 equal ours.</p>
+<p>EthLib is the reference, and the English spec isn\u2019t. EthLib\u2019s authors list agreement with the prose spec as a review obligation, and we inherit that. The 384 ssz-specs vectors and the 30,252 consensus test cases we pass, 235 types across four forks and both presets, are a separate check on it. So is a comparison with EthLib\u2019s own descriptions of the blocks and states of all four forks: we prove that all 28 equal ours.</p>
 <p>Totality has limits. {total_fns:,} of {fns:,} functions are proved to always terminate. The other {fns - total_fns}, mostly in the hash planner and the struct codecs, are proved correct whenever they return. No proof bounds stack depth or memory: a deep enough schema or a large enough input can run out of either, and the process then aborts, which Rattle\u2019s model allows.</p>
 <p>Speed isn\u2019t proved. The benchmark harness and its numbers are ordinary code and measurements, and we claim nothing about constant time.</p>
 <p>Some things are trusted. Rattle\u2019s checker and its x86 and Linux models; the Lean-to-AnTT translator, with our small patches in <code>tools/translator-patches/</code>; the checker\u2019s native arithmetic extension, which answers in the checks of tens of thousands of terms; and the Python extractors that turn consensus-specs into our Deneb to Gloas constructors (the fork fixtures check their output).</p>"""
@@ -265,15 +265,15 @@ def index_page(t, libs, s):
  <div class="key"><div class="v num">{ndecl:,}</div><div class="d">declarations checked by machine, {nnot} rejected</div></div>
  <div class="key"><div class="v num">−{100 * (1 - ours / plain):.0f}%</div><div class="d">time to import a block in Lighthouse on {net}, over {seen:,} live blocks with no root different</div></div>
  <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level, {slow} slower</div></div>
- <div class="key"><div class="v num">17,826</div><div class="d">official test cases passed, every type we have, four forks</div></div>
+ <div class="key"><div class="v num">30,252</div><div class="d">official test cases passed, every container that has them, four forks</div></div>
 </div>
 
 {wheel()}
 
 <h2>Three questions people ask first</h2>
 <div class="readers">
- <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that runs, down to the SHA-256 instructions, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. An independent audit read our statements as a skeptic, and we fixed what it found. <a href="proofs.html">The proofs</a></p></div>
- <div class="reader"><h3>Can it do what dynamic-ssz does?</h3><p>Nearly all of it: presets at run time, streaming, views, progressive types, unions, proofs. It can’t be called from Go. <a href="adoption.html#features">Feature by feature</a></p></div>
+ <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that Rattle builds, down to the SHA-256 instructions, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. A second AI agent read every statement as a skeptic, and <a href="https://github.com/parithosh/rattle-ssz/blob/main/docs/audit-2.md">what it found is public</a>. <a href="proofs.html">The proofs</a></p></div>
+ <div class="reader"><h3>Can it do what dynamic-ssz does?</h3><p>Most of it: presets at run time, streaming, views, progressive types, unions, proofs. It can’t be called from Go. <a href="dynamic.html">Feature by feature</a></p></div>
  <div class="reader"><h3>Is it fast?</h3><p>It hashes states in about three quarters of libssz’s time and is level on small blocks. libssz decodes small states a little faster. <a href="performance.html">Every number</a></p></div>
 </div>
 
@@ -287,36 +287,6 @@ def index_page(t, libs, s):
 <h2>What it isn’t yet</h2>
 <div class="board"><ul style="grid-column:1/-1;max-width:760px">{limits}</ul></div>"""
 
-FEATURES = [
-    ('Schemas chosen at run time, per preset', 'yes', 'A schema is a value you build from the preset', 'Struct tags with spec expressions'),
-    ('Sizes by his tag rules', 'yes', 'Exact fractions rounded up once, %, defaults, and a static size to fall back on. Proved against our model of the rules', 'dynssz-size, dynssz-max and dynssz-bitsize'),
-    ('Preset and config files', 'yes', 'Reads consensus-specs YAML files and their expressions', 'Takes a map of values that you load yourself'),
-    ('Native types', 'part', 'Generated Rust structs for every Deneb to Gloas block and state type, proved', 'Any Go struct, by reflection or generated code'),
-    ('Your own types', 'part', 'Through run-time schemas, or the generator in our repository. No derive macro yet', 'dynssz-gen, for any Go package'),
-    ('Types with their own SSZ code', 'part', 'Some traits can be implemented, as for items of a cached list. No hook in schemas', 'Calls a type’s own methods, those of fastssz included'),
-    ('Progressive types and containers', 'yes', 'Proved, unbounded limits included', 'Yes'),
-    ('Unions', 'yes', 'Legacy and compatible unions. Options that aren’t compatible are refused, but field names are yours to check', 'Both. Compatibility is left to the author of the schema'),
-    ('Recursive types', 'yes', 'At run time, with a depth limit you give. Writing and reading back is proved', 'Yes, with a depth limit'),
-    ('Signed integers, floats, big integers, optionals', 'part', 'Opt-in, in containers, vectors and lists. Not inside progressive types or unions', 'Opt-in, anywhere'),
-    ('Root of a list without a limit', 'part', 'A progressive list needs no limit, and its root is standard. A plain list needs one', 'Progressive lists too, and a root of his own for plain lists, opt-in'),
-    ('Several schemas over one value', 'yes', 'By field name, progressive types included, with strict variants. On run-time values, not native structs', 'SSZ views, in generated code too'),
-    ('Proofs and multiproofs', 'yes', 'Made, verified and compressed, all proved. Refuses the root itself and repeated or nested indices', 'GetTree and treeproof. Also takes the root and repeated or nested indices'),
-    ('Generalized index arithmetic', 'yes', 'Equal to EthLib’s at every input', 'Not in the public API'),
-    ('Generalized index of a field', 'part', 'Proved in our model, with no function to call', 'No. Tree.Show prints the indices'),
-    ('JSON', 'yes', 'Round trip proved, same mapping as EthLib', 'No SSZ JSON mapping'),
-    ('Streaming', 'part', 'Encoder and decoder of run-time values, proved to give the same bytes and values. None for native structs', 'io.Reader and io.Writer, for any type'),
-    ('Pluggable hash', 'part', 'Per call, for roots and proofs of run-time values', 'Per call or instance, for any type. On his main branch, not released yet'),
-    ('A hash declared per type', 'no', 'No', 'On his main branch, not released yet'),
-    ('Hash chunks of other sizes', 'part', 'Roots of run-time values, proved. No proofs over such trees', 'Roots and proofs. On his main branch, not released yet'),
-    ('Hashing on several threads', 'no', 'No', 'Opt-in'),
-    ('Cached state roots', 'yes', 'Proved lists and beacon states', 'None built in. An example shows how to add your own'),
-    ('Decoding into a value you already have', 'no', 'Always a new value', 'Reuses its memory'),
-    ('Errors that say where', 'no', 'What went wrong, but not where', 'With the path of the field'),
-    ('Other processors', 'part', 'The proved binary is for x86-64 Linux. The source also passes its tests on ARM64 and RISC-V under rustc', 'Any that Go runs on, 32-bit and big-endian tested'),
-    ('Callable from Go', 'no', 'No, and none planned', 'Native'),
-    ('Formal verification', 'yes', 'The code itself is proved against its contracts, and those against EthLib', 'A draft pull request, #272: Lean models tied to EthLib, a proved model of the hasher, and tests that hold the Go code to them'),
-    ('Production use', 'no', 'None yet', 'Used across Ethereum tooling'),
-]
 BLOCKERS = [
     ('A cached state root', 'ok', 'Done', 'It was the biggest one: the first trial needed 6.5 seconds after a block.'),
     ('Minimal-preset Deneb and Gloas v1.7.0', 'ok', 'Done', 'The first trial found that our minimal Deneb blocks followed an old limit.'),
@@ -330,8 +300,6 @@ BLOCKERS = [
 ]
 
 def adoption_page():
-    word = {'yes': ('ok', 'Yes'), 'part': ('part', 'Partly'), 'no': ('no', 'No')}
-    tr = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {word[k][0]}">{word[k][1]}</span></td><td>{esc(b)}</td><td class="muted">{esc(c)}</td></tr>' for a, k, b, c in FEATURES)
     bl = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {k}">{esc(p)}</span></td><td>{esc(b)}</td></tr>' for a, k, p, b in BLOCKERS)
     ms = lambda v: f'{v:g} ms'
     lh = panels([
@@ -346,14 +314,9 @@ def adoption_page():
 <p>The state after the block is byte for byte the one Lighthouse computes. Every suite we reran passes: Lighthouse’s 341 type tests, its mainnet and minimal spec tests, and one group of the fork-choice compliance tests. We also ran both versions side by side on 8.4 million mutated inputs in the first trial and 2.2 million in this one, and they agreed on every one. </p>
 <p>We are also running it live. Two Lighthouse nodes follow the Hoodi testnet, one plain and one with our library, and their block and state roots have matched on all of the first 600 slots. Neither has validators, and the execution client is a stand-in. Lighthouse’s store and network tests pass. One beacon_chain test fails, because it expects writes to a list to wait before they apply and ours apply at once. It passes without that one check.</p>
 <p>Two things got slower. Asking for the root again when nothing changed takes 0.49 ms, up from 0.37. And after 75,000 scattered validator writes, our root takes 1.54 s where Lighthouse’s takes 0.61. The full report is on the <a href="https://github.com/parithosh/rattle-ssz/blob/client-swap/docs/client-swap.md">client-swap</a> branch.</p>
-<p>We didn’t try the same with Silver. It has no SSZ library to swap out: it reads fields straight from the received bytes.</p>
 
 <h2 id="blockers">What a client would still ask for</h2>
 <div class="scroll"><table class="t"><tr><th>Blocker</th><th>State</th><th></th></tr>{bl}</table></div>
-
-<h2 id="features">Feature by feature against dynamic-ssz</h2>
-<div class="scroll"><table class="t"><tr><th>Feature</th><th>Ours</th><th>How</th><th>dynamic-ssz</th></tr>{tr}</table></div>
-<p>We compared with dynamic-ssz v1.4.0 and its main branch of 19 December, commit 1f48646. Its author is working on formal verification too: <a href="https://github.com/pk910/dynamic-ssz/pull/272">draft pull request #272</a> has machine-checked Lean models of his codecs and hasher, tied to EthLib, and tests that compare the Go code with them.</p>
 
 <h2>Where it already makes sense</h2>
 <h3>As a referee for other libraries</h3>
@@ -438,7 +401,7 @@ def appendix_page(t, libs, s):
 tools/check-spec.sh RATTLE ETHLIB_TREE                                  # the proof check, under a minute
 bazel test --override_module=rattle=RATTLE --define=processor=avx512 \\
     //:ssz_test //bench:deneb                                           # every contract, and the tests
-tools/check-forks.sh FIXTURES                                           # 17,826 consensus fixtures
+tools/check-forks.sh FIXTURES                                           # 30,252 consensus fixtures
 REPO=$PWD RATTLE=RATTLE ETHLIB=ETHLIB_TREE CLIMB=WORKDIR \\
     python3 tools/evidence/tamper.py HEAD OUT                           # the planted bugs
 # The benchmark: docs/bench-final/measure.sh on branch bench-final</pre>"""

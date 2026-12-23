@@ -77,11 +77,11 @@ def promises(rel, text):
     lines, owner, i = text.splitlines(), '', 0
     while i < len(lines):
         line = lines[i]
-        if re.match(r'(impl|pub trait|trait|pub struct|pub enum)\b', line):
+        if re.match(r'\s*(impl|pub trait|trait|pub struct|pub enum)\b', line):
             owner = norm(line.rstrip('{'))
         elif line.startswith('}'):
             owner = ''
-        ghost = re.match(r'    ghost ([\w$]+)', line)
+        ghost = re.match(r'\s+ghost ([\w$]+)', line)
         if owner and ghost and 'core::marker::Model' not in owner:
             end = i
             while end + 1 < len(lines) and sum(l.count('{') - l.count('}') for l in lines[i:end + 1]) > 0:
