@@ -1,6 +1,6 @@
 # rattle-ssz beside dynamic-ssz
 
-We read [dynamic-ssz](https://github.com/pk910/dynamic-ssz) v1.4.0 and its main branch at `1f48646`, listed what it does, and ran both libraries on the same inputs. [features.csv](features.csv) has one row a feature, and [NOTES-FOR-PK910.md](NOTES-FOR-PK910.md) what its author may want to know.
+We read [dynamic-ssz](https://github.com/pk910/dynamic-ssz) v1.4.0 and its main branch at `1f48646`, listed what it does, and ran both libraries on the same inputs. [features.csv](features.csv) has one row a feature, and [notes-for-dynamic-ssz.md](notes-for-dynamic-ssz.md) what its author may want to know.
 
 ## They agree on 14.3 million cases
 

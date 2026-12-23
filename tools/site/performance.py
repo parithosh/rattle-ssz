@@ -10,16 +10,6 @@ def section(id, title, body): return f'<h2 id="{id}">{title}</h2>\n{body}\n'
 
 O = '33277dc-structs'
 
-def gloas_section():
-    g = raw('final'); items = []
-    for name, case in (('block', 'gloas-block-1'), ('state, 17 MB', 'gloas-state-big')):
-        for o in OPS:
-            items.append((f'{ONAME[o]}: {name}', '', hbars([(US, time_of(g[(case, o)], O)), ('libssz', time_of(g[(case, o)], *LIBSSZ)), ('dynamic-ssz', time_of(g[(case, o)], 'dynamic-ssz'))])))
-    rs = [ratio(g[k], O, ('dynamic-ssz',)) for k in g if 'dynamic-ssz' in g[k]]
-    dec = [ratio(g[k], O, ('dynamic-ssz',)) for k in g if 'dynamic-ssz' in g[k] and k[1] == 'Unmarshal']
-    return section('gloas', f'Against dynamic-ssz on Gloas, we are faster in all {len(rs)} comparisons',
-        f'<p>This is dynamic-ssz v1.4.0’s generated code, its fast path. We decode in {min(dec):.2f} to {max(dec):.2f} of its time. Its hashing is good, so the gap is smallest there.</p><div class="fig">{panels(items, 280)}<div class="cap">A block from the consensus test vectors, and a large state.</div></div>')
-
 def silver_section():
     r = raw('final-silver'); items = []
     for case, name, theirs in (('fulu-block-live', 'Live Fulu block, 105 KB', 'AcceptRoot'), ('gloas-block-4', 'Gloas test block', 'AcceptRoot'),
@@ -55,6 +45,17 @@ TRIED = [
     ('49e2648', 'Native structs next to the packed record, and one flat list of hashes for the whole value in place of a pass per tree level.'),
     ('bba4519', 'Long lists hashed in parts that fit the CPU’s cache, straight from the structs.'),
 ]
+
+def threads_section():
+    d = defaultdict(list)
+    for r in csv.DictReader(open(os.path.join(os.path.dirname(__file__), '../../docs/evidence/threads/state-roots.csv'))): d[(int(r['threads']), r['case'])].append(float(r['sample_ns']))
+    items = []
+    for f in ('fulu', 'gloas'):
+        for n, name in (('1000000', 'a million validators'), ('100000', '100,000 validators')):
+            v = {k: med(d[(k, f'{f} state of {n} validators')]) for k in (1, 2, 4, 8)}
+            items.append((f'{f.capitalize()}, {name}', f'{v[1] / v[8]:.1f} times faster on 8 threads', hbars([(f'{k} thread' + ('s' if k > 1 else ''), x) for k, x in v.items()], us=(), fmt=lambda x: f'{x / 1e6:.0f} ms')))
+    return section('threads', 'On eight threads, a big state’s root takes an eighth of the time',
+        f"""<p>The caller says how many threads to use. The root is proved to be the same for any number of them, in whatever order they finish.</p><div class="fig">{panels(items, 280)}<div class="cap">The full root of a decoded state, nothing cached, on a machine with 8 cores. About a fifth of the gain at a million validators comes from hashing in larger runs, not from threads.</div></div>""")
 
 def history_section(s):
     old = defaultdict(list)
@@ -137,13 +138,13 @@ def page(t, libs, s):
 <p>{'Where we still trail: ' + '; '.join(slow) + '. ' if slow else ''}In these cases both libraries mostly copy bytes. We are testing whether part of the difference comes from how the runs warm up.</p>
 <p><strong>Large states, right after a root.</strong> These loops repeat one operation, so the CPU’s caches are warm. A client often takes a root first, which slows both libraries down. We stay ahead there too, with {after('Unmarshal')} of libssz’s time to decode and {after('Marshal')} to encode, on the mainnet state and a 17 MB Gloas state.</p>
 
-{section('all', 'Against every library, on the Deneb benchmark', f'''<p>pk910’s SSZ benchmark, with {len(libs)} libraries on one core of one machine: {sum(lang(l) == "Go" for l in libs)} in Go and {sum(lang(l) == "Rust" for l in libs)} in Rust. We are fastest in {n("Unmarshal")} of 3 decodes, {n("HashTreeRoot")} of 3 roots and {n("Marshal")} of 3 encodes. </p>
+{section('all', 'Against every library, on the Deneb benchmark', f'''<p>The public <a href="https://pk910.github.io/ssz-benchmark/">SSZ benchmark</a>, with {len(libs)} libraries on one core of one machine: {sum(lang(l) == "Go" for l in libs)} in Go and {sum(lang(l) == "Rust" for l in libs)} in Rust. We are fastest in {n("Unmarshal")} of 3 decodes, {n("HashTreeRoot")} of 3 roots and {n("Marshal")} of 3 encodes. </p>
 <p>Each cell is a library’s time over the best time in its column. 1.00 marks the winner, and darker is better.</p><div class="fig">{heat(t, libs)}</div>
 <h3>The same numbers as times</h3><p>Bars past six times ours are cut and marked with an arrow.</p><div class="fig">{small_multiples(t, libs)}</div>
 <h3>Decode, hash, encode</h3><p>What it costs to take a value in, root it and write it out again. Hashing dominates.</p><div class="fig">{stacked(t, libs)}</div>
 <div class="cap">Each library ran on its own here, so differences under 10% mean little; the paired runs above settle the close ones. Every Rust library was built twice, with and without AVX, and the faster build counts: on this cloud machine, SHA code built with AVX ran over 100 times slower. The benchmark’s fourth fixture, a minimal-preset block, follows an older limit that our types no longer have, so it is left out. dynamic-ssz appears twice, as generated code and as reflection.</div>''')}
-{gloas_section()}
 {forks_section()}
+{threads_section()}
 {cached_section()}
 {silver_section()}
 {history_section(s)}

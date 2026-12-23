@@ -5,30 +5,33 @@ O = '33277dc-structs'
 # (what, ours, how ours works, theirs, how theirs works); ours: proved | tested | no, theirs: yes | part | no
 FEATURES = [
     ('Types', [
-        ('Every SSZ type', 'proved', '', 'yes', ''),
-        ('Progressive lists and containers', 'proved', '', 'yes', ''),
-        ('Legacy and compatible unions', 'proved', 'refuses incompatible options, except by field name', 'yes', 'compatibility is yours to check'),
-        ('Signed integers, floats, big integers, optionals', 'proved', 'opt-in, not inside progressive types or unions', 'yes', 'opt-in'),
+        ('Every SSZ type, progressive ones too', 'proved', '', 'yes', ''),
+        ('Legacy and compatible unions', 'proved', 'refuses incompatible options', 'yes', 'compatibility is yours to check'),
         ('Types that contain themselves', 'proved', 'you give the depth limit', 'yes', ''),
+        ('Signed integers, floats, big integers, optionals', 'proved', 'opt-in, not inside progressive types or unions', 'yes', 'opt-in, anywhere'),
         ('Your own native types', 'tested', 'derive macros over proved functions', 'yes', 'any Go struct, or generated code'),
-        ('Blocks and states ready to use', 'proved', 'phase0 to Gloas', 'part', 'you bring the structs'),
+        ('Ethereum’s types, ready to use', 'proved', 'blocks and states from phase0 to Gloas', 'no', 'you bring the structs'),
     ]),
     ('Presets', [
         ('One type, sizes chosen at run time', 'proved', '', 'yes', ''),
-        ('Size expressions and preset files', 'proved', '', 'yes', 'you load the file'),
-        ('Several schemas over one value', 'proved', 'on run-time values', 'yes', 'SSZ views'),
+        ('Size expressions in tags', 'proved', 'the same rules', 'yes', ''),
+        ('Preset files', 'proved', '', 'part', 'you load the file'),
+        ('Several schemas over one value', 'proved', 'on run-time values', 'yes', ''),
     ]),
     ('Reading and writing', [
         ('Streaming in and out', 'proved', 'on run-time values', 'yes', ''),
-        ('Read fields without decoding', 'proved', 'borrowed views', 'no', ''),
-        ('JSON', 'proved', 'EthLib’s mapping', 'no', 'encoding/json writes another format'),
+        ('Read fields without decoding', 'proved', '', 'no', ''),
+        ('JSON as the specification maps it', 'proved', '', 'no', ''),
+        ('Decode into a value you already have', 'no', '', 'yes', 'reuses its memory'),
+        ('Errors that name the field', 'no', '', 'yes', ''),
     ]),
     ('Merkle trees', [
-        ('Proofs and multiproofs', 'proved', '', 'yes', ''),
-        ('Multiproofs with the root, or an index twice or above another', 'proved', '', 'yes', ''),
-        ('Choose the hash function', 'proved', 'on run-time values', 'yes', 'per call on main; v1.4.0 needs your own hasher'),
+        ('Proofs and multiproofs, overlapping ones too', 'proved', '', 'yes', ''),
+        ('A field’s generalized index from its path', 'proved', '', 'no', ''),
+        ('Choose the hash function', 'proved', 'per call, on run-time values', 'yes', 'per call on main; v1.4.0 needs your own hasher'),
+        ('A hash for one type only', 'no', '', 'part', 'on main, not released'),
         ('Cached states that rehash what changed', 'proved', '', 'part', 'a type can supply its own cached root'),
-        ('Hash on several cores', 'proved', 'you choose how many', 'yes', 'async hashing'),
+        ('Hash on several cores', 'proved', 'states, right whenever it returns', 'yes', ''),
     ]),
     ('Around it', [
         ('Call it from Go', 'no', '', 'yes', ''),
@@ -62,6 +65,7 @@ def counts():
     return len(f), len(theirs), [r[0] for r in theirs if r[1] == 'no']
 
 def page(t):
+    from content import GH
     g = raw('final')
     rs = [ratio(g[k], O, ('dynamic-ssz',)) for k in g if 'dynamic-ssz' in g[k]]
     by = {o: [ratio(g[k], O, ('dynamic-ssz',)) for k in g if 'dynamic-ssz' in g[k] and k[1] == o] for o in OPS}
@@ -72,9 +76,12 @@ def page(t):
     den = [(f'{ONAME[o]}: {CNAME[c].lower()}', '', hbars([(US, t[(US, c, o)]), ('generated code', t[('dynamicssz-codegen', c, o)]), ('reflection', t[('dynamicssz-reflection', c, o)])])) for c in ('block-mainnet', 'state-mainnet') for o in OPS]
     n, nt, missing = counts()
     band = lambda o: f'{min(by[o]):.2f} to {max(by[o]):.2f}'
-    return f"""{CSS}<h1>We do what dynamic-ssz does, except from Go</h1>
+    return f"""{CSS}<h1>We do most of what dynamic-ssz does, and prove it</h1>
 <p class="lede">dynamic-ssz takes any type and any preset at run time, and is the most complete SSZ library we know. We used it as the list of what to build. Of the {nt} features below that it has, we have {nt - len(missing)}.</p>
 <div class="fig">{matrix()}<div class="cap">“Proved” means that a theorem ties the code to our model. The library features that EthLib doesn’t define, such as views and streaming, are proved against our own definitions. “Tested” code isn’t proved, but calls code that is.</div></div>
+
+<h2 id="agree">On 14.3 million inputs, the two libraries never disagreed</h2>
+<p>We drew 27,300 random schemas and gave both libraries the same values and damaged bytes, through both of its engines and both of its stream readers. Verdict, value, bytes and root were the same each time. Neither crashed. <a href="{GH}/docs/evidence/parity/README.md">How it was run</a>, and <a href="{GH}/docs/evidence/parity/notes-for-dynamic-ssz.md">three notes for its author</a>.</p>
 
 <h2 id="speed">On one core we take {min(rs):.2f} to {max(rs):.2f} of its time on Gloas</h2>
 <p>Decoding takes {band('Unmarshal')} of its time, encoding {band('Marshal')} and roots {band('HashTreeRoot')}. Its generated code is the rival here, its faster path. Go collects garbage and Rust doesn’t, so part of this is the language.</p>
