@@ -154,7 +154,7 @@ def wheel():
     n, links = len(d['names']), sum(map(len, d['edges']))
     dot = lambda c, t: f'<span><b style="background:{c}"></b>{t}</span>'
     return f"""<h2 id="wheel-title">Everything the code rests on, in one picture</h2>
-<p>Each dot is a declaration the checker accepted. The red ones in the middle are the contracts of {len(d['fns']):,} public functions. Within a slice, the further out a dot is, the more steps it is from the code. Bigger dots are used by more of the others.</p>
+<p>Each dot is a declaration the checker accepted. The red ones in the middle are the {len(d['fns']):,} public promises of our code: the contracts of its functions and the models of its types. Within a slice, the further out a dot is, the more steps it is from the code. Bigger dots are used by more of the others.</p>
 <div class="legend">{dot('var(--signal)', 'our code’s contracts')}{dot('var(--accent)', 'our model of SSZ')}{dot('var(--highlight)', 'proofs that it is EthLib’s')}{dot('var(--info)', 'EthLib')}{dot('var(--line-strong)', 'base libraries')}<span><b style="background:#b98a2f;border-radius:0;transform:rotate(45deg)"></b>main theorems</span></div>
 <div class="fig"><div class="wheel"><canvas id="wheel" role="img" aria-label="Wheel of {n:,} checked declarations around the code"></canvas><div id="wheel-tip" hidden></div></div>
 <div id="wheel-heads" role="group" aria-label="Show what a theorem rests on"></div><p id="wheel-say" class="muted" aria-live="polite"></p>
@@ -260,7 +260,7 @@ LIMITS = [
     ('You trust what checks it.', 'Rattle’s checker and its model of the CPU, the translator from Lean, and EthLib’s reading of the specification. <a href="proofs.html#trust">The full list</a>'),
     ('An ordinary Rust build isn’t a proved build.', 'rustc can’t check our proofs, and the crate picks its SHA-256 code at run time from code that is tested, not proved.'),
     ('libssz still wins some.', 'Mostly decoding small states. <a href="performance.html">Every loss is on the chart</a>'),
-    ('dynamic-ssz is faster at Merkle proofs and streams.', 'By 1.6 times for checking a multiproof, and by far more for streams. <a href="dynamic.html#slower">The numbers</a>'),
+    ('dynamic-ssz is faster at Merkle proofs and streams.', 'By 1.6 to 9.5 times for proofs, except making a single one, and by 2.9 to 177 times for streams of run-time values. <a href="dynamic.html#slower">The numbers</a>'),
     ('Silver updates a cached state faster.', 'Silver is Gattaca’s client. After a real block it needs 2.6 ms and we need 7.0. Lighthouse needs 79.'),
 ]
 
@@ -273,7 +273,7 @@ def index_page(t, libs, s):
     live = network.headline(); net, blocks, plain, ours = live[0]; seen = sum(x[1] for x in live)
     limits = ''.join(f'<li><b>{esc(a)}</b>{b}</li>' for a, b in LIMITS)
     return f"""<h1>An SSZ library with a proof, fast enough to run a client</h1>
-<p class="lede">rattle-ssz encodes, decodes and hashes Ethereum’s data. It is written in Rattle, a dialect of Rust whose compiler checks proofs, and is proved to do what EthLib says. EthLib is Ethereum’s SSZ specification in Lean. Lighthouse follows a live chain on it, faster than on its own code.</p>
+<p class="lede">rattle-ssz encodes, decodes and hashes Ethereum’s data. It is written in Rattle, a dialect of Rust whose compiler checks proofs, and is proved to do what EthLib says. EthLib is Ethereum’s SSZ specification in Lean. Lighthouse followed mainnet and a testnet on it for a night, and imported blocks faster than on its own code.</p>
 <div class="keys">
  <div class="key"><div class="v num">{ndecl:,}</div><div class="d">declarations checked by machine, {nnot} rejected</div></div>
  <div class="key"><div class="v num">−{100 * (1 - ours / plain):.0f}%</div><div class="d">time to import a block in Lighthouse on {net.lower() if net == "Mainnet" else net}. No root differed over {seen:,} live blocks, testnet included</div></div>
@@ -291,7 +291,7 @@ def index_page(t, libs, s):
 </div>
 
 <h2>On a live network</h2>
-<p>Two Lighthouse nodes follow {'mainnet' if net == 'Mainnet' else net + ', a public testnet'}, on one machine. Each dot is a block. rustc built our library here, so this isn’t the proved machine code. <a href="network.html">More about the run</a></p>
+<p>Two Lighthouse nodes followed {'mainnet' if net == 'Mainnet' else net + ', a public testnet'}, on one machine. Each dot is a block. rustc built our library here, so this isn’t the proved machine code. <a href="network.html">More about the run</a></p>
 <div class="fig">{network.teaser()}</div>
 
 <h2>Against libssz, the fastest rival</h2>
@@ -301,8 +301,8 @@ def index_page(t, libs, s):
 <div class="board"><ul style="grid-column:1/-1;max-width:760px">{limits}</ul></div>"""
 
 BLOCKERS = [
-    ('Keep your own types', 'ok', 'Tested', 'Derive macros and traits with the names of ethereum_ssz and tree_hash. What they write isn’t proved, but it calls proved functions. On 1,040,584 inputs over all 307 containers it agreed with the proved structs. You write each limit yourself.'),
-    ('Every container', 'ok', 'Proved', 'All 387 that have official test vectors, from phase0 to Gloas, and the blinded and builder ones since Deneb.'),
+    ('Keep your own types', 'ok', 'Tested', 'Derive macros and traits with the names of ethereum_ssz and tree_hash. What they write isn’t proved, but it calls proved functions. On 1,040,584 inputs over all 307 of our structs it agreed with them. You write each limit yourself.'),
+    ('Every container', 'ok', 'Proved', 'All 387 that have official test vectors, each fork’s counted, from phase0 to Gloas, and the blinded and builder ones since Deneb.'),
     ('A state that remembers its hashes', 'ok', 'Proved', 'Lists and whole beacon states that rehash only what changed.'),
     ('Reading without decoding', 'ok', 'Proved', 'Check a gossip message and read its fields before building anything.'),
     ('Stable Rust', 'ok', 'Done', 'Version 1.88 or later, 64-bit only.'),
@@ -326,10 +326,10 @@ def adoption_page():
 <p class="lede">Lighthouse keeps its own types and derives our traits for them. Its state holds our cached lists.</p>
 
 <h2 id="lighthouse">One real mainnet block through Lighthouse</h2>
-<div class="fig">{lh}<div class="cap">Lighthouse v8.3.3 and mainnet’s state with 2.4 million validators, both versions in one session, built by ordinary rustc. Blocks on two cores, medians of fourteen. The 75,000 writes compare the two list types on their own.</div></div>
+<div class="fig">{lh}<div class="cap">Lighthouse v8.3.3 and mainnet’s state with 2.4 million validators, both versions in one session, built by ordinary rustc. Blocks on two cores, medians of fourteen. The 75,000 writes compare the two list types on their own, measured once.</div></div>
 <p>One thing is slower. A walk that writes to every validator takes 289 ns each, against 175.</p>
 <p>The state after the block is byte for byte the same. Lighthouse’s type and store tests pass, and so do its consensus spec tests, on mainnet with real signatures too. On 181,040 test vectors and damaged inputs, both versions gave the same verdict and digest.</p>
-<p>An earlier build of the swap also passes Lighthouse’s network tests, and follows <a href="network.html">a live network</a>. One beacon_chain test fails with it, because it expects writes to a list to wait before they apply, and ours apply at once.</p>
+<p>An earlier build of the swap also passes Lighthouse’s network tests, and <a href="network.html">followed two live networks</a>. One beacon_chain test fails with it, because it expects writes to a list to wait before they apply, and ours apply at once.</p>
 <p>A second client builds on it too. Ream needed four lines in its Cargo.toml, and passes the same spec tests as before. The <a href="{GH}/docs/client-swap.md">full report</a> has every number and what we didn’t run.</p>
 
 <h2 id="blockers">It has most of what a client asks for</h2>

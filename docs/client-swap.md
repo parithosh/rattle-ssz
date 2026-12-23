@@ -2,8 +2,9 @@
 
 Lighthouse v8.3.3 now runs its SSZ and tree hashing on us, and keeps its own structs, its derives and its state. **The
 change to Lighthouse is 31 lines added and 12 removed**, in eight files. A real mainnet block takes 48 ms
-instead of 98, and an epoch's processing 0.64 s instead of 1.24. Every Lighthouse test I ran passes, and both clients
-compute the same states.
+instead of 98 on one core, and 32 empty slots with an epoch's processing 0.64 s instead of 1.24. Every Lighthouse test I
+ran on this version passes, and both clients compute the same states. One `beacon_chain` test
+[fails with an earlier version](#tests).
 
 [The client API](client-api.md) is what makes this possible, and says what is proved and what is only tested.
 
@@ -76,7 +77,7 @@ Lighthouse's `ProgressiveBitList` has no limit. A client on v1.7.0 needs
 Another run, before the derives and with the same lists, covered the rest of the node. Lighthouse's `network` tests
 pass. One `beacon_chain` test fails, because it expects a write to a list to wait until it is applied, and ours
 applies at once. Without that one check it passes. Two nodes, one plain and one on our lists, followed
-mainnet and the Hoodi testnet with equal block and state roots.
+mainnet and the Hoodi testnet with equal block and state roots, as [live-node.md](live-node.md) reports.
 
 Not run: `network`, `beacon_chain` and the nodes with the derives, the other five compliance groups, and the minimal preset
 with real signatures.
@@ -133,7 +134,7 @@ A state with no hash kept, one core, one measurement of each:
 The same state's root again, with nothing changed, takes 0.21 ms against 0.33.
 
 After 75,000 writes spread over a list of 2.4 million items, one core, our lists behind milhouse's interface against
-milhouse's own:
+milhouse's own, one measurement of each:
 
 | | milhouse: writes | root after them | Ours: writes | root after them |
 |---|---|---|---|---|
