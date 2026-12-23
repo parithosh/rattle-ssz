@@ -2,11 +2,12 @@
 
 //! Lists that keep the hashes of their trees, and share what is unchanged with their clones.
 
+ghost { use Rattle.core.specs as core };
 ghost { use Rattle.ssz.specs.Cached };
 ghost { use Rattle.ssz.specs.CachedPages as Pages };
 ghost { use Rattle.ssz.specs.Structs };
 ghost { use Rattle.ssz.specs.StructsList };
-ghost { from std.List use map };
+ghost { from std.List use map, ◌++◌ };
 ghost { from native.List use set, get_elem?, take, drop };
 ghost { from native.Bool use ltb };
 
@@ -990,6 +991,14 @@ impl<T: Item> List<T> {
         self.node.run(i)
     }
 
+    /// Lends the items in order. It goes down the tree once for each leaf, so it is faster than `get` for each item.
+    #[total]
+    pub fn iter(&self) -> Iter<'_, T>
+        ensures { result ≡ (Cached.entries self.now) }
+    {
+        Iter { run: &[], trees: std::slice::from_ref(&self.node), at: 0 }
+    }
+
     /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
     #[total]
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
@@ -1205,6 +1214,14 @@ impl<T: Item> Vector<T> {
         self.node.run(i)
     }
 
+    /// Lends the items in order. It goes down the tree once for each leaf, so it is faster than `get` for each item.
+    #[total]
+    pub fn iter(&self) -> Iter<'_, T>
+        ensures { result ≡ self.now }
+    {
+        Iter { run: &[], trees: std::slice::from_ref(&self.node), at: 0 }
+    }
+
     /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
     #[total]
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
@@ -1332,6 +1349,60 @@ fn run_of<T: Item>(trees: &[Node<T>], i: usize) -> &[T]
     match trees.split_first() {
         None => &[],
         Some((t, rest)) => if i < t.len { t.run(i) } else { run_of(rest, i - t.len) },
+    }
+}
+
+/// The items of the subtrees from place `at` on that lie one after another in memory, and where the others are: some of
+/// the subtrees, and a place in them.
+#[total]
+fn next_run<T: Item>(trees: &[Node<T>], at: usize) -> (&[T], &[Node<T>], usize)
+    ensures { (result.0.now ++ drop result.2 (Cached.all result.1.now) ≡ drop at (Cached.all trees.now)) × (result.0.now ≡ [] → drop at (Cached.all trees.now) ≡ []) }
+{
+    match trees.split_first() {
+        None => (&[], trees, at),
+        Some((t, rest)) => {
+            if at >= t.len { return next_run(rest, at - t.len); }
+            let run = t.run(at);
+            (run, trees, at + run.len())
+        }
+    }
+}
+
+/// Lends the items of a cached list or vector in order. A contract sees the items to come.
+#[keyed_by(Item)]
+pub struct Iter<'a, T: Item> {
+    run: &'a [T],
+    trees: &'a [Node<T>],
+    /// Where in the subtrees the items after `run` start.
+    at: usize,
+}
+
+impl<'a, T: Item> core::marker::Model for Iter<'a, T> {
+    ghost Value = { List T };
+    ghost Iter = { λ run trees at. run.now ++ drop at (Cached.all trees.now) };
+}
+
+impl<'a, T: Item> Iterator for Iter<'a, T> {
+    type Item = &'a T;
+
+    ghost next_gives = { core.iter.Lifted core.iter.YieldsFirstRef };
+    ghost remaining = { core.remaining.from_first λ it. it.now };
+
+    #[total]
+    fn next(&mut self) -> Option<&'a T> {
+        if self.run.is_empty() {
+            let (run, trees, at) = next_run(self.trees, self.at);
+            self.run = run;
+            self.trees = trees;
+            self.at = at;
+        }
+        match self.run.split_first() {
+            None => None,
+            Some((x, rest)) => {
+                self.run = rest;
+                Some(x)
+            }
+        }
     }
 }
 
@@ -1563,6 +1634,14 @@ impl<T: Item> ProgressiveList<T> {
         ensures { (result.now ≡ take (length result.now) (drop i (Cached.entries self.now))) × (i < length (Cached.entries self.now) → 0 < length result.now) }
     {
         run_of(&self.trees, i)
+    }
+
+    /// Lends the items in order. It goes down the tree once for each leaf, so it is faster than `get` for each item.
+    #[total]
+    pub fn iter(&self) -> Iter<'_, T>
+        ensures { result ≡ (Cached.entries self.now) }
+    {
+        Iter { run: &[], trees: &self.trees, at: 0 }
     }
 
     /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
