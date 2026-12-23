@@ -248,7 +248,6 @@ LIMITS = [
     ('An ordinary Rust build isn’t a proved build.', 'rustc can’t check our proofs, and the crate picks its SHA-256 code at run time from code that is tested, not proved.'),
     ('libssz still wins some.', 'Mostly decoding small states. <a href="performance.html">Every loss is on the chart</a>'),
     ('Silver updates a cached state faster.', 'After a real block it needs 2.7 ms and we need 6.9. Lighthouse needs 81.'),
-    ('Some things are missing.', '<a href="adoption.html#blockers">What a client would still ask for</a>'),
 ]
 
 def index_page(t, libs, s):
@@ -288,15 +287,14 @@ def index_page(t, libs, s):
 <div class="board"><ul style="grid-column:1/-1;max-width:760px">{limits}</ul></div>"""
 
 BLOCKERS = [
-    ('A cached state root', 'ok', 'Done', 'It was the biggest one: the first trial needed 6.5 seconds after a block.'),
-    ('Minimal-preset Deneb and Gloas v1.7.0', 'ok', 'Done', 'The first trial found that our minimal Deneb blocks followed an old limit.'),
-    ('Stable Rust', 'part', 'Next version', 'Works on a branch.'),
-    ('CPU detection at run time', 'part', 'Next version', 'Works on a branch, SHA instructions included. That hashing code is tested against the proved one, not proved.'),
-    ('Cheaper scattered writes', 'part', 'Next', 'One changed validator makes us rehash the 16 that share its leaf.'),
-    ('Traits and a derive macro', 'no', 'Large', 'So a client keeps its own types. Today blocks are copied both ways.'),
-    ('Missing containers', 'no', 'Medium', '26 of Fulu’s 60 and 29 of Gloas’s 73, plus blinded blocks and forks before Deneb.'),
-    ('Reading without decoding', 'ok', 'Done', 'Check a gossip message and read its fields before building anything.'),
-    ('Friendlier errors', 'no', 'Small', 'Ours say what went wrong, but not where.'),
+    ('Keep your own types', 'ok', 'Tested', 'Derive macros and traits with the names of ethereum_ssz and tree_hash. What they write isn’t proved, but it calls proved functions.'),
+    ('Every container', 'ok', 'Proved', 'All 235 from Deneb to Gloas that have official test vectors, and the blinded and builder ones.'),
+    ('A state that remembers its hashes', 'ok', 'Proved', 'Lists and whole beacon states that rehash only what changed.'),
+    ('Reading without decoding', 'ok', 'Proved', 'Check a gossip message and read its fields before building anything.'),
+    ('Stable Rust', 'ok', 'Done', 'Version 1.88 or later, 64-bit only.'),
+    ('The fastest hashing each CPU has', 'ok', 'Tested', 'Picked at run time: AVX-512, SHA extensions or AVX2 on x86, SHA extensions on ARM.'),
+    ('Errors that say where', 'part', 'Partly', 'They give the offset or the length that was wrong, not the name of the field.'),
+    ('Time in production', 'no', 'None', 'Only you can give it that.'),
 ]
 
 def adoption_page():
@@ -315,8 +313,8 @@ def adoption_page():
 <p>We are also running it live. Two Lighthouse nodes follow the Hoodi testnet, one plain and one with our library, and their block and state roots have matched on all of the first 600 slots. Neither has validators, and the execution client is a stand-in. Lighthouse’s store and network tests pass. One beacon_chain test fails, because it expects writes to a list to wait before they apply and ours apply at once. It passes without that one check.</p>
 <p>Two things got slower. Asking for the root again when nothing changed takes 0.49 ms, up from 0.37. And after 75,000 scattered validator writes, our root takes 1.54 s where Lighthouse’s takes 0.61. The full report is on the <a href="https://github.com/parithosh/rattle-ssz/blob/client-swap/docs/client-swap.md">client-swap</a> branch.</p>
 
-<h2 id="blockers">What a client would still ask for</h2>
-<div class="scroll"><table class="t"><tr><th>Blocker</th><th>State</th><th></th></tr>{bl}</table></div>
+<h2 id="blockers">What a client asks for</h2>
+<div class="scroll"><table class="t"><tr><th></th><th></th><th></th></tr>{bl}</table></div>
 
 <h2>Where it already makes sense</h2>
 <h3>As a referee for other libraries</h3>

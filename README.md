@@ -44,6 +44,16 @@ struct Attestation<E: EthSpec> {
 
 What the derives write is tested against the proved structs, not proved. [docs/client-api.md](docs/client-api.md) says how to use them and what is trusted, and [docs/client-swap.md](docs/client-swap.md) what Lighthouse needed.
 
+Or keep your own structs, with the derive macros and traits of `ethereum_ssz` and `tree_hash`. The code they write is tested, not proved, and calls proved functions. [docs/client-api.md](docs/client-api.md) has the details.
+
+```rust
+#[derive(Encode, Decode, TreeHash)]
+struct Status {
+    finalized: rattle_ssz::structs::fulu::Checkpoint,
+    head_slot: u64,
+}
+```
+
 Other ways in: [cached lists and states](docs/cached-lists.md) that rehash only what changed, schemas built at run time (`Schema`, `Packed`), streaming, proofs and multiproofs, JSON, views across forks, and preset files.
 
 rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at run time from code that is tested, not proved. [docs/rustc-crate.md](docs/rustc-crate.md) says exactly what you trust there. The proved build uses Rattle's own compiler and runs on x86-64 Linux.
