@@ -153,4 +153,7 @@ SSZ_VECTORS=/path/to/consensus-spec-tests/tests SSZ_RUNS=40 cargo test --release
 [The attributes](../tools/crate/client/tests/attributes.rs) have expected bytes and roots worked out by hand, since the
 proved structs have no enums, skipped fields or gaps between active fields.
 
-A container added to `src/borrowed` gets its twin when `twins.py` runs again.
+Fourteen mistakes put into the glue on purpose, one at a time, each fail these tests: among them an offset counted from
+the wrong place, a list's limit left out, fields in the wrong order, a wrong schema, and the wrong preset.
+
+A container added to `src/borrowed` gets its twin when `twins.py` runs again, and one added to `src/structs` its traits.
