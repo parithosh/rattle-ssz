@@ -7,6 +7,8 @@ ghost { from RattleAssembly.Mnemonics use at, machine_code, prefetcht0, rdi, ret
 ghost { use Rattle.ssz.specs.Structs };
 ghost { use Rattle.ssz.specs.StructsList };
 ghost { use Rattle.ssz.specs.StructsBits };
+ghost { use Rattle.ssz.specs.Cached };
+ghost { use Rattle.ssz.specs.Threads };
 ghost { from native.List use replicate };
 ghost { from std.List use map };
 ghost { from std.Bool use cond };
@@ -14,6 +16,7 @@ ghost { from std.Bool use cond };
 use crate::packed::hash::{Plan, Ref, finish, part, start, strip_marker};
 use crate::{Error, Root, Schema, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding};
 use crate::sha256::pair;
+use crate::cached::threads::crown;
 
 pub mod phase0;
 pub mod altair;
@@ -809,6 +812,91 @@ pub trait Rowed: Fixed {
     ;
 }
 
+/// How many levels of a long list of records hash on their own: 4096 records to a run.
+const RUN: u32 = 12;
+
+/// The most records that hash in one plan. Runs of a longer list, whose bytes and hashes stay in the cache, take less time.
+const LONG: usize = 1 << 14;
+
+/// The root of the tree of `low` levels over a few records, from their bytes as rows.
+#[total]
+fn run_root<T: Rowed>(items: &[T], low: u32) -> Root
+    requires { (specs.basic T-Fixed.schema ≡ false) × (low ≤ 12) × (length items.now ≤ 2 ^ low) }
+    ensures { result ≡ Threads.over T-Fixed.schema T-Fixed.value low items.now }
+{
+    let w = T::width();
+    native_items(items);
+    let parts = T::parts();
+    let mut bytes = Vec::with_capacity(items.len().saturating_mul(w));
+    write_items(items, &mut bytes);
+    let mut plan = start(bytes.len());
+    let size = 1usize << low;
+    let node = plan.rows(&parts, &bytes, w, size);
+    finish(plan, node, crate::lanes::WIDE)
+}
+
+/// The root of the tree of `depth` levels over some records, a run at a time.
+#[total]
+fn long_root<T: Rowed>(items: &[T], depth: u32) -> Root
+    requires { (specs.basic T-Fixed.schema ≡ false) × (depth ≤ 64) × (length items.now ≤ 2 ^ depth) }
+    ensures root { result ≡ Threads.over T-Fixed.schema T-Fixed.value depth items.now }
+    ensures sized { Cached.Sized T-Fixed.schema T-Fixed.width (map T-Fixed.value items.now) }
+{
+    T::width();
+    native_items(items);
+    check_items(items);
+    let low = if depth < RUN { depth } else { RUN };
+    let size = 1usize << low;
+    let mut roots = Vec::new();
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (run, more) = rest.split_at(if size < rest.len() { size } else { rest.len() });
+        roots.push(run_root(run, low));
+        rest = more;
+    }
+    crown(&roots, low, depth - low)
+}
+
+/// The root of a progressive list's spine from depth `depth` on, over some records.
+#[total]
+fn long_spine<T: Rowed>(items: &[T], depth: u32) -> Root
+    requires { (specs.basic T-Fixed.schema ≡ false) × (depth ≤ 64) × (depth % 2 ≡ 0) }
+    ensures root { result ≡ Threads.spined T-Fixed.schema T-Fixed.value depth items.now }
+    ensures sized { Cached.Sized T-Fixed.schema T-Fixed.width (map T-Fixed.value items.now) }
+{
+    if items.is_empty() { return padding(0); }
+    T::width();
+    let cut = if depth < 64 && 1u64 << depth < items.len() as u64 { (1u64 << depth) as usize } else { items.len() };
+    let (first, rest) = items.split_at(cut);
+    let left = long_root(first, depth);
+    let right = if rest.is_empty() { padding(0) } else { long_spine(rest, depth + 2) };
+    pair(left, right)
+}
+
+/// `plan_rows`, for a long list.
+#[total]
+fn plan_long_rows<T: Rowed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
+{
+    T::width();
+    let root = long_root(items, fit_depth(limit, items.len()));
+    let node = plan.leaf(root);
+    plan.mix(node, items.len())
+}
+
+/// `progressive_plan_rows`, for a long list.
+#[total]
+fn progressive_plan_long_rows<T: Rowed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) (specs.sequence (specs.values (map T-Fixed.value items.now))) false [])) }
+{
+    T::width();
+    let root = long_spine(items, 0);
+    let node = plan.leaf(root);
+    plan.mix(node, items.len())
+}
+
 /// A list of fixed containers, as a node in a plan of hashes: their bytes as rows, so that a field equal to the one
 /// above it, as most of the validators' are, joins the plan once.
 #[total]
@@ -818,6 +906,9 @@ pub(crate) fn plan_rows<T: Rowed>(items: &[T], limit: usize, plan: &mut Plan) ->
 {
     if items.len() < 8 {
         return plan_list(items, limit, plan);
+    }
+    if items.len() > LONG {
+        return plan_long_rows(items, limit, plan);
     }
     let w = T::width();
     native_items(items);
@@ -2133,6 +2224,9 @@ pub(crate) fn progressive_plan_rows<T: Rowed>(items: &[T], limit: usize, plan: &
 {
     if items.len() < 8 {
         return progressive_plan_list(items, limit, plan);
+    }
+    if items.len() > LONG {
+        return progressive_plan_long_rows(items, limit, plan);
     }
     let w = T::width();
     native_items(items);

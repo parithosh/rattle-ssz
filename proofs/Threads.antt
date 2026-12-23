@@ -11,17 +11,22 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
 from std.Bool use true, false
 from native.Bool use ltb
-from native.Nat use pow-le-pow_right
+from native.Nat use pow-le-pow_right, mod-eq_of_lt
+from RattleSpecs.ThisTarget use usize_bits
+from RattleLanguage.Target use address_space
+from Prim.Native.Nat use ◌%◌
 from native.List use get_elem?, length-take_of_le, take_of_length-le, drop_of_length-le, length, take, drop, take-append-drop, length-eq-zero_iff, length-map
 from RattleOwnership.References use RefValue
 from RattleLemmas.Quantifiers use AllZip
+from Rattle.ssz.specs use NativeSchema, Packable, reduce_nodes, basic, depth, capacity
+from Rattle.ssz.specs.StructsList use fit_depth, rows_ready, joined, uniform_writes, uniform_trees, uniform_trees_length
 from Rattle.ssz.specs use Schema, Value, root, build_tree, pair, zero_root, Builds, table
 from Rattle.ssz.specs use Schedule, Id, Adds, Sound, Ready, fetch, length_chunk, tree_root, sequence, values, vector_of
 from Rattle.ssz.specs.StructsBits use bytes_of_items
 from RattleStatements.ThisTarget use usize_bits_cases
 from std.Path use ap₂
 from native.Nat use mul-le-mul_right
-from native.List use get_or, length-append
+from native.List use get_or, length-append, length-drop
 
 -- What the pool's threads return for the runs: each run's root.
 outputs : {A : Type 0} → (s : Schema) (w : ℕ) (v : A → Value) (low : ℕ) (ps : List (RefValue (List A))) (rs : List (List ℕ)) →
@@ -252,3 +257,238 @@ pub cached-threads-plan_bytes-returns {𝓁} : needs.cached-threads-plan_bytes-r
 cached-threads-plan_bytes-returns known =
     let a = known.args in let xs = a.bytes.now in
     subst (λ h. Builds a.plan.old a.plan.new known.plan_list.result h) (sym (C.bytes_root xs a.limit (bytes_of_items xs known.ranges.bytes-items) known.requires.1)) known.plan_list.ensures.value
+
+-- ---- a long list of records on one thread
+
+-- Items that aren't basic have a leaf each.
+plain_leaves : (s : Schema) (vs : List Value) → basic s ≡ false → C.leaves s vs ≡ uniform_trees s vs
+plain_leaves s vs e = rw (e) refl
+
+one_shifted : (d : ℕ) → d ≤ 12 → 1 * 2 ^ d % 2 ^ usize_bits ≡ 2 ^ d
+one_shifted d le = let up = pow-le-pow_right {n = 2} omega {i = d} {j = 12} le in let one : 1 * 2 ^ d ≡ 2 ^ d = omega in
+    elim usize_bits_cases [ inl e ↦ rw (one, e) (mod-eq_of_lt omega) | inr e ↦ rw (one, e) (mod-eq_of_lt omega) ]
+
+full_run : (s : Schema) (w d : ℕ) → basic s ≡ false → C.pack s w * 2 ^ d ≡ 2 ^ d
+full_run s w d e = let one : C.pack s w ≡ 1 = rw (e) refl in ap (λ k. k * 2 ^ d) one ∙ omega
+
+plain_item : (s : Schema) (w : ℕ) → basic s ≡ false → 0 < w → C.Item s w
+plain_item s w e pos = (pos, λ b. absurd (grind (b, e)))
+
+-- What the packed hasher's rows need of a run, and that its trees are the items'.
+pub structs-run_root-rows-node-requires {𝓁} : needs.structs-run_root-rows-node-requires-goal {𝓁}
+structs-run_root-rows-node-requires generics known =
+    let F = generics.T-Fixed in let vs = map F.value known.args.items.now in
+    let wf = known.width-w.ensures.value in let pf = known.parts-parts.ensures.value in
+    let wr = known.write_items.ensures.value in
+    let pe : known.deref.result.now ≡ known.parts-parts.result = grind (known.deref.ensures.value) in
+    let be : known.deref-2.result.now ≡ joined (uniform_writes F.schema (values vs)).1 =
+        grind (known.deref-2.ensures.value, wr.2, known.with_capacity-bytes.ensures.value) in
+    let rd = rows_ready F.schema known.parts-parts.result F.width vs known.deref-2.result.now pf.0 wf.3 wf.4 wf.1 pf.2
+        known.native_items.ensures.value wr.0 wr.1 be in
+    rw (pe, wf.0, pf.0, rd.1) (known.start-plan.ensures.value, rd.0, wf.1, pf.1, subst (λ x. NativeSchema x) (sym pf.0) pf.2, subst (λ x. Packable x) (sym pf.0) pf.3, rd.2)
+
+pub structs-run_root-returns {𝓁} : needs.structs-run_root-returns-goal {𝓁}
+structs-run_root-returns generics known =
+    let F = generics.T-Fixed in let s = F.schema in let items = known.args.items.now in let vs = map F.value items in let low = known.args.low in
+    let wf = known.width-w.ensures.value in let pf = known.parts-parts.ensures.value in
+    let wr = known.write_items.ensures.value in
+    let pe : known.deref.result.now ≡ known.parts-parts.result = grind (known.deref.ensures.value) in
+    let be : known.deref-2.result.now ≡ joined (uniform_writes F.schema (values vs)).1 =
+        grind (known.deref-2.ensures.value, wr.2, known.with_capacity-bytes.ensures.value) in
+    let rd = rows_ready F.schema known.parts-parts.result F.width vs known.deref-2.result.now pf.0 wf.3 wf.4 wf.1 pf.2
+        known.native_items.ensures.value wr.0 wr.1 be in
+    let b = rw (pe, wf.0, pf.0, rd.1, rd.3) at known.rows-node.ensures.value in
+    let cap : known.size.result ≡ 2 ^ low = known.size.is ∙ ap (λ t. 1 * 2 ^ low % t) known.target-width ∙ one_shifted low known.requires.1 in
+    let few : length (uniform_trees s vs) ≤ 2 ^ low = omega only (uniform_trees_length s vs, length-map items F.value, known.requires.2) in
+    let red : reduce_nodes (uniform_trees s vs) known.size.result ≡ tree_root low (C.leaves s vs) =
+        ap (reduce_nodes (uniform_trees s vs)) cap ∙ C.run_reduced low (uniform_trees s vs) few ∙ ap (tree_root low) (sym (plain_leaves s vs known.requires.0)) in
+    known.finish.ensures.value b.0 b.2.0 ∙ b.2.1 ∙ ap root red
+
+pub structs-long_root-loop-rest-init {𝓁} : needs.structs-long_root-loop-rest-init-goal {𝓁}
+structs-long_root-loop-rest-init generics known = ([], known.new-roots.ensures.value, λ tail c. c)
+
+pub structs-long_root-loop-rest-preserved {𝓁} : needs.structs-long_root-loop-rest-preserved-goal {𝓁}
+structs-long_root-loop-rest-preserved generics known =
+    let F = generics.T-Fixed in let l = known.loop-rest in let a = known.args in let low = known.if-depth-lt12.low in let k = 2 ^ low in
+    let inv = l.invariant in let done = inv.0 in
+    let two = known.split_at-run.result in
+    let small : low ≤ 12 = elim known.if-depth-lt12.branch [ inl way ↦ omega only (way.if-depth-lt12.is, way.low-is) | inr way ↦ omega only (way.low-is) ] in
+    let size : known.size.result ≡ k = known.size.is ∙ ap (λ t. 1 * 2 ^ low % t) known.target-width ∙ one_shifted low small in
+    let some_left : 0 < length l.rest.now = grind (known.is_empty.ensures.value, known.loop-rest-test.is) in
+    let c = cut_room k l.rest.now two.0.now two.1.now _ (grind (size)) known.split_at-run.ensures.front known.split_at-run.ensures.rest in
+    (done ++ [ two.0.now ],
+     known.push.ensures.value ∙ ap₂ (λ x y. x ++ [ y ]) inv.1 known.run_root.ensures.value ∙ sym (map-append (over F.schema F.value low) done [ two.0.now ]),
+     λ tail rest. subst (Cut k a.items.now) (sym (append_assoc done [ two.0.now ] tail))
+          (inv.2 (two.0.now ∷ tail) (some_left, c.0, subst (λ y. Cut k y tail) c.1 rest)))
+
+pub structs-long_root-loop-rest-smaller {𝓁} : needs.structs-long_root-loop-rest-smaller-goal {𝓁}
+structs-long_root-loop-rest-smaller generics known =
+    let l = known.loop-rest in let low = known.if-depth-lt12.low in let two = known.split_at-run.result in
+    let small : low ≤ 12 = elim known.if-depth-lt12.branch [ inl way ↦ omega only (way.if-depth-lt12.is, way.low-is) | inr way ↦ omega only (way.low-is) ] in
+    let size : known.size.result ≡ 2 ^ low = known.size.is ∙ ap (λ t. 1 * 2 ^ low % t) known.target-width ∙ one_shifted low small in
+    let some_left : 0 < length l.rest.now = grind (known.is_empty.ensures.value, known.loop-rest-test.is) in
+    let c = cut_room (2 ^ low) l.rest.now two.0.now two.1.now _ (grind (size)) known.split_at-run.ensures.front known.split_at-run.ensures.rest in
+    let pos = pow-le-pow_right {n = 2} omega {i = 0} {j = low} omega in
+    omega only (c.1, some_left, pos, ap length c.1, length-drop (2 ^ low) l.rest.now)
+
+pub structs-long_root-returns-clause-sized {𝓁} : needs.structs-long_root-returns-clause-sized-goal {𝓁}
+structs-long_root-returns-clause-sized generics known =
+    let a = known.check_items.ensures.value in ((a.0, known.native_items.ensures.value), a.1)
+
+pub structs-long_root-returns-clause-root {𝓁} : needs.structs-long_root-returns-clause-root-goal {𝓁}
+structs-long_root-returns-clause-root generics known =
+    let F = generics.T-Fixed in let S = F.schema in let W = F.width in let l = known.loop-rest in let a = known.args in
+    let low = known.if-depth-lt12.low in let d = a.depth - low in let inv = l.invariant in let done = inv.0 in
+    let empty : l.rest.now ≡ [] = grind (known.is_empty.ensures.value, known.loop-rest-test.is, length-eq-zero_iff l.rest.now) in
+    let cut : Cut (2 ^ low) a.items.now done = subst (Cut (2 ^ low) a.items.now) (append-nil done) (inv.2 [] empty) in
+    let up : low + d ≡ a.depth = omega only (known.sub.passed) in
+    let ok = known.check_items.ensures.value in let sized : C.Sized S W (map F.value a.items.now) = ((ok.0, known.native_items.ensures.value), ok.1) in
+    let it = plain_item S W known.requires.0 known.width.ensures.value.1 in
+    let cut' = subst (λ k. Cut k a.items.now done) (sym (full_run S W low known.requires.0)) cut in
+    let fits : length a.items.now ≤ C.pack S W * 2 ^ (low + d) =
+        subst (λ k. length a.items.now ≤ k) (sym (full_run S W (low + d) known.requires.0 ∙ ap (λ i. 2 ^ i) up)) known.requires.2 in
+    let roots : known.deref.result.now ≡ l.roots = grind (known.deref.ensures.value) in
+    known.crown.ensures.value ∙ ap (crown low d) (roots ∙ inv.1) ∙ crown_tree S W F.value low d a.items.now done it sized cut' fits
+      ∙ ap (λ i. over S F.value i a.items.now) up
+
+fits_levels : (s : Schema) (w m n : ℕ) → basic s ≡ false → n ≤ m → fit_depth m n ≡ C.levels s w m
+fits_levels s w m n e le = let c : ltb m n ≡ false = grind in rw (e, c) refl
+
+pub structs-plan_long_rows-long_root-root-requires {𝓁} : needs.structs-plan_long_rows-long_root-root-requires-goal {𝓁}
+structs-plan_long_rows-long_root-root-requires generics known =
+    let F = generics.T-Fixed in let S = F.schema in let W = F.width in let a = known.args in let f = known.fit_depth.ensures.value in
+    let it = plain_item S W known.requires.1 known.width.ensures.value.1 in
+    let n : known.len.result ≡ length a.items.now = known.len.ensures.value in
+    let e = f.0 ∙ fits_levels S W a.limit known.len.result known.requires.1 (omega only (n, known.requires.2)) in
+    let room = C.span_room S W a.limit it in
+    (known.requires.1, f.1, subst (λ d. length a.items.now ≤ 2 ^ d) (sym e)
+        (omega only (known.requires.2, subst (λ k. a.limit ≤ k) (full_run S W (C.levels S W a.limit) known.requires.1) room)))
+
+pub structs-plan_long_rows-returns {𝓁} : needs.structs-plan_long_rows-returns-goal {𝓁}
+structs-plan_long_rows-returns generics known =
+    let F = generics.T-Fixed in let S = F.schema in let W = F.width in let a = known.args in let xs = a.items.now in let vs = map F.value xs in
+    let w = known.width.ensures.value in let t = known.long_root-root.ensures in let len = length-map xs F.value in
+    let it = plain_item S W known.requires.1 w.1 in
+    let n : known.len.result ≡ length xs = known.len.ensures.value in
+    let e = known.fit_depth.ensures.value.0 ∙ fits_levels S W a.limit known.len.result known.requires.1 (omega only (n, known.requires.2)) in
+    let own = C.list_root S W a.limit vs it w.3 t.sized (omega only (len, known.requires.2)) in
+    let top : known.long_root-root.result ≡ over S F.value (C.levels S W a.limit) xs = t.root ∙ ap (λ d. over S F.value d xs) e in
+    mixed_leaf a.plan.old known.borrow-leaf.new a.plan.new known.leaf-node.result known.mix.result known.long_root-root.result _ known.len-2.result
+        (known.leaf-node.ensures.value known.requires.0) known.mix.ensures.value (own ∙ ap₂ (λ x n. pair x (length_chunk n)) (sym top) (len ∙ sym known.len-2.ensures.value))
+
+pub structs-progressive_plan_long_rows-returns {𝓁} : needs.structs-progressive_plan_long_rows-returns-goal {𝓁}
+structs-progressive_plan_long_rows-returns generics known =
+    let F = generics.T-Fixed in let S = F.schema in let W = F.width in let a = known.args in let xs = a.items.now in
+    let w = known.width.ensures.value in let t = known.long_spine-root.ensures in
+    let own = spined_root S W a.limit F.value xs (plain_item S W known.requires.1 w.1) w.3 t.sized known.requires.2 in
+    mixed_leaf a.plan.old known.borrow-leaf.new a.plan.new known.leaf-node.result known.mix.result known.long_spine-root.result _ known.len.result
+        (known.leaf-node.ensures.value known.requires.0) known.mix.ensures.value (own ∙ ap₂ (λ x n. pair x (length_chunk n)) (sym t.root) (sym known.len.ensures.value))
+
+pub structs-long_spine-returns-then-is_empty-clause-root {𝓁} : needs.structs-long_spine-returns-then-is_empty-clause-root-goal {𝓁}
+structs-long_spine-returns-then-is_empty-clause-root generics known =
+    let F = generics.T-Fixed in let a = known.args in
+    let nil : a.items.now ≡ [] = grind (known.is_empty.ensures.value, known.if-is_empty.is, length-eq-zero_iff a.items.now) in
+    known.padding.ensures.value ∙ sym (ap (spined F.schema F.value a.depth) nil ∙ spined_none F.schema F.value a.depth)
+
+pub structs-long_spine-long_root-left-requires {𝓁} : needs.structs-long_spine-long_root-left-requires-goal {𝓁}
+structs-long_spine-long_root-left-requires generics known =
+    let F = generics.T-Fixed in let S = F.schema in let W = F.width in let V = F.value in let a = known.args in let d = a.depth in
+    let two = known.split_at-first.result in let xa = two.0.now in let xb = two.1.now in let most = 2 ^ d in
+    let few : length a.items.now < 2 ^ 64 = elim usize_bits_cases [ inl e ↦ grind (known.ranges.items-length, e) | inr e ↦ grind (known.ranges.items-length, e) ] in
+    let shifted : d < 64 → 1 * 2 ^ d % 2 ^ 64 ≡ 2 ^ d = λ lt.
+        let up = pow-le-pow_right {n = 2} omega {i = d} {j = 63} (omega only (lt)) in let one : 1 * 2 ^ d ≡ 2 ^ d = omega in rw (one) (mod-eq_of_lt (omega only (up))) in
+    let split : known.after-if-depth-lt64.cut ≡ elim (ltb most (length a.items.now)) [ true ↦ most | false ↦ length a.items.now ] = elim known.after-if-depth-lt64.branch [
+        inl way ↦
+          let sh = shifted way.if-depth-lt64.is in
+          let lt : 2 ^ d < length a.items.now = omega only (sh, way.if-shl-truncating_cast.is, way.len.ensures.value) in
+          let small : (1 * 2 ^ d % 2 ^ 64) % address_space known.target ≡ 2 ^ d = rw (sh) (mod-eq_of_lt (omega only (lt, known.ranges.items-length))) in
+          grind (way.cut-is, way.cut.is, small, lt)
+      | inr way ↦
+          let le : length a.items.now ≤ 2 ^ d = elim way.not-then-depth-lt64.branch [
+              inl deep ↦ omega only (few, pow-le-pow_right {n = 2} omega {i = 64} {j = d} deep.if-depth-lt64.is)
+            | inr low ↦ omega only (shifted low.if-depth-lt64.is, low.if-shl-truncating_cast.is, low.len.ensures.value) ] in
+          grind (way.cut-is, way.len-cut.ensures.value, le) ] in
+    let c = cut_room most a.items.now xa xb known.after-if-depth-lt64.cut split known.split_at-first.ensures.front known.split_at-first.ensures.rest in
+    (known.requires.0, known.requires.1, c.2)
+
+pub structs-long_spine-long_spine-right-requires {𝓁} : needs.structs-long_spine-long_spine-right-requires-goal {𝓁}
+structs-long_spine-long_spine-right-requires generics known =
+    let F = generics.T-Fixed in let S = F.schema in let W = F.width in let V = F.value in let a = known.args in let d = a.depth in
+    let two = known.split_at-first.result in let xa = two.0.now in let xb = two.1.now in let most = 2 ^ d in
+    let few : length a.items.now < 2 ^ 64 = elim usize_bits_cases [ inl e ↦ grind (known.ranges.items-length, e) | inr e ↦ grind (known.ranges.items-length, e) ] in
+    let shifted : d < 64 → 1 * 2 ^ d % 2 ^ 64 ≡ 2 ^ d = λ lt.
+        let up = pow-le-pow_right {n = 2} omega {i = d} {j = 63} (omega only (lt)) in let one : 1 * 2 ^ d ≡ 2 ^ d = omega in rw (one) (mod-eq_of_lt (omega only (up))) in
+    let split : known.after-if-depth-lt64.cut ≡ elim (ltb most (length a.items.now)) [ true ↦ most | false ↦ length a.items.now ] = elim known.after-if-depth-lt64.branch [
+        inl way ↦
+          let sh = shifted way.if-depth-lt64.is in
+          let lt : 2 ^ d < length a.items.now = omega only (sh, way.if-shl-truncating_cast.is, way.len.ensures.value) in
+          let small : (1 * 2 ^ d % 2 ^ 64) % address_space known.target ≡ 2 ^ d = rw (sh) (mod-eq_of_lt (omega only (lt, known.ranges.items-length))) in
+          grind (way.cut-is, way.cut.is, small, lt)
+      | inr way ↦
+          let le : length a.items.now ≤ 2 ^ d = elim way.not-then-depth-lt64.branch [
+              inl deep ↦ omega only (few, pow-le-pow_right {n = 2} omega {i = 64} {j = d} deep.if-depth-lt64.is)
+            | inr low ↦ omega only (shifted low.if-depth-lt64.is, low.if-shl-truncating_cast.is, low.len.ensures.value) ] in
+          grind (way.cut-is, way.len-cut.ensures.value, le) ] in
+    let c = cut_room most a.items.now xa xb known.after-if-depth-lt64.cut split known.split_at-first.ensures.front known.split_at-first.ensures.rest in
+    let more : 0 < length xb = grind (known.is_empty-2.ensures.value, known.if-is_empty-2.is) in
+    let full : length xa ≡ most = elim c.3 [ inl nil ↦ absurd (omega only (more, ap length nil)) | inr eq ↦ eq ] in
+    let part : length xa ≤ length a.items.now = omega only (ap length c.4, length-append xa xb) in
+    let cases : (d < 64) ⊎ (64 ≤ d) = omega in
+    let shallow : d < 64 = elim cases [ inl lt ↦ lt | inr deep ↦ absurd (omega only (full, part, few, pow-le-pow_right {n = 2} omega {i = 64} {j = d} deep)) ] in
+    (known.requires.0, omega only (shallow, known.requires.2), omega only (known.requires.2))
+
+pub structs-long_spine-returns-clause-sized {𝓁} : needs.structs-long_spine-returns-clause-sized-goal {𝓁}
+structs-long_spine-returns-clause-sized generics known =
+    let F = generics.T-Fixed in let a = known.args in let two = known.split_at-first.result in
+    let join : two.0.now ++ two.1.now ≡ a.items.now = rw (known.split_at-first.ensures.front, known.split_at-first.ensures.rest) (take-append-drop known.after-if-depth-lt64.cut a.items.now) in
+    let back : C.Sized F.schema F.width (map F.value two.1.now) = elim known.if-is_empty-2.branch [
+        inl way ↦ let nil : two.1.now ≡ [] = grind (known.is_empty-2.ensures.value, way.if-is_empty-2.is, length-eq-zero_iff two.1.now) in
+            subst (λ x. C.Sized F.schema F.width (map F.value x)) (sym nil) ((tt, tt), tt)
+      | inr way ↦ way.long_spine-right.ensures.sized ] in
+    subst (λ x. C.Sized F.schema F.width (map F.value x)) join
+        ((C.sized_halves F.schema F.width F.value two.0.now two.1.now).0 known.long_root-left.ensures.sized back)
+
+pub structs-long_spine-returns-clause-root {𝓁} : needs.structs-long_spine-returns-clause-root-goal {𝓁}
+structs-long_spine-returns-clause-root generics known =
+    let F = generics.T-Fixed in let S = F.schema in let W = F.width in let V = F.value in let a = known.args in let d = a.depth in
+    let two = known.split_at-first.result in let xa = two.0.now in let xb = two.1.now in let most = 2 ^ d in
+    let few : length a.items.now < 2 ^ 64 = elim usize_bits_cases [ inl e ↦ grind (known.ranges.items-length, e) | inr e ↦ grind (known.ranges.items-length, e) ] in
+    let shifted : d < 64 → 1 * 2 ^ d % 2 ^ 64 ≡ 2 ^ d = λ lt.
+        let up = pow-le-pow_right {n = 2} omega {i = d} {j = 63} (omega only (lt)) in let one : 1 * 2 ^ d ≡ 2 ^ d = omega in rw (one) (mod-eq_of_lt (omega only (up))) in
+    let split : known.after-if-depth-lt64.cut ≡ elim (ltb most (length a.items.now)) [ true ↦ most | false ↦ length a.items.now ] = elim known.after-if-depth-lt64.branch [
+        inl way ↦
+          let sh = shifted way.if-depth-lt64.is in
+          let lt : 2 ^ d < length a.items.now = omega only (sh, way.if-shl-truncating_cast.is, way.len.ensures.value) in
+          let small : (1 * 2 ^ d % 2 ^ 64) % address_space known.target ≡ 2 ^ d = rw (sh) (mod-eq_of_lt (omega only (lt, known.ranges.items-length))) in
+          grind (way.cut-is, way.cut.is, small, lt)
+      | inr way ↦
+          let le : length a.items.now ≤ 2 ^ d = elim way.not-then-depth-lt64.branch [
+              inl deep ↦ omega only (few, pow-le-pow_right {n = 2} omega {i = 64} {j = d} deep.if-depth-lt64.is)
+            | inr low ↦ omega only (shifted low.if-depth-lt64.is, low.if-shl-truncating_cast.is, low.len.ensures.value) ] in
+          grind (way.cut-is, way.len-cut.ensures.value, le) ] in
+    let c = cut_room most a.items.now xa xb known.after-if-depth-lt64.cut split known.split_at-first.ensures.front known.split_at-first.ensures.rest in
+    let it = plain_item S W known.requires.0 known.width.ensures.value.1 in
+    let some_left : 0 < length a.items.now = grind (known.is_empty.ensures.value, known.if-is_empty.is) in
+    let pos : 0 < length xa = elim c.3 [
+        inl nil ↦ let same : xa ≡ a.items.now = sym (append-nil xa) ∙ ap (λ x. xa ++ x) (sym nil) ∙ c.4 in omega only (some_left, ap length same)
+      | inr full ↦ omega only (full, pow-le-pow_right {n = 2} omega {i = 0} {j = d} omega) ] in
+    let sized = known.long_root-left.ensures.sized in let packed = full_run S W d known.requires.0 in
+    let right : known.if-is_empty-2.right ≡ spined S V (d + 2) xb = elim known.if-is_empty-2.branch [
+        inl way ↦ let nil : xb ≡ [] = grind (known.is_empty-2.ensures.value, way.if-is_empty-2.is, length-eq-zero_iff xb) in
+            way.right-is ∙ way.padding-right.ensures.value ∙ sym (ap (spined S V (d + 2)) nil ∙ spined_none S V (d + 2))
+      | inr way ↦ way.right-is ∙ way.long_spine-right.ensures.root ] in
+    let got : known.pair.result ≡ pair (over S V d xa) (spined S V (d + 2) xb) =
+        known.pair.ensures.value ∙ ap₂ pair known.long_root-left.ensures.root right in
+    let fits : length xa ≤ C.pack S W * 2 ^ d = subst (λ k. length xa ≤ k) (sym packed) c.2 in
+    let fill : (xb ≡ []) ⊎ (length xa ≡ C.pack S W * 2 ^ d) = elim c.3 [ inl nil ↦ inl nil | inr eq ↦ inr (eq ∙ sym packed) ] in
+    let cases : (d < 64) ⊎ (d ≡ 64) = omega only (known.requires.1) in
+    elim cases [
+      inl lt ↦ got ∙ sym (spined_step S W V d xa xb it lt known.requires.2 pos sized fits fill) ∙ ap (spined S V d) c.4
+    | inr eq ↦
+        let part : length xa ≤ length a.items.now = omega only (ap length c.4, length-append xa xb) in
+        let nil : xb ≡ [] = elim c.3 [ inl none' ↦ none' | inr full ↦ absurd (omega only (full, part, few, ap (λ i. 2 ^ i) eq)) ] in
+        let whole : xa ≡ a.items.now = sym (append-nil xa) ∙ ap (λ x. xa ++ x) (sym nil) ∙ c.4 in
+        let last = spined_last S W V xa it pos sized (subst (λ i. length xa ≤ C.pack S W * 2 ^ i) eq fits) in
+        let turn : pair (over S V d xa) (zero_root 0) ≡ spined S V d xa =
+            subst (λ i. pair (over S V i xa) (zero_root 0) ≡ spined S V i xa) (sym eq) (sym last) in
+        got ∙ ap (pair (over S V d xa)) (ap (spined S V (d + 2)) nil ∙ spined_none S V (d + 2)) ∙ turn ∙ ap (spined S V d) whole ]
