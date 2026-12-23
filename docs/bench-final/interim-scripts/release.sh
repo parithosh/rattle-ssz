@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The release's paired rounds, structs against both libssz builds, same rules as pairs-*.csv. One group per machine.
-# Usage: release.sh COMMIT SHA256 BINARY OUT GROUP...    groups: deneb rattle gloas heldout fulu
+# Usage: release.sh COMMIT SHA256 BINARY OUT GROUP...    groups: deneb rattle gloas heldout fulu afterroot
 # OUT holds pair.py, kinds.py and measure.sh. Writes OUT/second-machine/pairs-GROUP-COMMIT.csv and OUT/rattle-COMMIT.csv.
 # Paths: HELDOUT (~/heldout), RES (~/ssz-benchmark/res), RC (~/rc: target-{native,noavx}/release/libssz), DYN (dynssz-gloas).
 set -uo pipefail
@@ -24,6 +24,9 @@ for g in "$@"; do
     gloas) pair gloas 12 $J,$dyn gloas-block-{0..4}; pair gloas 8 $J,$dyn gloas-state-{0..4} gloas-state-big;;
     heldout) pair heldout 12 $J electra-block-{0..4}; pair heldout 8 $J electra-state-{0..4};;
     fulu) pair fulu 12 $J fulu-block-live fulu-block-{0,2,4}; pair fulu 8 $J fulu-state-{sanity,100k};;
+    afterroot) for l in native noavx; do ln -sfn $HOME/bins/libssz-after-$l $R/libssz-after-$l; done; k=
+      for o in UnmarshalNoRoot UnmarshalAfterRoot MarshalNoRoot MarshalAfterRoot; do k+=rattle-ssz:$o,libssz-native-codec:$o,libssz-noavx:$o,; done
+      pair afterroot 12 ${k%,} state-mainnet gloas-state-big;;
     rattle) t=$(mktemp -d); cp $out/kinds.py $t/; sed 's/for v in avx512 portable; do/for v in avx512; do/' $out/measure.sh > $t/measure.sh
       OUT=$t BINS=$R bash $t/measure.sh rattle > /dev/null 2>> $out/stderr.log || note "FAILED rattle: $(grep FAILED $t/run.log | head -3)"
       cp $t/rattle.csv $out/rattle-$v.csv; cp $t/roundtrip.csv $out/roundtrip-$v.csv;;
