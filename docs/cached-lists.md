@@ -75,20 +75,23 @@ In a proved build, each method must also be `#[total]` for the lists' own promis
 
 ## How fast, and how to measure it
 
-All times are from one core of a 2.6 GHz Xeon with AVX-512, with the proved AVX-512 build. Lighthouse is v8.3.3 (57c2abc1), and Silver is 81d5b27.
+All times are from one core of a 2.6 GHz Xeon with AVX-512, with the proved AVX-512 build of the library at commit f6f16b8. Lighthouse is v8.3.3 (57c2abc1), and Silver is 81d5b27. The three took turns on that core for five rounds on 23 December 2026, and each figure is the median of the rounds. [evidence/cached-numbers.csv](evidence/cached-numbers.csv) has every round, and also our times at 788d095, before the leaves of records kept hashes, as `rattle-ssz before`.
 
 **A real block.** Mainnet's finalized Fulu state at slot 15,925,280 has 2,425,626 validators. The next block changes 529 balances, 21,325 participation flags, three roots, one eth1 vote and the small fields.
 
 | | Ours | Silver | Lighthouse |
 |---|---|---|---|
-| The block's writes and the new root | 6.9 ms | 2.7 ms, with its commit | 81 ms |
-| The root when nothing changed | 0.012 ms | 0.030 ms | 0.33 ms |
-| Memory for the state and its hashes | 204 bytes a validator | not measured | 389 bytes a validator |
-| Memory for each further state, a block later | 10.6 MB | not measured | 4.4 MB |
+| The block's writes and the new root | 7.0 ms | 2.6 ms, with its commit | 79 ms |
+| The root when nothing changed | 0.011 ms | 0.030 ms | 0.30 ms |
+| 75,000 scattered validators written, and the new root | 226 ms | not measured | 497 ms |
+| Memory for the state and its hashes | 223 bytes a validator | not measured | 389 bytes a validator |
+| Memory for each further state, a block later | 11.0 MB | not measured | 4.4 MB |
 
-Numbers sit in pages of 128 chunks, and each page keeps the hashes above its chunks, so that a root hashes only what is over a changed chunk. A write to a shared page copies the page and those hashes, 8 KB in all. That is most of what a further state takes.
+The 75,000 writes each change one validator's effective balance. Both libraries reach the same root. The writes take 75 ms of ours and 127 ms of Lighthouse's.
 
-Records sit in leaves of 16. A full leaf also keeps the hashes over each two of its records, so that a root after one validator changed hashes two records, not 16. A leaf that isn't full keeps none: the tree has zeros as tall as a pair past its last record, and not zero chunks.
+Numbers sit in pages of 128 chunks, and each page keeps the hashes above its chunks, so that a root hashes only what is over a changed chunk. A write to a shared page copies the page and those hashes, 8 KB in all. That is most of what a further state takes. These copies are also most of Silver's lead on the block: the writes take us 3.0 ms and Silver 0.1.
+
+Records sit in leaves of 16. A full leaf also keeps the hashes over each two of its records, so that a root after one validator changed hashes two records, not 16. A leaf that isn't full keeps none: the tree has zeros as tall as a pair past its last record, and not zero chunks. These hashes cost 18 bytes a validator. In a list of 2,425,626 made-up validators, they cut 75,000 scattered writes and the root from 900 ms to 330 ms.
 
 Our memory is what the process's resident memory grew by. Lighthouse's is what its allocator handed out.
 
@@ -96,19 +99,19 @@ Our memory is what the process's resident memory grew by. Lighthouse's is what i
 
 | 100,000 validators | Ours | Silver, with its commit |
 |---|---|---|
-| Fulu: nothing changed, one balance, a slot | 12, 30, 890 µs | 24, 32, 523 µs |
-| Gloas: nothing changed, one balance, a slot | 18, 30, 913 µs | 65, 78, 626 µs |
+| Fulu: nothing changed, one balance, a slot | 11, 26, 876 µs | 20, 26, 420 µs |
+| Gloas: nothing changed, one balance, a slot | 16, 26, 899 µs | 50, 61, 470 µs |
 
 To measure again:
 
-1. **Get the state and the block.** Take a finalized state and the block after it from a beacon node, or from a public checkpoint provider that still has them. Ours was slot 15,925,280, with state root `4e31c63b…1bb6`. The block after it has state root `9fb9c6f4…30fb`, and the program below prints both roots, so you can compare them with the blocks' own.
+1. **Get the state and the block.** Take a finalized state and the block after it from a beacon node, or from a public checkpoint provider that still has them. Ours was slot 15,925,280, with state root `4e31c63b…1bb6`. The block after it has state root `9fb9c6f4…30fb`, and the program below prints both roots, so you can compare them with the blocks' own. On 23 December 2026, `http://testing.mainnet.beacon-api.nimbus.team` still had both states.
 
    ```sh
    curl -H 'Accept: application/octet-stream' -o state.ssz "$NODE/eth/v2/debug/beacon/states/15925280"
    curl -H 'Accept: application/octet-stream' -o block.ssz "$NODE/eth/v2/beacon/blocks/15925281"
    ```
 
-2. **Apply the block** with Lighthouse's `lcli`, which gives `post.ssz`:
+2. **Apply the block** with Lighthouse's `lcli`, which gives `post.ssz`. Or fetch the state at slot 15,925,281 as in step 1, as we did this time:
 
    ```sh
    lcli --network mainnet transition-blocks --pre-state-path state.ssz --block-path block.ssz --post-state-output-path post.ssz
@@ -121,6 +124,7 @@ To measure again:
    taskset -c 5 bazel-bin/bench/cached/cached block DIR        # DIR has state.ssz and post.ssz
    taskset -c 5 bazel-bin/bench/cached/cached slots fulu STATE
    taskset -c 5 bazel-bin/bench/cached/cached lists
+   taskset -c 5 bazel-bin/bench/cached/cached records     # writes to a list of 2,425,626 made-up validators
    ```
 
 4. **Run the others.** Their harnesses are in [bench/cached/peers](../bench/cached/peers), and they apply the same block. `silver-states.rs` is a crate in Silver's workspace, built with `--profile release-prod`: `bench_ssz DIR state any Block DIR/post.ssz`. `lighthouse.rs` needs a Lighthouse checkout beside it, and runs with `RAYON_NUM_THREADS=1`.
