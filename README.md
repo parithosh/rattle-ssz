@@ -24,6 +24,16 @@ let root = block.message.hash_tree_root(false)?;
 let again = block.ssz_encode(false)?;
 ```
 
+For a network with its own preset, load its file. The same structs then take its sizes:
+
+```rust
+use rattle_ssz::preset::Preset;
+
+let devnet = Preset::load(&std::fs::read("devnet.yaml")?, &Preset::MAINNET)?;   // mainnet's number for a name that the file lacks
+let block = SignedBeaconBlock::ssz_decode_with(&bytes, &devnet)?;
+let root = block.message.hash_tree_root_with(&devnet)?;
+```
+
 Or check a block and read it where it lies, without decoding it:
 
 ```rust

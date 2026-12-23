@@ -250,6 +250,23 @@ the loops to the mathematical recurrences.
   other builder types. `*_messages_covered` and `*_blocks_covered`
   ([refine/Messages.antt](../refine/Messages.antt)) prove that each of these
   schemas is valid and in the domain of the theorems about EthLib.
+- Native structs at any preset. [`Preset`](../src/preset.rt) holds the 38 numbers of
+  consensus-specs v1.7.0 that a beacon container's limits and lengths depend on, and every
+  struct whose schema a preset changes has `ssz_decode_with`, `ssz_encode_with`,
+  `ssz_append_with` and `hash_tree_root_with`, the states from Deneb on also
+  `hash_tree_root_threads_with`. Each contract is that of the method with `minimal`, at the
+  schema `X_with preset` of [specs/Presets.antt](../specs/Presets.antt). `X_is` proves that
+  at mainnet's and the minimal preset's numbers this is the schema `X minimal`, and the
+  code of both kinds of method is one, proved once. `Preset::load` and `Preset::from_constants` give
+  the numbers that the proved loader read for each name (`Named`). They refuse, and prove that
+  they refuse nothing else: a file without a name, a line that doesn't load, a bound past
+  `usize`, a vector without an item, a vector of 2^22 items or more (`Good`), so that every
+  fixed part stays short of 2^32 bytes, and another value for the three names that size a Rust
+  array (`Pinned`): `BYTES_PER_LOGS_BLOOM`, `FIELD_ELEMENTS_PER_BLOB` and
+  `FIELD_ELEMENTS_PER_CELL`. `*_covered_with`
+  ([refine/Presets.antt](../refine/Presets.antt)) puts each type at each such preset in the
+  domain of the theorems about EthLib. `tools/check-presets.sh` compares the structs with the
+  run-time schemas of the same file. Borrowed views and cached states still take `minimal`.
 - [Cached lists](../src/cached.rt): `List`, `Vector` and `ProgressiveList` keep
   their trees' hashes and share them with their clones, so a root after a
   change hashes only what changed. Their contracts are a plain list's, and
