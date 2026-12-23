@@ -172,7 +172,7 @@ def shipped():
     six = ('writes the same bytes', 'refuses to write the same values', 'reads the same value', 'reads all that EthLib reads', 'refuses to read for the same reason', 'the same root')
     head = '<tr><th></th>' + ''.join(f'<th>{b}</th>' for _, b in kinds) + '</tr>'
     body = ''
-    for f in dict.fromkeys(f for f, _, _ in names):
+    for f in sorted({f for f, _, _ in names}, key='phase0 altair bellatrix capella deneb electra fulu gloas'.split().index):
         for p in ('mainnet', 'minimal'):
             body += f'<tr><th>{f.capitalize()} <span class="muted">{p}</span></th>' + ''.join('<td>' + (''.join(f'<i title="{s}"></i>' for s in six) if (f, p, k) in names else '') + '</td>' for k, _ in kinds) + '</tr>'
     return f"""<style>.shp td i{{display:inline-block;width:13px;height:13px;background:var(--accent);border-radius:2px;margin-right:3px}}.shp td,.shp th{{padding:6px 14px 6px 0;white-space:nowrap;text-align:left;font-size:14px}}.shp th{{font-weight:400}}</style>
@@ -200,7 +200,7 @@ def proofs_page():
 <p class="lede">A proof checker has compared rattle-ssz with EthLib, Ethereum’s SSZ specification in Lean. This page says what is proved, what isn’t, and how to check it yourself.</p>
 <div class="keys">
  <div class="key"><div class="v num">{nnot} of {ndecl:,}</div><div class="d">declarations rejected by the checker, across {nmods} modules</div></div>
- <div class="key"><div class="v num">{covered} of {total - counts["not_applicable"]}</div><div class="d">EthLib proven-property groups that hold for our code in full; {counts["model"]} more for our model only, {counts["partial"]} in part</div></div>
+ <div class="key"><div class="v num">{covered} of {total - counts["not_applicable"]}</div><div class="d">EthLib proven-property groups that hold for our code in full; {counts["model"]} more for our model only{f", {counts["partial"]} in part" if counts["partial"] else ""}</div></div>
  <div class="key"><div class="v num">{caught} of {len(breaks)}</div><div class="d">planted bugs caught by the checks</div></div>
  <div class="key"><div class="v num">{len(axioms)}</div><div class="d">axioms, the standard base of classical math</div></div>
 </div>
