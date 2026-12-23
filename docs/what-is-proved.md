@@ -197,15 +197,25 @@ the loops to the mathematical recurrences.
   [specs/CompatLaws.antt](../specs/CompatLaws.antt)). A legacy union is
   compatible only with itself, option for option. Compatible unions have no
   default.
-- [Electra, Fulu and Gloas constructors](../src/forks.rt) produce every container
-  reachable from `BeaconBlock`, `SignedBeaconBlock` and `BeaconState` for both
-  presets, and Gloas's execution payload envelopes, from
+- [Electra, Fulu and Gloas constructors](../src/forks.rt) produce, for both
+  presets, every container of
   [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0)
-  by [the extractor](../tools/forks.py). A progressive list without a limit takes
-  `usize::MAX`. `tools/check-forks.sh` runs v1.7.0's `ssz_static` fixtures of
-  every container we generate, 17,826 cases of 139 types over both presets,
-  byte for byte and with their expected roots: the native structs of all four
-  forks, and the packed and recursive paths of every type with a constructor.
+  that has `ssz_static` fixtures: blocks and states, what validators sign, what
+  the network carries (sidecars, columns, aggregates), and the light client's
+  types. They also produce the blinded blocks and the builder API's types of
+  [builder-specs](https://github.com/ethereum/builder-specs) at 441cb56.
+  [The extractor](../tools/forks.py) reads both; its translation is trusted. A
+  progressive list without a limit takes `usize::MAX`.
+  `tools/check-forks.sh` runs all 30,252 fixtures of the four forks over both
+  presets, byte for byte and with their expected roots: 235 containers, and 19
+  bare lists that Gloas adds. They go through the native structs, the borrowed
+  views, and the packed and recursive paths of every type with a constructor.
+  86 of them, lists one item past their limit, must be refused. No fixture holds a builder type. A blinded
+  block has the full block's root, so the script blinds every block fixture and
+  expects the official root. The generic codec is the only reference for the
+  other builder types. `*_messages_covered`
+  ([refine/Messages.antt](../refine/Messages.antt)) proves that each of these
+  schemas is valid and in the domain of the theorems about EthLib.
 - [Cached lists](../src/cached.rt): `List`, `Vector` and `ProgressiveList` keep
   their trees' hashes and share them with their clones, so a root after a
   change hashes only what changed. Their contracts are a plain list's, and

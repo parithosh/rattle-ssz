@@ -3,6 +3,8 @@
 # Deneb, Electra, Fulu and Gloas, both presets, through its native struct (a state also through the one that keeps its
 # hashes), and also through its schema where a
 # constructor builds one (Deneb's blocks and state, everything later): the packed record and the generic codec.
+# No fixture holds a blinded block, but its root is the full block's: each block and body is blinded, and must have the
+# official root and survive its own codec.
 #   tools/check-forks.sh /path/to/consensus-spec-tests
 set -euo pipefail
 root=$(realpath "${1:?pass the consensus-spec-tests checkout or tests directory}")
@@ -76,26 +78,46 @@ schemas = {(f, n): fn for fn, f, n in re.findall(
     r'^pub fn (\w+)\(minimal: bool\) -> Schema\n    ensures \{ result ≡ Forks\.([a-z]+)_(\w+) minimal \}', (here / 'src/forks.rt').read_text(), re.M)}
 schemas = {k: f'forks::{fn}' for k, fn in schemas.items()}
 schemas |= {('deneb', 'SignedBeaconBlock'): 'deneb::block', ('deneb', 'BeaconBlock'): 'deneb::message', ('deneb', 'BeaconState'): 'deneb::state'}
+# Gloas also has fixtures of bare progressive lists. They have no struct: each is the schema of a container's field.
+FIELDS = {'AggregationBits': 'Attestation.aggregation_bits', 'Attestations': 'BeaconBlockBody.attestations',
+          'AttesterSlashings': 'BeaconBlockBody.attester_slashings', 'AttestingIndices': 'IndexedAttestation.attesting_indices',
+          'BLSToExecutionChanges': 'BeaconBlockBody.bls_to_execution_changes', 'BlobKZGCommitments': 'ExecutionPayloadBid.blob_kzg_commitments',
+          'BuilderDepositRequests': 'ExecutionRequests.builder_deposits', 'BuilderExitRequests': 'ExecutionRequests.builder_exits',
+          'CellsBitList': 'PartialDataColumnPartsMetadata.available', 'ConsolidationRequests': 'ExecutionRequests.consolidations',
+          'DataColumn': 'DataColumnSidecar.column', 'Deposits': 'BeaconBlockBody.deposits', 'KZGProofs': 'DataColumnSidecar.kzg_proofs',
+          'PayloadAttestations': 'BeaconBlockBody.payload_attestations', 'ProposerSlashings': 'BeaconBlockBody.proposer_slashings',
+          'Transactions': 'ExecutionPayload.transactions', 'VoluntaryExits': 'BeaconBlockBody.voluntary_exits',
+          'WithdrawalRequests': 'ExecutionRequests.withdrawals', 'Withdrawals': 'ExecutionPayload.withdrawals'}
+names = dict((n, f.split(', ')) for f, n in re.findall(r'^-- (.*)\nabbrev pub gloas_(\w+?)(?:Fields)? :', (here / 'specs/Forks.antt').read_text(), re.M))
+lists = {}
+for typ, path in FIELDS.items():
+    holder, field = path.split('.')
+    lists['gloas', typ] = f"field({schemas['gloas', holder]}(minimal), {names[holder].index(field)})"
 lines, seen = [], set()
-for roots in sorted(tests.glob('*/*/ssz_static/*/*/*/roots.yaml')):
-    rel = roots.relative_to(tests).parts
+for case in sorted(tests.glob('*/*/ssz_static/*/*/*/serialized.ssz_snappy')):
+    rel = case.relative_to(tests).parts
     preset, fork, typ = rel[0], rel[1], rel[3]
-    if (fork, typ) not in structs:
+    if (fork, typ) not in structs and (fork, typ) not in lists:
         continue
     seen.add((fork, typ))
-    raw = snappy_raw((roots.parent / 'serialized.ssz_snappy').read_bytes())
-    root = re.search(r"root:\s*'?(0x[0-9a-fA-F]+)'?", roots.read_text()).group(1)[2:].lower()
+    raw = snappy_raw(case.read_bytes())
+    # Gloas has cases that a decoder must refuse: a progressive list one item past its limit.
+    if (case.parent / 'roots.yaml').exists():
+        root = re.search(r"root:\s*'?(0x[0-9a-fA-F]+)'?", (case.parent / 'roots.yaml').read_text()).group(1)[2:].lower()
+    else:
+        assert 'valid: false' in (case.parent / 'meta.yaml').read_text(), case
+        root = 'invalid'
     dest = out / f'fixtures/{len(lines)}.ssz'
     dest.write_bytes(raw)
     lines.append(f'{preset} {fork} {typ} {dest} {root}')
 if not lines:
     sys.exit('no fork fixtures found')
 (out / 'manifest.txt').write_text('\n'.join(lines) + '\n')
-print(len(lines), 'fixtures of', len(seen), 'types')
+print(len(lines), 'fixtures,', sum(l.endswith(' invalid') for l in lines), 'of them invalid, of', len(seen), 'types')
 # The borrowed views of each fork's containers: each fixture is checked in place too, and read back as its struct.
 views = {fork: set(re.findall(r"^pub type (\w+)View<'a>", (here / f'src/borrowed/{fork}.rt').read_text(), re.M)) for fork in FORKS}
-arms = []
-for fork, name in sorted(seen):
+arms, refusals = [], []
+for fork, name in sorted(seen & set(structs)):
     p, fallible = structs[fork, name]
     m, u = ('minimal' if p else ''), ('.unwrap()' if fallible else '')
     # The state that keeps its hashes: decoded, encoded and rooted twice, the second time from what it kept.
@@ -110,14 +132,22 @@ for fork, name in sorted(seen):
             let w = borrowed::{fork}::{name}View::check(input, minimal).unwrap_or_else(|e| panic!("view check {{line}}: {{e:?}}"));
             assert!(w.as_bytes() == input && w.to_struct() == v, "view {{line}}");
             assert_eq!(w.hash_tree_root(), expected, "view root {{line}}");''' if view else '')
+    if (fork, 'Blinded' + name) in structs:
+        check += f'''
+            blinded::{fork}::{name.removeprefix("Signed").removeprefix("Beacon").lower() if name != "SignedBeaconBlock" else "signed"}(&v, minimal, expected, line);'''
     arms.append(f'''        ("{fork}", "{name}") => {{
             let v = structs::{fork}::{name}::ssz_decode(input{", " + m if p else ""}).unwrap_or_else(|e| panic!("struct decode {{line}}: {{e:?}}"));
             assert_eq!(v.ssz_encode({m}){u}, input, "struct encode {{line}}");
             assert_eq!(v.hash_tree_root({m}){u}, expected, "struct root {{line}}");{cached}{check}
         }}''')
-(out / 'structs_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(arms) + '\n        _ => panic!("unknown {fork} {typ}"),\n}\n')
+    refused = [f'structs::{fork}::{name}::ssz_decode(input{", " + m if p else ""}).is_err()']
+    refused += [f'borrowed::{fork}::{name}View::check(input, minimal).is_err()'] if view else []
+    refused += [f'cached::{fork}::BeaconState::ssz_decode(input, minimal).is_err()'] if cached else []
+    refusals.append(f'        ("{fork}", "{name}") => assert!({" && ".join(refused)}, "accepted {{line}}"),')
+(out / 'refusal_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(refusals) + '\n        _ => assert!(schema(minimal, fork, typ).is_some(), "unknown {fork} {typ}"),\n}\n')
+(out / 'structs_arms.rs').write_text('match (fork, typ) {\n' + '\n'.join(arms) + '\n        _ => assert!(schema(minimal, fork, typ).is_some(), "unknown {fork} {typ}"),\n}\n')
 (out / 'schema_arms.rs').write_text('match (fork, typ) {\n' + ''.join(
-    f'    ("{f}", "{n}") => Some({schemas[f, n]}(minimal)),\n' for f, n in sorted(seen) if (f, n) in schemas) + '    _ => None,\n}\n')
+    f'    ("{f}", "{n}") => Some({lists.get((f, n)) or schemas[f, n] + "(minimal)"}),\n' for f, n in sorted(seen) if (f, n) in schemas | lists) + '    _ => None,\n}\n')
 PY
 
 cd "$here/src"
@@ -153,12 +183,27 @@ cat > "$work/fixtures.rs" <<EOF
 use super::*;
 use std::fs;
 
+/// The schema of a container's field.
+fn field(schema: Schema, i: usize) -> Schema {
+    match schema {
+        Schema::Container(mut fields) => fields.swap_remove(i),
+        Schema::Progressive(inner, _) => field(*inner, i),
+        _ => panic!("no container"),
+    }
+}
+
 fn schema(minimal: bool, fork: &str, typ: &str) -> Option<Schema> {
     include!("$work/schema_arms.rs")
 }
 
 fn check_struct(minimal: bool, fork: &str, typ: &str, input: &[u8], expected: [u8; 32], line: &str) {
     include!("$work/structs_arms.rs")
+}
+
+fn check_refused(minimal: bool, fork: &str, typ: &str, input: &[u8], line: &str) {
+    include!("$work/refusal_arms.rs");
+    let schema = schema(minimal, fork, typ).unwrap();
+    assert!(schema.unpack(input).is_err() && schema.decode(input).is_err(), "schema accepted {line}");
 }
 
 #[test]
@@ -173,6 +218,11 @@ fn fork_fixtures() {
         let path = it.next().unwrap();
         let root_hex = it.next().unwrap();
         let input = fs::read(path).unwrap();
+        if root_hex == "invalid" {
+            check_refused(preset == "minimal", fork, typ, &input, line);
+            count += 1;
+            continue;
+        }
         let mut expected = [0u8; 32];
         for i in 0..32 {
             expected[i] = u8::from_str_radix(&root_hex[2 * i..2 * i + 2], 16).unwrap();
@@ -189,6 +239,82 @@ fn fork_fixtures() {
         assert_eq!(schema.hash_tree_root(&value).unwrap(), expected, "value root {line}");
     }
     println!("validated {count} fork fixtures");
+}
+EOF
+cat >> "$work/fixtures.rs" <<'EOF'
+
+/// Blinded blocks, from full ones.
+mod blinded {
+    macro_rules! blind {
+        ($fork:ident, $payload:expr $(, $requests:ident)?) => { pub mod $fork {
+            use crate::{Schema, Value, structs::$fork::*, borrowed::$fork::*};
+
+            fn header(p: &ExecutionPayload, minimal: bool) -> ExecutionPayloadHeader {
+                let schema: Schema = $payload(minimal);
+                let value = schema.decode(&p.ssz_encode(minimal).unwrap()).unwrap();
+                let (Schema::Container(fields), Value::Sequence(items)) = (&schema, &value) else { panic!("payload shape") };
+                let root = |i: usize| fields[i].hash_tree_root(&items[i]).unwrap();
+                ExecutionPayloadHeader {
+                    parent_hash: p.parent_hash, fee_recipient: p.fee_recipient, state_root: p.state_root, receipts_root: p.receipts_root,
+                    logs_bloom: p.logs_bloom, prev_randao: p.prev_randao, block_number: p.block_number, gas_limit: p.gas_limit,
+                    gas_used: p.gas_used, timestamp: p.timestamp, extra_data: p.extra_data.clone(), base_fee_per_gas: p.base_fee_per_gas,
+                    block_hash: p.block_hash, transactions_root: root(13), withdrawals_root: root(14),
+                    blob_gas_used: p.blob_gas_used, excess_blob_gas: p.excess_blob_gas,
+                }
+            }
+
+            fn blind_body(b: &BeaconBlockBody, minimal: bool) -> BlindedBeaconBlockBody {
+                BlindedBeaconBlockBody {
+                    randao_reveal: b.randao_reveal, eth1_data: b.eth1_data, graffiti: b.graffiti,
+                    proposer_slashings: b.proposer_slashings.clone(), attester_slashings: b.attester_slashings.clone(),
+                    attestations: b.attestations.clone(), deposits: b.deposits.clone(), voluntary_exits: b.voluntary_exits.clone(),
+                    sync_aggregate: b.sync_aggregate.clone(), execution_payload_header: header(&b.execution_payload, minimal),
+                    bls_to_execution_changes: b.bls_to_execution_changes.clone(), blob_kzg_commitments: b.blob_kzg_commitments.clone(),
+                    $($requests: b.$requests.clone(),)?
+                }
+            }
+
+            fn blind(b: &BeaconBlock, minimal: bool) -> BlindedBeaconBlock {
+                BlindedBeaconBlock { slot: b.slot, proposer_index: b.proposer_index, parent_root: b.parent_root, state_root: b.state_root,
+                    body: blind_body(&b.body, minimal) }
+            }
+
+            macro_rules! same {
+                ($blinded:expr, $ty:ident, $view:ident, $minimal:expr, $expected:expr, $line:expr) => {{
+                    let b = $blinded;
+                    assert_eq!(b.hash_tree_root($minimal).unwrap(), $expected, "blinded root {}", $line);
+                    let bytes = b.ssz_encode($minimal).unwrap();
+                    assert_eq!($ty::ssz_decode(&bytes, $minimal).unwrap(), b, "blinded codec {}", $line);
+                    let w = $view::check(&bytes, $minimal).unwrap();
+                    assert!(w.to_struct() == b && w.hash_tree_root() == $expected, "blinded view {}", $line);
+                }};
+            }
+
+            pub fn blockbody(b: &BeaconBlockBody, minimal: bool, expected: [u8; 32], line: &str) {
+                same!(blind_body(b, minimal), BlindedBeaconBlockBody, BlindedBeaconBlockBodyView, minimal, expected, line);
+            }
+
+            pub fn block(b: &BeaconBlock, minimal: bool, expected: [u8; 32], line: &str) {
+                same!(blind(b, minimal), BlindedBeaconBlock, BlindedBeaconBlockView, minimal, expected, line);
+            }
+
+            pub fn signed(b: &SignedBeaconBlock, minimal: bool, expected: [u8; 32], line: &str) {
+                same!(SignedBlindedBeaconBlock { message: blind(&b.message, minimal), signature: b.signature },
+                    SignedBlindedBeaconBlock, SignedBlindedBeaconBlockView, minimal, expected, line);
+            }
+        } };
+    }
+
+    /// Deneb's payload schema, inside its block's.
+    fn deneb_payload(minimal: bool) -> crate::Schema {
+        let crate::Schema::Container(mut block) = crate::deneb::message(minimal) else { panic!("block shape") };
+        let crate::Schema::Container(mut body) = block.swap_remove(4) else { panic!("body shape") };
+        body.swap_remove(9)
+    }
+
+    blind!(deneb, super::deneb_payload);
+    blind!(electra, crate::forks::electra_execution_payload, execution_requests);
+    blind!(fulu, crate::forks::fulu_execution_payload, execution_requests);
 }
 EOF
 rustc --edition 2024 --test --crate-name ssz -C opt-level=2 "$work/lib.rs" -o "$work/check"
