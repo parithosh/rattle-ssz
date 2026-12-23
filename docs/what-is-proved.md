@@ -214,6 +214,25 @@ the loops to the mathematical recurrences.
   other forks have a `BeaconState` made of them. The lists take any type that
   implements `Item`. [docs/cached-lists.md](cached-lists.md) says what
   that asks of it.
+- Roots on several threads: `BeaconState::hash_tree_root_threads(minimal, threads)`
+  of the native structs, in all four forks, has `hash_tree_root`'s contract
+  word for word. It returns the root of `build_tree` for that value, and refuses
+  exactly the values that don't write. The contract holds for every thread
+  count and every schedule. `threads` counts the calling thread, 256 is the most
+  that it uses, and with 0 or 1 it calls `hash_tree_root`. In a proved build the
+  pool also starts two spare threads, which sleep while the others work. If the system
+  refuses a thread, the others do its work, down to the calling thread alone.
+  [src/cached/threads.rt](../src/cached/threads.rt) cuts the validators,
+  balances, inactivity scores, participation flags and randao mixes into runs of
+  4,096 chunks or records. `crown_tree` and `spined_step`
+  ([specs/Threads.antt](../specs/Threads.antt)) prove that the runs' roots make
+  the list's root. The threads are those of `Pool`, from Rattle's own compiler
+  (`compiler/pool`), whose `map` Rattle proves to have a sequential loop's
+  contract. **It is proved never to panic, but not to end.** `hash_tree_root` is
+  proved to do both. Rattle's scoped threads promise no end, so a
+  `#[total]` function can't call this one. The fallback when the system refuses a
+  thread is tested, not proved: a contract says what a call returns, whatever
+  threads there were. [docs/evidence/threads](evidence/threads/README.md) has that test and the timings.
 - [Defaults](../src/defaults.rt): `default_value` returns the schema's default
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
   has none. A legacy union defaults to its first option's default. `is_zero`
@@ -506,6 +525,10 @@ tools/gen-ethlib.sh "$HOME/rattle" /tmp/ethlib   # about 10 minutes; needs elan
 tools/check-spec.sh "$HOME/rattle/rattle" /tmp/ethlib/tree
 bazel test --override_module=rattle="$HOME/rattle/rattle" //:ssz_test //bench:deneb
 ```
+
+A Rattle crate that depends on this one needs `logic = "@rattle//compiler:front_logic"`
+in its rule, as [bench/BUILD.bazel](../bench/BUILD.bazel) has. That is the logic that the
+thread pool is proved in, and a crate shares it with those above it.
 
 ## Platforms
 

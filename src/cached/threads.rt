@@ -1,0 +1,187 @@
+#![dialect(Rust)]
+
+//! Roots of long lists on several threads. A list is cut into runs that each fill a subtree of a few levels. Each run
+//! is hashed as a leaf of a cached list would be, on whichever of the pool's threads takes it, and the calling thread
+//! hashes the few levels above. `Pool` is the one that Rattle's own compiler uses: its `map` has the contract of a loop.
+
+ghost { use Rattle.ssz.specs.Cached };
+ghost { use Rattle.ssz.specs.Threads };
+ghost { from std.List use map };
+
+use super::{Item, levels, plan_run, room};
+use crate::{Root, merkle::padding};
+use crate::packed::hash::{Plan, Ref, finish, start};
+use crate::sha256::pair;
+use crate::structs::{deneb, electra, fulu, gloas};
+pub(crate) use pool::Pool;
+
+/// The levels under a run: 4096 records, or 128 KiB of numbers.
+const RUN: u32 = 12;
+
+/// The most threads that a root uses. More would only wait for memory.
+const MOST: usize = 256;
+
+/// Up to `threads` threads, this one among them, for the functions below.
+#[partial]
+#[never_panics]
+pub(crate) fn pool(threads: usize) -> Pool {
+    Pool::new(threads.min(MOST))
+}
+
+/// The items, cut into runs that each fill `low` levels, except perhaps the last.
+#[total]
+fn runs<T: Item>(items: &[T], low: u32) -> Vec<&[T]>
+    requires { low ≤ 64 }
+    ensures { Threads.Cut (Cached.pack T-Item.schema T-Item.width * 2 ^ low) items.now (map (λ r. r.now) result) }
+{
+    T::width();
+    let mut out = Vec::new();
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (one, more) = rest.split_at(room::<T>(low, rest.len()));
+        out.push(one);
+        rest = more;
+    }
+    out
+}
+
+/// A run's root, `low` levels above its chunks.
+#[total]
+fn run_root<T: Item>(items: &[T], low: u32) -> Root
+    requires { Cached.Good T-Item.schema T-Item.width (Cached.run low items.now None) }
+    ensures root { result ≡ Threads.over T-Item.schema T-Item.value low items.now }
+    ensures sized { Cached.Sized T-Item.schema T-Item.width (map T-Item.value items.now) }
+{
+    let mut plan = start(items.len().saturating_mul(T::width()));
+    let node = plan_run(items, low, &mut plan);
+    finish(plan, node, crate::lanes::WIDE)
+}
+
+/// An item whose runs the pool's threads can hash. `Pool::map` asks that what they do never panics, which `Item` leaves
+/// open. So it is this one method that the functions below ask it of.
+pub(crate) trait Run: Item {
+    /// `run_root`.
+    fn run_root(items: &[Self], low: u32) -> Root
+        requires { Cached.Good Self-Item.schema Self-Item.width (Cached.run low items.now None) }
+        ensures { (result ≡ Threads.over Self-Item.schema Self-Item.value low items.now) × Cached.Sized Self-Item.schema Self-Item.width (map Self-Item.value items.now) }
+    ;
+}
+
+macro_rules! run {
+    ($($ty:ty)*) => {$(
+        impl Run for $ty {
+            #[total]
+            fn run_root(items: &[Self], low: u32) -> Root { run_root(items, low) }
+        }
+    )*};
+}
+
+run!(u8 u64 [u8; 32] deneb::Validator electra::Validator fulu::Validator gloas::Validator);
+
+/// The root `depth` levels above some subtrees of `low` levels, from their roots, left to right.
+#[total]
+fn crown(roots: &[Root], low: u32, depth: u32) -> Root
+    requires { low + depth ≤ 64 }
+    ensures { result ≡ Threads.crown low depth roots.now }
+{
+    if roots.is_empty() {
+        return padding(low + depth);
+    }
+    if depth == 0 {
+        return roots[0];
+    }
+    let half = 1u64 << (depth - 1);
+    let cut = if roots.len() as u64 > half { half as usize } else { roots.len() };
+    let (left, right) = roots.split_at(cut);
+    pair(crown(left, low, depth - 1), crown(right, low, depth - 1))
+}
+
+/// The root of the tree of `depth` levels over some items.
+#[partial]
+#[never_panics]
+fn tree_root<T: Run + Send + Sync>(items: &[T], depth: u32, pool: &Pool) -> Root
+    requires calm { (call : _) (items : _) (low : _) → T-Run.run_root-allows call items low panic → ⊥ }
+    requires fits { (depth ≤ 64) × (length items.now ≤ Cached.pack T-Item.schema T-Item.width * 2 ^ depth) }
+    ensures root { result ≡ Threads.over T-Item.schema T-Item.value depth items.now }
+    ensures sized { Cached.Sized T-Item.schema T-Item.width (map T-Item.value items.now) }
+{
+    T::width();
+    let low = if depth < RUN { depth } else { RUN };
+    let parts = runs(items, low);
+    let roots = pool.map(&parts, |run: &&[T]| -> Root
+        requires { Cached.Good T-Item.schema T-Item.width (Cached.run low.now run.now.now None) }
+        ensures { (result ≡ Threads.over T-Item.schema T-Item.value low.now run.now.now) × Cached.Sized T-Item.schema T-Item.width (map T-Item.value run.now.now) }
+        panics_only_if { (items : _) × (low : _) × T-Run.run_root-allows this-call items low panic }
+    { T::run_root(*run, low) });
+    crown(&roots, low, depth - low)
+}
+
+/// The root of a progressive list's spine from depth `depth` on: subtrees of 1, 4, 16, … chunks.
+#[partial]
+#[never_panics]
+fn spine_root<T: Run + Send + Sync>(items: &[T], depth: u32, pool: &Pool) -> Root
+    requires calm { (call : _) (items : _) (low : _) → T-Run.run_root-allows call items low panic → ⊥ }
+    requires fits { (depth ≤ 64) × (depth % 2 ≡ 0) }
+    ensures root { result ≡ Threads.spined T-Item.schema T-Item.value depth items.now }
+    ensures sized { Cached.Sized T-Item.schema T-Item.width (map T-Item.value items.now) }
+{
+    if items.is_empty() {
+        return padding(0);
+    }
+    T::width();
+    let (first, rest) = items.split_at(room::<T>(depth, items.len()));
+    let left = tree_root(first, depth, pool);
+    let right = if rest.is_empty() { padding(0) } else { spine_root(rest, depth + 2, pool) };
+    pair(left, right)
+}
+
+/// `structs::plan_list`, `plan_rows` and `plan_basic_list`, on the pool's threads.
+#[partial]
+#[never_panics]
+pub(crate) fn plan_list<T: Run + Send + Sync>(items: &[T], limit: usize, pool: &Pool, plan: &mut Plan) -> Ref
+    requires calm { (call : _) (items : _) (low : _) → T-Run.run_root-allows call items low panic → ⊥ }
+    requires fits { specs.Sound plan.old × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of T-Item.schema limit) (specs.sequence (specs.values (map T-Item.value items.now))) false [])) }
+{
+    T::width();
+    let root = tree_root(items, levels::<T>(limit), pool);
+    let node = plan.leaf(root);
+    plan.mix(node, items.len())
+}
+
+/// `structs::plan_vector`, on the pool's threads.
+#[partial]
+#[never_panics]
+pub(crate) fn plan_vector<T: Run + Send + Sync>(items: &[T], count: usize, pool: &Pool, plan: &mut Plan) -> Ref
+    requires calm { (call : _) (items : _) (low : _) → T-Run.run_root-allows call items low panic → ⊥ }
+    requires fits { specs.Sound plan.old × (length items.now ≡ count) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of T-Item.schema count) (specs.sequence (specs.values (map T-Item.value items.now))) false [])) }
+{
+    T::width();
+    let root = tree_root(items, levels::<T>(count), pool);
+    plan.leaf(root)
+}
+
+/// `structs::plan_bytelist`, on the pool's threads.
+#[partial]
+#[never_panics]
+pub(crate) fn plan_bytes(bytes: &[u8], limit: usize, pool: &Pool, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (length bytes.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.byte_list limit) (specs.octets bytes.now) false [])) }
+{
+    plan_list(bytes, limit, pool, plan)
+}
+
+/// `structs::progressive_plan_list` and its kin, on the pool's threads.
+#[partial]
+#[never_panics]
+pub(crate) fn progressive_plan_list<T: Run + Send + Sync>(items: &[T], limit: usize, pool: &Pool, plan: &mut Plan) -> Ref
+    requires calm { (call : _) (items : _) (low : _) → T-Run.run_root-allows call items low panic → ⊥ }
+    requires fits { specs.Sound plan.old × (length items.now ≤ limit) }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of T-Item.schema limit) []) (specs.sequence (specs.values (map T-Item.value items.now))) false [])) }
+{
+    T::width();
+    let root = spine_root(items, 0, pool);
+    let node = plan.leaf(root);
+    plan.mix(node, items.len())
+}

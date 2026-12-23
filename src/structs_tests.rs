@@ -487,3 +487,43 @@ fn list_root(mut roots: Vec<Root>, depth: u32) -> Root {
     }
     sha256::pair(roots[0], count)
 }
+
+// A run is 4096 validators, 16,384 balances or 131,072 flags, so these lists end short of a run's end, at it and past it.
+macro_rules! threaded_state {
+    ($fork:ident, $schema:expr, $minimal:expr, $lens:expr) => {{
+        let schema: Schema = $schema;
+        let blank = schema.encode(&schema.default_value().unwrap()).unwrap();
+        let mut state = structs::$fork::BeaconState::ssz_decode(&blank, $minimal).unwrap();
+        let [validators, balances, scores, previous, current] = $lens;
+        state.validators = (0..validators).map(|i| {
+            let mut pubkey = [0; 48];
+            pubkey[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            structs::$fork::Validator {
+                pubkey, withdrawal_credentials: [i as u8; 32], effective_balance: i as u64 / 7, slashed: i % 3 == 0,
+                activation_eligibility_epoch: 1, activation_epoch: 2, exit_epoch: i as u64, withdrawable_epoch: u64::MAX,
+            }
+        }).collect();
+        state.balances = (0..balances).map(|i| i as u64 + 1).collect();
+        state.inactivity_scores = (0..scores).map(|i| i as u64 * 3).collect();
+        state.previous_epoch_participation = (0..previous).map(|i| i as u8 % 8).collect();
+        state.current_epoch_participation = (0..current).map(|i| i as u8 % 5).collect();
+        for (i, mix) in state.randao_mixes.iter_mut().enumerate() { mix[..8].copy_from_slice(&(i as u64).to_le_bytes()); }
+        let root = schema.unpack(&state.ssz_encode($minimal).unwrap()).unwrap().hash_tree_root();
+        for threads in [0, 1, 2, 3, 8, usize::MAX] {
+            assert_eq!(state.hash_tree_root_threads($minimal, threads), Ok(root));
+        }
+        // A vector of the other preset's length: refused, as on one thread.
+        state.randao_mixes.pop();
+        assert_eq!(state.hash_tree_root_threads($minimal, 4), state.hash_tree_root($minimal));
+        assert!(state.hash_tree_root_threads($minimal, 4).is_err());
+    }};
+}
+
+#[test]
+fn a_state_has_one_root_on_any_number_of_threads() {
+    threaded_state!(deneb, deneb::state(true), true, [0, 1, 0, 2, 0]);
+    threaded_state!(electra, forks::electra_beacon_state(true), true, [4097, 16384, 16385, 131072, 131073]);
+    threaded_state!(fulu, forks::fulu_beacon_state(false), false, [12289, 40000, 4, 0, 300000]);
+    threaded_state!(gloas, forks::gloas_beacon_state(false), false, [21846, 87381, 5, 131073, 700000]);
+    threaded_state!(gloas, forks::gloas_beacon_state(true), true, [1, 0, 85, 1, 341]);
+}

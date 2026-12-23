@@ -31,6 +31,8 @@ let view = SignedBeaconBlockView::check(&bytes, false)?;
 let slot = view.message().slot();
 ```
 
+A large state's root can use several cores, with the same contract: `state.hash_tree_root_threads(false, 8)?`.
+
 Other ways in: [cached lists and states](docs/cached-lists.md) that rehash only what changed, schemas built at run time (`Schema`, `Packed`), streaming, proofs and multiproofs, JSON, views across forks, and preset files.
 
 rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at run time from code that is tested, not proved. [docs/rustc-crate.md](docs/rustc-crate.md) says exactly what you trust there. The proved build uses Rattle's own compiler and runs on x86-64 Linux.
