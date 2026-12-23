@@ -296,14 +296,28 @@ def index_page(t, libs, s):
 <div class="fig">{network.teaser()}</div>
 
 <h2>Against libssz, the fastest rival</h2>
-<div class="fig">{forkheat(g)}<div class="cap">Our time over libssz’s, the median over that kind of input. Below 1 we are faster.</div></div>
+<div class="fig">{forkheat(g)}<div class="cap">How much faster or slower we are than libssz, by the median over that kind of input. Level is within 3%.</div></div>
+
+<h2 id="new">New on 23 December</h2>
+{new_section()}
 
 <h2>What it isn’t yet</h2>
 <div class="board"><ul style="grid-column:1/-1;max-width:760px">{limits}</ul></div>"""
 
+def new_section():
+    import performance
+    return f'''<p><b>Small blocks decode about twice as fast.</b> Our structs now read each field from its known place, and no longer build lists of offsets first. Every check on the input stayed, and no theorem changed.</p>
+<div class="fig">{performance.newer()}<div class="cap">The proved build of 23 December against the proved build from the day’s start, medians of 12 paired rounds for blocks and 24 for states. The small states’ decode was timed again, in 60. Level is within 3%.</div></div>
+<div class="readers">
+ <div class="reader"><h3>Any network’s sizes</h3><p>Load a preset file, and the same native structs take its sizes. It is proved for every fork, and checked on 166,000 cases under a preset that shares no number with mainnet.</p></div>
+ <div class="reader"><h3>Bigger states hash faster</h3><p>With a million validators, a state’s root takes 18% less time on one core. On eight cores it is {performance.eight()} times as fast as on one. <a href="performance.html#threads">By thread count</a></p></div>
+ <div class="reader"><h3>More fuzzing</h3><p>All of this has been fuzzed too, with no wrong answer and no crash. <a href="adoption.html#fuzzing">What we ran</a></p></div>
+</div>'''
+
 BLOCKERS = [
     ('Keep your own types', 'ok', 'Tested', 'Derive macros and traits with the names of ethereum_ssz and tree_hash. What they write isn’t proved, but it calls proved functions. On 1,040,584 inputs over all 307 of our structs it agreed with them. You write each limit yourself.'),
     ('Every container', 'ok', 'Proved', 'All 387 that have official test vectors, each fork’s counted, from phase0 to Gloas, and the blinded and builder ones since Deneb.'),
+    ('Networks with sizes of their own', 'ok', 'Proved', 'Native structs take a preset file at run time. Cached states and reading without decoding know mainnet and minimal only.'),
     ('A state that remembers its hashes', 'ok', 'Proved', 'Lists and whole beacon states that rehash only what changed.'),
     ('Reading without decoding', 'ok', 'Proved', 'Check a gossip message and read its fields before building anything.'),
     ('Stable Rust', 'ok', 'Done', 'Version 1.88 or later, 64-bit only.'),

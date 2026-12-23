@@ -47,6 +47,35 @@ TRIED = [
     ('bc903aa', 'Long lists hashed in parts that fit the CPU’s cache, straight from the structs.'),
 ]
 
+def newer():
+    """The proved build after the small-block change against the one before it, docs/evidence/small-decode/proved.csv."""
+    from build import times, verdict
+    d = defaultdict(dict)
+    for r in csv.DictReader(open(os.path.join(os.path.dirname(__file__), '../../docs/evidence/small-decode/proved.csv'))): d[(r['case'], r['op'], r['variant'])][r['round']] = float(r['ns'])
+    again = defaultdict(dict)  # the small states' decode, timed again in more rounds
+    for r in csv.DictReader(open(os.path.join(os.path.dirname(__file__), '../../docs/evidence/small-decode/small-states.csv'))): again[(r['case'], r['op'], r['variant'])][(r['round'], r['cpu'])] = float(r['ns'])
+    d.update(again)
+    one = lambda c, o: med([d[(c, o, 'proved')][i] / x for i, x in d[(c, o, 'base')].items() if i in d[(c, o, 'proved')]])
+    cols = [('Deneb mainnet block', ['block-mainnet']), ('Fulu live block', ['fulu-block-live']), ('Electra test blocks', [f'electra-block-{i}' for i in range(5)]), ('Gloas test blocks', [f'gloas-block-{i}' for i in range(5)]), ('Deneb mainnet state', ['state-mainnet']), ('Small states', ['electra-state-0', 'gloas-state-0'])]
+    out = '<tr><th></th>' + ''.join(f'<th style="white-space:normal">{c}</th>' for c, _ in cols) + '</tr>'
+    for o, name in (('decode', 'Decode'), ('encode', 'Encode')):
+        cells = ''
+        for _, cs in cols:
+            r = med([one(c, o) for c in cs]); v = verdict(r)
+            c, a = ('var(--accent)', min(92, 110 * (1 - r) + 25)) if v == 'f' else ('var(--highlight)', min(80, 300 * (r - 1) + 10)) if v == 's' else ('var(--line)', 70)
+            cells += f'<td style="background:color-mix(in srgb,{c} {a:.0f}%,var(--bg));color:{"var(--on-accent)" if a > 64 and v == "f" else "var(--fg)"}">{times(r)}</td>'
+        out += f'<tr><th>{name}</th>{cells}</tr>'
+    return f'<div class="scroll"><table class="hm fork">{out}</table></div>'
+
+def thread_times():
+    d = defaultdict(list)
+    for r in csv.DictReader(open(os.path.join(os.path.dirname(__file__), '../../docs/evidence/threads/state-roots.csv'))): d[(int(r['threads']), r['case'])].append(float(r['sample_ns']))
+    return d
+
+def eight():
+    d = thread_times()
+    return f"{max(med(v) / med(d[(8, c)]) for (k, c), v in list(d.items()) if k == 1 and (8, c) in d):.1f}"
+
 def threads_section():
     d = defaultdict(list)
     for r in csv.DictReader(open(os.path.join(os.path.dirname(__file__), '../../docs/evidence/threads/state-roots.csv'))): d[(int(r['threads']), r['case'])].append(float(r['sample_ns']))

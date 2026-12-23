@@ -75,6 +75,7 @@ footer{margin-top:80px;padding-top:16px;border-top:1px solid var(--line);font-si
 .hm td.na{color:var(--fg-muted);background:transparent}
 .hm tr.u th{color:var(--signal);font-weight:600}
 .hm.fork{width:100%;max-width:900px;table-layout:fixed}.hm.fork td{width:auto;height:54px;font-size:16px}.hm.fork th{text-align:center}.hm.fork tr>th:first-child{width:64px;text-align:left;font-size:14px;color:var(--fg)}
+.hm.fork td small{display:block;font-size:11px;line-height:1.2}@media(max-width:640px){.hm.fork td{font-size:11px;padding:1px 0}.hm.fork td small{font-size:9px}}
 .hm.wide td{width:auto;min-width:52px;padding:0 8px}.hm.wide td.n{text-align:left;white-space:nowrap;color:var(--fg-muted)}.hm.wide tr>th:first-child{font-size:14px;color:var(--fg);font-weight:400}
 /* stacked */
 .st{display:grid;grid-template-columns:118px minmax(0,1fr) 84px;align-items:center;gap:0 10px;font-size:12px;line-height:20px}
@@ -228,6 +229,11 @@ def forest(groups, lo=0.6, hi=1.25, versus='libssz'):
               f'<span><b class="d-s"></b>{versus} is faster</span></div>')
     return legend + f'<div class="fo">{out}</div>'
 
+def times(r):
+    """A ratio of our time to theirs, in words."""
+    k = max(r, 1 / r)
+    return '<small>level</small>' if verdict(r) == 't' else f'{k:.2f}×<small>{"faster" if r < 1 else "slower"}</small>'
+
 def forkheat(groups):
     """Our median ratio by fork, block or state, and operation."""
     kinds = [(f, k) for k in ('block', 'state') for f in ('Deneb', 'Electra', 'Fulu', 'Gloas')]
@@ -240,7 +246,7 @@ def forkheat(groups):
             if not rs: cells += '<td class="na">·</td>'; continue
             r = med([x for _, x in rs]); c = 'var(--accent)' if r < 0.97 else 'var(--highlight)' if r > 1.03 else 'var(--line)'
             a = min(92, 240 * (1 - r) + 14) if r < 0.97 else min(80, 300 * (r - 1) + 10) if r > 1.03 else 70
-            cells += f'<td title="{len(rs)} inputs, {min(x for _, x in rs):.2f} to {max(x for _, x in rs):.2f}" style="background:color-mix(in srgb,{c} {a:.0f}%,var(--bg));color:{"var(--on-accent)" if a > 55 and c != "var(--line)" else "var(--fg)"}">{r:.2f}</td>'
+            cells += f'<td title="{len(rs)} inputs, {min(x for _, x in rs):.2f} to {max(x for _, x in rs):.2f}" style="background:color-mix(in srgb,{c} {a:.0f}%,var(--bg));color:{"var(--on-accent)" if a > 64 and c != "var(--line)" else "var(--fg)"}">{times(r)}</td>'
         out += f'<tr><th>{name}</th>{cells}</tr>'
     return f'<div class="scroll"><table class="hm fork">{head}{out}</table></div>'
 
