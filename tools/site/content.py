@@ -314,7 +314,6 @@ def adoption_page():
 <p>The state after the block is byte for byte the one Lighthouse computes. Every suite we reran passes: Lighthouse’s 341 type tests, its mainnet and minimal spec tests, and one group of the fork-choice compliance tests. We also ran both versions side by side on 8.4 million mutated inputs in the first trial and 2.2 million in this one, and they agreed on every one. </p>
 <p>We are also running it live. Two Lighthouse nodes follow the Hoodi testnet, one plain and one with our library, and their block and state roots have matched on all of the first 600 slots. Neither has validators, and the execution client is a stand-in. Lighthouse’s store and network tests pass. One beacon_chain test fails, because it expects writes to a list to wait before they apply and ours apply at once. It passes without that one check.</p>
 <p>Two things got slower. Asking for the root again when nothing changed takes 0.49 ms, up from 0.37. And after 75,000 scattered validator writes, our root takes 1.54 s where Lighthouse’s takes 0.61. The full report is on the <a href="https://github.com/parithosh/rattle-ssz/blob/client-swap/docs/client-swap.md">client-swap</a> branch.</p>
-<p>We didn’t try the same with Silver. It has no SSZ library to swap out: it reads fields straight from the received bytes.</p>
 
 <h2 id="blockers">What a client would still ask for</h2>
 <div class="scroll"><table class="t"><tr><th>Blocker</th><th>State</th><th></th></tr>{bl}</table></div>

@@ -83,6 +83,6 @@ def page(t):
 <div class="fig">{panels(den, 280)}<div class="cap">Its reflection path needs no generated code and takes any struct.</div></div>
 
 <h2 id="proofs">Both have proofs, and they reach different places</h2>
-<p>pk910 has a <a href="https://github.com/pk910/dynamic-ssz/pull/272">draft pull request</a> that proves Lean models of his codecs and his hasher right, against the same EthLib. Go has no verifier that could read his code, so tests hold the code to the models. Ours is written in a language with a proof checker, so the code itself is what is proved.</p>
+<p>dynamic-ssz’s author has a <a href="https://github.com/pk910/dynamic-ssz/pull/272">draft pull request</a> that proves Lean models of its codecs and its hasher right, against the same EthLib. Go has no verifier that could read the code, so tests hold the code to the models. Ours is written in a language with a proof checker, so the code itself is what is proved.</p>
 <div class="fig">{chain()}</div>
-<p>He also covers more: phase0 to Gloas, where our ready-made types start at Deneb.</p>"""
+<p>That work also covers more: phase0 to Gloas, where our ready-made types start at Deneb.</p>"""
