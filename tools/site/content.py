@@ -308,6 +308,7 @@ BLOCKERS = [
     ('Stable Rust', 'ok', 'Done', 'Version 1.88 or later, 64-bit only.'),
     ('The fastest hashing each CPU has', 'ok', 'Tested', 'Picked at run time: AVX-512, SHA extensions or AVX2 on x86, SHA extensions on ARM.'),
     ('Errors that say where', 'part', 'Partly', 'They give the offset or the length that was wrong, not the name of the field.'),
+    ('Published crates with versions', 'no', 'Not yet', 'You build the crates from this repository.'),
     ('Time in production', 'no', 'None', 'No client ships it yet.'),
 ]
 
@@ -327,8 +328,8 @@ def adoption_page():
 <h2 id="lighthouse">One real mainnet block through Lighthouse</h2>
 <div class="fig">{lh}<div class="cap">Lighthouse v8.3.3 and mainnet’s state with 2.4 million validators, both versions in one session, built by ordinary rustc. Blocks on two cores, medians of fourteen. The 75,000 writes compare the two list types on their own.</div></div>
 <p>One thing is slower. A walk that writes to every validator takes 289 ns each, against 175.</p>
-<p>The state after the block is byte for byte the same. Lighthouse’s 341 type tests pass, and so do its consensus spec tests, on mainnet with real signatures too. On 181,040 test vectors and damaged inputs, both versions gave the same verdict and digest.</p>
-<p>An earlier build of the same swap also passes Lighthouse’s store and network tests, and follows <a href="network.html">a live network</a>. One beacon_chain test fails with it, because it expects writes to a list to wait before they apply, and ours apply at once.</p>
+<p>The state after the block is byte for byte the same. Lighthouse’s type and store tests pass, and so do its consensus spec tests, on mainnet with real signatures too. On 181,040 test vectors and damaged inputs, both versions gave the same verdict and digest.</p>
+<p>An earlier build of the swap also passes Lighthouse’s network tests, and follows <a href="network.html">a live network</a>. One beacon_chain test fails with it, because it expects writes to a list to wait before they apply, and ours apply at once.</p>
 <p>A second client builds on it too. Ream needed four lines in its Cargo.toml, and passes the same spec tests as before. The <a href="{GH}/docs/client-swap.md">full report</a> has every number and what we didn’t run.</p>
 
 <h2 id="blockers">It has most of what a client asks for</h2>
