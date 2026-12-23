@@ -9,4 +9,5 @@ unchanged tree in both checkers, and a wrong hashing schedule, which can only co
 [docs/evidence](../../docs/evidence).
 
 Paths default to one machine's layout (`~/climb`, `~/rattle/rattle`); set `REPO`, `RATTLE`, `ETHLIB` and `DISK_CACHE` on
-another. A bug in src/ needs a proved build, of up to 16 GB; `JOBS=2` runs two at a time, and `ONLY=C1,C7` runs just those.
+another. A bug in src/ needs a proof of up to 23 GB; `JOBS=2` runs two such cases at a time, and `ONLY=C1,C7` runs just
+those. A full disk or too little memory also fails a build, so look at the log of a case that failed for another reason.

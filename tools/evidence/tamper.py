@@ -5,8 +5,8 @@ Usage: tamper.py COMMIT OUTDIR
 Spec cases run tools/check-spec.sh (our specs + the EthLib refinement + translated EthLib) on a scratch copy.
 Contract cases run Bazel with --define=processor=avx512, each on its own scratch copy: the controls
 `bazel test //:ssz_test //bench:deneb`, and the planted bugs `bazel build //bench:deneb` alone, whose verdict needs the
-theorem of //:ssz, the step that has to refuse them. Guard cases run tools/theorems.py. JOBS contract cases run at a time (default 1; each takes up to 16 GB), and
-ONLY=C1,C7 runs just those cases.
+theorem of //:ssz, the step that has to refuse them. Guard cases run tools/theorems.py. JOBS contract cases run at a time (default 1; a proof takes up to
+23 GB and 6 GB of disk, and the controls run two at once), and ONLY=C1,C7 runs just those cases.
 Each result is one JSON line in OUTDIR/results.jsonl, with the mutation's diff and the checker's own words.
 """
 import json, os, re, shutil, subprocess, sys, time
@@ -84,6 +84,7 @@ EXPECT = {'S1': r'NoProofFound: in `rejects`', 'S2': r'in `parent`: expected typ
           'C2': r'`decode_fixed` has goals', 'C3': r'`(sha256-)?compress` has goals', 'C4': r'digests16|proofs/WidePairs\.antt', 'C5': r'asks for `marked known\.args\.ready\.now',
           'C7': r'`borrowed-impl-(Bytes|ByteList|BitVector|BitList)-a-S-L-as_bytes` has goals',
           'C8': r'`borrowed-impl-At-a-for-View-a-F-at` has goals',
+          'C9': r'cached-read_list-returns-in-Ok-goal', 'C10': r'cached-deneb-impl-Clone-for-BeaconState-clone-returns-goal',
           'C11': r'whether `known\.pair\.result` is `crown known\.args\.low known\.args\.depth',
           'G1': r'THEOREM gone: specs/Lib\.antt: round_trip',
           'G2': r'THEOREM changed: src/lib\.rt: .*\$decode'}
