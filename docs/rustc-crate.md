@@ -1,8 +1,8 @@
 # The crate for ordinary Rust
 
 `tools/package-crate.sh OUT` writes the library as a Cargo crate that builds on stable Rust 1.88 or later. It strips the
-contracts, which `rustc` can't check, and adds two things that Rattle's own builds don't have: a stand-in for a type that
-stable Rust lacks, and SHA-256 that picks the processor's fastest instructions at run time.
+contracts, which `rustc` can't check, and adds three things that Rattle's own builds don't have: a stand-in for a type that
+stable Rust lacks, one for Rattle's thread pool, and SHA-256 that picks the processor's fastest instructions at run time.
 
 ## What is trusted, not proved
 
@@ -15,6 +15,7 @@ text that it expects.
 | [kernels.rs](../tools/crate/kernels.rs) | The choice, a kernel for the SHA extensions of x86-64, one for those of ARM64, and one for AVX2 |
 | [avx512.py](../tools/crate/avx512.py) | Turns the machine code of `digests16`, which Rattle proves, into assembly for `rustc`, one instruction for one. The instructions are the proved ones; the translation and LLVM's assembler are trusted |
 | [lane8.rs](../tools/crate/lane8.rs) | Eight lanes of `u32` in plain Rust, in place of `core::simd::u32x8` |
+| [pool.rs](../tools/crate/pool.rs) | `map` on scoped threads of `std`, in place of Rattle's proved `pool`. Only `hash_tree_root_threads` uses it |
 
 The proved bodies stay in the crate as `proved_…`. They run where a processor has none of these instructions, and the
 tests compare every kernel with them on 4,096 pairs: random ones, and each single bit. All the tests pass under each of
