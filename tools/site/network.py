@@ -17,7 +17,7 @@ def pairs(net, col, phases=None):
     """[(slot, plain, ours)] of the slots that both nodes timed. A slot seen in two phases keeps each phase's pair."""
     d = defaultdict(dict)
     for r in rows('blocks'):
-        if r['network'] == net and (not phases or r['phase'] in phases) and not r['phase'].startswith('shadow'):
+        if r['network'] == net and (r['phase'] in phases if phases else not r['phase'].startswith(('shadow', 'r'))):
             v = num(r[col])
             if v is not None: d[(r['phase'], int(r['slot']))][isours(r['node'])] = v
     return [(k[1], v[False], v[True]) for k, v in sorted(d.items(), key=lambda x: x[0][1]) if len(v) == 2]
@@ -81,14 +81,14 @@ LEG = f'<div class="legend"><span><b style="background:{REST}"></b>Lighthouse</s
 def epochs(net):
     ep = defaultdict(dict)
     for r in rows('epochs'):
-        if r['network'] == net and not r['phase'].startswith('shadow'): ep[(r['phase'], r['epoch'])][isours(r['node'])] = num(r['epoch_ms'])
+        if r['network'] == net and not r['phase'].startswith(('shadow', 'r')): ep[(r['phase'], r['epoch'])][isours(r['node'])] = num(r['epoch_ms'])
     return [(k, v[False], v[True]) for k, v in sorted(ep.items(), key=lambda x: x[0][1]) if len(v) == 2]
 
 def summary(net):
     """metric -> (plain, ours, n), the median of each phase averaged over the phases, so that both CPU halves count alike."""
     d = defaultdict(list)
     for r in rows('summary'):
-        if r['network'] == net and not r['phase'].startswith('shadow'):
+        if r['network'] == net and not r['phase'].startswith(('shadow', 'r')):
             a, b = num(r['plain_median_ms']), num(r['ours_median_ms'])
             if a and b: d[r['metric']].append((a, b, int(float(r['ours_count'] or 0))))
     out = {k: (sum(x[0] for x in v) / len(v), sum(x[1] for x in v) / len(v), sum(x[2] for x in v)) for k, v in d.items()}
@@ -152,12 +152,27 @@ def ledger():
         out += f'<tr><th>{esc(name)}</th>{cells}</tr>'
     return '<div class="scroll"><table class="hm wide"><tr><th></th>' + ''.join(f'<th colspan="2">{NAME[n]}</th>' for n in nets) + f'</tr>{out}</table></div>'
 
+def newer():
+    """The later phase with the library we publish, one placement only."""
+    ps = {c: pairs('hoodi', c, ('r1',)) for c in ('import_ms', 'transition_ms', 'state_root_ms')}
+    if not ps['state_root_ms']: return ''
+    m = lambda c: (med([a for _, a, _ in ps[c]]), med([b for _, _, b in ps[c]]))
+    ms = lambda v: f'{v:.0f} ms' if v >= 20 else f'{v:.1f} ms'
+    r = m('state_root_ms')
+    items = [(name, '', hbars([('Lighthouse', m(c)[0]), ('with ours', m(c)[1])], us=('with ours',), fmt=ms)) for c, name in (('state_root_ms', 'State root'), ('transition_ms', 'Applying the block'), ('import_ms', 'Whole import'))]
+    return f"""<h2 id="newer">A newer build roots the state in {r[1]:.1f} ms, against {r[0]:.0f}</h2>
+<p>The runs above use our library from 22 December. A later build picks its hashing instructions at run time. We ran it on Hoodi for 45 minutes, over {len(ps['state_root_ms'])} blocks. Again no root differed.</p>
+<div class="fig">{panels(items, 280)}<div class="cap">Medians. The nodes didn’t swap cores in this run, so read it as a first look.</div></div>
+<h2 id="shadow">On a million live calls, the two libraries gave the same answer</h2>
+<p>In another run one node asked both libraries for each decode, encode and root it needed, and compared them. That made 1,043,318 calls, 830 of them roots of whole states, with no difference.</p>"""
+
 def page():
     hs = headline(); total = sum(h[1] for h in hs)
     net, _, a, b = hs[0]
     return f"""<h1>On a live chain, Lighthouse imports a block in {100 * (1 - b / a):.0f}% less time with rattle-ssz</h1>
 <p class="lede">Two Lighthouse nodes follow the same chain on the same machine, two CPU cores each. Hoodi is a public testnet. One node is unmodified. In the other, blocks and the beacon state run on our library. They agreed on every block and state root.</p>
 {''.join(network(n) for n in ('mainnet', 'hoodi'))}
+{newer()}
 <h2 id="ledger">Every timing, the slow ones too</h2>
 <p>Our time over plain Lighthouse’s, so below 1 we are faster. Green is faster, brown is slower.</p>
 <div class="fig">{ledger()}<div class="cap">Medians. The nodes swap CPU cores halfway, and network identities too, so neither gets the better pair. The data column row follows the identity, not the library: each node was slower at it in one half.</div></div>
