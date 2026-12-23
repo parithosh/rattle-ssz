@@ -285,9 +285,9 @@ fn cached_lists_are_fields() {
         let mut plain = Plain::make(&mut r);
         let mut cached = Cached::from_ssz_bytes(&plain.as_ssz_bytes()).unwrap();
         // Each run has each operation with even odds.
-        let ops = r.next() >> 9;
+        let ops = r.next() >> 55;
         for step in 0..30 {
-            match r.below(8) {
+            match r.below(10) {
                 0 if ops & 1 != 0 => { let x = r.next(); if plain.numbers.0.len() < 5000 { plain.numbers.0.push(x); cached.numbers.push(x).unwrap(); } else { assert!(cached.numbers.push(x).is_err()); } }
                 1 if ops & 2 != 0 => { let (i, x) = (r.below(6), Make::make(&mut r)); assert_eq!(cached.roots.set(i, x).is_ok(), i < 5); if i < 5 { plain.roots.0[i] = x; } }
                 2 if ops & 4 != 0 => { plain.bytes = Make::make(&mut r); cached.bytes.assign(&plain.bytes.0).unwrap(); }
@@ -295,11 +295,14 @@ fn cached_lists_are_fields() {
                 4 if ops & 16 != 0 => { cached.numbers.hash_tree_root(); cached.validators.hash_tree_root(); }
                 5 if ops & 32 != 0 => { cached.bytes.hash_tree_root(); cached.roots.hash_tree_root(); }
                 6 if ops & 64 != 0 => { let mut copy = cached.clone(); let _ = copy.numbers.set(0, 1); let _ = copy.bytes.push(1); }
+                7 if ops & 128 != 0 => { let n = r.below(plain.numbers.0.len() + 2); let ok = n <= plain.numbers.0.len(); assert_eq!(cached.numbers.pop_front(n).is_ok(), ok); if ok { plain.numbers.0.drain(..n); } }
+                8 if ops & 256 != 0 => { let n = r.below(plain.bytes.0.len() + 2); let ok = n <= plain.bytes.0.len(); assert_eq!(cached.bytes.pop_front(n).is_ok(), ok); if ok { plain.bytes.0.drain(..n); } }
                 _ => {}
             }
             let out = plain.as_ssz_bytes();
-            assert!(cached.as_ssz_bytes() == out && cached.ssz_bytes_len() == out.len(), "CACHED-BYTES run {run}, step {step}, operations {ops:07b}");
-            assert_eq!(cached.tree_hash_root(), plain.tree_hash_root(), "CACHED-ROOT run {run}, step {step}, operations {ops:07b}");
+            assert!(cached.as_ssz_bytes() == out && cached.ssz_bytes_len() == out.len(), "CACHED-BYTES run {run}, step {step}, operations {ops:b}");
+            assert!(cached.numbers.iter().eq(&plain.numbers.0) && cached.bytes.iter().eq(&plain.bytes.0));
+            assert_eq!(cached.tree_hash_root(), plain.tree_hash_root(), "CACHED-ROOT run {run}, step {step}, operations {ops:b}");
         }
     }
     let full = List::<u64, 5001>(vec![1; 5001]).as_ssz_bytes();
