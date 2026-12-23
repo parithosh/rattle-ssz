@@ -38,7 +38,7 @@ def twin(t, p):
     if name in ('BitList', 'BitVector'): return f'ssz::{name}<typenum::U{size()}>'
     if name == 'Prog':
         inner, rest = args[0]
-        if inner == 'BitList': return 'ssz::ProgressiveBitList'
+        if inner == 'BitList': return f'ssz::LimitedProgressiveBitList<typenum::U{rest[-2 + p][0]}>'
         item = 'u8' if inner == 'ByteList' else twin(rest[0], p)
         return f'Progressive<{item}, {rest[-2 + p][0]}>'
     if name == 'View': return args[0][0].removesuffix('Fields')

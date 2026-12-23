@@ -1469,7 +1469,7 @@ pub mod gloas_minimal {
     impl Make for AttesterSlashing { fn make(r: &mut Rng) -> Self { AttesterSlashing { f0: Make::make(r), f1: Make::make(r) } } }
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
     #[tree_hash(struct_behaviour = "progressive_container", active_fields(1, 1, 1, 1))]
-    pub struct Attestation { pub f0: ssz::ProgressiveBitList, pub f1: AttestationData, pub f2: [u8; 96], pub f3: ssz::BitVector<typenum::U4> }
+    pub struct Attestation { pub f0: ssz::LimitedProgressiveBitList<typenum::U8192>, pub f1: AttestationData, pub f2: [u8; 96], pub f3: ssz::BitVector<typenum::U4> }
     impl Make for Attestation { fn make(r: &mut Rng) -> Self { Attestation { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r) } } }
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
     pub struct DepositData { pub f0: [u8; 48], pub f1: [u8; 32], pub f2: u64, pub f3: [u8; 96] }
@@ -1651,10 +1651,10 @@ pub mod gloas_minimal {
     pub struct DataColumnsByRootIdentifier { pub f0: [u8; 32], pub f1: List<u64, 128> }
     impl Make for DataColumnsByRootIdentifier { fn make(r: &mut Rng) -> Self { DataColumnsByRootIdentifier { f0: Make::make(r), f1: Make::make(r) } } }
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
-    pub struct PartialDataColumnSidecar { pub f0: ssz::ProgressiveBitList, pub f1: Progressive<[u8; 2048], 4096>, pub f2: Progressive<[u8; 48], 4096> }
+    pub struct PartialDataColumnSidecar { pub f0: ssz::LimitedProgressiveBitList<typenum::U4096>, pub f1: Progressive<[u8; 2048], 4096>, pub f2: Progressive<[u8; 48], 4096> }
     impl Make for PartialDataColumnSidecar { fn make(r: &mut Rng) -> Self { PartialDataColumnSidecar { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
-    pub struct PartialDataColumnPartsMetadata { pub f0: ssz::ProgressiveBitList, pub f1: ssz::ProgressiveBitList }
+    pub struct PartialDataColumnPartsMetadata { pub f0: ssz::LimitedProgressiveBitList<typenum::U4096>, pub f1: ssz::LimitedProgressiveBitList<typenum::U4096> }
     impl Make for PartialDataColumnPartsMetadata { fn make(r: &mut Rng) -> Self { PartialDataColumnPartsMetadata { f0: Make::make(r), f1: Make::make(r) } } }
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
     pub struct PartialDataColumnGroupID { pub f0: [u8; 32], pub f1: u64 }
@@ -1714,7 +1714,7 @@ pub mod gloas_mainnet {
     impl Make for AttesterSlashing { fn make(r: &mut Rng) -> Self { AttesterSlashing { f0: Make::make(r), f1: Make::make(r) } } }
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
     #[tree_hash(struct_behaviour = "progressive_container", active_fields(1, 1, 1, 1))]
-    pub struct Attestation { pub f0: ssz::ProgressiveBitList, pub f1: AttestationData, pub f2: [u8; 96], pub f3: ssz::BitVector<typenum::U64> }
+    pub struct Attestation { pub f0: ssz::LimitedProgressiveBitList<typenum::U131072>, pub f1: AttestationData, pub f2: [u8; 96], pub f3: ssz::BitVector<typenum::U64> }
     impl Make for Attestation { fn make(r: &mut Rng) -> Self { Attestation { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r) } } }
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
     pub struct DepositData { pub f0: [u8; 48], pub f1: [u8; 32], pub f2: u64, pub f3: [u8; 96] }
@@ -1896,10 +1896,10 @@ pub mod gloas_mainnet {
     pub struct DataColumnsByRootIdentifier { pub f0: [u8; 32], pub f1: List<u64, 128> }
     impl Make for DataColumnsByRootIdentifier { fn make(r: &mut Rng) -> Self { DataColumnsByRootIdentifier { f0: Make::make(r), f1: Make::make(r) } } }
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
-    pub struct PartialDataColumnSidecar { pub f0: ssz::ProgressiveBitList, pub f1: Progressive<[u8; 2048], 4096>, pub f2: Progressive<[u8; 48], 4096> }
+    pub struct PartialDataColumnSidecar { pub f0: ssz::LimitedProgressiveBitList<typenum::U4096>, pub f1: Progressive<[u8; 2048], 4096>, pub f2: Progressive<[u8; 48], 4096> }
     impl Make for PartialDataColumnSidecar { fn make(r: &mut Rng) -> Self { PartialDataColumnSidecar { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
-    pub struct PartialDataColumnPartsMetadata { pub f0: ssz::ProgressiveBitList, pub f1: ssz::ProgressiveBitList }
+    pub struct PartialDataColumnPartsMetadata { pub f0: ssz::LimitedProgressiveBitList<typenum::U4096>, pub f1: ssz::LimitedProgressiveBitList<typenum::U4096> }
     impl Make for PartialDataColumnPartsMetadata { fn make(r: &mut Rng) -> Self { PartialDataColumnPartsMetadata { f0: Make::make(r), f1: Make::make(r) } } }
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
     pub struct PartialDataColumnGroupID { pub f0: [u8; 32], pub f1: u64 }

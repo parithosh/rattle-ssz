@@ -50,10 +50,10 @@ impl<N: typenum::Unsigned + Clone> Make for ssz::BitList<N> {
         x
     }
 }
-impl Make for ssz::ProgressiveBitList {
+impl<N: typenum::Unsigned + Clone> Make for ssz::LimitedProgressiveBitList<N> {
     fn make(r: &mut Rng) -> Self {
-        let n = r.below(1500);
-        let mut x = Self::with_capacity(n);
+        let n = r.below(N::to_usize().min(1500) + 1);
+        let mut x = Self::with_capacity(n).unwrap();
         for i in 0..n { x.set(i, r.below(2) == 1).unwrap(); }
         x
     }
@@ -144,7 +144,8 @@ fn change(r: &mut Rng, bytes: &[u8], ops: u64) -> Vec<u8> {
             2 if ops & 4 != 0 => b.insert(at, r.next() as u8),
             3 if ops & 8 != 0 && !b.is_empty() => { b.remove(at); }
             4 if ops & 16 != 0 => b.truncate(at),
-            5 if ops & 32 != 0 => b.extend((0..1 + r.below(40)).map(|_| 0u8)),
+            // A few zeros, or enough ones to take the last list past its limit.
+            5 if ops & 32 != 0 => { let (n, x) = if r.below(2) == 0 { (1 + r.below(40), 0) } else { let most = 1 << (6 + r.below(12)); (r.below(most), 1) }; b.resize(b.len() + n, x) }
             // A word that looks like an offset, moved a little.
             6 if ops & 64 != 0 && b.len() >= 4 => {
                 let at = at.min(b.len() - 4);
@@ -195,7 +196,7 @@ fn check<T: Make + Clone + PartialEq + std::fmt::Debug + ssz::Encode + ssz::Deco
     };
     let seed = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
     for run in 0..runs {
-        let mut r = Rng(seed.wrapping_add(run as u64 * 0x9e37_79b9_7f4a_7c15) | 1);
+        let mut r = Rng(seed.wrapping_add((run as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1);
         let value = T::make(&mut r);
         let bytes = value.as_ssz_bytes();
         assert_eq!(T::from_ssz_bytes(&bytes).as_ref(), Ok(&value), "TWIN-ROUNDTRIP {name}: run {run}");
@@ -281,7 +282,7 @@ impl Make for Plain {
 #[test]
 fn cached_lists_are_fields() {
     for run in 0..200u64 {
-        let mut r = Rng(run * 0x9e37_79b9_7f4a_7c15 | 1);
+        let mut r = Rng(run.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut plain = Plain::make(&mut r);
         let mut cached = Cached::from_ssz_bytes(&plain.as_ssz_bytes()).unwrap();
         // Each run has each operation with even odds.

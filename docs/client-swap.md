@@ -68,6 +68,10 @@ second one makes the same 361,775 random edits to our lists and to milhouse's an
 both roots after each. The state after a real mainnet block, and the state 32 slots and an epoch later, are byte for
 byte the unmodified client's.
 
+Lighthouse pins the vectors of v1.7.0-beta.4. The final v1.7.0 limits Gloas's bit lists, which that draft didn't, and
+Lighthouse's `ProgressiveBitList` has no limit. A client on v1.7.0 needs
+[our type with one](client-api.md#attributes), or one of its own.
+
 Another run, before the derives and with the same lists, covered the rest of the node. Lighthouse's `store` and `network`
 tests pass. One `beacon_chain` test fails, because it expects a write to a list to wait until it is applied, and ours
 applies at once. Without that one check it passes. Two nodes, one plain and one on our lists, followed

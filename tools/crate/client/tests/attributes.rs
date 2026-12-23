@@ -146,6 +146,22 @@ fn progressive_containers() {
     assert_eq!(Sparse { a: 3, c: 5 }.tree_hash_root(), mix_in_active_fields(&root, active));
 }
 
+/// The limit decides which bytes are valid, and nothing else.
+#[test]
+fn a_progressive_bit_list_has_its_limit() {
+    type Limited = ssz::LimitedProgressiveBitList<typenum::U300>;
+    for n in [0, 1, 255, 256, 257, 299, 300] {
+        let mut free = ssz::ProgressiveBitList::with_capacity(n);
+        for i in (0..n).step_by(3) { free.set(i, true).unwrap(); }
+        let limited = Limited::from_ssz_bytes(&free.as_ssz_bytes()).unwrap();
+        assert_eq!(limited.len(), n);
+        assert_eq!(limited.as_ssz_bytes(), free.as_ssz_bytes());
+        assert_eq!(limited.tree_hash_root(), free.tree_hash_root());
+    }
+    assert!(Limited::from_ssz_bytes(&ssz::ProgressiveBitList::with_capacity(301).as_ssz_bytes()).is_err());
+    assert!(Limited::with_capacity(301).is_err());
+}
+
 #[test]
 fn errors_say_what_is_wrong() {
     let e = |bytes: &[u8]| Lists::from_ssz_bytes(bytes).unwrap_err();

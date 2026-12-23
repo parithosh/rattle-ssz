@@ -1,5 +1,5 @@
 // From ethereum_ssz 0.10.4 (sigp/ethereum_ssz 974f78f), Apache License 2.0. Changed: nothing.
-use crate::{Bitfield, Fixed, Progressive, Variable};
+use crate::{Bitfield, Fixed, LimitedProgressiveBitList, Progressive, Variable};
 use context_deserialize::ContextDeserialize;
 use serde::{
     de::{Deserializer, Error},
@@ -41,4 +41,8 @@ impl<'de, C> ContextDeserialize<'de, C> for Bitfield<Progressive> {
         Bitfield::<Progressive>::deserialize(deserializer)
             .map_err(|e| D::Error::custom(format!("{:?}", e)))
     }
+}
+
+impl<'de, C, N: Unsigned + Clone> ContextDeserialize<'de, C> for LimitedProgressiveBitList<N> {
+    fn context_deserialize<D: Deserializer<'de>>(deserializer: D, _context: C) -> Result<Self, D::Error> { Self::deserialize(deserializer) }
 }

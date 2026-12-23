@@ -57,6 +57,23 @@ use rattle_ssz_derive::{Decode, Encode, TreeHash};
 | Field | `ssz(skip_serializing, skip_deserializing)`, `tree_hash(skip_hashing)` | Left out, and taken from `Default` |
 | | `ssz(with = "module")` | `module::encode` and `module::decode` do the work |
 
+**Give Gloas's bit lists their limit.** `ssz::ProgressiveBitList` is upstream's type and has none, so it accepts any
+length. The consensus specs limit both of Gloas's: `AggregationBits` to 131,072 bits, 8,192 under minimal, and
+`CellsBitList` to 4,096. A client must refuse a longer one, so declare the field with ours:
+
+```rust
+#[derive(Encode, Decode, TreeHash)]
+#[tree_hash(struct_behaviour = "progressive_container", active_fields(1, 1, 1, 1))]
+struct Attestation {
+    aggregation_bits: ssz::LimitedProgressiveBitList<typenum::U131072>,
+    …
+}
+```
+
+It holds a `BitList<N>` and has its methods. In `ssz_types`, a `ProgressiveVariableList<T>` without its second argument
+has no limit either. A port that keeps upstream's types keeps what they accept: Lighthouse v8.3.3 follows
+v1.7.0-beta.4, which had no limit on these bit lists, so its decoder accepts any length with and without rattle-ssz.
+
 A type with its own codec implements the traits by hand, as before. `TreeHash` has one method more than upstream's,
 `tree_hash_node`, which plans the type's tree as part of the tree around it, so that all of a block's pairs hash in
 batches. Its default is right for every type; derived types and lists override it.
@@ -130,7 +147,8 @@ One thing differs on purpose: encoding a value of 4 GiB or more panics. Upstream
 | Containers and items of one width are checked for length, then cut in order | Accept or read the wrong bytes |
 | Lists pass their own limit to the tree, and their own length to the mix-in | Give a wrong root |
 | Numbers, booleans and byte arrays are read, written and packed | Give a wrong value |
-| The bit field types, which are upstream's own code | Give wrong bits |
+| The bit field types, which are upstream's own code, and `LimitedProgressiveBitList` around one | Give wrong bits, or accept too many |
+| Each field's type has the specification's limit, which the client writes | Accept what must be refused |
 | `glue.rs` opens the proved functions, with one loop of its own that splits long lists into parts | Give a wrong root |
 | `tree_hash_schema` says how a record's bytes hash. The derive leaves it out if a field has an `ssz` attribute or is skipped, and its width is checked | Give a wrong root from a cached list |
 | `list_item!` and `Held` pass a type's traits on to the proved lists | Give wrong bytes or a wrong root |
@@ -142,8 +160,9 @@ rattle-ssz has 307 containers as proved structs, each for two presets.
 [twins.py](../tools/crate/twins.py) reads their schemas and writes a derived twin of each.
 [The test](../tools/crate/client/tests/containers.rs) gives both the same bytes: random values, the consensus specs'
 vectors, and changed copies of both. The verdict, the bytes and the root must agree. Each input also goes through the
-proved struct as a field of a derived type, and twins of a fixed length go into cached lists that are then edited. A run with the vectors covers
-1,039,888 inputs, 422,569 of them refused by both.
+proved struct as a field of a derived type, and twins of a fixed length go into cached lists that are then edited. Some
+changes take a list past its limit. A run with the v1.7.0 vectors, whose `ssz_limit` cases test Gloas's limits, covers
+1,040,584 inputs, 422,933 of them refused by both.
 
 ```sh
 cd OUT/client

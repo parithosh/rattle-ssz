@@ -281,9 +281,13 @@ impl TreeHash for Bitfield<Progressive> {
     not_packed!(List);
     fn tree_hash_root(&self) -> Hash256 { hash_root(self.as_slice().len(), |h| self.tree_hash_node(h)) }
     fn tree_hash_node(&self, h: &mut Hasher) -> Node {
-        // An empty one still holds a byte.
-        let bytes = if self.is_empty() { &[] } else { self.as_slice() };
-        let node = h.progressive_bytes(bytes);
-        h.mix_in_length(node, self.len())
+        progressive_bits(self.as_slice(), self.len(), h)
     }
+}
+
+/// The node of a progressive bit list of `len` bits in these bytes.
+pub(crate) fn progressive_bits(bytes: &[u8], len: usize, h: &mut Hasher) -> Node {
+    // An empty one still holds a byte.
+    let node = h.progressive_bytes(if len == 0 { &[] } else { bytes });
+    h.mix_in_length(node, len)
 }

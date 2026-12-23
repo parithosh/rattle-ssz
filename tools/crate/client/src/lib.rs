@@ -46,6 +46,7 @@ mod try_from_iter;
 mod union_selector;
 
 pub use bitfield::bitvector_dynamic::{BitVectorDynamic, Dynamic};
+pub use bitfield::limited::LimitedProgressiveBitList;
 pub use bitfield::progressive::{Progressive, ProgressiveBitList};
 #[doc(hidden)]
 pub use bitfield::{BitList, BitVector, Bitfield, BitfieldBehaviour, Error as BitfieldError, Fixed, Variable};
