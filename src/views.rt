@@ -6,7 +6,7 @@
 
 ghost { use Rattle.ssz.specs.Views };
 ghost { from std.List use map };
-use crate::expr::{copy_bytes, copy_mask, same};
+use crate::expr::{copy_bytes, copy_mask, copy_schema, same};
 use crate::{Error, Schema, Value};
 
 /// The field names of a schema. `Fields` names a container's fields in order, with the names of each
@@ -247,5 +247,57 @@ pub fn reencode_strict(from: &Schema, from_names: &Names, bytes: &[u8], to: &Sch
         Err(e) => return Err(e),
     };
     let Some(view) = project_strict(from_names, &value, to, to_names) else { return Err(Error::Type); };
+    to.encode(&view)
+}
+
+// ---- Views of progressive containers and lists
+
+/// The schema with each progressive container and list as the plain one it wraps. A progressive value is the same
+/// `Value::Sequence` as a plain one, so `project` onto this schema gives a value of the progressive one.
+#[total]
+pub fn plain(schema: &Schema) -> Schema
+    ensures { result ≡ Views.plain schema.now }
+{
+    match schema {
+        Schema::Vector(item, n) => Schema::Vector(Box::new(plain(item)), *n),
+        Schema::List(item, n) => Schema::List(Box::new(plain(item)), *n),
+        Schema::Container(fields) => Schema::Container(plain_fields(fields)),
+        Schema::Progressive(item, _) => plain(item),
+        _ => copy_schema(schema),
+    }
+}
+
+#[total]
+fn plain_fields(mut fields: &[Schema]) -> Vec<Schema>
+    ensures { result ≡ Views.plain_list fields.now }
+{
+    let mut out = Vec::new();
+    while !fields.is_empty() {
+        let (field, rest) = fields.split_first().unwrap();
+        out.push(plain(field));
+        fields = rest;
+    }
+    out
+}
+
+/// `project_strict` for a target that may have progressive containers and lists: `Fields` names a progressive
+/// container's fields in the order of its slots, and `Items` the parts of a progressive list's items.
+#[total]
+pub fn project_view(from: &Names, value: &Value, to: &Schema, names: &Names) -> Option<Value>
+    ensures { result ≡ Views.project_view from.now value.now to.now names.now }
+{
+    project_strict(from, value, &plain(to), names)
+}
+
+/// `reencode_strict` for schemas that may have progressive containers and lists, as Gloas's blocks do.
+#[total]
+pub fn reencode_view(from: &Schema, from_names: &Names, bytes: &[u8], to: &Schema, to_names: &Names) -> Result<Vec<u8>, Error>
+    ensures { elim result [ Ok out ↦ Views.ReencodesView from.now from_names.now bytes.now to.now to_names.now out | Err e ↦ (out : List ℕ) → Views.ReencodesView from.now from_names.now bytes.now to.now to_names.now out → ⊥ ] }
+{
+    let value = match from.decode(bytes) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let Some(view) = project_view(from_names, &value, to, to_names) else { return Err(Error::Type); };
     to.encode(&view)
 }

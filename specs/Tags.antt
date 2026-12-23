@@ -1,0 +1,286 @@
+-- Sizes as dynamic-ssz's `dynssz-size`, `dynssz-max` and `dynssz-bitsize` tags have them, and schemas made of them.
+-- It differs from specs/Expr.antt, which reads the integer arithmetic of consensus-specs presets, in four ways:
+--   * a value is an exact fraction, rounded up once at the end, so `7/2*2` is 7 and `(BITS+7)/8*2` never loses a part;
+--   * `%` is there, on whole numbers;
+--   * a name or a group may carry a default, `NAME:8`, which stands in when it is undefined or 0;
+--   * a constant that is missing makes the size unknown, which is no error: the tag's static size stands in.
+-- An intermediate numerator or denominator from 2 ^ 128 up fails, where dynamic-ssz goes on with larger integers.
+from Prim.Native.Nat use ℕ, zero, suc, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use ltb, leb, eqb
+from native.List use length, take, drop
+from native.Nat use div-add-mod, mod-lt
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Path use ◌≡◌, refl, ap, sym
+from std.Bool use Bool, true, false, ◌&&◌, ◌||◌, cond, not
+from std.Option use Option, some, none
+from package.Rattle.ssz.specs use Schema, list_of, vector_of, byte_list, byte_vector, bit_list, bit_vector, container, no_fields, field, members
+from package.Rattle.ssz.specs use progressive_of, union_of, compatible_union, choices
+from package.Rattle.ssz.specs.Expr use Env, spaces, is_digit, is_letter, word_len, lookup, digits, close, is_sum_op, is_product_op, shallow, fuel
+
+-- A fraction: whether every name in it was defined, whether it is negative, its numerator and its denominator. An
+-- undefined name reads as 0, and what is computed from it stays unknown.
+pub data Number : Type 0 where
+    number : Bool → Bool → ℕ → ℕ → Number
+
+abbrev pub whole : ℕ → Number
+whole n = number true false n 1
+
+abbrev pub undefined : Number
+undefined = number false false 0 1
+
+abbrev pub wide : ℕ → Bool
+wide n = ltb n (2 ^ 128)
+
+abbrev pub differ : Bool → Bool → Bool
+differ a b = cond a (not b) b
+
+abbrev pub negate : Number → Number
+negate (number k n a b) = number k (not n) a b
+
+abbrev pub plus : Number → Number → Option Number
+plus (number k n a b) (number l m c d) =
+    cond (wide (a * d) && (wide (c * b) && (wide (b * d) && wide (a * d + c * b))))
+        (cond (differ n m)
+            (cond (leb (c * b) (a * d))
+                (some (number (k && l) n (a * d - c * b) (b * d)))
+                (some (number (k && l) m (c * b - a * d) (b * d))))
+            (some (number (k && l) n (a * d + c * b) (b * d))))
+        none
+
+abbrev pub times : Number → Number → Option Number
+times (number k n a b) (number l m c d) =
+    cond (wide (a * c) && wide (b * d)) (some (number (k && l) (differ n m) (a * c) (b * d))) none
+
+-- Dividing by 0 fails, unless the 0 is an undefined name's: the result is then unknown.
+abbrev pub quotient : Number → Number → Option Number
+quotient x (number l m zero d) = cond l none (some undefined)
+quotient (number k n a b) (number l m (suc c) d) = times (number k n a b) (number l m d (suc c))
+
+-- The remainder is never negative, as Go's `big.Int.Mod` has it.
+abbrev pub rest_of : Bool → ℕ → ℕ → ℕ
+rest_of n a c = cond (n && not (eqb (a % c) 0)) (c - a % c) (a % c)
+
+abbrev pub remainder : Number → Number → Option Number
+remainder x (number l m zero d) = cond l none (some undefined)
+remainder (number k n a b) (number l m (suc c) d) =
+    cond (eqb (a % b) 0 && eqb (suc c % d) 0) (some (number (k && l) false (rest_of n (a / b) (suc c / d)) 1)) none
+
+-- The operator with this character on two values: + - * / and, for any other, %.
+abbrev pub operate : ℕ → Number → Number → Option Number
+operate op x y = cond (eqb op 43) (plus x y)
+    (cond (eqb op 45) (plus x (negate y))
+    (cond (eqb op 42) (times x y)
+    (cond (eqb op 47) (quotient x y) (remainder x y))))
+
+-- The least whole number that is not below the fraction, when that is a `u64`.
+abbrev pub ceiling : ℕ → ℕ → ℕ
+ceiling a b = a / b + cond (eqb (a % b) 0) 0 1
+
+abbrev pub rounded : Number → Option ℕ
+rounded (number k n a b) = cond (n && not (eqb a 0)) none (cond (ltb (ceiling a b) (2 ^ 64)) (some (ceiling a b)) none)
+
+-- `value:n`: the value rounded up, or n when it is unknown or 0.
+abbrev pub defaulted : Number → ℕ → Option Number
+defaulted (number k f a b) n = cond (not k || eqb a 0) (some (whole n))
+    (elim (rounded (number k f a b)) [ none ↦ none | some q ↦ some (whole q) ])
+
+abbrev pub Read : Type 0
+Read = Option (Number × ℕ)
+
+-- What a reader in the code gives for model result m on text t: the same value and count, within t.
+abbrev pub Gives : Read → List ℕ → Read → Type 0
+Gives m t r = elim r [ none ↦ m ≡ none | some p ↦ (m ≡ some p) × (p.1 ≤ length t) ]
+
+-- After the `:` at the front of `rest`'s text, whose first k characters went before it: spaces and the default.
+abbrev pub default_at : Number → ℕ → List ℕ → Read
+default_at v k rest = elim (digits 0 (drop (spaces rest) rest)) [
+  | none ↦ none
+  | some q ↦ cond (eqb q.1 0) none (elim (defaulted v q.0) [ none ↦ none | some w ↦ some (w, k + spaces rest + q.1) ]) ]
+
+-- After k characters, a default for the value read so far, if one follows.
+abbrev pub with_default : Number → ℕ → List ℕ → Read
+with_default v k cs = elim (drop (k + spaces (drop k cs)) cs) [
+  | [] ↦ some (v, k)
+  | c ∷ rest ↦ cond (eqb c 58) (default_at v (k + spaces (drop k cs) + 1) rest) (some (v, k)) ]
+
+abbrev pub is_term_op : ℕ → Bool
+is_term_op c = is_product_op c || eqb c 37
+
+-- The parsers of specs/Expr.antt over fractions:
+--   sum     = product (("+" | "-") product)*
+--   product = factor (("*" | "/" | "%") factor)*
+--   factor  = (number | name | "(" sum ")") [":" number]
+abbrev mutual
+  pub sum : ℕ → Env → List ℕ → Read
+  sum zero env cs = none
+  sum (suc f) env cs = elim (product f env cs) [ none ↦ none | some p ↦ sums f env p.0 p.1 cs ]
+
+  pub sums : ℕ → Env → Number → ℕ → List ℕ → Read
+  sums zero env acc k cs = none
+  sums (suc f) env acc k cs = elim (drop (k + spaces (drop k cs)) cs) [
+    | [] ↦ some (acc, k)
+    | c ∷ rest ↦ cond (is_sum_op c)
+        (elim (product f env rest) [
+          | none ↦ none
+          | some q ↦ elim (operate c acc q.0) [
+              | none ↦ none
+              | some v ↦ sums f env v (k + spaces (drop k cs) + 1 + q.1) cs ] ])
+        (some (acc, k)) ]
+
+  pub product : ℕ → Env → List ℕ → Read
+  product zero env cs = none
+  product (suc f) env cs = elim (factor f env cs) [ none ↦ none | some p ↦ products f env p.0 p.1 cs ]
+
+  pub products : ℕ → Env → Number → ℕ → List ℕ → Read
+  products zero env acc k cs = none
+  products (suc f) env acc k cs = elim (drop (k + spaces (drop k cs)) cs) [
+    | [] ↦ some (acc, k)
+    | c ∷ rest ↦ cond (is_term_op c)
+        (elim (factor f env rest) [
+          | none ↦ none
+          | some q ↦ elim (operate c acc q.0) [
+              | none ↦ none
+              | some v ↦ products f env v (k + spaces (drop k cs) + 1 + q.1) cs ] ])
+        (some (acc, k)) ]
+
+  pub factor : ℕ → Env → List ℕ → Read
+  factor zero env cs = none
+  factor (suc f) env cs = elim (drop (spaces cs) cs) [
+    | [] ↦ none
+    | c ∷ rest ↦ cond (eqb c 40)
+        (elim (sum f env rest) [
+          | none ↦ none
+          | some q ↦ elim (close 0 (spaces cs + 1 + q.1) cs) [ none ↦ none | some e ↦ with_default q.0 e.1 cs ] ])
+        (cond (is_digit c)
+            (elim (digits 0 (c ∷ rest)) [ none ↦ none | some q ↦ with_default (whole q.0) (spaces cs + q.1) cs ])
+            (cond (is_letter c)
+                (with_default (elim (lookup (take (word_len (c ∷ rest)) (c ∷ rest)) env) [ none ↦ undefined | some v ↦ whole v ])
+                    (spaces cs + word_len (c ∷ rest)) cs)
+                none)) ]
+
+-- What a size expression reads as: a size, unknown because a constant is missing, or no size at all.
+pub data Reading : Type 0 where
+    value : ℕ → Reading
+    unknown : Reading
+    bad : Reading
+
+abbrev pub settle : Number → Reading
+settle (number k n a b) = cond k (elim (rounded (number k n a b)) [ none ↦ bad | some q ↦ value q ]) unknown
+
+abbrev pub read : Env → List ℕ → Reading
+read env cs = cond (shallow 0 cs)
+  (elim (sum (fuel cs) env cs) [
+    | none ↦ bad
+    | some p ↦ cond (eqb (p.1 + spaces (drop p.1 cs)) (length cs)) (settle p.0) bad ])
+  bad
+
+-- `ceiling a b` is a / b rounded up: b times it reaches a, and b times anything less does not.
+pub ceiling_reaches : (a b : ℕ) → 0 < b → a ≤ b * ceiling a b
+ceiling_reaches a b pos = grind (div-add-mod a b, mod-lt a pos)
+
+pub ceiling_least : (a b n : ℕ) → 0 < b → a ≤ b * n → ceiling a b ≤ n
+ceiling_least a b n pos up = grind (div-add-mod a b, mod-lt a pos)
+
+-- ---- Sizes: a tag's static size, its expression, or both.
+
+pub data Size : Type 0 where
+    fixed_size : ℕ → Size
+    named_size : List ℕ → Size
+    named_or : List ℕ → ℕ → Size
+
+abbrev pub fits_in : ℕ → ℕ → Option ℕ
+fits_in bits n = cond (ltb n (2 ^ bits)) (some n) none
+
+-- An expression that is unknown or 0 leaves the static size, and with none there is no size.
+abbrev pub size : ℕ → Env → Size → Option ℕ
+size bits env (fixed_size n) = some n
+size bits env (named_size e) = elim (read env e) [ value n ↦ cond (eqb n 0) none (fits_in bits n) | unknown ↦ none | bad ↦ none ]
+size bits env (named_or e d) = elim (read env e) [ value n ↦ cond (eqb n 0) (some d) (fits_in bits n) | unknown ↦ some d | bad ↦ none ]
+
+-- ---- Schemas whose sizes are tags. Fields and options chain, as in `Schema`.
+
+pub data Tagged : Type 0 where
+    exact : Schema → Tagged
+    tagged_list : Tagged → Size → Tagged
+    tagged_vector : Tagged → Size → Tagged
+    tagged_byte_list : Size → Tagged
+    tagged_byte_vector : Size → Tagged
+    tagged_bit_list : Size → Tagged
+    tagged_bit_vector : Size → Tagged
+    tagged_container : Tagged → Tagged
+    tagged_progressive : Tagged → List Bool → Tagged
+    tagged_union : Tagged → Tagged
+    tagged_compatible : Tagged → Tagged
+    no_parts : Tagged
+    part : ℕ → Tagged → Tagged → Tagged
+
+abbrev pub parts : List Tagged → Tagged
+parts [] = no_parts
+parts (t ∷ ts) = part 0 t (parts ts)
+
+abbrev pub options : List (ℕ × Tagged) → Tagged
+options [] = no_parts
+options (o ∷ os) = part o.0 o.1 (options os)
+
+abbrev pub tagged_size : Tagged → ℕ
+tagged_size (tagged_list t _) = suc (tagged_size t)
+tagged_size (tagged_vector t _) = suc (tagged_size t)
+tagged_size (tagged_container t) = suc (tagged_size t)
+tagged_size (tagged_progressive t _) = suc (tagged_size t)
+tagged_size (tagged_union t) = suc (tagged_size t)
+tagged_size (tagged_compatible t) = suc (tagged_size t)
+tagged_size (part _ t ts) = suc (tagged_size t + tagged_size ts)
+tagged_size _ = 1
+
+abbrev pub sized : (ℕ → Schema) → ℕ → Env → Size → Option Schema
+sized make bits env e = elim (size bits env e) [ none ↦ none | some n ↦ some (make n) ]
+
+abbrev pub made : (Schema → Schema) → Option Schema → Option Schema
+made make o = elim o [ none ↦ none | some s ↦ some (make s) ]
+
+abbrev pub then_part : ℕ → Schema → Option Schema → Option Schema
+then_part i s o = elim o [ none ↦ none | some ss ↦ some (field i s ss) ]
+
+-- The schema with every size read, or none when one has no size or doesn't fit a `usize` of `bits` bits.
+abbrev pub resolve : ℕ → Env → Tagged → Option Schema
+resolve bits env (exact s) = some s
+resolve bits env (tagged_list t e) = elim (resolve bits env t) [ none ↦ none | some s ↦ sized (list_of s) bits env e ]
+resolve bits env (tagged_vector t e) = elim (resolve bits env t) [ none ↦ none | some s ↦ sized (vector_of s) bits env e ]
+resolve bits env (tagged_byte_list e) = sized byte_list bits env e
+resolve bits env (tagged_byte_vector e) = sized byte_vector bits env e
+resolve bits env (tagged_bit_list e) = sized bit_list bits env e
+resolve bits env (tagged_bit_vector e) = sized bit_vector bits env e
+resolve bits env (tagged_container ts) = made container (resolve bits env ts)
+resolve bits env (tagged_progressive t mask) = made (λ s. progressive_of s mask) (resolve bits env t)
+resolve bits env (tagged_union ts) = made union_of (resolve bits env ts)
+resolve bits env (tagged_compatible ts) = made compatible_union (resolve bits env ts)
+resolve bits env no_parts = some no_fields
+resolve bits env (part i t ts) = elim (resolve bits env t) [ none ↦ none | some s ↦ then_part i s (resolve bits env ts) ]
+
+-- Options already resolved, in front of the rest.
+abbrev pub join : List (ℕ × Schema) → Schema → Schema
+join [] rest = rest
+join (o ∷ os) rest = field o.0 o.1 (join os rest)
+
+pub join_snoc : (xs : List (ℕ × Schema)) (i : ℕ) (s r : Schema) → join (xs ++ [ (i, s) ]) r ≡ join xs (field i s r)
+join_snoc [] i s r = refl
+join_snoc (x ∷ xs) i s r = ap (field x.0 x.1) (join_snoc xs i s r)
+
+pub join_choices : (xs : List (ℕ × Schema)) → join xs no_fields ≡ choices xs
+join_choices [] = refl
+join_choices (x ∷ xs) = ap (field x.0 x.1) (join_choices xs)
+
+abbrev pub joined : List (ℕ × Schema) → Option Schema → Option Schema
+joined out o = made (join out) o
+
+pub join_step : (o : Option Schema) (out : List (ℕ × Schema)) (i : ℕ) (s : Schema) → joined out (then_part i s o) ≡ joined (out ++ [ (i, s) ]) o
+join_step none out i s = refl
+join_step (some r) out i s = ap some (sym (join_snoc out i s r))
+
+pub map_snoc : {A B : Type 0} (f : A → B) (xs : List A) (x : A) → map f (xs ++ [ x ]) ≡ map f xs ++ [ f x ]
+map_snoc f [] x = refl
+map_snoc f (y ∷ ys) x = ap (f y ∷◌) (map_snoc f ys x)
+
+pub members_choices : (ss : List Schema) → choices (map (λ s. (0, s)) ss) ≡ members ss
+members_choices [] = refl
+members_choices (s ∷ ss) = ap (field 0 s) (members_choices ss)

@@ -7,7 +7,8 @@ sequences, vectors, lists, containers, progressive layouts and tagged unions.
 `hash_tree_root` uses SHA-256. `prove` and `prove_many` take generalized indices.
 `Schema` carries no field names, so a compatible union's options are checked by
 type and layout alone: the caller checks that fields at one slot share a name.
-This prototype does not implement Go code generation or tag expressions.
+It has no Go code generation. [src/tags.rt](../src/tags.rt) has dynamic-ssz's tag
+expressions.
 
 For schemas without legacy unions, `schema.unpack(&bytes)`
 returns an owned `Packed` record. It validates offsets, sizes, booleans and bit
@@ -125,12 +126,19 @@ the loops to the mathematical recurrences.
   counts fit in the 64-bit length mix-in). `progressive_layout_binding` proves
   that two valid progressive containers with equal roots have equal active-field
   masks or yield a `Collision`.
+- [`Schema::generalized_index`](../src/paths.rt) turns a schema path (field,
+  element, length, active fields, selector or union payload) into its
+  generalized index. Its contract: the index is the model's
+  `get_generalized_index`; `Error::Type` means that the schema has no such
+  part, and `Error::Overflow` that the index needs more than 64 bits.
+  `Schema::named_index` does the same for paths that name fields, with the
+  names of `views::Names`.
 - AnTT's `get_generalized_index` maps schema paths to mathematical indices.
   `schema_multiproof_sound` connects the resulting directions to tree lookup.
   Callers still need to establish actual list membership and the active union
   selector. An index can identify a packed chunk or a padding position.
-  `deep_list_present` exhibits a valid position at 2^64, outside the current
-  `u64` API. A `u64` proof has at most 63 siblings.
+  `deep_list_present` exhibits a valid position at 2^64, which
+  `generalized_index` refuses as an overflow. A `u64` proof has at most 63 siblings.
 - The [Deneb constructors](../src/deneb.rt) produce the signed block and state
   schemas for both presets in [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0).
   [The extractor](../tools/deneb.py) reads ordered container fields and preset
@@ -188,24 +196,37 @@ the loops to the mathematical recurrences.
   the headline binding. `compatible_refines` shows our compatibility rule
   implies EthLib's `isCompatible` on valid schemas, given one name per field
   slot (`Slotted`, which the canonical naming meets); progressive-container
-  fields are named by slot, as EIP-8016 compares them. That is one direction
-  only: `converse_fails` shows a `Shared` union of a bool and a uint16 that
-  EthLib finds compatible with itself and our rule does not (it is not
-  `Valid`); whether the converse holds on valid schemas is not proved. Our
+  fields are named by slot, as EIP-8016 compares them. `compatible_back` is
+  the converse, so on valid schemas the two rules give one answer
+  (`compatible_exact`; `compatible_exact_covered` with progressive byte
+  lists). Validity matters: `converse_fails` shows a `Shared`
+  union of a bool and a uint16, which is not `Valid`, that EthLib finds
+  compatible with itself and our rule does not. Compatibility isn't
+  transitive: `compatible_not_transitive` has EthLib's three containers. Our
   rule is symmetric on every schema (`compatible_symmetric`) and reflexive on
   every valid one (`compatible_reflexive`, both in
   [specs/CompatLaws.antt](../specs/CompatLaws.antt)). A legacy union is
   compatible only with itself, option for option. Compatible unions have no
   default.
-- [Electra, Fulu and Gloas constructors](../src/forks.rt) produce every container
-  reachable from `BeaconBlock`, `SignedBeaconBlock` and `BeaconState` for both
-  presets, and Gloas's execution payload envelopes, from
+- [Electra, Fulu and Gloas constructors](../src/forks.rt) produce, for both
+  presets, every container of
   [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0)
-  by [the extractor](../tools/forks.py). A progressive list without a limit takes
-  `usize::MAX`. `tools/check-forks.sh` runs v1.7.0's `ssz_static` fixtures of
-  every container we generate, 17,826 cases of 139 types over both presets,
-  byte for byte and with their expected roots: the native structs of all four
-  forks, and the packed and recursive paths of every type with a constructor.
+  that has `ssz_static` fixtures: blocks and states, what validators sign, what
+  the network carries (sidecars, columns, aggregates), and the light client's
+  types. They also produce the blinded blocks and the builder API's types of
+  [builder-specs](https://github.com/ethereum/builder-specs) at 441cb56.
+  [The extractor](../tools/forks.py) reads both; its translation is trusted. A
+  progressive list without a limit takes `usize::MAX`.
+  `tools/check-forks.sh` runs all 30,252 fixtures of the four forks over both
+  presets, byte for byte and with their expected roots: 235 containers, and 19
+  bare lists that Gloas adds. They go through the native structs, the borrowed
+  views, and the packed and recursive paths of every type with a constructor.
+  86 of them, lists one item past their limit, must be refused. No fixture holds a builder type. A blinded
+  block has the full block's root, so the script blinds every block fixture and
+  expects the official root. The generic codec is the only reference for the
+  other builder types. `*_messages_covered`
+  ([refine/Messages.antt](../refine/Messages.antt)) proves that each of these
+  schemas is valid and in the domain of the theorems about EthLib.
 - [Cached lists](../src/cached.rt): `List`, `Vector` and `ProgressiveList` keep
   their trees' hashes and share them with their clones, so a root after a
   change hashes only what changed. Their contracts are a plain list's, and
@@ -214,7 +235,9 @@ the loops to the mathematical recurrences.
   other forks have a `BeaconState` made of them. The lists take any type that
   implements `Item`. [docs/cached-lists.md](cached-lists.md) says what
   that asks of it.
-- Roots on several threads: `BeaconState::hash_tree_root_threads(minimal, threads)`
+- Roots on several threads. A large state's root can use several cores, with the
+  same contract: `state.hash_tree_root_threads(false, 8)?`.
+  `BeaconState::hash_tree_root_threads(minimal, threads)`
   of the native structs, in all four forks, has `hash_tree_root`'s contract
   word for word. It returns the root of `build_tree` for that value, and refuses
   exactly the values that don't write. The contract holds for every thread
@@ -237,6 +260,12 @@ the loops to the mathematical recurrences.
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
   has none. A legacy union defaults to its first option's default. `is_zero`
   holds exactly when a value is that default.
+  `Schema::fits` says whether a value is one of the type: integers of the
+  type's width, arrays and lists within their bounds, a value for each field, a
+  selector that the union has. [refine/Fits.antt](../refine/Fits.antt) shows
+  that it answers what EthLib's `Value.fits` answers (`fits_exact_covered`), so
+  it accepts what EthLib's `Fits` admits (`fits_iff_covered`), and that every
+  default passes (`default_passes_covered`).
   `default_refines` proves the default equals EthLib's `Desc.default` of the
   embedded schema on every valid schema of the `Shared` domain, and
   `default_fits` that it fits that type (EthLib's `default_fits`). Fitting is
@@ -246,7 +275,8 @@ the loops to the mathematical recurrences.
   default on either side: where one is reached, `default_value` errs and
   EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
 - [JSON](../src/json.rt): `to_json` and `from_json` follow simple-serialize.md's
-  mapping, and `read_write` proves a written document reads back. A union of
+  mapping, except that a `Json` object here carries no field names, since a
+  `Schema` has none: its members are in field order. And `read_write` proves a written document reads back. A union of
   either kind is `{"selector": string, "data": …}`. A legacy union's `None`
   option is refused in both directions, because the specification does not say
   what its data is.
@@ -266,6 +296,36 @@ the loops to the mathematical recurrences.
   standard round trip and canonicality through the mapping. These types are
   not SSZ, so EthLib says nothing of them; the tests check bytes and roots
   against dynamic-ssz.
+- [Sizes by dynamic-ssz's tags](../src/tags.rt): `tags::Tagged` is a schema of any
+  type whose sizes are a number, an expression over named constants, or both,
+  where the number stands in when a constant is missing or the result is 0.
+  An expression is an exact fraction, rounded up once at the end, with `%` and
+  `NAME:8` defaults ([specs/Tags.antt](../specs/Tags.antt)). That differs from
+  [src/expr.rt](../src/expr.rt), which rounds each division down, as
+  consensus-specs presets do: `7/2*2` is 7 here and 6 there. A numerator or
+  denominator from 2^128 up is refused, where dynamic-ssz goes on.
+  `ceiling_reaches` and `ceiling_least` say what rounding up means. The rest
+  of the contract is our transcription of dynamic-ssz's rules, tested against it.
+- Views of progressive types: `views::reencode_view` and `project_view` take a
+  value over by field name to a schema with progressive containers and lists.
+  A progressive value holds the same parts as a plain one, so `plain` takes the
+  progressive layouts off for the projection only.
+- [Types that contain themselves](../src/recursive.rt): `recursive::Recursive` is
+  a schema with `This` where the type itself stands, and `encode`, `decode` and
+  `hash_tree_root` take the depth that the caller allows. They go level by level
+  through `Schema`'s functions, with the values inside a level as their bytes
+  or their roots ([specs/Recursive.antt](../specs/Recursive.antt)).
+  `rec_round_trip` proves that what is written reads back, at every depth, and
+  `deeper` that a higher limit never changes the bytes. No theorem relates a
+  `Recursive` to a single `Schema`, as an endless type has none, and that each
+  accepted encoding is the only one for its value is tested, not proved. These
+  types are not SSZ.
+- [Chunks of another size](../src/chunked.rt): `Schema::hash_tree_root_chunked`
+  merkleizes with a caller's hash over chunks of 32 to 65,536 bytes, such as
+  Keccak with 40-byte digests. `tree_is` and `root_is`
+  ([specs/Chunked.antt](../specs/Chunked.antt)) prove that over 32-byte chunks
+  it is SSZ's own tree, and `hash_tree_root_with`'s root under any hash. Other
+  sizes are not SSZ. There are no proofs over such trees yet, only roots.
 - Storage bounds ([specs/Alloc.antt](../specs/Alloc.antt)) bound what `decode`,
   `unpack`, `tree` and `hash_tree_root` return. `decode_storage`: fewer than
   `3 + 3 × (schema_size + 1) × n` value constructors. `unpack_storage`: fixed
@@ -356,7 +416,11 @@ In detail:
   [refine/Shipped.antt](../refine/Shipped.antt) states, at EthLib's own
   descriptions such as `E.deneb_mainnet_state`, what we write, read, refuse
   and root, for every Deneb, Electra, Fulu and Gloas block, signed block and
-  state and Gloas's payload envelopes, at both presets.
+  state and Gloas's payload envelopes, at both presets. The theorems below on
+  per-node roots, `buildProof`, `buildMultiproof`, JSON, defaults and
+  summaries still name fields by our rule, not by EthLib's names. For paths,
+  the same module states at each of the 28 descriptions that every path we
+  index has EthLib's index, by EthLib's field names (`Indexes`).
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
 - Roots: `roots_all` proves that our tree root equals EthLib's
   `hash_tree_root` of the embedded value for every `Shared` schema that is
@@ -421,7 +485,9 @@ In detail:
   round trip.
 - Type paths: `path_gindex` (refine/Paths.antt) shows that wherever our
   `get_generalized_index` gives a schema path an index, EthLib's
-  `getGeneralizedIndex` gives the same path the same index. It covers
+  `getGeneralizedIndex` gives the same path the same index;
+  `path_gindex_described` says so at any description of the type, by the names
+  in it. It covers
   container fields (named by the naming, by slot in a progressive
   container), packed basic elements (their chunk), vectors and lists of
   composites, byte and bit arrays, the length, layout and selector mix-ins,
@@ -443,14 +509,22 @@ In detail:
   progressive case in EthLib's level arithmetic: the elements of spine level
   `l` sit at depth `3l + 2`. `progressive_field_address` and
   `union_option_address` show fields at one layout slot share an index and
-  every union option hangs at node 2.
+  every union option hangs at node 2. [refine/Addresses.antt](../refine/Addresses.antt)
+  derives it from compatibility: in two progressive containers that EthLib
+  finds compatible, the fields of one name have one generalized index
+  (`compatible_field_address`), and any two options of a valid union are
+  compatible and share their node (`union_options_share`).
 - Summaries: `list_summary` and `container_summary` (EthLib's
   `hash_tree_root-list_summary` and `-container_roots`) show EthLib's root
   of the summary value is our root of the full value, as do
   `vector_summary`, `progressive_list_summary`,
   `progressive_container_summary` and `field_summary` (one field replaced by
   its root), each with an instance at a shipped type. `union_summary` does the
-  same for a compatible union's payload (EthLib's `hashTreeRoot_union_congr`).
+  same for a compatible union's payload. `container_congruence`,
+  `progressive_container_congruence` and `union_congruence`
+  ([specs/Summaries.antt](../specs/Summaries.antt)) let any value with the
+  same root stand in, as EthLib's `hashTreeRoot_container_congr` and
+  `hashTreeRoot_union_congr` do.
 - JSON: `Schema::to_json` in [src/json.rt](../src/json.rt) produces the model's
   document; `maps` ties that document to EthLib's `jsonOf`, and
   `round_trip` reads it back with EthLib's `valueOf`, for types EthLib's

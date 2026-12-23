@@ -18,7 +18,7 @@ def gloas_section():
     rs = [ratio(g[k], O, ('dynamic-ssz',)) for k in g if 'dynamic-ssz' in g[k]]
     dec = [ratio(g[k], O, ('dynamic-ssz',)) for k in g if 'dynamic-ssz' in g[k] and k[1] == 'Unmarshal']
     return section('gloas', f'Against dynamic-ssz on Gloas, we are faster in all {len(rs)} comparisons',
-        f'<p>This is dynamic-ssz v1.4.0’s generated code, his fast path. We decode in {min(dec):.2f} to {max(dec):.2f} of its time. Its hashing is good, so the gap is smallest there.</p><div class="fig">{panels(items, 280)}<div class="cap">A block from the consensus test vectors, and a large state.</div></div>')
+        f'<p>This is dynamic-ssz v1.4.0’s generated code, its fast path. We decode in {min(dec):.2f} to {max(dec):.2f} of its time. Its hashing is good, so the gap is smallest there.</p><div class="fig">{panels(items, 280)}<div class="cap">A block from the consensus test vectors, and a large state.</div></div>')
 
 def silver_section():
     r = raw('final-silver'); items = []
@@ -117,7 +117,7 @@ def portable_section(s):
     b = {v: t[(v, 'block-mainnet', 'HashTreeRoot')] / lib[('block-mainnet', 'HashTreeRoot')] for v in ('avx512', 'portable')}
     r = [t[('portable', c, 'HashTreeRoot')] / lib[(c, 'HashTreeRoot')] for c in ('state-mainnet', 'state-minimal')]
     return section('builds', 'Without AVX-512, libssz hashes faster',
-        f"""<p>This is the weak spot. libssz uses the CPU’s SHA instructions. Rattle’s verified assembly has none, so we hash many blocks side by side instead, and that needs wide registers. On a CPU without AVX-512 a mainnet block’s root takes {b['portable']:.1f} times libssz’s time, and a state’s {min(r):.1f} to {max(r):.1f} times. Decoding and encoding don’t change. You decided we don’t modify Rattle, so this stays.</p>
+        f"""<p>This is the weak spot. libssz uses the CPU’s SHA instructions. Rattle’s verified assembly has none, so we hash many blocks side by side instead, and that needs wide registers. On a CPU without AVX-512 a mainnet block’s root takes {b['portable']:.1f} times libssz’s time, and a state’s {min(r):.1f} to {max(r):.1f} times. Decoding and encoding don’t change. The Cargo crate can use the SHA instructions, but there that code is tested, not proved.</p>
 <div class="fig">{st}<div class="cap">Proved builds run on x86-64 Linux only, the one target Rattle has. The same source passes its tests on ARM64 and RISC-V when ordinary rustc compiles it, but then rustc is trusted.</div></div>""")
 
 def page(t, libs, s):

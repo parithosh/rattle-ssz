@@ -1,0 +1,131 @@
+-- A root says nothing of a value but its root: any value of any type with the same root may stand in its place. So a
+-- container keeps its root when a field gives way to another, of any type, with that field's root, and a union when its
+-- payload does. EthLib's Summary module has the same (`hashTreeRoot_container_congr`,
+-- `hashTreeRoot_progressiveContainer_congr`, `hashTreeRoot_union_congr`); its 32-byte summaries are the case where the
+-- other value is the root itself.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌^◌
+from native.Bool use eqb, ltb
+from native.List use length, set, take, drop, get_elem?, map-take, map-drop, length-map, length-set
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, map
+from std.Option use some, none
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌
+from package.Rattle.ssz.specs use Schema, Value, Tree, root, pair, fork, padded, tree_root, build_tree, tree_step, tree_child, sequence_tree,
+    child_nodes, container, members, members_at, progressive_of, union_of, compatible_union, field, choices, select, sequence, values,
+    values_length, value_count, selected, compat_selected, spine, progressive, positions, masked_tree, mix_node, reduce_nodes, schema_size,
+    depth, capacity, tip, length_chunk, selected_smaller, smaller_trees, member_at
+from package.Rattle.ssz.specs.Structs use field_trees, parts_tree, struct_tree, tree_roots
+
+-- ---- trees whose leaves have the same roots
+
+length_same : (xs ys : List Tree) → map root xs ≡ map root ys → length xs ≡ length ys
+length_same xs ys same = sym (length-map xs root) ∙ ap length same ∙ length-map ys root
+
+pub tree_same : (d : ℕ) (xs ys : List Tree) → map root xs ≡ map root ys → root (tree_root d xs) ≡ root (tree_root d ys)
+tree_same d xs ys same = grind only (tree_roots d xs, tree_roots d ys, same)
+
+reduce_same : (xs ys : List Tree) (n : ℕ) → map root xs ≡ map root ys → root (reduce_nodes xs n) ≡ root (reduce_nodes ys n)
+reduce_same xs ys n same =
+    ap (λ k. root (tree_root (depth (cond (ltb n k) k n)) xs)) (length_same xs ys same) ∙ tree_same (depth (capacity n ys)) xs ys same
+
+pub spine_same : (n d : ℕ) (xs ys : List Tree) → map root xs ≡ map root ys → root (spine n d xs) ≡ root (spine n d ys)
+unfolding spine
+spine_same zero d xs ys same = refl
+spine_same (suc n) d xs ys same =
+    grind (length_same xs ys same, map-take, map-drop,
+        tree_same d (take (2 ^ d) xs) (take (2 ^ d) ys), spine_same n (d + 2) (drop (2 ^ d) xs) (drop (2 ^ d) ys))
+
+positions_same : (mask : List Bool) (xs ys : List Tree) → map root xs ≡ map root ys → map root (positions mask xs) ≡ map root (positions mask ys)
+positions_same [] xs ys same = refl
+positions_same (false ∷ mask) xs ys same = ap (λ r. root (padded 0) ∷ r) (positions_same mask xs ys same)
+positions_same (true ∷ mask) [] [] same = refl
+positions_same (true ∷ mask) [] (y ∷ ys) same = absurd (grind only (same))
+positions_same (true ∷ mask) (x ∷ xs) [] same = absurd (grind only (same))
+positions_same (true ∷ mask) (x ∷ xs) (y ∷ ys) same = grind (positions_same mask xs ys, same)
+
+masked_same : (mask : List Bool) (xs ys : List Tree) → map root xs ≡ map root ys → root (masked_tree mask xs) ≡ root (masked_tree mask ys)
+masked_same mask xs ys same = grind (spine_same 33 0 (positions mask xs) (positions mask ys) (positions_same mask xs ys same))
+
+-- ---- one field gives way to another
+
+-- `w` read as `t` has the root of `v` read as `s`.
+abbrev pub SameRoot : Schema → Value → Schema → Value → Type 0
+SameRoot s v t w = root (build_tree t w false []) ≡ root (build_tree s v false [])
+
+fields_same : (ss : List Schema) (vs : List Value) (i : ℕ) (s t : Schema) (v w : Value) → get_elem? ss i ≡ some s → get_elem? vs i ≡ some v →
+    SameRoot s v t w → map root (field_trees (values (set vs i w)) (set ss i t)) ≡ map root (field_trees (values vs) ss)
+fields_same [] vs i s t v w hs hv same = absurd (grind only (hs))
+fields_same (x ∷ ss) [] i s t v w hs hv same = absurd (grind only (hv))
+fields_same (x ∷ ss) (y ∷ vs) zero s t v w hs hv same = grind (hs, hv, same)
+fields_same (x ∷ ss) (y ∷ vs) (suc i) s t v w hs hv same = grind (fields_same ss vs i s t v w hs hv same)
+
+pub container_congruence : (ss : List Schema) (vs : List Value) (i : ℕ) (s t : Schema) (v w : Value) →
+    get_elem? ss i ≡ some s → get_elem? vs i ≡ some v → SameRoot s v t w →
+    SameRoot (container (members ss)) (sequence (values vs)) (container (members (set ss i t))) (sequence (values (set vs i w)))
+container_congruence ss vs i s t v w hs hv same =
+    let n = length vs in
+    let trees = fields_same ss vs i s t v w hs hv same in
+    let as_ = field_trees (values (set vs i w)) (set ss i t) in let bs = field_trees (values vs) ss in
+    ap root (struct_tree (set ss i t) (set vs i w)) ∙ ap (λ k. root (reduce_nodes as_ k)) (length-set vs i w)
+    ∙ reduce_same as_ bs n trees ∙ sym (ap root (struct_tree ss vs))
+
+abbrev laid : List Bool → List Tree → ℕ → Tree
+laid mask nodes n = cond (eqb (length mask) 0) (mix_node (progressive 0 nodes) n) (masked_tree mask nodes)
+
+laid_same : (mask : List Bool) (xs ys : List Tree) (n k : ℕ) → map root xs ≡ map root ys → n ≡ k → root (laid mask xs n) ≡ root (laid mask ys k)
+laid_same [] xs ys n k same count = ap₂ (λ r m. pair r (root (tip (length_chunk m) 0))) (spine_same 33 0 xs ys same) count
+laid_same (b ∷ mask) xs ys n k same count =
+    let off : eqb (length (b ∷ mask)) 0 ≡ false = grind in
+    let pick = λ (ts : List Tree) (n : ℕ). ap (λ c. root (cond c (mix_node (progressive 0 ts) n) (masked_tree (b ∷ mask) ts))) off in
+    pick xs n ∙ masked_same (b ∷ mask) xs ys same ∙ sym (pick ys k)
+
+progressive_struct : (ss : List Schema) (mask : List Bool) (vs : List Value) →
+    build_tree (progressive_of (container (members ss)) mask) (sequence (values vs)) false [] ≡ laid mask (field_trees (values vs) ss) (length vs)
+progressive_struct ss mask vs =
+    let p = container (members ss) in
+    ap (λ b. b (sequence (values vs)) true mask) (tree_child (progressive_of p mask) p omega)
+    ∙ ap₂ (λ nodes n. laid mask nodes n) (parts_tree ss 0 (values vs) ss (λ i. ap (member_at (members ss)) (let e : 0 + i ≡ i = omega in e) ∙ members_at ss i)) (values_length vs)
+
+pub progressive_container_congruence : (ss : List Schema) (mask : List Bool) (vs : List Value) (i : ℕ) (s t : Schema) (v w : Value) →
+    get_elem? ss i ≡ some s → get_elem? vs i ≡ some v → SameRoot s v t w →
+    SameRoot (progressive_of (container (members ss)) mask) (sequence (values vs))
+        (progressive_of (container (members (set ss i t))) mask) (sequence (values (set vs i w)))
+progressive_container_congruence ss mask vs i s t v w hs hv same =
+    let xs = field_trees (values (set vs i w)) (set ss i t) in let ys = field_trees (values vs) ss in
+    let trees = fields_same ss vs i s t v w hs hv same in
+    ap root (progressive_struct (set ss i t) mask (set vs i w))
+    ∙ laid_same mask xs ys (length (set vs i w)) (length vs) trees (length-set vs i w)
+    ∙ sym (ap root (progressive_struct ss mask vs))
+
+-- ---- a union's payload
+
+-- The options with `t` for the first option that `tag` selects.
+abbrev pub put_option : Schema → ℕ → Schema → Schema
+put_option (field id s rest) tag t = cond (eqb id tag) (field id t rest) (field id s (put_option rest tag t))
+put_option ss tag t = ss
+
+put_step : (b : Bool) (id : ℕ) (x rest : Schema) (tag : ℕ) (s t : Schema) → (select rest tag ≡ some s → select (put_option rest tag t) tag ≡ some t) →
+    eqb id tag ≡ b → select (field id x rest) tag ≡ some s → select (put_option (field id x rest) tag t) tag ≡ some t
+put_step true id x rest tag s t more is hit = grind only (is)
+put_step false id x rest tag s t more is hit = grind only (is, more, hit)
+
+pub put_selects : (ss : Schema) (tag : ℕ) (s t : Schema) → select ss tag ≡ some s → select (put_option ss tag t) tag ≡ some t
+put_selects (field id x rest) tag s t hit = put_step (eqb id tag) id x rest tag s t (put_selects rest tag s t) refl hit
+put_selects _ tag s t hit = absurd (grind only (hit))
+
+payload : (ss : Schema) (tag : ℕ) (s : Schema) (v : Value) → select ss tag ≡ some s →
+    (build_tree (union_of ss) (selected tag v) false [] ≡ mix_node (build_tree s v false []) tag) ×
+    (build_tree (compatible_union ss) (compat_selected tag v) false [] ≡ mix_node (build_tree s v false []) tag)
+payload ss tag s v hit =
+    let less = selected_smaller ss tag s hit in
+    let mixed = λ (build : Schema → Value → Bool → List Bool → Tree).
+        ap (λ o. elim o as (λ _. Tree) [ none ↦ padded 0 | some s ↦ mix_node (build s v false []) tag ]) hit in
+    (mixed (smaller_trees (union_of ss)) ∙ ap (λ b. mix_node (b v false []) tag) (tree_child (union_of ss) s (omega only (less))),
+     mixed (smaller_trees (compatible_union ss)) ∙ ap (λ b. mix_node (b v false []) tag) (tree_child (compatible_union ss) s (omega only (less))))
+
+pub union_congruence : (ss : Schema) (tag : ℕ) (s t : Schema) (v w : Value) → select ss tag ≡ some s → SameRoot s v t w →
+    SameRoot (union_of ss) (selected tag v) (union_of (put_option ss tag t)) (selected tag w) ×
+    SameRoot (compatible_union ss) (compat_selected tag v) (compatible_union (put_option ss tag t)) (compat_selected tag w)
+union_congruence ss tag s t v w hit same =
+    let old = payload ss tag s v hit in let new = payload (put_option ss tag t) tag t w (put_selects ss tag s t hit) in
+    grind only (old.0, old.1, new.0, new.1, same)

@@ -153,12 +153,6 @@ fn old_minimal_block() -> Schema {
     deneb_block().resolve(&constants).unwrap()
 }
 
-fn view_check(b: &[u8], minimal: bool) -> bool { ssz::borrowed::fulu::BeaconBlockView::check(b, minimal).is_ok() }
-/// Received bytes to root: checked in place, then hashed from the bytes where they lie.
-fn view_root(b: &[u8], minimal: bool) -> Root { ssz::borrowed::fulu::BeaconBlockView::check(b, minimal).unwrap().hash_tree_root() }
-/// Received bytes to root through the struct: decoded, then hashed.
-fn decode_root(b: &[u8], minimal: bool) -> Root { ssz::structs::fulu::BeaconBlock::ssz_decode(b, minimal).unwrap().hash_tree_root(minimal).unwrap() }
-
 /// Swarm fuzz of the Fulu block view against `Schema::decode` and the struct decode: each mutation kind is
 /// in a run's set with probability 1/2, and every mismatch is logged with the set.
 fn view_fuzz(schema: &Schema, input: &[u8], runs: u64) {
@@ -209,6 +203,53 @@ fn view_fuzz(schema: &Schema, input: &[u8], runs: u64) {
     println!("ViewFuzz {runs} runs, {accepted} accepted, {fails} mismatches, {struct_kind_diff} where the struct decode's error differs from decode's");
 }
 
+/// The mainnet and the minimal fixture in turn, in one loop: one iteration does both. The structs hold no block of the
+/// minimal fixture, whose blob limit is older than theirs.
+fn two_presets(dir: &str, block: bool, op: &str) {
+    let name = if block { "block" } else { "state" };
+    let read = |p: &str| std::fs::read(format!("{}/{}-{}.ssz", dir, name, p)).unwrap();
+    let (a, b) = (read("mainnet"), read("minimal"));
+    let (sa, sb) = if block { (deneb::block(false), old_minimal_block()) } else { (deneb::state(false), deneb::state(true)) };
+    let (pa, pb) = (sa.unpack(&a).unwrap(), sb.unpack(&b).unwrap());
+    let roots = (root(&pa, block), root(&pb, block));
+    let hex = |r: &Root| r.iter().map(|b| format!("{:02x}", b)).collect::<String>();
+    for (p, r) in [("mainnet", &roots.0), ("minimal", &roots.1)] {
+        assert!(std::fs::read_to_string(format!("{}/{}-{}-meta.json", dir, name, p)).unwrap().contains(&hex(r)));
+    }
+    let structs = std::env::var("SSZ_STRUCTS").is_ok();
+    println!("two-{}s validated {} bytes", name, a.len() + b.len());
+    if structs {
+        assert!(!block);
+        let both = || (BeaconState::ssz_decode(black_box(&a), false).unwrap(), BeaconState::ssz_decode(black_box(&b), true).unwrap());
+        let v = both();
+        match op {
+            "Unmarshal" => assert_eq!(measure(op, both), v),
+            "Marshal" => assert_eq!(measure(op, || (black_box(&v.0).ssz_encode(false).unwrap(), black_box(&v.1).ssz_encode(true).unwrap())), (a, b)),
+            "HashTreeRoot" => assert_eq!(measure(op, || (black_box(&v.0).hash_tree_root(false).unwrap(), black_box(&v.1).hash_tree_root(true).unwrap())), roots),
+            _ => panic!("unknown operation"),
+        }
+        return;
+    }
+    match op {
+        "Unmarshal" => {
+            let r = measure(op, || (sa.unpack(black_box(&a)).unwrap(), sb.unpack(black_box(&b)).unwrap()));
+            assert_eq!((root(&r.0, block), root(&r.1, block)), roots);
+        }
+        "Marshal" => assert_eq!(measure(op, || (black_box(&pa).encode(), black_box(&pb).encode())), (a, b)),
+        "HashTreeRoot" => assert_eq!(measure(op, || (root(black_box(&pa), block), root(black_box(&pb), block))), roots),
+        // From a table of constants to the schema: what a new preset costs once.
+        "PresetSchema" => {
+            let mut table = deneb_constants();
+            let text = std::fs::read(std::env::var("PRESET").unwrap()).unwrap();
+            assert_eq!(ssz::expr::load_preset(&text, &mut table), 0);
+            let shape = if block { deneb_block() } else { ssz::expr::deneb_state() };
+            let schema = measure(op, || shape.resolve(black_box(&table)).unwrap());
+            assert_eq!(root(&schema.unpack(&b).unwrap(), block), roots.1);
+        }
+        _ => panic!("unknown operation"),
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().unwrap();
@@ -218,6 +259,9 @@ fn main() {
     assert_eq!(hex.len(), 64);
     for i in 0..32 {
         expected[i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+    }
+    if let "two-blocks" | "two-states" = case.as_str() {
+        return two_presets(&dir, case == "two-blocks", &args.next().unwrap());
     }
     let (schema, block, input) = match case.as_str() {
         "block-mainnet" | "block-minimal" | "state-mainnet" | "state-minimal" => {
@@ -257,6 +301,10 @@ fn main() {
             (schema, false, bytes)
         }
     };
+    // SSZ_DUMP=path writes the input, such as a fork-<name> state, for another library to read.
+    if let Ok(path) = std::env::var("SSZ_DUMP") {
+        std::fs::write(path, &input).unwrap();
+    }
     let packed = schema.unpack(&input).unwrap();
     assert_eq!(packed.encode(), input);
     assert_eq!(root(&packed, block), expected);
@@ -283,8 +331,10 @@ fn main() {
         }};
     }
     // The native structs agree with the fixture: they read it, write it back and root it; then the struct operation.
+    // $f: the view's field list. Received bytes to root, two ways: checked in place and hashed from the bytes where
+    // they lie (ViewRoot), or decoded into the struct and hashed (DecodeRoot).
     macro_rules! structs_case {
-        ($t:ty, $root:expr) => {{
+        ($t:ty, $f:ty, $root:expr) => {{
             let root_of = $root;
             let v = <$t>::ssz_decode(&input, minimal).unwrap();
             assert_eq!(v.ssz_encode(minimal).unwrap(), input);
@@ -300,15 +350,15 @@ fn main() {
                     assert_eq!(r, input);
                 }
                 Some("ViewCheck") => {
-                    let r = measure("ViewCheck", || view_check(black_box(&input), minimal));
+                    let r = measure("ViewCheck", || ssz::borrowed::View::<$f>::check(black_box(&input), minimal).is_ok());
                     assert!(r);
                 }
                 Some("DecodeRoot") => {
-                    let r = measure("DecodeRoot", || decode_root(black_box(&input), minimal));
+                    let r = measure("DecodeRoot", || root_of(&<$t>::ssz_decode(black_box(&input), minimal).unwrap()));
                     assert_eq!(r, expected);
                 }
                 Some("ViewRoot") => {
-                    let r = measure("ViewRoot", || view_root(black_box(&input), minimal));
+                    let r = measure("ViewRoot", || ssz::borrowed::View::<$f>::check(black_box(&input), minimal).unwrap().hash_tree_root());
                     assert_eq!(r, expected);
                 }
                 Some("StructHashTreeRoot") => {
@@ -351,14 +401,14 @@ fn main() {
             !operation.as_deref().is_some_and(|o| o.starts_with("Struct")),
             "block-minimal has the blob limit of an older preset, which the native structs don't hold"
         ),
-        ("deneb", true) => structs_case!(SignedBeaconBlock, |b: &SignedBeaconBlock| b.message.hash_tree_root(minimal).unwrap()),
-        ("deneb", false) => structs_case!(BeaconState, |s: &BeaconState| s.hash_tree_root(minimal).unwrap()),
-        ("electra", true) => structs_case!(electra::BeaconBlock, |b: &electra::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
-        ("electra", false) => structs_case!(electra::BeaconState, |s: &electra::BeaconState| s.hash_tree_root(minimal).unwrap()),
-        ("fulu", true) => structs_case!(fulu::BeaconBlock, |b: &fulu::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
-        ("fulu", false) => structs_case!(fulu::BeaconState, |s: &fulu::BeaconState| s.hash_tree_root(minimal).unwrap()),
-        ("gloas", true) => structs_case!(gloas::BeaconBlock, |b: &gloas::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
-        ("gloas", false) => structs_case!(gloas::BeaconState, |s: &gloas::BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("deneb", true) => structs_case!(SignedBeaconBlock, ssz::borrowed::deneb::SignedBeaconBlockFields, |b: &SignedBeaconBlock| b.message.hash_tree_root(minimal).unwrap()),
+        ("deneb", false) => structs_case!(BeaconState, ssz::borrowed::deneb::BeaconStateFields, |s: &BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("electra", true) => structs_case!(electra::BeaconBlock, ssz::borrowed::electra::BeaconBlockFields, |b: &electra::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
+        ("electra", false) => structs_case!(electra::BeaconState, ssz::borrowed::electra::BeaconStateFields, |s: &electra::BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("fulu", true) => structs_case!(fulu::BeaconBlock, ssz::borrowed::fulu::BeaconBlockFields, |b: &fulu::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
+        ("fulu", false) => structs_case!(fulu::BeaconState, ssz::borrowed::fulu::BeaconStateFields, |s: &fulu::BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("gloas", true) => structs_case!(gloas::BeaconBlock, ssz::borrowed::gloas::BeaconBlockFields, |b: &gloas::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
+        ("gloas", false) => structs_case!(gloas::BeaconState, ssz::borrowed::gloas::BeaconStateFields, |s: &gloas::BeaconState| s.hash_tree_root(minimal).unwrap()),
         _ => {}
     }
     if let Some(operation) = operation {
@@ -405,6 +455,54 @@ fn main() {
             "TypedHashTreeRoot" => {
                 let result = measure(&operation, || typed_root(&schema, black_box(&value), block));
                 assert_eq!(result, expected);
+            }
+            // To a sink and from a source that take 2 KiB at a time, as dynamic-ssz's buffers do.
+            "TypedMarshalWriter" => {
+                let mut all = Vec::new();
+                let mut encoder = schema.value_encoder(&value).unwrap();
+                while encoder.write(&mut all, 2048) > 0 {}
+                assert_eq!(all, input);
+                let sent = measure(&operation, || {
+                    let mut encoder = schema.value_encoder(black_box(&value)).unwrap();
+                    let mut sink = Vec::with_capacity(2048);
+                    let mut sent = 0;
+                    loop {
+                        sink.clear();
+                        let n = encoder.write(&mut sink, 2048);
+                        if n == 0 { return sent; }
+                        sent += black_box(&sink).len();
+                    }
+                });
+                assert_eq!(sent, input.len());
+            }
+            "TypedUnmarshalReader" => {
+                let result = measure(&operation, || {
+                    let mut decoder = schema.stream_decoder();
+                    for chunk in black_box(&input).chunks(2048) { decoder.feed(chunk).unwrap(); }
+                    decoder.finish().unwrap()
+                });
+                assert_eq!(result, value);
+            }
+            // The whole tree, and proofs from it of the generalized indices in INDICES.
+            "Tree" | "Prove" | "ProveMany" | "Verify" | "VerifyMany" => {
+                let indices: Vec<u64> = std::env::var("INDICES").unwrap().split(',').map(|i| i.parse().unwrap()).collect();
+                let (schema, value) = match (&schema, &value) {
+                    (Schema::Container(fields), Value::Sequence(items)) if block => (&fields[0], &items[0]),
+                    _ => (&schema, &value),
+                };
+                let tree = schema.tree(value).unwrap();
+                assert_eq!(tree.root(), expected);
+                let one = tree.prove(indices[0]).unwrap();
+                let many = tree.prove_many(&indices).unwrap();
+                assert!(one.verify(indices[0], expected) && many.verify(&indices, expected));
+                println!("proof {} siblings, multiproof {} helpers", one.siblings.len(), many.helpers.len());
+                match operation.as_str() {
+                    "Tree" => assert_eq!(measure(&operation, || schema.tree(black_box(value)).unwrap()).root(), expected),
+                    "Prove" => assert!(measure(&operation, || tree.prove(black_box(indices[0])).unwrap()).verify(indices[0], expected)),
+                    "ProveMany" => assert!(measure(&operation, || tree.prove_many(black_box(&indices)).unwrap()).verify(&indices, expected)),
+                    "Verify" => assert!(measure(&operation, || black_box(&one).verify(indices[0], expected))),
+                    _ => assert!(measure(&operation, || black_box(&many).verify(&indices, expected))),
+                }
             }
             "Expand" => {
                 let result = measure(&operation, || black_box(&packed).expand());

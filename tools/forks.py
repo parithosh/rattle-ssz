@@ -1,12 +1,14 @@
 """Emit the Electra, Fulu and Gloas schemas and constructors from consensus-specs.
 
 Usage:
-    python3 tools/forks.py /path/to/consensus-specs --spec > specs/Forks.antt
-    python3 tools/forks.py /path/to/consensus-specs --rust > src/forks.rt
+    python3 tools/forks.py /path/to/consensus-specs /path/to/builder-specs --spec > specs/Forks.antt
+    python3 tools/forks.py /path/to/consensus-specs /path/to/builder-specs --rust > src/forks.rt
+    python3 tools/forks.py /path/to/consensus-specs /path/to/builder-specs --refine > refine/Messages.antt
 
 The checkout is consensus-specs v1.7.0, whose beacon-chain.md files give every type as a class: a container and its
 fields, or a list, vector or bitfield and its LIMIT or LENGTH. A progressive list without a limit takes the largest
-one a `usize` holds: specs/Progressive.antt proves that such a limit admits what no limit does.
+one a `usize` holds: specs/Progressive.antt proves that such a limit admits what no limit does. The builder API's
+containers, blinded blocks among them, come from the same classes in builder-specs (441cb56).
 """
 
 import ast
@@ -15,22 +17,44 @@ import sys
 from pathlib import Path
 
 FORKS = ('phase0', 'altair', 'bellatrix', 'capella', 'deneb', 'electra', 'fulu', 'gloas')
-# The containers whose reachable types a fork's schemas cover.
+# The containers whose reachable types a fork's schemas cover: blocks and states, then what validators sign and the
+# network, the light client and the execution engine carry.
 ROOTS = ('BeaconBlock', 'SignedBeaconBlock', 'BeaconState')
 GLOAS_ROOTS = ROOTS + ('ExecutionPayloadEnvelope', 'SignedExecutionPayloadEnvelope')
+MESSAGES = ('ForkData', 'SigningData', 'DepositMessage', 'Eth1Block', 'PowBlock', 'SignedAggregateAndProof', 'SyncCommitteeMessage',
+            'SignedContributionAndProof', 'SyncAggregatorSelectionData', 'NewPayloadRequest', 'LightClientBootstrap',
+            'LightClientUpdate', 'LightClientFinalityUpdate', 'LightClientOptimisticUpdate')
+BLOBS = ('BlobIdentifier', 'BlobSidecar')
+COLUMNS = ('MatrixEntry', 'DataColumnSidecar', 'DataColumnsByRootIdentifier', 'PartialDataColumnSidecar',
+           'PartialDataColumnPartsMetadata', 'PartialDataColumnGroupID')
+MORE = {
+    'deneb': MESSAGES + BLOBS,
+    'electra': MESSAGES + ('SingleAttestation',) + BLOBS,
+    'fulu': MESSAGES + ('SingleAttestation',) + COLUMNS,
+    'gloas': MESSAGES + ('SingleAttestation',) + COLUMNS + ('PayloadAttestationMessage', 'IndexedPayloadAttestation',
+                                                            'SignedProposerPreferences'),
+}
+# What a proposer and a builder exchange, from builder-specs. Gloas has no blinded blocks: a block holds a bid.
+BLINDED = ('SignedBlindedBeaconBlock', 'SignedBuilderBid', 'SignedValidatorRegistrationV1', 'ExecutionPayloadAndBlobsBundle')
+BUILDER = {'deneb': BLINDED, 'electra': BLINDED, 'fulu': BLINDED, 'gloas': ('BuilderPreferencesRequest',)}
+# The files that define them.
+FILES = ('beacon-chain.md', 'deposit-contract.md', 'validator.md', 'fork-choice.md', 'das-core.md', 'p2p-interface.md',
+         'partial-columns/p2p-interface.md', 'light-client/sync-protocol.md')
 
 UNLIMITED = 2 ** 64 - 1
-CONSTANTS = {'DEPOSIT_CONTRACT_TREE_DEPTH': 32, 'JUSTIFICATION_BITS_LENGTH': 4}
-BASIC = {'Uint8': ('uint', 1), 'Byte': ('uint', 1), 'Uint64': ('uint', 8), 'Uint256': ('uint', 32), 'Boolean': ('bool',)}
+CONSTANTS = {'DEPOSIT_CONTRACT_TREE_DEPTH': 32, 'JUSTIFICATION_BITS_LENGTH': 4, 'BYTES_PER_FIELD_ELEMENT': 32,
+             'SYNC_COMMITTEE_SUBNET_COUNT': 4, 'MAX_BUILDER_AUTH_DATA_SIZE': 4096}
+BASIC = {'Uint8': ('uint', 1), 'Byte': ('uint', 1), 'Uint64': ('uint', 8), 'Uint256': ('uint', 32), 'Boolean': ('bool',),
+         'uint64': ('uint', 8), 'uint256': ('uint', 32)}
 
 
-def load(source, upto):
+def load(source, upto, builder):
     """The classes and preset bounds in force at a fork: a later fork replaces a class of the same name."""
     classes = {}
     presets = {'minimal': {}, 'mainnet': {}}
     for fork in FORKS[:FORKS.index(upto) + 1]:
-        text = ''.join(p.read_text() for p in (source / 'specs' / fork).glob('*.md')
-                       if p.name in ('beacon-chain.md', 'deposit-contract.md'))
+        text = ''.join(p.read_text() for f in FILES if (p := source / 'specs' / fork / f).exists())
+        text += ''.join(p.read_text() for f in ('builder.md', 'validator.md') if builder and (p := builder / 'specs' / fork / f).exists())
         for block in re.findall(r'```python\n(.*?)```', text, re.S):
             for cls in ast.parse(block).body:
                 if isinstance(cls, ast.ClassDef) and cls.bases:
@@ -38,6 +62,9 @@ def load(source, upto):
         for preset, bounds in presets.items():
             yaml = (source / 'presets' / preset / f'{fork}.yaml').read_text()
             bounds.update({k: int(v) for k, v in re.findall(r'^(\w+): (\d+)$', yaml, re.M)})
+            # The light client's generalized indices, whose values the text states.
+            bounds.update({k: int(v.replace(',', '')) for k, v in re.findall(
+                r'^\| `(\w+_GINDEX\w*)` +\| `get_generalized_index\(.*\)` \(= ([\d,]+)\)', text, re.M)})
     return classes, presets
 
 
@@ -49,6 +76,8 @@ def value(node, preset):
         return CONSTANTS[node.id] if node.id in CONSTANTS else preset[node.id]
     if isinstance(node, ast.Call) and node.func.id == 'Uint64':
         return value(node.args[0], preset)
+    if isinstance(node, ast.Call) and node.func.id == 'floorlog2':
+        return value(node.args[0], preset).bit_length() - 1
     if isinstance(node, ast.BinOp):
         a, b = value(node.left, preset), value(node.right, preset)
         if isinstance(node.op, ast.Add):
@@ -57,6 +86,8 @@ def value(node, preset):
             return a * b
         if isinstance(node.op, ast.Pow):
             return a ** b
+        if isinstance(node.op, ast.FloorDiv):
+            return a // b
     raise ValueError(ast.unparse(node))
 
 
@@ -64,9 +95,9 @@ class Fork:
     """A fork's types as schemas: tuples such as ('uint', 8), ('list_of', item, (minimal, mainnet)) and
     ('struct', name), as tools/structs.py reads them."""
 
-    def __init__(self, source, name):
+    def __init__(self, source, name, builder=None):
         self.name = name
-        self.classes, self.presets = load(source, name)
+        self.classes, self.presets = load(source, name, builder)
         self.order, self.types, self.fields = [], {}, {}
 
     def attribute(self, cls, name):
@@ -123,9 +154,20 @@ class Fork:
         # uint8 type, such as participation flags, is not.
         return ('progressive', ('byte_list', limit) if item == 'Byte' else ('list_of', self.resolve(item), limit), [])
 
+    def annotation(self, node):
+        """A field's type: a name, or builder-specs' `List[T, N]` and `ByteList[N]`."""
+        if isinstance(node, ast.Name):
+            return self.resolve(node.id)
+        bound = lambda n: tuple(value(n, p) for p in self.presets.values())
+        if node.value.id == 'ByteList':
+            return ('byte_list', bound(node.slice))
+        assert node.value.id == 'List', ast.unparse(node)
+        item, limit = node.slice.elts
+        return ('list_of', self.resolve(item.id), bound(limit))
+
     def container(self, name, cls, base):
         fields = [n for n in cls.body if isinstance(n, ast.AnnAssign)]
-        body = ('container', [self.resolve(n.annotation.id) for n in fields])
+        body = ('container', [self.annotation(n.annotation) for n in fields])
         self.fields[name] = [n.target.id for n in fields]
         if base == 'Container':
             return body
@@ -196,10 +238,16 @@ def definitions(fork):
         yield name, s, fork.fields.get(name, [])
 
 
-def emit_fork(source, name, roots=ROOTS):
-    fork = Fork(source, name)
-    for root in roots:
+def resolved(source, name, builder):
+    """A fork with every type we generate."""
+    fork = Fork(source, name, builder)
+    for root in (GLOAS_ROOTS if name == 'gloas' else ROOTS) + MORE[name] + BUILDER[name]:
         fork.resolve(root)
+    return fork
+
+
+def emit_fork(source, name, builder):
+    fork = resolved(source, name, builder)
     spec, rust = [], []
     for ty, s, fields in definitions(fork):
         names = f'\n-- {", ".join(fields)}' if fields and s[0] == 'container' else ''
@@ -209,6 +257,30 @@ def emit_fork(source, name, roots=ROOTS):
                     f'{{\n    {rust_text(s, name)}\n}}')
     return spec, rust
 
+
+def emit_refine(source, name, builder):
+    """The import of a fork's messages, and the theorem that EthLib's domain covers each at both presets."""
+    blocks = Fork(source, name)
+    for root in GLOAS_ROOTS if name == 'gloas' else ROOTS:
+        blocks.resolve(root)
+    types = [f'{name}_{ty}' for ty in resolved(source, name, builder).order if ty not in blocks.types]
+    module = 'Rattle.ssz.specs' + ('' if name == 'deneb' else '.Forks')
+    out = [f'\npub {name}_messages_covered : (minimal : Bool) →\n    ' + ' ×\n    '.join(f'EnvelopeDomain ({t} minimal)' for t in types)]
+    for m in ('true', 'false'):
+        proofs = [f'(D.shape_sound false (norm_schema ({t} {m})) refl, W.valid_sound ({t} {m}) refl, D.native_sound ({t} {m}) refl, refl)' for t in types]
+        out.append(f'{name}_messages_covered {m} =\n    ( ' + '\n    , '.join(proofs) + ' )')
+    return f'from {module} use {", ".join(types)}', '\n'.join(out)
+
+
+REFINE_HEAD = '''-- Generated by tools/forks.py from ethereum/consensus-specs v1.7.0 (@COMMIT@) and ethereum/builder-specs. Do not edit.
+-- What validators sign, what the network, the light client and the execution engine carry, and the builder API's types:
+-- each is in the domain where our model is proved equal to EthLib's (`Covered`), and is a valid schema.
+from std.Bool use Bool, true, false
+from std.Path use refl
+from Rattle.ssz.specs.Progressive use norm_schema
+from Refine.Progressive use EnvelopeDomain
+use Refine.Domain as D
+use Refine.WellFormed as W'''
 
 SPEC_HEAD = '''-- Electra, Fulu and Gloas: generated by tools/forks.py from ethereum/consensus-specs v1.7.0 (@COMMIT@).
 -- The comment over a container names its fields, in order; tools/structs.py reads them.
@@ -260,11 +332,15 @@ fn progressive(inner: Schema, active: Vec<bool>) -> Schema
 
 
 def main():
-    mode = sys.argv[2] if len(sys.argv) > 2 else ''
-    if mode not in ('--spec', '--rust'):
-        sys.exit('usage: tools/forks.py CONSENSUS_SPECS --spec|--rust')
-    source = Path(sys.argv[1])
-    parts = [emit_fork(source, 'electra'), emit_fork(source, 'fulu'), emit_fork(source, 'gloas', GLOAS_ROOTS)]
+    mode = sys.argv[3] if len(sys.argv) > 3 else ''
+    if mode not in ('--spec', '--rust', '--refine'):
+        sys.exit('usage: tools/forks.py CONSENSUS_SPECS BUILDER_SPECS --spec|--rust|--refine')
+    source, builder = Path(sys.argv[1]), Path(sys.argv[2])
+    if mode == '--refine':
+        parts = [emit_refine(source, name, builder) for name in ('deneb', 'electra', 'fulu', 'gloas')]
+        print('\n'.join([REFINE_HEAD.replace('@COMMIT@', COMMIT)] + [use for use, _ in parts] + [text for _, text in parts]))
+        return
+    parts = [emit_fork(source, name, builder) for name in ('electra', 'fulu', 'gloas')]
     print(SPEC_HEAD.replace('@COMMIT@', COMMIT) if mode == '--spec' else RUST_HEAD)
     for spec, rust in parts:
         print('\n'.join(spec if mode == '--spec' else rust))

@@ -2,12 +2,13 @@
 
 //! Lists that keep the hashes of their trees, and share what is unchanged with their clones.
 
+ghost { use Rattle.core.specs as core };
 ghost { use Rattle.ssz.specs.Cached };
 ghost { use Rattle.ssz.specs.CachedPages as Pages };
 ghost { use Rattle.ssz.specs.Structs };
 ghost { use Rattle.ssz.specs.StructsList };
-ghost { from std.List use map };
-ghost { from native.List use set, get_elem? };
+ghost { from std.List use map, ◌++◌ };
+ghost { from native.List use set, get_elem?, take, drop };
 ghost { from native.Bool use ltb };
 
 pub mod deneb;
@@ -162,7 +163,7 @@ impl Item for [u8; 32] {
     by_fixed!(false);
 
     #[total]
-    fn same(&self, other: &[u8; 32]) -> bool { crate::equal_root(self, other) }
+    fn same(&self, other: &[u8; 32]) -> bool { equal_bytes(self, other) }
 }
 
 /// The items' bytes, appended one after another.
@@ -233,6 +234,21 @@ fn write_run<T: Item>(mut items: &[T], out: &mut Vec<u8>)
         }
         items = rest;
     }
+}
+
+/// Whether two runs of bytes are equal, a word at a time.
+#[total]
+pub(crate) fn equal_bytes(mut a: &[u8], mut b: &[u8]) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    while a.len() >= 8 && b.len() >= 8 {
+        let (x, more) = a.split_at(8);
+        let (y, rest) = b.split_at(8);
+        if crate::structs::read_u64(x) != crate::structs::read_u64(y) { return false; }
+        a = more;
+        b = rest;
+    }
+    crate::equal_root(a, b)
 }
 
 /// Whether two runs are known to be equal, item by item.
@@ -453,6 +469,27 @@ impl<T: Item> Node<T> {
         }
     }
 
+    /// The first `n` items, in a subtree as tall. What lies before the last of them stays shared, with its hashes.
+    #[total]
+    fn cut(&self, n: usize) -> Node<T>
+        requires { Cached.Good T-Item.schema T-Item.width self.now × (n ≤ length (Cached.items self.now)) }
+        ensures { (Cached.items result ≡ take n (Cached.items self.now)) × (Cached.height result ≡ Cached.height self.now) × Cached.Good T-Item.schema T-Item.width result }
+    {
+        if n == self.len { return self.clone(); }
+        match &self.kids {
+            None => Node::leaf(T::copies(self.items.items().split_at(n).0), self.depth),
+            Some((l, r)) => {
+                if n <= l.len {
+                    let a = l.cut(n);
+                    Node { items: Page::new(Vec::new(), false), kids: Some((Arc::new(a), Arc::new(Node::leaf(Vec::new(), r.depth)))), depth: self.depth, len: n, hash: None }
+                } else {
+                    let b = r.cut(n - l.len);
+                    Node { items: Page::new(Vec::new(), false), kids: Some((l.clone(), Arc::new(b))), depth: self.depth, len: n, hash: None }
+                }
+            }
+        }
+    }
+
     /// The items, added to `out`.
     #[total]
     fn collect(&self, out: &mut Vec<T>)
@@ -481,6 +518,17 @@ impl<T: Item> Node<T> {
         match &self.kids {
             None => { let items = self.items.items(); if i < items.len() { Some(&items[i]) } else { None } }
             Some((l, r)) => if i < l.len { l.get(i) } else { r.get(i - l.len) },
+        }
+    }
+
+    /// The items from place `i` on that lie one after another in memory: at least one, unless `i` is past the end.
+    #[total]
+    fn run(&self, i: usize) -> &[T]
+        ensures { (result.now ≡ take (length result.now) (drop i (Cached.items self.now))) × (i < length (Cached.items self.now) → 0 < length result.now) }
+    {
+        match &self.kids {
+            None => { let items = self.items.items(); items.split_at(if i < items.len() { i } else { items.len() }).1 }
+            Some((l, r)) => if i < l.len { l.run(i) } else { r.run(i - l.len) },
         }
     }
 
@@ -899,6 +947,14 @@ impl<T: Item> List<T> {
         Ok(List { node: Node::build(items, fit::<T>(items.len(), limit)), limit, top: None })
     }
 
+    /// The same from a vector. Each leaf has its own memory, so this copies the items too.
+    #[total]
+    pub fn from_vec(items: Vec<T>, limit: usize) -> Result<List<T>, Error>
+        ensures { elim result [ Ok it ↦ it ≡ Cached.listing limit items | Err e ↦ limit < length items ] }
+    {
+        List::from_slice(&items, limit)
+    }
+
     #[total]
     pub fn len(&self) -> usize
         ensures { result ≡ length (Cached.entries self.now) }
@@ -925,6 +981,23 @@ impl<T: Item> List<T> {
         ensures { elim result [ Some x ↦ get_elem? (Cached.entries self.now) i ≡ Some x.now | None ↦ length (Cached.entries self.now) ≤ i ] }
     {
         self.node.get(i)
+    }
+
+    /// The items from place `i` on that lie one after another in memory: at least one, unless `i` is past the end. A walk
+    /// over the list a run at a time, `i += run.len()`, is faster than `get` for each item.
+    #[total]
+    pub fn run(&self, i: usize) -> &[T]
+        ensures { (result.now ≡ take (length result.now) (drop i (Cached.entries self.now))) × (i < length (Cached.entries self.now) → 0 < length result.now) }
+    {
+        self.node.run(i)
+    }
+
+    /// Lends the items in order. It goes down the tree once for each leaf, so it is faster than `get` for each item.
+    #[total]
+    pub fn iter(&self) -> Iter<'_, T>
+        ensures { result ≡ (Cached.entries self.now) }
+    {
+        Iter { run: &[], trees: std::slice::from_ref(&self.node), at: 0 }
     }
 
     /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
@@ -961,7 +1034,7 @@ impl<T: Item> List<T> {
     }
 
     /// Replaces every item, in one pass: faster than writing many of them. What didn't change stays shared, with its
-    /// hashes.
+    /// hashes, and so it does if items were taken off the end or a few were added there.
     #[total]
     pub fn assign(&mut self, items: &[T]) -> Result<(), Error>
         ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) items.now | Err e ↦ (Cached.limit self.old < length items.now) × (self.new ≡ self.old) ] }
@@ -970,9 +1043,45 @@ impl<T: Item> List<T> {
         self.top = None;
         if items.len() == self.node.len {
             if let Some(node) = self.node.with(items) { self.node = node; }
+        } else if items.len() < self.node.len {
+            let node = self.node.cut(items.len());
+            let next = node.with(items);
+            self.node = match next { Some(x) => x, None => node };
+        } else if items.len() - self.node.len <= self.node.len / 4 {
+            let (front, more) = items.split_at(self.node.len);
+            if let Some(node) = self.node.with(front) { self.node = node; }
+            self.extend(more);
         } else {
             self.node = Node::build(items, fit::<T>(items.len(), self.limit));
         }
+        Ok(())
+    }
+
+    /// Adds these items at the end, for which there is room.
+    #[total]
+    fn extend(&mut self, items: &[T])
+        requires { length (Cached.entries self.old) + length items.now ≤ Cached.limit self.old }
+        ensures { self.new ≡ Cached.listing (Cached.limit self.old) (Cached.entries self.old ++ items.now) }
+    {
+        let mut rest = items;
+        while !rest.is_empty() {
+            let (one, more) = rest.split_at(1);
+            let mut one = T::copies(one);
+            if let Some(x) = one.pop() { let _ = self.push(x); }
+            rest = more;
+        }
+    }
+
+    /// Takes the first `n` items off, unless the list has fewer. Every other item moves, so all of the tree is new.
+    #[total]
+    pub fn pop_front(&mut self, n: usize) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ (n ≤ length (Cached.entries self.old)) × (self.new ≡ Cached.listing (Cached.limit self.old) (drop n (Cached.entries self.old))) | Err e ↦ (length (Cached.entries self.old) < n) × (self.new ≡ self.old) ] }
+    {
+        if n > self.node.len { return Err(Error::Length); }
+        let items = self.to_vec();
+        let rest = items.split_at(n).1;
+        self.top = None;
+        self.node = Node::build(rest, fit::<T>(rest.len(), self.limit));
         Ok(())
     }
 
@@ -1097,6 +1206,23 @@ impl<T: Item> Vector<T> {
         self.node.get(i)
     }
 
+    /// The items from place `i` on that lie one after another in memory: at least one, unless `i` is past the end. A walk
+    /// a run at a time, `i += run.len()`, is faster than `get` for each item.
+    #[total]
+    pub fn run(&self, i: usize) -> &[T]
+        ensures { (result.now ≡ take (length result.now) (drop i self.now)) × (i < length self.now → 0 < length result.now) }
+    {
+        self.node.run(i)
+    }
+
+    /// Lends the items in order. It goes down the tree once for each leaf, so it is faster than `get` for each item.
+    #[total]
+    pub fn iter(&self) -> Iter<'_, T>
+        ensures { result ≡ self.now }
+    {
+        Iter { run: &[], trees: std::slice::from_ref(&self.node), at: 0 }
+    }
+
     /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
     #[total]
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T>
@@ -1213,6 +1339,71 @@ fn find<T: Item>(trees: &[Node<T>], i: usize) -> Option<&T>
     match trees.split_first() {
         None => None,
         Some((t, rest)) => if i < t.len { t.get(i) } else { find(rest, i - t.len) },
+    }
+}
+
+/// The items of the subtrees from place `i` on that lie one after another in memory.
+#[total]
+fn run_of<T: Item>(trees: &[Node<T>], i: usize) -> &[T]
+    ensures { (result.now ≡ take (length result.now) (drop i (Cached.all trees.now))) × (i < length (Cached.all trees.now) → 0 < length result.now) }
+{
+    match trees.split_first() {
+        None => &[],
+        Some((t, rest)) => if i < t.len { t.run(i) } else { run_of(rest, i - t.len) },
+    }
+}
+
+/// The items of the subtrees from place `at` on that lie one after another in memory, and where the others are: some of
+/// the subtrees, and a place in them.
+#[total]
+fn next_run<T: Item>(trees: &[Node<T>], at: usize) -> (&[T], &[Node<T>], usize)
+    ensures { (result.0.now ++ drop result.2 (Cached.all result.1.now) ≡ drop at (Cached.all trees.now)) × (result.0.now ≡ [] → drop at (Cached.all trees.now) ≡ []) }
+{
+    match trees.split_first() {
+        None => (&[], trees, at),
+        Some((t, rest)) => {
+            if at >= t.len { return next_run(rest, at - t.len); }
+            let run = t.run(at);
+            (run, trees, at + run.len())
+        }
+    }
+}
+
+/// Lends the items of a cached list or vector in order. A contract sees the items to come.
+#[keyed_by(Item)]
+pub struct Iter<'a, T: Item> {
+    run: &'a [T],
+    trees: &'a [Node<T>],
+    /// Where in the subtrees the items after `run` start.
+    at: usize,
+}
+
+impl<'a, T: Item> core::marker::Model for Iter<'a, T> {
+    ghost Value = { List T };
+    ghost Iter = { λ run trees at. run.now ++ drop at (Cached.all trees.now) };
+}
+
+impl<'a, T: Item> Iterator for Iter<'a, T> {
+    type Item = &'a T;
+
+    ghost next_gives = { core.iter.Lifted core.iter.YieldsFirstRef };
+    ghost remaining = { core.remaining.from_first λ it. it.now };
+
+    #[total]
+    fn next(&mut self) -> Option<&'a T> {
+        if self.run.is_empty() {
+            let (run, trees, at) = next_run(self.trees, self.at);
+            self.run = run;
+            self.trees = trees;
+            self.at = at;
+        }
+        match self.run.split_first() {
+            None => None,
+            Some((x, rest)) => {
+                self.run = rest;
+                Some(x)
+            }
+        }
     }
 }
 
@@ -1401,6 +1592,14 @@ impl<T: Item> ProgressiveList<T> {
         Ok(ProgressiveList { trees, len: items.len(), limit, top: None })
     }
 
+    /// The same from a vector. Each leaf has its own memory, so this copies the items too.
+    #[total]
+    pub fn from_vec(items: Vec<T>, limit: usize) -> Result<ProgressiveList<T>, Error>
+        ensures { elim result [ Ok it ↦ it ≡ Cached.listing limit items | Err e ↦ limit < length items ] }
+    {
+        ProgressiveList::from_slice(&items, limit)
+    }
+
     #[total]
     pub fn len(&self) -> usize
         ensures { result ≡ length (Cached.entries self.now) }
@@ -1427,6 +1626,23 @@ impl<T: Item> ProgressiveList<T> {
         ensures { elim result [ Some x ↦ get_elem? (Cached.entries self.now) i ≡ Some x.now | None ↦ length (Cached.entries self.now) ≤ i ] }
     {
         find(&self.trees, i)
+    }
+
+    /// The items from place `i` on that lie one after another in memory: at least one, unless `i` is past the end. A walk
+    /// a run at a time, `i += run.len()`, is faster than `get` for each item.
+    #[total]
+    pub fn run(&self, i: usize) -> &[T]
+        ensures { (result.now ≡ take (length result.now) (drop i (Cached.entries self.now))) × (i < length (Cached.entries self.now) → 0 < length result.now) }
+    {
+        run_of(&self.trees, i)
+    }
+
+    /// Lends the items in order. It goes down the tree once for each leaf, so it is faster than `get` for each item.
+    #[total]
+    pub fn iter(&self) -> Iter<'_, T>
+        ensures { result ≡ (Cached.entries self.now) }
+    {
+        Iter { run: &[], trees: &self.trees, at: 0 }
     }
 
     /// Lends one item for writing. The hashes above it are forgotten, whether or not it changes.
@@ -1463,7 +1679,7 @@ impl<T: Item> ProgressiveList<T> {
     }
 
     /// Replaces every item, in one pass: faster than writing many of them. What didn't change stays shared, with its
-    /// hashes.
+    /// hashes, and so it does if a few items were added at the end.
     #[total]
     pub fn assign(&mut self, items: &[T]) -> Result<(), Error>
         ensures { elim result [ Ok _ ↦ self.new ≡ Cached.listing (Cached.limit self.old) items.now | Err e ↦ (Cached.limit self.old < length items.now) × (self.new ≡ self.old) ] }
@@ -1472,12 +1688,47 @@ impl<T: Item> ProgressiveList<T> {
         self.top = None;
         if items.len() == self.len {
             assign_all(&mut self.trees, items);
+        } else if items.len() > self.len && items.len() - self.len <= self.len / 4 {
+            let (front, more) = items.split_at(self.len);
+            assign_all(&mut self.trees, front);
+            self.extend(more);
         } else {
             let mut trees = Vec::new();
             plant(items, 0, &mut trees);
             self.trees = trees;
             self.len = items.len();
         }
+        Ok(())
+    }
+
+    /// Adds these items at the end, for which there is room.
+    #[total]
+    fn extend(&mut self, items: &[T])
+        requires { length (Cached.entries self.old) + length items.now ≤ Cached.limit self.old }
+        ensures { self.new ≡ Cached.listing (Cached.limit self.old) (Cached.entries self.old ++ items.now) }
+    {
+        let mut rest = items;
+        while !rest.is_empty() {
+            let (one, more) = rest.split_at(1);
+            let mut one = T::copies(one);
+            if let Some(x) = one.pop() { let _ = self.push(x); }
+            rest = more;
+        }
+    }
+
+    /// Takes the first `n` items off, unless the list has fewer. Every other item moves, so all of the tree is new.
+    #[total]
+    pub fn pop_front(&mut self, n: usize) -> Result<(), Error>
+        ensures { elim result [ Ok _ ↦ (n ≤ length (Cached.entries self.old)) × (self.new ≡ Cached.listing (Cached.limit self.old) (drop n (Cached.entries self.old))) | Err e ↦ (length (Cached.entries self.old) < n) × (self.new ≡ self.old) ] }
+    {
+        if n > self.len { return Err(Error::Length); }
+        let items = self.to_vec();
+        let rest = items.split_at(n).1;
+        self.top = None;
+        let mut trees = Vec::new();
+        plant(rest, 0, &mut trees);
+        self.trees = trees;
+        self.len = rest.len();
         Ok(())
     }
 
@@ -1589,7 +1840,7 @@ pub(crate) fn write_list<T: Item>(list: &List<T>, limit: usize, out: &mut Vec<u8
 
 #[total]
 pub(crate) fn read_list<T: Item>(bytes: &[u8], limit: usize) -> Result<List<T>, Error>
-    ensures { let r = specs.read_value (specs.list_of T-Item.schema limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ensures { let r = specs.read_value (specs.list_of T-Item.schema limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) × (Cached.limit it ≡ limit) | Err e ↦ (r.0 → ⊥) ] }
 {
     List::ssz_decode(bytes, limit)
 }
@@ -1664,7 +1915,7 @@ pub(crate) fn progressive_write_list<T: Item>(list: &ProgressiveList<T>, limit: 
 
 #[total]
 pub(crate) fn progressive_read_list<T: Item>(bytes: &[u8], limit: usize) -> Result<ProgressiveList<T>, Error>
-    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of T-Item.schema limit) []) bytes.now in elim result [ Ok it ↦ r.0 × (specs.sequence (specs.values (map T-Item.value (Cached.entries it))) ≡ r.1) × (Cached.limit it ≡ limit) | Err e ↦ (r.0 → ⊥) ] }
 {
     ProgressiveList::ssz_decode(bytes, limit)
 }
@@ -1701,7 +1952,7 @@ pub(crate) fn write_bytes(list: &List<u8>, limit: usize, out: &mut Vec<u8>)
 
 #[total]
 pub(crate) fn read_bytes(bytes: &[u8], limit: usize) -> Result<List<u8>, Error>
-    ensures { let r = specs.read_value (specs.byte_list limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.octets (Cached.entries it) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ensures { let r = specs.read_value (specs.byte_list limit) bytes.now in elim result [ Ok it ↦ r.0 × (specs.octets (Cached.entries it) ≡ r.1) × (Cached.limit it ≡ limit) | Err e ↦ (r.0 → ⊥) ] }
 {
     if bytes.len() > limit || bytes.len() > u32::MAX as usize { return Err(Error::Length); }
     match List::from_slice(bytes, limit) {
@@ -1787,6 +2038,28 @@ impl<T: Keep> Kept<T> {
     {
         self.value = Arc::new(value);
         self.hash = None;
+    }
+
+    /// The value's root, if it has one: the kept one, if there is one for this preset.
+    #[total]
+    pub fn root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (T-Keep.schema minimal) (T-Keep.value self.now)).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (T-Keep.schema minimal) (T-Keep.value self.now) false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        if let Some((m, h)) = self.hash {
+            if m == minimal {
+                return match self.value.size(minimal) { Ok(_) => Ok(h), Err(e) => Err(e) };
+            }
+        }
+        self.value.root(minimal)
+    }
+
+    /// The same root, which the value then keeps.
+    #[total]
+    pub fn hash_tree_root(&mut self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (T-Keep.schema minimal) (T-Keep.value self.old)).0 in (self.new ≡ self.old) × elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (T-Keep.schema minimal) (T-Keep.value self.old) false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        self.settle(minimal);
+        self.root(minimal)
     }
 
     #[total]

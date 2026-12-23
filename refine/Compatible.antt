@@ -12,12 +12,13 @@ from ml.Base.Explicit use Eqᵖ, ≡ᵖ_intro, ≡ᵖ_elim
 from ml.Base.Nat use Nat-beq, Nat-add
 from ml.Base.NatLaws use Nat-add_native
 from ml.Init.Prelude use List-nil-con, List-cons-con, String, String-coded, decide-eq_true, decide-eq_false, inst_decidable_eq_string
+from std.Path use ap₂
 from ml.Init.Prelude use List-beq
 from ml.Init.GetElem use List-get?internal
 from ml.Init.Data.String.Compare use String-inst_linear_order_package
 from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, Desc-nesting
-from ml.EthLib.Serialization.Ssz.Type'.Valid use is_compatible, compatible_at
-from ml.EthLib.Serialization.Proofs.Ssz.Type'.Equality use Desc-nesting_pos, is_compatible_self
+from ml.EthLib.Serialization.Ssz.Type'.Valid use is_compatible, compatible_at, compatible_at-eq_def
+from ml.EthLib.Serialization.Proofs.Ssz.Type'.Equality use Desc-nesting_pos, is_compatible_self, Desc-beq-eq
 from ml.EthLib.Serialization.Proofs.Ssz.Type'.CompatibilityBudget use compatible_at_stable
 from ml.Init.Prelude use Option-some-con
 from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-beq, Desc-deepest_nesting, Desc-bool, Desc-uint, Desc-byte_vector, Desc-byte_list,
@@ -31,6 +32,8 @@ from ml.EthLib.Serialization.Proofs.Ssz.Type'.CompatibilityIndices use compatibl
     compatible_at-eq_9, compatible_at-eq_10, compatible_at-eq_11, compatible_at-eq_12
 from ml.EthLib.Serialization.Proofs.Ssz.Type'.Compatibility use is_compatible-byte_vector, is_compatible_vector_byte,
     is_compatible-byte_list, is_compatible_list_byte
+use ml.EthLib.Serialization.Ssz.Type'.Desc as T
+use ml.EthLib.Serialization.Ssz.Type'.Valid as Vd
 from Rattle.ssz.specs use schema_size, smaller_compat, compat_child
 use Rattle.ssz.specs as S
 from Rattle.ssz.specs.CompatUnion use compatible_vector, compatible_list, compatible_progressive_list
@@ -52,7 +55,8 @@ from Rattle.ssz.specs use field_count
 from ml.Base.Classes use Membership-mem
 from ml.Init.Data.List.Basic use List-inst_membership
 from ml.Init.Data.List.Lemmas use List-mem-cons_self, List-mem-cons_of_mem
-from ml.EthLib.Serialization.Proofs.Ssz.Type'.CompatibilitySymmetry use union_options_agree-eq_1, union_options_agree-eq_2,
+from ml.EthLib.Serialization.Ssz.Type'.Valid use fields_compatible-eq_def, layouts_agree
+from ml.EthLib.Serialization.Proofs.Ssz.Type'.CompatibilitySymmetry use is_compatible_symm, union_options_agree-eq_1, union_options_agree-eq_2,
     fields_compatible-eq_1, fields_compatible-eq_2, option_against_all-eq_1, option_against_all-eq_2
 from Refine.Embed use chain_selectors
 from Refine.Codec use beq_self
@@ -672,3 +676,594 @@ options_refine ν sl _ sh vs h = absurd (grind (h))
 pub options_compatible_ok : (ν : Naming) → Slotted ν → (ss : Schema) → Shape true ss → Valid ss →
     S.options_pairwise compatible ss ≡ true → Desc-options_compatible (chain_selectors ss) (descs ν ss) ≡ Except-ok-con Unit-unit
 options_compatible_ok ν sl ss sh vs h = options_agree_ok (chain_selectors ss) (descs ν ss) (options_refine ν sl ss sh vs h)
+
+-- ---- the converse, on valid schemas
+
+-- EthLib's kinds of type that its rule can hold between: a byte array and a sequence of one length kind are one kind.
+abbrev kind_of : D → ℕ
+kind_of (T.Desc-bool-con) = 0
+kind_of (T.Desc-uint-con _) = 1
+kind_of (T.Desc-byte_vector-con _) = 2
+kind_of (T.Desc-vector-con _ _) = 2
+kind_of (T.Desc-byte_list-con _) = 3
+kind_of (T.Desc-list-con _ _) = 3
+kind_of (T.Desc-bit_vector-con _) = 4
+kind_of (T.Desc-bit_list-con _) = 5
+kind_of (T.Desc-progressive_bit_list-con _) = 6
+kind_of (T.Desc-progressive_list-con _ _) = 7
+kind_of (T.Desc-container-con _ _) = 8
+kind_of (T.Desc-progressive_container-con _ _ _) = 9
+kind_of (T.Desc-compatible_union-con _ _) = 10
+
+-- What `isCompatible` holds of, a comparison one level down holds of, at any budget that covers the left type.
+from_top : (l r : D) → is_compatible l r ≡ true → compatible_at (suc (Desc-nesting l)) l r ≡ true
+from_top l r h = at_budget l r h (suc (Desc-nesting l)) omega
+
+-- And back from any such budget.
+to_top : (l r : D) (k : ℕ) → Desc-nesting l ≤ k → compatible_at k l r ≡ true → is_compatible l r ≡ true
+to_top l r k le h =
+    let b = Nat-add (Desc-nesting l) (Desc-nesting r) in
+    let le0 : Desc-nesting l ≤ b = omega only (Nat-add_native (Desc-nesting l) (Desc-nesting r)) in
+    compatible_at_stable b k l r (record { out = le_in (Desc-nesting l) b le0 }) (record { out = le_in (Desc-nesting l) k le }) ∙ h
+
+-- What `compatibleAt` compares once the two types are not equal: byte sequences by their shape, all else part by part.
+abbrev rest : ℕ → D → D → Bool
+rest m l r = pick true (λ _. Vd.compatible_at-match_1 {0} (λ _ _. Bool) l r (λ _. true) Nat-beq Nat-beq Nat-beq (λ _ _. true)
+    (λ d a e b. P.Bool-and (Nat-beq a b) (compatible_at m d e)) (λ d a e b. P.Bool-and (Nat-beq a b) (compatible_at m d e))
+    (λ d _ e _. compatible_at m d e) (λ ln lf rn rf. P.Bool-and (same_names ln rn) (fields_compatible m lf rf)) (Vd.layouts_agree m)
+    (λ _ lo _. union_options_agree m lo) (λ _ _. false)) (Desc-byte_sequence l) (Desc-byte_sequence r)
+
+halves : (m : ℕ) (l r : D) → compatible_at (suc m) l r ≡ true → (l ≡ r) ⊎ (rest m l r ≡ true)
+halves m l r h = go (Desc-beq l r) refl
+  where
+    whole : P.ite {0} {α = Bool} (Eqᵖ {0} Bool (Desc-beq l r) true) ⦃h = P.inst_decidable_eq_bool (Desc-beq l r) true⦄ true (rest m l r) ≡ true
+    whole = sym (compatible_at-eq_def (suc m) l r) ∙ h
+    go : (b : Bool) → Desc-beq l r ≡ b → (l ≡ r) ⊎ (rest m l r ≡ true)
+    go true e = inl ((Desc-beq-eq l r).0 e)
+    go false e = inr (sym (if_false (P.inst_decidable_eq_bool (Desc-beq l r) true) (ap (λ b. (P.inst_decidable_eq_bool b true).decide) e)) ∙ whole)
+
+abbrev Shaped : Type 0
+Shaped = P.Option {0} ml.EthLib.Serialization.Ssz.Type'.Valid.ByteShape
+
+-- No byte sequence, one of a fixed length, or one with a limit.
+abbrev class : Shaped → ℕ
+class P.Option-none-con = 0
+class (P.Option-some-con (Vd.ByteShape-as_vector-con _)) = 1
+class (P.Option-some-con (Vd.ByteShape-as_list-con _)) = 2
+
+shut : (x y : Shaped) → (class x ≡ 1 → class y ≡ 1 → ⊥) → (class x ≡ 2 → class y ≡ 2 → ⊥) → pick true (λ _. false) x y ≡ false
+shut P.Option-none-con P.Option-none-con v l = refl
+shut P.Option-none-con (P.Option-some-con y) v l = refl
+shut (P.Option-some-con x) P.Option-none-con v l = refl
+shut (P.Option-some-con (Vd.ByteShape-as_vector-con _)) (P.Option-some-con (Vd.ByteShape-as_vector-con _)) v l = absurd (v refl refl)
+shut (P.Option-some-con (Vd.ByteShape-as_vector-con _)) (P.Option-some-con (Vd.ByteShape-as_list-con _)) v l = refl
+shut (P.Option-some-con (Vd.ByteShape-as_list-con _)) (P.Option-some-con (Vd.ByteShape-as_vector-con _)) v l = refl
+shut (P.Option-some-con (Vd.ByteShape-as_list-con _)) (P.Option-some-con (Vd.ByteShape-as_list-con _)) v l = absurd (l refl refl)
+
+vector_class : (d : D) (n : ℕ) → class (Desc-byte_sequence (T.Desc-vector-con d n)) ≡ 2 → ⊥
+vector_class (T.Desc-uint-con zero) n bad = absurd (omega only bad)
+vector_class (T.Desc-uint-con (suc zero)) n bad = absurd (omega only bad)
+vector_class (T.Desc-uint-con (suc (suc w))) n bad = absurd (omega only bad)
+vector_class _ n bad = absurd (omega only bad)
+
+list_class : (d : D) (n : ℕ) → class (Desc-byte_sequence (T.Desc-list-con d n)) ≡ 1 → ⊥
+list_class (T.Desc-uint-con zero) n bad = absurd (omega only bad)
+list_class (T.Desc-uint-con (suc zero)) n bad = absurd (omega only bad)
+list_class (T.Desc-uint-con (suc (suc w))) n bad = absurd (omega only bad)
+list_class _ n bad = absurd (omega only bad)
+
+rest_kind : (m : ℕ) (l r : D) → rest m l r ≡ true → kind_of l ≡ kind_of r
+rest_kind m T.Desc-bool-con T.Desc-bool-con h = refl
+rest_kind m (T.Desc-uint-con _) (T.Desc-uint-con _) h = refl
+rest_kind m (T.Desc-byte_vector-con _) (T.Desc-byte_vector-con _) h = refl
+rest_kind m (T.Desc-byte_vector-con _) (T.Desc-vector-con _ _) h = refl
+rest_kind m (T.Desc-vector-con _ _) (T.Desc-byte_vector-con _) h = refl
+rest_kind m (T.Desc-vector-con _ _) (T.Desc-vector-con _ _) h = refl
+rest_kind m (T.Desc-byte_list-con _) (T.Desc-byte_list-con _) h = refl
+rest_kind m (T.Desc-byte_list-con _) (T.Desc-list-con _ _) h = refl
+rest_kind m (T.Desc-list-con _ _) (T.Desc-byte_list-con _) h = refl
+rest_kind m (T.Desc-list-con _ _) (T.Desc-list-con _ _) h = refl
+rest_kind m (T.Desc-bit_vector-con _) (T.Desc-bit_vector-con _) h = refl
+rest_kind m (T.Desc-bit_list-con _) (T.Desc-bit_list-con _) h = refl
+rest_kind m (T.Desc-progressive_bit_list-con _) (T.Desc-progressive_bit_list-con _) h = refl
+rest_kind m (T.Desc-progressive_list-con _ _) (T.Desc-progressive_list-con _ _) h = refl
+rest_kind m (T.Desc-container-con _ _) (T.Desc-container-con _ _) h = refl
+rest_kind m (T.Desc-progressive_container-con _ _ _) (T.Desc-progressive_container-con _ _ _) h = refl
+rest_kind m (T.Desc-compatible_union-con _ _) (T.Desc-compatible_union-con _ _) h = refl
+rest_kind m (T.Desc-vector-con d n) (T.Desc-list-con e k) h = absurd (true_ne_false (sym h
+    ∙ shut (Desc-byte_sequence (T.Desc-vector-con d n)) (Desc-byte_sequence (T.Desc-list-con e k)) (λ a b. list_class e k b) (λ a b. vector_class d n a)))
+rest_kind m (T.Desc-list-con d n) (T.Desc-vector-con e k) h = absurd (true_ne_false (sym h
+    ∙ shut (Desc-byte_sequence (T.Desc-list-con d n)) (Desc-byte_sequence (T.Desc-vector-con e k)) (λ a b. list_class d n a) (λ a b. vector_class e k b)))
+rest_kind m (T.Desc-vector-con d n) r h = absurd (true_ne_false (sym h
+    ∙ shut (Desc-byte_sequence (T.Desc-vector-con d n)) (Desc-byte_sequence r) (λ a b. omega only b) (λ a b. vector_class d n a)))
+rest_kind m (T.Desc-list-con d n) r h = absurd (true_ne_false (sym h
+    ∙ shut (Desc-byte_sequence (T.Desc-list-con d n)) (Desc-byte_sequence r) (λ a b. list_class d n a) (λ a b. omega only b)))
+rest_kind m l (T.Desc-vector-con d n) h = absurd (true_ne_false (sym h
+    ∙ shut (Desc-byte_sequence l) (Desc-byte_sequence (T.Desc-vector-con d n)) (λ a b. omega only a) (λ a b. vector_class d n b)))
+rest_kind m l (T.Desc-list-con d n) h = absurd (true_ne_false (sym h
+    ∙ shut (Desc-byte_sequence l) (Desc-byte_sequence (T.Desc-list-con d n)) (λ a b. list_class d n b) (λ a b. omega only a)))
+rest_kind m l r h = absurd (true_ne_false (sym h))
+
+same_kind : (m : ℕ) (l r : D) → compatible_at (suc m) l r ≡ true → kind_of l ≡ kind_of r
+same_kind m l r h = elim (halves m l r h) [ inl e ↦ ap kind_of e | inr more ↦ rest_kind m l r more ]
+
+-- ---- what each half says of the parts
+
+and_true : (x y : Bool) → P.Bool-and x y ≡ true → (x ≡ true) × (y ≡ true)
+and_true true y h = (refl, h)
+and_true false y h = absurd (true_ne_false (sym h))
+
+abbrev number_of : D → ℕ
+number_of (T.Desc-uint-con n) = n
+number_of (T.Desc-byte_vector-con n) = n
+number_of (T.Desc-byte_list-con n) = n
+number_of (T.Desc-bit_vector-con n) = n
+number_of (T.Desc-bit_list-con n) = n
+number_of (T.Desc-vector-con _ n) = n
+number_of (T.Desc-list-con _ n) = n
+number_of _ = 0
+
+abbrev element_of : D → D
+element_of (T.Desc-vector-con d _) = d
+element_of (T.Desc-list-con d _) = d
+element_of (T.Desc-progressive_list-con d _) = d
+element_of d = d
+
+-- Which of the two ways to write a sequence of bytes.
+abbrev written : D → Bool
+written (T.Desc-vector-con _ _) = true
+written (T.Desc-list-con _ _) = true
+written _ = false
+
+numbers_same : (a b : ℕ) → Nat-beq a b ≡ true → a ≡ b
+numbers_same a b h = P.Nat-eq_of_beq-eq_true a b h
+
+vectors_same : (a b : ℕ) → closed-e3f195b9471a (P.Option-some-con (Vd.ByteShape-as_vector-con a)) (P.Option-some-con (Vd.ByteShape-as_vector-con b)) ≡ true → a ≡ b
+vectors_same a b h = numbers_same a b h
+
+lists_same : (a b : ℕ) → closed-e3f195b9471a (P.Option-some-con (Vd.ByteShape-as_list-con a)) (P.Option-some-con (Vd.ByteShape-as_list-con b)) ≡ true → a ≡ b
+lists_same a b h = numbers_same a b h
+
+abbrev Parts : D → D → ℕ → ℕ → Type 0
+Parts l r a b = (a ≡ b) × (is_compatible l r ≡ true)
+
+same_parts : (l r : D) → l ≡ r → is_compatible l r ≡ true
+same_parts l r e = subst (λ x. is_compatible l x ≡ true) e (is_compatible_self l)
+
+-- Two vectors, or two lists, that EthLib finds compatible: one count, and compatible elements.
+vector_parts : (ν : Naming) (e f : Schema) (a b : ℕ) → is_compatible (Desc-vector (desc ν e) a) (Desc-vector (desc ν f) b) ≡ true → Parts (desc ν e) (desc ν f) a b
+vector_parts ν e f a b h =
+    let l = Desc-vector (desc ν e) a in let r = Desc-vector (desc ν f) b in let m = Desc-nesting l in
+    elim (halves m l r (from_top l r h))
+      [ inl same ↦ (ap number_of same, same_parts (desc ν e) (desc ν f) (ap element_of same))
+      | inr more ↦ elim (byte_cases e)
+          [ inl be ↦ elim (byte_cases f)
+              [ inl bf ↦ (vectors_same a b (subst (λ x. rest m (Desc-vector (desc ν x) a) (Desc-vector (desc ν (unsigned 1)) b) ≡ true) be (subst (λ x. rest m l (Desc-vector (desc ν x) b) ≡ true) bf more)),
+                    same_parts (desc ν e) (desc ν f) (ap (desc ν) (be ∙ sym bf)))
+              | inr nf ↦ absurd (true_ne_false (sym (subst (λ x. rest m (Desc-vector (desc ν x) a) r ≡ true) be more) ∙ ap (λ y. pick true (λ _. false) (P.Option-some-con (Vd.ByteShape-as_vector-con a)) y) (vector_plain ν f b nf))) ]
+          | inr ne ↦ elim (byte_cases f)
+              [ inl bf ↦ absurd (true_ne_false (sym (subst (λ x. rest m l (Desc-vector (desc ν x) b) ≡ true) bf more) ∙ ap (λ y. pick true (λ _. false) y (P.Option-some-con (Vd.ByteShape-as_vector-con b))) (vector_plain ν e a ne)))
+              | inr nf ↦
+                  let both_ = and_true (Nat-beq a b) (compatible_at m (desc ν e) (desc ν f))
+                        (sym (λ i. pick true (λ _. P.Bool-and (Nat-beq a b) (compatible_at m (desc ν e) (desc ν f))) (vector_plain ν e a ne i) (vector_plain ν f b nf i)) ∙ more) in
+                  (numbers_same a b both_.0, to_top (desc ν e) (desc ν f) m (omega only (Desc-nesting-eq_1 (desc ν e) a, Nat-add_native (Desc-nesting (desc ν e)) 1)) both_.1) ] ] ]
+
+list_parts : (ν : Naming) (e f : Schema) (a b : ℕ) → is_compatible (Desc-list (desc ν e) a) (Desc-list (desc ν f) b) ≡ true → Parts (desc ν e) (desc ν f) a b
+list_parts ν e f a b h =
+    let l = Desc-list (desc ν e) a in let r = Desc-list (desc ν f) b in let m = Desc-nesting l in
+    elim (halves m l r (from_top l r h))
+      [ inl same ↦ (ap number_of same, same_parts (desc ν e) (desc ν f) (ap element_of same))
+      | inr more ↦ elim (byte_cases e)
+          [ inl be ↦ elim (byte_cases f)
+              [ inl bf ↦ (lists_same a b (subst (λ x. rest m (Desc-list (desc ν x) a) (Desc-list (desc ν (unsigned 1)) b) ≡ true) be (subst (λ x. rest m l (Desc-list (desc ν x) b) ≡ true) bf more)),
+                    same_parts (desc ν e) (desc ν f) (ap (desc ν) (be ∙ sym bf)))
+              | inr nf ↦ absurd (true_ne_false (sym (subst (λ x. rest m (Desc-list (desc ν x) a) r ≡ true) be more) ∙ ap (λ y. pick true (λ _. false) (P.Option-some-con (Vd.ByteShape-as_list-con a)) y) (list_plain ν f b nf))) ]
+          | inr ne ↦ elim (byte_cases f)
+              [ inl bf ↦ absurd (true_ne_false (sym (subst (λ x. rest m l (Desc-list (desc ν x) b) ≡ true) bf more) ∙ ap (λ y. pick true (λ _. false) y (P.Option-some-con (Vd.ByteShape-as_list-con b))) (list_plain ν e a ne)))
+              | inr nf ↦
+                  let both_ = and_true (Nat-beq a b) (compatible_at m (desc ν e) (desc ν f))
+                        (sym (λ i. pick true (λ _. P.Bool-and (Nat-beq a b) (compatible_at m (desc ν e) (desc ν f))) (list_plain ν e a ne i) (list_plain ν f b nf i)) ∙ more) in
+                  (numbers_same a b both_.0, to_top (desc ν e) (desc ν f) m (omega only (Desc-nesting-eq_2 (desc ν e) a, Nat-add_native (Desc-nesting (desc ν e)) 1)) both_.1) ] ] ]
+
+-- A byte array beside a sequence written out: the element is a byte, and the counts are one.
+bytes_vector : (ν : Naming) (e : Schema) (a b : ℕ) → is_compatible (Desc-vector (desc ν e) a) (Desc-byte_vector b) ≡ true → (e ≡ unsigned 1) × (a ≡ b)
+bytes_vector ν e a b h =
+    let l = Desc-vector (desc ν e) a in let r = Desc-byte_vector b in let m = Desc-nesting l in
+    elim (halves m l r (from_top l r h))
+      [ inl same ↦ absurd (true_ne_false (ap written same))
+      | inr more ↦ elim (byte_cases e)
+          [ inl be ↦ (be, vectors_same a b (subst (λ x. rest m (Desc-vector (desc ν x) a) r ≡ true) be more))
+          | inr ne ↦ absurd (true_ne_false (sym more ∙ ap (λ y. pick true (λ _. false) y (P.Option-some-con (Vd.ByteShape-as_vector-con b))) (vector_plain ν e a ne))) ] ]
+
+bytes_list : (ν : Naming) (e : Schema) (a b : ℕ) → is_compatible (Desc-list (desc ν e) a) (Desc-byte_list b) ≡ true → (e ≡ unsigned 1) × (a ≡ b)
+bytes_list ν e a b h =
+    let l = Desc-list (desc ν e) a in let r = Desc-byte_list b in let m = Desc-nesting l in
+    elim (halves m l r (from_top l r h))
+      [ inl same ↦ absurd (true_ne_false (ap written same))
+      | inr more ↦ elim (byte_cases e)
+          [ inl be ↦ (be, lists_same a b (subst (λ x. rest m (Desc-list (desc ν x) a) r ≡ true) be more))
+          | inr ne ↦ absurd (true_ne_false (sym more ∙ ap (λ y. pick true (λ _. false) y (P.Option-some-con (Vd.ByteShape-as_list-con b))) (list_plain ν e a ne))) ] ]
+
+progressive_parts : (d e : D) (a b : P.Option {0} ℕ) → is_compatible (Desc-progressive_list d a) (Desc-progressive_list e b) ≡ true → is_compatible d e ≡ true
+progressive_parts d e a b h =
+    let l = Desc-progressive_list d a in let r = Desc-progressive_list e b in let m = Desc-nesting l in
+    elim (halves m l r (from_top l r h))
+      [ inl same ↦ same_parts d e (ap element_of same)
+      | inr more ↦ to_top d e m (omega only (Desc-nesting-eq_3 d a, Nat-add_native (Desc-nesting d) 1)) more ]
+
+number_part : (l r : D) → ((m : ℕ) → rest m l r ≡ Nat-beq (number_of l) (number_of r)) → is_compatible l r ≡ true → number_of l ≡ number_of r
+number_part l r counts h =
+    elim (halves (Desc-nesting l) l r (from_top l r h))
+      [ inl same ↦ ap number_of same | inr more ↦ numbers_same (number_of l) (number_of r) (sym (counts (Desc-nesting l)) ∙ more) ]
+
+-- ---- fields and options, pair by pair
+
+abbrev Ds : Type 0
+Ds = P.List {0} D
+
+abbrev PairAll : Ds → Ds → Type 0
+PairAll List-nil-con List-nil-con = Unit {0}
+PairAll (List-cons-con l ls) (List-cons-con r rs) = (is_compatible l r ≡ true) × PairAll ls rs
+PairAll _ _ = ⊥
+
+pair_self : (ls : Ds) → PairAll ls ls
+pair_self List-nil-con = tt
+pair_self (List-cons-con l ls) = (is_compatible_self l, pair_self ls)
+
+abbrev fields_of : D → T.EthLib-Serialization-Ssz-Desc-list
+fields_of (T.Desc-container-con _ fs) = fs
+fields_of (T.Desc-progressive_container-con _ _ fs) = fs
+fields_of (T.Desc-compatible_union-con _ fs) = fs
+fields_of _ = T.EthLib-Serialization-Ssz-Desc-list_nil
+
+listed : (xs ys : Ds) → T.EthLib-Serialization-Ssz-Desc-of_list xs ≡ T.EthLib-Serialization-Ssz-Desc-of_list ys → xs ≡ ys
+listed xs ys e = sym (T.EthLib-Serialization-Ssz-Desc-to_of xs) ∙ ap T.EthLib-Serialization-Ssz-Desc-to_list e ∙ T.EthLib-Serialization-Ssz-Desc-to_of ys
+
+pairs_from : (m : ℕ) (ls rs : Ds) → Covers ls m → fields_compatible m ls rs ≡ true → PairAll ls rs
+pairs_from m List-nil-con List-nil-con cov h = tt
+pairs_from m List-nil-con (List-cons-con r rs) cov h = absurd (true_ne_false (sym h ∙ fields_compatible-eq_def m List-nil-con (List-cons-con r rs)))
+pairs_from m (List-cons-con l ls) List-nil-con cov h = absurd (true_ne_false (sym h ∙ fields_compatible-eq_def m (List-cons-con l ls) List-nil-con))
+pairs_from m (List-cons-con l ls) (List-cons-con r rs) cov h =
+    let both_ = and_true (compatible_at m l r) (fields_compatible m ls rs) (sym (fields_compatible-eq_2 m l ls r rs) ∙ h) in
+    (to_top l r m (cov l (List-mem-cons_self D l ls)) both_.0,
+     pairs_from m ls rs (λ d member. cov d (List-mem-cons_of_mem D l d ls member)) both_.1)
+
+container_parts : (ln rn : P.List {0} String) (ls rs : Ds) → is_compatible (Desc-container ln ls) (Desc-container rn rs) ≡ true → PairAll ls rs
+container_parts ln rn ls rs h =
+    let l = Desc-container ln ls in let r = Desc-container rn rs in let m = Desc-nesting l in
+    elim (halves m l r (from_top l r h))
+      [ inl same ↦ subst (PairAll ls) (listed ls rs (ap fields_of same)) (pair_self ls)
+      | inr more ↦
+          let parts = and_true (same_names ln rn) (fields_compatible m (T.EthLib-Serialization-Ssz-Desc-to_list (T.EthLib-Serialization-Ssz-Desc-of_list ls)) (T.EthLib-Serialization-Ssz-Desc-to_list (T.EthLib-Serialization-Ssz-Desc-of_list rs))) more in
+          let fields = ap₂ (fields_compatible m) (sym (T.EthLib-Serialization-Ssz-Desc-to_of ls)) (sym (T.EthLib-Serialization-Ssz-Desc-to_of rs)) ∙ parts.1 in
+          pairs_from m ls rs (λ d member. omega only (Desc-nesting-eq_4 ln ls, Nat-add_native (Desc-deepest_nesting ls) 1, covers_all ls d member)) fields ]
+
+-- Every option of one beside every option of the other.
+abbrev CrossAll : Ds → Ds → Type 0
+CrossAll List-nil-con rs = Unit {0}
+CrossAll (List-cons-con l ls) rs = Agrees l rs × CrossAll ls rs
+
+agrees_from : (m : ℕ) (l : D) (rs : Ds) → Desc-nesting l ≤ m → option_against_all m l rs ≡ true → Agrees l rs
+agrees_from m l List-nil-con le h = tt
+agrees_from m l (List-cons-con r rs) le h =
+    let both_ = and_true (compatible_at m l r) (option_against_all m l rs) (sym (option_against_all-eq_2 m l r rs) ∙ h) in
+    (to_top l r m le both_.0, agrees_from m l rs le both_.1)
+
+cross_from : (m : ℕ) (ls rs : Ds) → Covers ls m → union_options_agree m ls rs ≡ true → CrossAll ls rs
+cross_from m List-nil-con rs cov h = tt
+cross_from m (List-cons-con l ls) rs cov h =
+    let both_ = and_true (option_against_all m l rs) (union_options_agree m ls rs) (sym (union_options_agree-eq_2 m rs l ls) ∙ h) in
+    (agrees_from m l rs (cov l (List-mem-cons_self D l ls)) both_.0,
+     cross_from m ls rs (λ d member. cov d (List-mem-cons_of_mem D l d ls member)) both_.1)
+
+-- One option more on the right, that each on the left agrees with.
+widen : (o : D) (ls rs : Ds) → Agrees o ls → CrossAll ls rs → CrossAll ls (List-cons-con o rs)
+widen o List-nil-con rs one more = tt
+widen o (List-cons-con l ls) rs one more = ((is_compatible_symm l o ∙ one.0, more.0), widen o ls rs one.1 more.1)
+
+cross_self : (ls : Ds) → AllAgree ls → CrossAll ls ls
+cross_self List-nil-con all = tt
+cross_self (List-cons-con l ls) all = ((is_compatible_self l, all.0), widen l ls ls all.0 (cross_self ls all.1))
+
+union_parts : (ls_tags rs_tags : P.List {0} ℕ) (ls rs : Ds) → AllAgree ls → is_compatible (Desc-compatible_union ls_tags ls) (Desc-compatible_union rs_tags rs) ≡ true → CrossAll ls rs
+union_parts ln rn ls rs own h =
+    let l = Desc-compatible_union ln ls in let r = Desc-compatible_union rn rs in let m = Desc-nesting l in
+    elim (halves m l r (from_top l r h))
+      [ inl same ↦ subst (CrossAll ls) (listed ls rs (ap fields_of same)) (cross_self ls own)
+      | inr more ↦
+          let options = ap₂ (union_options_agree m) (sym (T.EthLib-Serialization-Ssz-Desc-to_of ls)) (sym (T.EthLib-Serialization-Ssz-Desc-to_of rs)) ∙ more in
+          cross_from m ls rs (λ d member. omega only (Desc-nesting-eq_6 ln ls, Nat-add_native (Desc-deepest_nesting ls) 1, covers_all ls d member)) options ]
+
+-- ---- two layouts, slot by slot
+
+all_at : (nm : ℕ → String) (m : List Bool) (p o : ℕ) (f : Place → Bool) → List-all {0} {α = Place} ⦃cα = PlacedField-coded⦄ (places nm m p o) f ≡ true →
+    (k : ℕ) → get_or m k false ≡ true → f (place nm (p + k) (o + active (take k m))) ≡ true
+all_at nm [] p o f h k set = absurd (grind (set))
+all_at nm (true ∷ m) p o f h zero set =
+    let first = (and_true (f (place nm p o)) (List-all {0} {α = Place} ⦃cα = PlacedField-coded⦄ (places nm m (Nat-add p 1) (Nat-add o 1)) f) h).0 in
+    (λ i. f (place nm ((let e : p + 0 ≡ p = omega in e) i) ((let e : o + 0 ≡ o = omega in e) i))) ∙ first
+all_at nm (true ∷ m) p o f h (suc k) set =
+    let more = (and_true (f (place nm p o)) (List-all {0} {α = Place} ⦃cα = PlacedField-coded⦄ (places nm m (Nat-add p 1) (Nat-add o 1)) f) h).1 in
+    let e1 : p + suc k ≡ Nat-add p 1 + k = omega only (Nat-add_native p 1) in
+    let e2 : o + active (take (suc k) (true ∷ m)) ≡ Nat-add o 1 + active (take k m) = grind only (Nat-add_native o 1) in
+    (λ i. f (place nm (e1 i) (e2 i))) ∙ all_at nm m (Nat-add p 1) (Nat-add o 1) f more k (grind only (set))
+all_at nm (false ∷ m) p o f h zero set = absurd (true_ne_false (sym set))
+all_at nm (false ∷ m) p o f h (suc k) set =
+    let e1 : p + suc k ≡ Nat-add p 1 + k = omega only (Nat-add_native p 1) in
+    let e2 : o + active (take (suc k) (false ∷ m)) ≡ o + active (take k m) = grind in
+    (λ i. f (place nm (e1 i) (e2 i))) ∙ all_at nm m (Nat-add p 1) o f h k (grind only (set))
+
+-- The slot of field `a` is set, and `a` fields come before it.
+slot_back : (m : List Bool) (a : ℕ) → a < active m → (get_or m (S.slot_index m a) false ≡ true) × (active (take (S.slot_index m a) m) ≡ a)
+slot_back [] a lt = absurd (omega only lt)
+slot_back (true ∷ m) zero lt = (refl, refl)
+slot_back (true ∷ m) (suc a) lt = grind (slot_back m a (omega only lt))
+slot_back (false ∷ m) a lt = grind (slot_back m a (omega only lt))
+
+-- What two placed fields at one slot say of their types.
+pair_back : (nm : ℕ → String) (m : ℕ) (lf rf : Ds) (q o1 o2 : ℕ) (l r : D) →
+    List-get?internal {0} {α = D} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ lf o1 ≡ Option-some-con l →
+    List-get?internal {0} {α = D} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄ rf o2 ≡ Option-some-con r →
+    layout_pair_agree m lf rf (place nm q o1) (place nm q o2) ≡ true → compatible_at m l r ≡ true
+pair_back nm m lf rf q o1 o2 l r hl hr h =
+    let body = sym (if_true (P.inst_decidable_eq_bool (Nat-beq q q) true) (beq_self q)) ∙ sym (layout_pair_agree-eq_1 m lf rf (place nm q o1) (place nm q o2)) ∙ h in
+    let types = (and_true (same_name (nm q) (nm q)) _ body).1 in
+    sym (λ i. layout_pair_agree-match_1 {0} (λ _ _. Bool) (hl i) (hr i) (compatible_at m) (λ _ _. false)) ∙ types
+
+mask_same : (a b : List Bool) → ml_bools a ≡ ml_bools b → a ≡ b
+mask_same [] [] e = refl
+mask_same [] (y ∷ b) e = absurd (true_ne_false (ap (λ l. elim l as (λ _. Bool) [ List-nil-con ↦ true | List-cons-con _ _ ↦ false ]) e))
+mask_same (x ∷ a) [] e = absurd (true_ne_false (sym (ap (λ l. elim l as (λ _. Bool) [ List-nil-con ↦ true | List-cons-con _ _ ↦ false ]) e)))
+mask_same (x ∷ a) (y ∷ b) e =
+    ap₂ (λ h t. h ∷ t) (ap (λ l. elim l as (λ _. Bool) [ List-nil-con ↦ x | List-cons-con h _ ↦ h ]) e)
+        (mask_same a b (ap (λ l. elim l as (λ _. P.List {0} Bool) [ List-nil-con ↦ List-nil-con | List-cons-con _ t ↦ t ]) e))
+
+abbrev mask_of : D → P.List {0} Bool
+mask_of (T.Desc-progressive_container-con m _ _) = m
+mask_of _ = List-nil-con
+
+member_low : (ss : Schema) (o : ℕ) (s : Schema) → member_at ss o ≡ some s → o < field_count ss
+member_low (field _ x more) zero s hit = omega
+member_low (field _ x more) (suc o) s hit = omega only (member_low more o s hit)
+member_low _ o s hit = absurd (grind (hit))
+
+some_desc : (l r : D) → Option-some-con l ≡ Option-some-con r → l ≡ r
+some_desc l r e = ap (λ q. elim q as (λ _. D) [ P.Option-none-con ↦ l | P.Option-some-con x ↦ x ]) e
+
+-- Two progressive containers that EthLib finds compatible: the fields at one slot are.
+layout_parts : (ν : Naming) (sl : Slotted ν) (ss ts : Schema) (m1 m2 : List Bool) →
+    is_compatible (desc ν (progressive_of (container ss) m1)) (desc ν (progressive_of (container ts) m2)) ≡ true →
+    active m1 ≡ field_count ss → active m2 ≡ field_count ts →
+    (a b : ℕ) (s t : Schema) → member_at ss a ≡ some s → member_at ts b ≡ some t → S.slot_index m1 a ≡ S.slot_index m2 b →
+    is_compatible (desc ν s) (desc ν t) ≡ true
+layout_parts ν sl ss ts m1 m2 h c1 c2 a b s t hs ht slots =
+    let la = ml_bools m1 in let ra = ml_bools m2 in
+    let ln = placed_names m1 (ν (length m1)) in let rn = placed_names m2 (ν (length m2)) in
+    let lf = descs ν ss in let rf = descs ν ts in
+    let l = Desc-progressive_container la ln lf in let r = Desc-progressive_container ra rn rf in let m = Desc-nesting l in
+    let ds = desc_member ν ss a s hs in let dt = desc_member ν ts b t ht in
+    let la_ = member_low ss a s hs in let lb = member_low ts b t ht in
+    let at1 = slot_back m1 a (omega only (la_, c1)) in let at2 = slot_back m2 b (omega only (lb, c2)) in
+    elim (halves m l r (from_top l r h))
+      [ inl same ↦
+          let masks = mask_same m1 m2 (ap mask_of same) in
+          let one : a ≡ b = sym at1.1 ∙ ap₂ (λ k m. active (take k m)) slots masks ∙ at2.1 in
+          let fields = listed lf rf (ap fields_of same) in
+          same_parts (desc ν s) (desc ν t) (some_desc (desc ν s) (desc ν t) (sym ds.0 ∙ ap₂ (List-get?internal {0} {α = D} ⦃cα = EthLib-Serialization-Ssz-Desc-coded⦄) fields one ∙ dt.0))
+      | inr more ↦
+          let k = S.slot_index m1 a in
+          let agree : layouts_agree m la ln lf ra rn rf ≡ true =
+              ap₂ (λ x y. layouts_agree m la ln x ra rn y) (sym (T.EthLib-Serialization-Ssz-Desc-to_of lf)) (sym (T.EthLib-Serialization-Ssz-Desc-to_of rf)) ∙ more in
+          let all : List-all {0} {α = Place} ⦃cα = PlacedField-coded⦄ (places sl.0 m1 0 0)
+                  (λ left. List-all {0} {α = Place} ⦃cα = PlacedField-coded⦄ (places sl.0 m2 0 0) (layout_pair_agree m lf rf left)) ≡ true =
+              sym (layouts_agree-eq_1 m la ln lf ra rn rf
+                ∙ (λ i. List-all {0} {α = Place} ⦃cα = PlacedField-coded⦄ (layout_places ν sl m1 i)
+                    (λ left. List-all {0} {α = Place} ⦃cα = PlacedField-coded⦄ (layout_places ν sl m2 i) (layout_pair_agree m lf rf left)))) ∙ agree in
+          let row = all_at sl.0 m1 0 0 _ all k at1.0 in
+          let cell = all_at sl.0 m2 0 0 _ row k (subst (λ j. get_or m2 j false ≡ true) (sym slots) at2.0) in
+          let e1 : 0 + active (take k m1) ≡ a = omega only (at1.1) in
+          let e2 : 0 + active (take k m2) ≡ b = (let z : 0 + active (take k m2) ≡ active (take k m2) = omega in z) ∙ ap (λ j. active (take j m2)) slots ∙ at2.1 in
+          let types = pair_back sl.0 m lf rf (0 + k) a b (desc ν s) (desc ν t) ds.0 dt.0
+                (sym (λ i. layout_pair_agree m lf rf (place sl.0 (0 + k) (e1 i)) (place sl.0 (0 + k) (e2 i))) ∙ cell) in
+          to_top (desc ν s) (desc ν t) m
+            (omega only (Desc-nesting-eq_5 la ln lf, Nat-add_native (Desc-deepest_nesting lf) 1, covers_all lf (desc ν s) ds.1)) types ]
+
+-- ---- the converse, by the size of the left schema
+
+-- What EthLib's `isCompatible` accepts at two types, our `compatible` accepts.
+abbrev pub Back : Naming → Schema → Type 0
+Back ν s = (t : Schema) → Shared s → Shared t → Valid s → Valid t → is_compatible (desc ν s) (desc ν t) ≡ true → compatible s t ≡ true
+
+abbrev BackBelow : Naming → Schema → Type 0
+BackBelow ν p = (s : Schema) → schema_size s < schema_size p → Back ν s
+
+fields_back : (ν : Naming) (p : Schema) → BackBelow ν p → (ss ts : Schema) → schema_size ss < schema_size p →
+    Shape true ss → Shape true ts → Valid ss → Valid ts → PairAll (descs ν ss) (descs ν ts) → S.fields_compatible (smaller_compat p) ss ts ≡ true
+fields_back ν p ih no_fields no_fields lt shs sht vs vt all = refl
+fields_back ν p ih (field _ s ss) (field _ t ts) lt shs sht vs vt all =
+    let head = compat_child p s t (omega only lt) ∙ ih s (omega only lt) t shs.0 sht.0 vs.0 vt.0 all.0 in
+    let tail = fields_back ν p ih ss ts (omega only lt) shs.1 sht.1 vs.1 vt.1 all.1 in
+    grind only (head, tail)
+fields_back ν p ih no_fields (field _ t ts) lt shs sht vs vt all = absurd all
+fields_back ν p ih (field _ s ss) no_fields lt shs sht vs vt all = absurd all
+fields_back ν p ih _ _ lt shs sht vs vt all = absurd (grind (shs, sht))
+
+against_back : (ν : Naming) (p : Schema) → BackBelow ν p → (s : Schema) → schema_size s < schema_size p → Shared s → Valid s →
+    (ts : Schema) → Shape true ts → Valid ts → Agrees (desc ν s) (descs ν ts) → S.options_against (smaller_compat p) ts s ≡ true
+against_back ν p ih s lt sh vs no_fields sht vt all = refl
+against_back ν p ih s lt sh vs (field _ t ts) sht vt all =
+    let head = compat_child p s t lt ∙ ih s lt t sh sht.0 vs vt.0 all.0 in
+    let tail = against_back ν p ih s lt sh vs ts sht.1 vt.1 all.1 in
+    grind only (head, tail)
+against_back ν p ih s lt sh vs _ sht vt all = absurd (grind (sht))
+
+options_back : (ν : Naming) (p : Schema) → BackBelow ν p → (ss ts : Schema) → schema_size ss < schema_size p →
+    Shape true ss → Shape true ts → Valid ss → Valid ts → CrossAll (descs ν ss) (descs ν ts) → S.options_agree (smaller_compat p) ss ts ≡ true
+options_back ν p ih no_fields ts lt shs sht vs vt all = refl
+options_back ν p ih (field _ s ss) ts lt shs sht vs vt all =
+    let head = against_back ν p ih s (omega only lt) shs.0 vs.0 ts sht vt all.0 in
+    let tail = options_back ν p ih ss ts (omega only lt) shs.1 sht vs.1 vt all.1 in
+    grind only (head, tail)
+options_back ν p ih _ ts lt shs sht vs vt all = absurd (grind (shs))
+
+-- Our rule on two layouts, from every two fields at one slot.
+right_from : (rec : Schema → Schema → Bool) (ts : Schema) (mA : List Bool) (i : ℕ) (s : Schema) (mB : List Bool) (j : ℕ) → Shape true ts →
+    ((b : ℕ) (t : Schema) → member_at ts b ≡ some t → S.slot_index mA (i + b) ≡ S.slot_index mB j → rec s t ≡ true) →
+    S.layout_right rec ts mA i s mB j ≡ true
+right_from rec no_fields mA i s mB j sh at = refl
+right_from rec (field _ t ts) mA i s mB j sh at =
+    let more = right_from rec ts mA (suc i) s mB j sh.1 (λ b u hit same. at (suc b) u hit (ap (S.slot_index mA) (let e : i + suc b ≡ suc i + b = omega in e) ∙ same)) in
+    let first = at zero t refl in
+    let zero_more : i + 0 ≡ i = omega in
+    grind (more, first, zero_more)
+right_from rec _ mA i s mB j sh at = absurd (grind (sh))
+
+left_from : (rec : Schema → Schema → Bool) (ss : Schema) (m1 : List Bool) (i : ℕ) (ts : Schema) (m2 : List Bool) → Shape true ss →
+    ((a : ℕ) (s : Schema) → member_at ss a ≡ some s → S.layout_right rec ts m2 0 s m1 (i + a) ≡ true) → S.layout_left rec ss m1 i ts m2 ≡ true
+left_from rec no_fields m1 i ts m2 sh at = refl
+left_from rec (field _ s ss) m1 i ts m2 sh at =
+    let more = left_from rec ss m1 (suc i) ts m2 sh.1 (λ a u hit.
+        subst (λ k. S.layout_right rec ts m2 0 u m1 k ≡ true) (let e : i + suc a ≡ suc i + a = omega in e) (at (suc a) u hit)) in
+    let first = subst (λ k. S.layout_right rec ts m2 0 s m1 k ≡ true) (let e : i + 0 ≡ i = omega in e) (at zero s refl) in
+    grind only (more, first)
+left_from rec _ m1 i ts m2 sh at = absurd (grind (sh))
+
+layouts_back : (ν : Naming) (sl : Slotted ν) (ss ts : Schema) (m1 m2 : List Bool) → BackBelow ν (progressive_of (container ss) m1) →
+    Shape true ss → Shape true ts → Valid (progressive_of (container ss) m1) → Valid (progressive_of (container ts) m2) →
+    is_compatible (desc ν (progressive_of (container ss) m1)) (desc ν (progressive_of (container ts) m2)) ≡ true →
+    S.layout_left (smaller_compat (progressive_of (container ss) m1)) ss m1 0 ts m2 ≡ true
+layouts_back ν sl ss ts m1 m2 ih shs sht vs vt h =
+    let p = progressive_of (container ss) m1 in
+    left_from (smaller_compat p) ss m1 0 ts m2 shs (λ a s hs.
+        right_from (smaller_compat p) ts m2 0 s m1 (0 + a) sht (λ b t ht same.
+            let lt : schema_size s < schema_size p = omega only (member_smaller ss a s hs) in
+            let slots : S.slot_index m1 a ≡ S.slot_index m2 b =
+                sym (ap (S.slot_index m2) (let e : 0 + b ≡ b = omega in sym e) ∙ same ∙ ap (S.slot_index m1) (let e : 0 + a ≡ a = omega in e)) in
+            compat_child p s t lt ∙ ih s lt t (shape_member ss a s shs hs) (shape_member ts b t sht ht)
+                (valid_child (container ss) a s vs.1 hs) (valid_child (container ts) b t vt.1 ht)
+                (layout_parts ν sl ss ts m1 m2 h vs.0.3 vt.0.3 a b s t hs ht slots)))
+
+abbrev KindsOf : Naming → Schema → Schema → Type 0
+KindsOf ν s t = kind_of (desc ν s) ≡ kind_of (desc ν t)
+
+step_back : (ν : Naming) → Slotted ν → (s : Schema) → BackBelow ν s → (t : Schema) → KindsOf ν s t → Shared s → Shared t → Valid s → Valid t →
+    is_compatible (desc ν s) (desc ν t) ≡ true → compatible s t ≡ true
+step_back ν sl boolean ih boolean k shs sht vs vt h = refl
+step_back ν sl (unsigned a) ih (unsigned b) k shs sht vs vt h =
+    let same = number_part (Desc-uint a) (Desc-uint b) (λ m. refl) h in grind only (same)
+step_back ν sl (bit_vector a) ih (bit_vector b) k shs sht vs vt h =
+    let same = number_part (Desc-bit_vector a) (Desc-bit_vector b) (λ m. refl) h in grind only (same)
+step_back ν sl (bit_list a) ih (bit_list b) k shs sht vs vt h =
+    let same = number_part (Desc-bit_list a) (Desc-bit_list b) (λ m. refl) h in grind only (same)
+step_back ν sl (byte_vector a) ih (byte_vector b) k shs sht vs vt h =
+    let same = number_part (Desc-byte_vector a) (Desc-byte_vector b) (λ m. refl) h in grind only (same)
+step_back ν sl (byte_list a) ih (byte_list b) k shs sht vs vt h =
+    let same = number_part (Desc-byte_list a) (Desc-byte_list b) (λ m. refl) h in grind only (same)
+step_back ν sl (vector_of e a) ih (byte_vector b) k shs sht vs vt h = let r = bytes_vector ν e a b h in grind (r)
+step_back ν sl (byte_vector a) ih (vector_of e b) k shs sht vs vt h =
+    let r = bytes_vector ν e b a (is_compatible_symm (Desc-vector (desc ν e) b) (Desc-byte_vector a) ∙ h) in grind (r)
+step_back ν sl (list_of e a) ih (byte_list b) k shs sht vs vt h = let r = bytes_list ν e a b h in grind (r)
+step_back ν sl (byte_list a) ih (list_of e b) k shs sht vs vt h =
+    let r = bytes_list ν e b a (is_compatible_symm (Desc-list (desc ν e) b) (Desc-byte_list a) ∙ h) in grind (r)
+step_back ν sl (vector_of e a) ih (vector_of f b) k shs sht vs vt h =
+    let r = vector_parts ν e f a b h in let inner = ih e omega f shs sht vs.1 vt.1 r.1 in grind only (compatible_vector e f a b, r.0, inner)
+step_back ν sl (list_of e a) ih (list_of f b) k shs sht vs vt h =
+    let r = list_parts ν e f a b h in let inner = ih e omega f shs sht vs.0 vt.0 r.1 in grind only (compatible_list e f a b, r.0, inner)
+step_back ν sl (container ss) ih (container ts) k shs sht vs vt h =
+    fields_back ν (container ss) ih ss ts omega shs sht vs.1 vt.1 (container_parts (ν (field_count ss)) (ν (field_count ts)) (descs ν ss) (descs ν ts) h)
+step_back ν sl (progressive_of (list_of e a) []) ih (progressive_of (list_of f b) []) k shs sht vs vt h =
+    let r = progressive_parts (desc ν e) (desc ν f) (Option-some-con a) (Option-some-con b) h in
+    compatible_progressive_list e f a b ∙ ih e omega f shs sht vs.1.0 vt.1.0 r
+step_back ν sl (progressive_of (bit_list a) []) ih (progressive_of (bit_list b) []) k shs sht vs vt h = grind
+step_back ν sl (progressive_of (container ss) m1) ih (progressive_of (container ts) m2) k shs sht vs vt h =
+    grind only (layouts_back ν sl ss ts m1 m2 ih shs sht vs vt h)
+step_back ν sl (compatible_union ss) ih (compatible_union ts) k shs sht vs vt h =
+    options_back ν (compatible_union ss) ih ss ts omega shs sht vs.1 vt.1
+        (union_parts (chain_selectors ss) (chain_selectors ts) (descs ν ss) (descs ν ts) (options_refine ν sl ss shs vs.1 vs.4) h)
+step_back ν sl (progressive_of (list_of e a) (_ ∷ _)) ih t k shs sht vs vt h = absurd (grind only (vs.0))
+step_back ν sl (progressive_of (bit_list a) (_ ∷ _)) ih t k shs sht vs vt h = absurd (grind only (vs.0))
+step_back ν sl s ih (progressive_of (list_of e a) (_ ∷ _)) k shs sht vs vt h = absurd (grind only (vt.0))
+step_back ν sl s ih (progressive_of (bit_list a) (_ ∷ _)) k shs sht vs vt h = absurd (grind only (vt.0))
+step_back ν sl s ih t k shs sht vs vt h = absurd (grind only (k, shs, sht, vs, vt))
+
+below_back : (ν : Naming) → Slotted ν → (n : ℕ) (s : Schema) → schema_size s < n → Back ν s
+below_back ν sl zero s bad = λ t shs sht vs vt h. absurd (omega only bad)
+below_back ν sl (suc n) s lt = λ t shs sht vs vt h.
+    step_back ν sl s (λ u smaller. below_back ν sl n u (omega only (lt, smaller))) t
+        (same_kind (Desc-nesting (desc ν s)) (desc ν s) (desc ν t) (from_top (desc ν s) (desc ν t) h)) shs sht vs vt h
+
+-- The converse of `compatible_refines`: what EthLib's `isCompatible` accepts at two shared, valid schemas, our
+-- `compatible` accepts.
+pub compatible_back : (ν : Naming) → Slotted ν → (s t : Schema) → Shared s → Shared t → Valid s → Valid t →
+    is_compatible (desc ν s) (desc ν t) ≡ true → compatible s t ≡ true
+compatible_back ν sl s = below_back ν sl (suc (schema_size s)) s omega
+
+both_ways : (x y : Bool) → (x ≡ true → y ≡ true) → (y ≡ true → x ≡ true) → x ≡ y
+both_ways true y to from = sym (to refl)
+both_ways false true to from = from refl
+both_ways false false to from = refl
+
+-- So the two tests give one answer.
+pub compatible_exact : (ν : Naming) → Slotted ν → (s t : Schema) → Shared s → Shared t → Valid s → Valid t →
+    compatible s t ≡ is_compatible (desc ν s) (desc ν t)
+compatible_exact ν sl s t shs sht vs vt =
+    both_ways (compatible s t) (is_compatible (desc ν s) (desc ν t)) (compatible_refines ν sl s t shs sht vs vt) (compatible_back ν sl s t shs sht vs vt)
+
+-- EthLib's three progressive containers, one field each: a bool in slot 0, a bool in slot 1, a uint8 in slot 0.
+abbrev pub bool_first : Schema
+bool_first = progressive_of (container (field 0 boolean no_fields)) (true ∷ [])
+abbrev pub bool_second : Schema
+bool_second = progressive_of (container (field 0 boolean no_fields)) (false ∷ true ∷ [])
+abbrev pub byte_first : Schema
+byte_first = progressive_of (container (field 0 (unsigned 1) no_fields)) (true ∷ [])
+
+-- Compatibility is not transitive, in our rule: the outer two share a slot, and neither shares one with the middle.
+pub compatible_not_transitive :
+    ((Shared bool_first × Valid bool_first) × (Shared bool_second × Valid bool_second) × (Shared byte_first × Valid byte_first))
+    × (compatible bool_first bool_second ≡ true) × (compatible bool_second byte_first ≡ true) × (compatible bool_first byte_first ≡ false)
+compatible_not_transitive =
+    ((((tt, tt), ((omega, omega, refl, refl), (λ e. absurd (grind only (e)), (tt, tt), omega, refl))),
+      ((tt, tt), ((omega, omega, refl, refl), (λ e. absurd (grind only (e)), (tt, tt), omega, refl))),
+      ((tt, tt), ((omega, omega, refl, refl), (λ e. absurd (grind only (e)), (tt, tt), omega, refl)))),
+     refl, refl, refl)
+
+-- And so in EthLib's rule, at the same three types.
+pub is_compatible_not_transitive : (ν : Naming) → Slotted ν →
+    (is_compatible (desc ν bool_first) (desc ν bool_second) ≡ true) × (is_compatible (desc ν bool_second) (desc ν byte_first) ≡ true)
+    × (is_compatible (desc ν bool_first) (desc ν byte_first) ≡ false)
+is_compatible_not_transitive ν sl =
+    let c = compatible_not_transitive in let a = c.0.0 in let b = c.0.1 in let d = c.0.2 in
+    (sym (compatible_exact ν sl bool_first bool_second a.0 b.0 a.1 b.1) ∙ c.1,
+     sym (compatible_exact ν sl bool_second byte_first b.0 d.0 b.1 d.1) ∙ c.2,
+     sym (compatible_exact ν sl bool_first byte_first a.0 d.0 a.1 d.1) ∙ c.3)
+
+-- Fields at one slot of two compatible progressive containers have compatible types (EthLib's
+-- `layoutsAgree_shared_position`).
+pub compatible_shared_slot : (ν : Naming) → Slotted ν → (ss ts : Schema) (m1 m2 : List Bool) →
+    Shared (progressive_of (container ss) m1) → Shared (progressive_of (container ts) m2) →
+    Valid (progressive_of (container ss) m1) → Valid (progressive_of (container ts) m2) →
+    compatible (progressive_of (container ss) m1) (progressive_of (container ts) m2) ≡ true →
+    (a b : ℕ) (s t : Schema) → member_at ss a ≡ some s → member_at ts b ≡ some t → S.slot_index m1 a ≡ S.slot_index m2 b →
+    compatible s t ≡ true
+compatible_shared_slot ν sl ss ts m1 m2 shs sht vs vt h a b s t hs ht slots =
+    compatible_back ν sl s t (shape_member ss a s shs hs) (shape_member ts b t sht ht)
+        (valid_child (container ss) a s vs.1 hs) (valid_child (container ts) b t vt.1 ht)
+        (layout_parts ν sl ss ts m1 m2 (compatible_refines ν sl (progressive_of (container ss) m1) (progressive_of (container ts) m2) shs sht vs vt h) vs.0.3 vt.0.3 a b s t hs ht slots)
+
+-- What EthLib's `isCompatible` says of two progressive containers, whatever their names: they are equal, or their
+-- layouts agree.
+pub progressive_agree : (m1 m2 : P.List {0} Bool) (ln rn : P.List {0} String) (lf rf : Ds) →
+    is_compatible (Desc-progressive_container m1 ln lf) (Desc-progressive_container m2 rn rf) ≡ true →
+    ((m1 ≡ m2) × (ln ≡ rn)) ⊎ ((m : ℕ) × (layouts_agree m m1 ln lf m2 rn rf ≡ true))
+progressive_agree m1 m2 ln rn lf rf h =
+    let l = Desc-progressive_container m1 ln lf in let r = Desc-progressive_container m2 rn rf in let m = Desc-nesting l in
+    elim (halves m l r (from_top l r h))
+      [ inl same ↦ inl (ap mask_of same, ap placed_of same)
+      | inr more ↦ inr (m, ap₂ (λ x y. layouts_agree m m1 ln x m2 rn y) (sym (T.EthLib-Serialization-Ssz-Desc-to_of lf)) (sym (T.EthLib-Serialization-Ssz-Desc-to_of rf)) ∙ more) ]
+  where
+    placed_of : D → P.List {0} String
+    placed_of (T.Desc-progressive_container-con _ names _) = names
+    placed_of _ = List-nil-con
+
+pub masks_same : (a b : List Bool) → ml_bools a ≡ ml_bools b → a ≡ b
+masks_same = mask_same

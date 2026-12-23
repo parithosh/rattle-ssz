@@ -171,6 +171,36 @@ fn gloas_views_agree_with_decode() {
         });
 }
 
+/// What a proposer and a builder exchange. The consensus vectors don't hold these, so the generic codec is the reference.
+#[test]
+fn builder_types_agree_with_decode() {
+    for minimal in [false, true] {
+        agree!(crate::borrowed::electra::SignedBuilderBidView, se::SignedBuilderBid, forks::electra_signed_builder_bid(minimal), minimal, 4, 100, 3,
+            |v: &crate::borrowed::electra::SignedBuilderBidView, s: &se::SignedBuilderBid| {
+                v.message().value().as_bytes() == &s.message.value.0[..] && v.message().header().block_hash() == s.message.header.block_hash
+            });
+        agree!(crate::borrowed::fulu::SignedBlindedBeaconBlockView, sf::SignedBlindedBeaconBlock, forks::fulu_signed_blinded_beacon_block(minimal),
+            minimal, 4, 100, 3, |v: &crate::borrowed::fulu::SignedBlindedBeaconBlockView, s: &sf::SignedBlindedBeaconBlock| {
+                v.message().body().execution_payload_header().transactions_root() == s.message.body.execution_payload_header.transactions_root
+            });
+        agree!(crate::borrowed::fulu::ExecutionPayloadAndBlobsBundleView, sf::ExecutionPayloadAndBlobsBundle,
+            forks::fulu_execution_payload_and_blobs_bundle(minimal), minimal, 3, 20, 1,
+            |v: &crate::borrowed::fulu::ExecutionPayloadAndBlobsBundleView, s: &sf::ExecutionPayloadAndBlobsBundle| {
+                v.blobs_bundle().blobs().len() == s.blobs_bundle.blobs.len()
+            });
+    }
+    agree!(crate::borrowed::electra::SignedValidatorRegistrationV1View, se::SignedValidatorRegistrationV1,
+        forks::electra_signed_validator_registration_v1(false), false, 4, 20, 0,
+        |v: &crate::borrowed::electra::SignedValidatorRegistrationV1View, s: &se::SignedValidatorRegistrationV1| {
+            v.message().gas_limit() == s.message.gas_limit
+        });
+    agree!(crate::borrowed::gloas::BuilderPreferencesRequestView, sg::BuilderPreferencesRequest, forks::gloas_builder_preferences_request(false),
+        false, 6, 100, 0, |v: &crate::borrowed::gloas::BuilderPreferencesRequestView, s: &sg::BuilderPreferencesRequest| {
+            v.preferences().max_execution_payment() == s.preferences.max_execution_payment
+                && v.auth().message().data().as_bytes() == &s.auth.message.data[..]
+        });
+}
+
 /// 2^20 empty transactions, the most a payload holds: a 4 MiB offset table, checked in one linear pass with no
 /// allocation, then one offset that falls back, refused as decode refuses it.
 #[test]

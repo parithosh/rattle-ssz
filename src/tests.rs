@@ -706,3 +706,15 @@ fn decode_checks_its_schema_once() {
     assert!(schema.decode(&bytes).unwrap() == value);
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
+
+/// A record and a prepared schema can go to another thread, and be read from several.
+#[test]
+fn packed_goes_to_another_thread() {
+    fn shared<T: Send + Sync>(x: T) -> T { x }
+    let schema = Schema::List(Box::new(Schema::Container(vec![Schema::Uint64, Schema::ByteList(8)])), 4);
+    let bytes = [4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 7];
+    let prepared = shared(schema.prepare().unwrap());
+    let packed = shared(prepared.unpack(&bytes).unwrap());
+    assert_eq!(packed.hash_tree_root(), schema.unpack(&bytes).unwrap().hash_tree_root());
+    assert_eq!(packed.encode(), bytes);
+}

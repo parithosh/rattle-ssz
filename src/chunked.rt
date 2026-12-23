@@ -1,0 +1,278 @@
+#![dialect(Rust)]
+
+//! Merkleization with a hash whose chunks are not 32 bytes, such as Keccak with 40-byte digests: every leaf, node and
+//! root of the tree is one chunk of the hash. SSZ itself fixes 32 bytes, so such a root is not SSZ's; with 32 bytes it is
+//! `Schema::hash_tree_root_with`'s (`specs/Chunked.antt`). As with `hashing`, the functions here are total only when the
+//! caller's hash is.
+
+ghost { use Rattle.ssz.specs.Chunked };
+use crate::expr::copy_bytes;
+use crate::{Error, Schema, Value, append_bytes, encode_uint64};
+
+/// A hash of two chunks into their parent, one chunk again. A chunk is 32 to 65,536 bytes, so that it holds any basic value.
+pub trait ChunkHash {
+    ghost digest: { Self → List ℕ → List ℕ → List ℕ };
+    ghost chunk: { Self → ℕ };
+
+    fn chunk_size(&self) -> usize
+        ensures { (result ≡ chunk self.now) × (32 ≤ result) × (result ≤ 65536) };
+
+    fn pair(&self, left: &[u8], right: &[u8]) -> Vec<u8>
+        ensures { result ≡ digest self.now left.now right.now };
+}
+
+/// A node: a chunk, a zero subtree of depth `zeros`, or two children. No hashes are kept.
+struct Knot {
+    chunk: Vec<u8>,
+    children: Option<Box<(Knot, Knot)>>,
+    zeros: u32,
+}
+
+impl Drop for Knot {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Knot {
+    ghost Value = { specs.Tree };
+    ghost Knot = { λ chunk children zeros. specs.node chunk children zeros };
+    ghost any = { specs.padded 0 };
+}
+
+#[total]
+fn zeros(n: usize) -> Vec<u8>
+    ensures { result ≡ Chunked.zeros n }
+{
+    vec![0; n]
+}
+
+#[total]
+fn fill(part: &[u8], chunk: usize) -> Vec<u8>
+    ensures { result ≡ Chunked.fill chunk part.now }
+{
+    let mut out = Vec::new();
+    append_bytes(&mut out, part);
+    append_bytes(&mut out, &zeros(chunk.saturating_sub(part.len())));
+    out
+}
+
+#[total]
+fn leaf(chunk: Vec<u8>) -> Knot
+    ensures { result ≡ specs.tip chunk 0 }
+{
+    Knot { chunk, children: None, zeros: 0 }
+}
+
+#[total]
+fn empty(chunk: usize, depth: u32) -> Knot
+    ensures { result ≡ Chunked.empty chunk depth }
+{
+    Knot { chunk: zeros(chunk), children: None, zeros: depth }
+}
+
+#[total]
+fn join(left: Knot, right: Knot) -> Knot
+    ensures { result ≡ specs.fork left right }
+{
+    Knot { chunk: Vec::new(), children: Some(Box::new((left, right))), zeros: 0 }
+}
+
+#[total]
+fn mix(tree: Knot, n: usize, chunk: usize) -> Knot
+    ensures { result ≡ Chunked.mix chunk tree n }
+{
+    join(tree, leaf(fill(&encode_uint64(n as u64), chunk)))
+}
+
+#[total]
+fn count(n: usize, per: usize) -> usize
+    requires { 0 < per }
+    ensures { result ≡ Chunked.count n per }
+{
+    n / per + (n % per != 0) as usize
+}
+
+/// The leaves of `bytes`, `stride` of them to a chunk.
+#[total]
+fn leaves(bytes: &[u8], stride: usize, chunk: usize) -> Vec<Knot>
+    requires { 0 < stride }
+    ensures { result ≡ Chunked.leaves chunk stride bytes.now }
+{
+    let total = count(bytes.len(), stride);
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut rest = bytes;
+    while i < total {
+        let (part, more) = if rest.len() > stride { rest.split_at(stride) } else { rest.split_at(rest.len()) };
+        out.push(leaf(fill(part, chunk)));
+        rest = more;
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn balanced(mut nodes: Vec<Knot>, depth: u32, chunk: usize) -> Knot
+    requires { (depth ≤ 64) × (length nodes ≤ 2 ^ depth) }
+    ensures { result ≡ Chunked.balanced chunk depth nodes }
+{
+    if nodes.is_empty() { return empty(chunk, depth); }
+    if depth == 0 { return nodes.remove(0); }
+    let half = 1u64 << (depth - 1);
+    let right = if nodes.len() as u64 > half { nodes.split_off(half as usize) } else { Vec::new() };
+    join(balanced(nodes, depth - 1, chunk), balanced(right, depth - 1, chunk))
+}
+
+#[total]
+fn reduce(nodes: Vec<Knot>, limit: usize, chunk: usize) -> Knot
+    ensures { result ≡ Chunked.reduce chunk nodes limit }
+{
+    let limit = if nodes.len() > limit { nodes.len() } else { limit };
+    let depth = if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() };
+    balanced(nodes, depth, chunk)
+}
+
+#[total]
+fn progressive(mut nodes: Vec<Knot>, depth: u32, chunk: usize) -> Knot
+    requires { (depth ≤ 64) × (depth % 2 ≡ 0) }
+    ensures { result ≡ Chunked.progressive_in chunk depth nodes }
+{
+    if nodes.is_empty() { return empty(chunk, 0); }
+    if depth == 64 { return join(balanced(nodes, depth, chunk), empty(chunk, 0)); }
+    let width = 1u64 << depth;
+    let rest = if nodes.len() as u64 > width { nodes.split_off(width as usize) } else { Vec::new() };
+    join(balanced(nodes, depth, chunk), progressive(rest, depth + 2, chunk))
+}
+
+#[total]
+fn placed(mut mask: &[bool], mut nodes: Vec<Knot>, chunk: usize) -> Vec<Knot>
+    requires { specs.active mask.now ≡ length nodes }
+    ensures { result ≡ Chunked.placed chunk mask.now nodes }
+{
+    let mut out = Vec::new();
+    while !mask.is_empty() {
+        let (&active, rest) = mask.split_first().unwrap();
+        out.push(if active { nodes.remove(0) } else { empty(chunk, 0) });
+        mask = rest;
+    }
+    out
+}
+
+#[total]
+fn masked(mask: &[bool], nodes: Vec<Knot>, chunk: usize) -> Knot
+    requires { specs.active mask.now ≡ length nodes }
+    ensures { result ≡ Chunked.masked chunk mask.now nodes }
+{
+    let mut bits = Vec::new();
+    crate::pack_bits(mask, false, &mut bits);
+    let first = if bits.len() > chunk { bits.split_at(chunk).0 } else { bits.as_slice() };
+    join(progressive(placed(mask, nodes, chunk), 0, chunk), leaf(fill(first, chunk)))
+}
+
+/// The root of an all-zero subtree of this depth.
+#[total]
+fn zero_root<H: ChunkHash>(hasher: &H, depth: u32) -> Vec<u8>
+    ensures { result ≡ Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) depth }
+{
+    let mut root = zeros(hasher.chunk_size());
+    let mut i = 0;
+    while i < depth {
+        root = hasher.pair(&root, &root);
+        i += 1;
+    }
+    root
+}
+
+impl Knot {
+    #[total]
+    fn root<H: ChunkHash>(&self, hasher: &H) -> Vec<u8>
+        ensures { result ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) self.now }
+    {
+        match &self.children {
+            Some(children) => hasher.pair(&children.0.root(hasher), &children.1.root(hasher)),
+            None => if self.zeros == 0 { copy_bytes(&self.chunk) } else { zero_root(hasher, self.zeros) },
+        }
+    }
+}
+
+impl Schema {
+    /// The hash tree root over the chunks of `hasher`, one chunk long. Lists of basic values pack as many whole values as
+    /// fit a chunk. With 32-byte chunks it is `hash_tree_root_with`'s.
+    #[total]
+    pub fn hash_tree_root_chunked<H: ChunkHash>(&self, value: &Value, hasher: &H) -> Result<Vec<u8>, Error>
+        ensures { let ok = (specs.write_value self.now value.now).0 in let c = H-ChunkHash.chunk hasher.now in elim result [ Ok r ↦ ok × (r ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) c (Chunked.tree_in c self.now value.now false [])) | Err e ↦ (ok → ⊥) ] }
+    {
+        match self.knot(value, false, &[], hasher.chunk_size()) { Ok(t) => Ok(t.root(hasher)), Err(e) => Err(e) }
+    }
+
+    #[total]
+    fn knot(&self, value: &Value, prog: bool, mask: &[bool], chunk: usize) -> Result<Knot, Error>
+        requires { (prog ≡ true → specs.Progressive self.now mask.now) × (32 ≤ chunk) × (chunk ≤ 65536) }
+        ensures { let ok = (specs.write_value self.now value.now).0 in elim result [ Ok t ↦ ok × (t ≡ Chunked.tree_in chunk self.now value.now prog mask.now) | Err e ↦ (ok → ⊥) ] }
+    {
+        let encoded = match self.encode(value) { Ok(b) => b, Err(e) => return Err(e) };
+        match (self, value) {
+            (Self::Progressive(inner, layout), _) => inner.knot(value, true, layout, chunk),
+            (Self::Union(_), Value::Selected(id, data)) => {
+                let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
+                match option.knot(data, false, &[], chunk) {
+                    Ok(t) => Ok(mix(t, *id as usize, chunk)),
+                    Err(e) => Err(e),
+                }
+            }
+            (Self::CompatibleUnion(_), Value::CompatibleSelected(id, data)) => {
+                let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
+                match option.knot(data, false, &[], chunk) {
+                    Ok(t) => Ok(mix(t, *id as usize, chunk)),
+                    Err(e) => Err(e),
+                }
+            }
+            (Self::BitVector(n), _) => Ok(reduce(leaves(&encoded, chunk, chunk), count(*n, 8 * chunk), chunk)),
+            (Self::BitList(n), Value::Bits(bits)) => {
+                let mut raw = Vec::new();
+                crate::pack_bits(bits, false, &mut raw);
+                let nodes = leaves(&raw, chunk, chunk);
+                let tree = if prog { progressive(nodes, 0, chunk) } else { reduce(nodes, count(*n, 8 * chunk), chunk) };
+                Ok(mix(tree, bits.len(), chunk))
+            }
+            (Self::ByteVector(n), _) => Ok(reduce(leaves(&encoded, chunk, chunk), count(*n, chunk), chunk)),
+            (Self::ByteList(n), _) => {
+                let nodes = leaves(&encoded, chunk, chunk);
+                let tree = if prog { progressive(nodes, 0, chunk) } else { reduce(nodes, count(*n, chunk), chunk) };
+                Ok(mix(tree, encoded.len(), chunk))
+            }
+            (_, Value::Sequence(items)) => {
+                let limit = match self {
+                    Self::List(_, n) | Self::Vector(_, n) => *n,
+                    _ => items.len(),
+                };
+                let (nodes, capacity) = match self.basic_width() {
+                    Some(width) => (leaves(&encoded, chunk / width * width, chunk), count(limit, chunk / width)),
+                    None => (self.knots(items, chunk), limit),
+                };
+                if prog {
+                    if mask.is_empty() { return Ok(mix(progressive(nodes, 0, chunk), items.len(), chunk)); }
+                    return Ok(masked(mask, nodes, chunk));
+                }
+                let tree = reduce(nodes, capacity, chunk);
+                if matches!(self, Self::List(_, _)) { Ok(mix(tree, items.len(), chunk)) } else { Ok(tree) }
+            }
+            _ => Ok(reduce(leaves(&encoded, chunk, chunk), 1, chunk)),
+        }
+    }
+
+    #[total]
+    fn knots(&self, mut items: &[Value], chunk: usize) -> Vec<Knot>
+        requires { (specs.write_parts (specs.smaller_writes self.now) self.now 0 (specs.values items.now)).0 × (32 ≤ chunk) × (chunk ≤ 65536) }
+        ensures { (result ≡ specs.child_nodes (Chunked.smaller_in chunk self.now) self.now 0 (specs.values items.now)) × (length result ≡ length items.now) }
+    {
+        let mut nodes = Vec::new();
+        while !items.is_empty() {
+            let (v, rest) = items.split_first().unwrap();
+            let field = self.child(nodes.len()).unwrap();
+            nodes.push(field.knot(v, false, &[], chunk).unwrap());
+            items = rest;
+        }
+        nodes
+    }
+}

@@ -224,7 +224,7 @@ def proofs_page():
 {thms}
 
 <h2 id="coverage">How much of EthLib this reaches: {covered} of {total - counts["not_applicable"]} property groups hold for the code in full</h2>
-<p>EthLib\u2019s README lists what its proofs establish, in {total} groups. For each one, we asked whether it holds for our code. \u201cInherited\u201d means a refinement theorem carries EthLib\u2019s own proof over to us. \u201cOur own proof\u201d means we prove the same property directly and tie it to the code. Three groups are statements about the math, such as how many hashes a tree takes, that hold for our model but that no function in the library computes. The partial ones hold on part of the domain or miss one clause, and the tiles say which.</p>
+<p>EthLib\u2019s README lists what its proofs establish, in {total} groups. For each one, we asked whether it holds for our code. \u201cInherited\u201d means a refinement theorem carries EthLib\u2019s own proof over to us. \u201cOur own proof\u201d means we prove the same property directly and tie it to the code. Three groups are statements about the math, such as how many hashes a tree takes, that hold for our model but that no function in the library computes. The partial ones hold on part of the domain or miss one clause, and the tiles say which. Our schemas have no field names, so some of the theorems name fields by a rule of ours, which the appendix notes row by row.</p>
 <div class="fig">{chart}<div class="cap">The two typed-value groups are about EthLib\u2019s Lean type classes, which have no counterpart in a schema-driven library. Full theorem names are in the <a href="appendix.html#coverage">appendix</a>.</div></div>
 
 <h2 id="tamper">We planted {len(breaks)} bugs, and the checks caught all {caught}</h2>
@@ -237,7 +237,7 @@ def proofs_page():
 
 <h2 id="trust">What the proofs don\u2019t cover</h2>
 <p>The domain has edges. The refinement theorems cover every schema without legacy unions, which EthLib doesn\u2019t implement, and inputs under 4 GiB. Every beacon block and state from Deneb to Gloas is inside, for both presets; we haven\u2019t written the older forks. Gloas is as of consensus-specs v1.7.0, with its progressive containers.</p>
-<p>EthLib is the reference, and the English spec isn\u2019t. EthLib\u2019s authors list agreement with the prose spec as a review obligation, and we inherit that. The 384 ssz-specs vectors and the 17,826 consensus test cases we pass, 139 types across four forks and both presets, are a separate check on it. So is a comparison with EthLib\u2019s own descriptions of the blocks and states of all four forks: we prove that all 28 equal ours.</p>
+<p>EthLib is the reference, and the English spec isn\u2019t. EthLib\u2019s authors list agreement with the prose spec as a review obligation, and we inherit that. The 384 ssz-specs vectors and the 30,252 consensus test cases we pass, 235 types across four forks and both presets, are a separate check on it. So is a comparison with EthLib\u2019s own descriptions of the blocks and states of all four forks: we prove that all 28 equal ours.</p>
 <p>Totality has limits. {total_fns:,} of {fns:,} functions are proved to always terminate. The other {fns - total_fns}, mostly in the hash planner and the struct codecs, are proved correct whenever they return. No proof bounds stack depth or memory: a deep enough schema or a large enough input can run out of either, and the process then aborts, which Rattle\u2019s model allows.</p>
 <p>Speed isn\u2019t proved. The benchmark harness and its numbers are ordinary code and measurements, and we claim nothing about constant time.</p>
 <p>Some things are trusted. Rattle\u2019s checker and its x86 and Linux models; the Lean-to-AnTT translator, with our small patches in <code>tools/translator-patches/</code>; the checker\u2019s native arithmetic extension, which answers in the checks of tens of thousands of terms; and the Python extractors that turn consensus-specs into our Deneb to Gloas constructors (the fork fixtures check their output).</p>"""
@@ -248,7 +248,6 @@ LIMITS = [
     ('An ordinary Rust build isn’t a proved build.', 'rustc can’t check our proofs, and the crate picks its SHA-256 code at run time from code that is tested, not proved.'),
     ('libssz still wins some.', 'Mostly decoding small states. <a href="performance.html">Every loss is on the chart</a>'),
     ('Silver updates a cached state faster.', 'After a real block it needs 2.7 ms and we need 6.9. Lighthouse needs 81.'),
-    ('Some things are missing.', '<a href="adoption.html#blockers">What a client would still ask for</a>'),
 ]
 
 def index_page(t, libs, s):
@@ -265,15 +264,15 @@ def index_page(t, libs, s):
  <div class="key"><div class="v num">{ndecl:,}</div><div class="d">declarations checked by machine, {nnot} rejected</div></div>
  <div class="key"><div class="v num">−{100 * (1 - ours / plain):.0f}%</div><div class="d">time to import a block in Lighthouse on {net}, over {seen:,} live blocks with no root different</div></div>
  <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level, {slow} slower</div></div>
- <div class="key"><div class="v num">17,826</div><div class="d">official test cases passed, every type we have, four forks</div></div>
+ <div class="key"><div class="v num">30,252</div><div class="d">official test cases passed, every container that has them, four forks</div></div>
 </div>
 
 {wheel()}
 
 <h2>Three questions people ask first</h2>
 <div class="readers">
- <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that runs, down to the SHA-256 instructions, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. An independent audit read our statements as a skeptic, and we fixed what it found. <a href="proofs.html">The proofs</a></p></div>
- <div class="reader"><h3>Can it do what dynamic-ssz does?</h3><p>Nearly all of it: presets at run time, streaming, views, progressive types, unions, proofs. It can’t be called from Go. <a href="adoption.html#features">Feature by feature</a></p></div>
+ <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that Rattle builds, down to the SHA-256 instructions, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. A second AI agent read our public statements as a skeptic, and <a href="https://github.com/parithosh/rattle-ssz/blob/main/docs/audit-2.md">what it found is public</a>. <a href="proofs.html">The proofs</a></p></div>
+ <div class="reader"><h3>Can it do what dynamic-ssz does?</h3><p>Most of it: presets at run time, streaming, views, progressive types, unions, proofs. It can’t be called from Go. <a href="dynamic.html">Feature by feature</a></p></div>
  <div class="reader"><h3>Is it fast?</h3><p>It hashes states in about three quarters of libssz’s time and is level on small blocks. libssz decodes small states a little faster. <a href="performance.html">Every number</a></p></div>
 </div>
 
@@ -287,39 +286,18 @@ def index_page(t, libs, s):
 <h2>What it isn’t yet</h2>
 <div class="board"><ul style="grid-column:1/-1;max-width:760px">{limits}</ul></div>"""
 
-FEATURES = [
-    ('Schemas chosen at run time, per preset', 'yes', 'A schema is a value you build from the preset', 'Struct tags with spec expressions'),
-    ('Native types', 'yes', 'Generated Rust structs for every Deneb to Gloas block and state type, proved', 'Any Go struct'),
-    ('Your own types', 'part', 'Through run-time schemas, or the generator in our repository. No derive macro yet', 'dynssz-gen, for any Go package'),
-    ('Progressive types and containers', 'yes', 'Proved, unbounded limits included', 'Yes'),
-    ('Unions', 'yes', 'Legacy and compatible unions, one option included', 'Yes'),
-    ('Proofs and multiproofs', 'yes', 'Made and verified, both proved', 'GetTree and treeproof'),
-    ('Generalized indices', 'yes', 'Equal to EthLib’s at every input', 'Yes'),
-    ('JSON', 'yes', 'Round trip proved, same mapping as EthLib', 'Through encoding/json'),
-    ('Streaming', 'yes', 'Encoder and decoder, proved to give the same bytes and values', 'io.Reader and io.Writer'),
-    ('Pluggable hash', 'yes', 'Per call, for roots and proofs', 'Per call, type or instance'),
-    ('Signed integers, floats, big integers', 'yes', 'Opt-in, checked against dynamic-ssz’s known answers', 'Opt-in'),
-    ('Several schemas over one value', 'yes', 'By field name, with strict variants', 'SSZ views'),
-    ('Preset and config files', 'yes', 'Spec expressions, and loading the files', 'dynssz-max and dynssz-size'),
-    ('Cached state roots', 'yes', 'Proved lists and beacon states', 'Not that we know of'),
-    ('Callable from Go', 'no', 'No, and none planned', 'Native'),
-    ('Production use', 'no', 'None yet', 'Used across Ethereum tooling'),
-]
 BLOCKERS = [
-    ('A cached state root', 'ok', 'Done', 'It was the biggest one: the first trial needed 6.5 seconds after a block.'),
-    ('Minimal-preset Deneb and Gloas v1.7.0', 'ok', 'Done', 'The first trial found that our minimal Deneb blocks followed an old limit.'),
-    ('Stable Rust', 'part', 'Next version', 'Works on a branch.'),
-    ('CPU detection at run time', 'part', 'Next version', 'Works on a branch, SHA instructions included. That hashing code is tested against the proved one, not proved.'),
-    ('Cheaper scattered writes', 'part', 'Next', 'One changed validator makes us rehash the 16 that share its leaf.'),
-    ('Traits and a derive macro', 'no', 'Large', 'So a client keeps its own types. Today blocks are copied both ways.'),
-    ('Missing containers', 'no', 'Medium', '26 of Fulu’s 60 and 29 of Gloas’s 73, plus blinded blocks and forks before Deneb.'),
-    ('Reading without decoding', 'ok', 'Done', 'Check a gossip message and read its fields before building anything.'),
-    ('Friendlier errors', 'no', 'Small', 'Ours say what went wrong, but not where.'),
+    ('Keep your own types', 'ok', 'Tested', 'Derive macros and traits with the names of ethereum_ssz and tree_hash. What they write isn’t proved, but it calls proved functions.'),
+    ('Every container', 'ok', 'Proved', 'All 235 from Deneb to Gloas that have official test vectors, and the blinded and builder ones.'),
+    ('A state that remembers its hashes', 'ok', 'Proved', 'Lists and whole beacon states that rehash only what changed.'),
+    ('Reading without decoding', 'ok', 'Proved', 'Check a gossip message and read its fields before building anything.'),
+    ('Stable Rust', 'ok', 'Done', 'Version 1.88 or later, 64-bit only.'),
+    ('The fastest hashing each CPU has', 'ok', 'Tested', 'Picked at run time: AVX-512, SHA extensions or AVX2 on x86, SHA extensions on ARM.'),
+    ('Errors that say where', 'part', 'Partly', 'They give the offset or the length that was wrong, not the name of the field.'),
+    ('Time in production', 'no', 'None', 'Only you can give it that.'),
 ]
 
 def adoption_page():
-    word = {'yes': ('ok', 'Yes'), 'part': ('part', 'Partly'), 'no': ('no', 'No')}
-    tr = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {word[k][0]}">{word[k][1]}</span></td><td>{esc(b)}</td><td class="muted">{esc(c)}</td></tr>' for a, k, b, c in FEATURES)
     bl = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {k}">{esc(p)}</span></td><td>{esc(b)}</td></tr>' for a, k, p, b in BLOCKERS)
     ms = lambda v: f'{v:g} ms'
     lh = panels([
@@ -334,13 +312,9 @@ def adoption_page():
 <p>The state after the block is byte for byte the one Lighthouse computes. Every suite we reran passes: Lighthouse’s 341 type tests, its mainnet and minimal spec tests, and one group of the fork-choice compliance tests. We also ran both versions side by side on 8.4 million mutated inputs in the first trial and 2.2 million in this one, and they agreed on every one. </p>
 <p>We are also running it live. Two Lighthouse nodes follow the Hoodi testnet, one plain and one with our library, and their block and state roots have matched on all of the first 600 slots. Neither has validators, and the execution client is a stand-in. Lighthouse’s store and network tests pass. One beacon_chain test fails, because it expects writes to a list to wait before they apply and ours apply at once. It passes without that one check.</p>
 <p>Two things got slower. Asking for the root again when nothing changed takes 0.49 ms, up from 0.37. And after 75,000 scattered validator writes, our root takes 1.54 s where Lighthouse’s takes 0.61. The full report is on the <a href="https://github.com/parithosh/rattle-ssz/blob/client-swap/docs/client-swap.md">client-swap</a> branch.</p>
-<p>We didn’t try the same with Silver. It has no SSZ library to swap out: it reads fields straight from the received bytes.</p>
 
-<h2 id="blockers">What a client would still ask for</h2>
-<div class="scroll"><table class="t"><tr><th>Blocker</th><th>State</th><th></th></tr>{bl}</table></div>
-
-<h2 id="features">Feature by feature against dynamic-ssz</h2>
-<div class="scroll"><table class="t"><tr><th>Feature</th><th>Ours</th><th>How</th><th>dynamic-ssz</th></tr>{tr}</table></div>
+<h2 id="blockers">What a client asks for</h2>
+<div class="scroll"><table class="t"><tr><th></th><th></th><th></th></tr>{bl}</table></div>
 
 <h2>Where it already makes sense</h2>
 <h3>As a referee for other libraries</h3>
@@ -425,7 +399,7 @@ def appendix_page(t, libs, s):
 tools/check-spec.sh RATTLE ETHLIB_TREE                                  # the proof check, under a minute
 bazel test --override_module=rattle=RATTLE --define=processor=avx512 \\
     //:ssz_test //bench:deneb                                           # every contract, and the tests
-tools/check-forks.sh FIXTURES                                           # 17,826 consensus fixtures
+tools/check-forks.sh FIXTURES                                           # 30,252 consensus fixtures
 REPO=$PWD RATTLE=RATTLE ETHLIB=ETHLIB_TREE CLIMB=WORKDIR \\
     python3 tools/evidence/tamper.py HEAD OUT                           # the planted bugs
 # The benchmark: docs/bench-final/measure.sh on branch bench-final</pre>"""
