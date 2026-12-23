@@ -1,0 +1,336 @@
+-- `Schema::fits` against EthLib's executable check `Value.fits` and its predicate `Fits` (Codec/FitsLaws): the model that
+-- the code's contract names answers what EthLib answers.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
+from std.Logic use ◌↔◌, ◌⊎◌, inl, inr
+from native.Bool use eqb, leb
+from native.List use length, replicate, length-replicate
+from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
+    container, progressive_of, union_of, compatible_union, no_fields, none_option, field, field_count, Valid
+from Rattle.ssz.specs use Value, truth, number, wide, octets, bits_value, sequence, selected, compat_selected, empty_values,
+    more_values, none_value, values, value_count, NativeValue, ValueBytes, of_little_endian, decoded_bound
+from Rattle.ssz.specs.Defaults use every, fits, fits_fields, fits_option, default_of, cons_default
+from ml.Base.Nat use Nat-beq, Nat-ble, Nat-pow, Nat-mul
+from ml.Base.NatLaws use Nat-beq_native, Nat-ble_native, Nat-pow_native, Nat-mul_native
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-bool, Desc-uint, Desc-byte_vector, Desc-byte_list, Desc-bit_vector,
+    Desc-bit_list, Desc-progressive_bit_list, Desc-vector, Desc-list, Desc-progressive_list, Desc-container,
+    Desc-progressive_container, Desc-compatible_union
+from ml.EthLib.Serialization.Ssz.Type'.Value use Value-fits, Value-all_fit, Value-fields_fit, Value-option_fits, Value-fits-eq_def,
+    Value-all_fit-eq_def, Value-fields_fit-eq_def, Value-option_fits-eq_def
+from ml.EthLib.Serialization.Proofs.Ssz.Codec.FitsLaws use Fits-checked, fits_of_checked, Value-fits-eq_8,
+    Value-fits-eq_9, Value-fits-eq_10, Value-fits-eq_11, Value-fits-eq_12, Value-fits-eq_13
+from Refine.Embed use Naming, desc, descs, embed, embeds, ml_bools, bytes, bit_array, chain_selectors, placed_names
+from Refine.Codec use pow256, Shape, Shared, beq_self, ble_true, bytes_size, embeds_length, true_ne_false, if_true, if_false
+from Refine.Decode use ml_bools_length
+from Refine.Inherit use WellFormedAt
+from Refine.Coverage use Fits
+from Refine.Domain use widths_ok
+from Refine.WellFormed use canon, well_formed_canon
+from ml.Base.Explicit use Eqᵖ
+use ml.EthLib.Serialization.Ssz.Type'.Desc as T
+use ml.EthLib.Serialization.Ssz.Type'.Value as V
+use ml.Init.Prelude as P
+
+-- What EthLib's values leave out. `Apt s v` says that at each place `v` agrees with `s` on it: an integer has the type's
+-- width, a compatible union holds its own kind of payload, and a chain of values stands only in a sequence, as in
+-- every value of the Rust enum.
+abbrev pub Each : (Value → Type 0) → Value → Type 0
+Each ok empty_values = Unit {0}
+Each ok (more_values v vs) = ok v × Each ok vs
+Each ok _ = ⊥
+
+abbrev mutual
+  pub Apt : Schema → Value → Type 0
+  Apt (unsigned n) (number k _) = n ≡ k
+  Apt (unsigned n) (wide _) = n ≡ 32
+  Apt (vector_of s _) (sequence vs) = Each (Apt s) vs
+  Apt (list_of s _) (sequence vs) = Each (Apt s) vs
+  Apt (container ss) (sequence vs) = AptFields ss vs
+  Apt (progressive_of s _) v = Apt s v
+  Apt (compatible_union ss) (compat_selected id v) = AptOption ss id v
+  Apt (compatible_union _) (selected _ _) = ⊥
+  Apt (compatible_union _) none_value = ⊥
+  Apt _ empty_values = ⊥
+  Apt _ (more_values _ _) = ⊥
+  Apt _ _ = Unit {0}
+
+  pub AptFields : Schema → Value → Type 0
+  AptFields _ empty_values = Unit {0}
+  AptFields (field _ s ss) (more_values v vs) = Apt s v × AptFields ss vs
+  AptFields _ (more_values _ _) = Unit {0}
+  AptFields _ _ = ⊥
+
+  pub AptOption : Schema → ℕ → Value → Type 0
+  AptOption (field tag s ss) id v = elim (eqb tag id) as (λ _. Type 0) [ true ↦ Apt s v | false ↦ AptOption ss id v ]
+  AptOption _ _ _ = Unit {0}
+
+-- ---- the two sides' tests on numbers
+
+and_is : (x y : Bool) → P.Bool-and x y ≡ x && y
+and_is true y = refl
+and_is false y = refl
+
+abbrev Good : Value → Type 0
+Good v = NativeValue v × ValueBytes v
+
+abbrev Same : Naming → Schema → Value → Type 0
+Same ν s v = fits s v ≡ Value-fits (desc ν s) (embed v)
+
+uint_same : (w x : ℕ) → x < 256 ^ w → true ≡ Value-fits (Desc-uint w) (V.Value-uint x)
+uint_same w x h =
+    let p : Nat-pow 2 (Nat-mul 8 w) ≡ 256 ^ w = Nat-pow_native 2 (Nat-mul 8 w) ∙ ap (λ k. 2 ^ k) (Nat-mul_native 8 w) ∙ sym (pow256 w) in
+    sym (Value-fits-eq_def (Desc-uint w) (V.Value-uint x) ∙ ble_true (suc x) (Nat-pow 2 (Nat-mul 8 w)) (subst (λ q. x < q) (sym p) h))
+
+eq_here : (a n k : ℕ) → k ≡ a → eqb a n ≡ Nat-beq k n
+eq_here a n k same = sym (ap (λ x. Nat-beq x n) same ∙ Nat-beq_native a n)
+
+le_here : (a n k : ℕ) → k ≡ a → leb a n ≡ Nat-ble k n
+le_here a n k same = sym (ap (λ x. Nat-ble x n) same ∙ Nat-ble_native a n)
+
+every_same : (ν : Naming) (s : Schema) → ((v : Value) → Good v → Apt s v → Same ν s v) → (vs : Value) → Good vs → Each (Apt s) vs →
+    every (fits s) vs ≡ Value-all_fit (desc ν s) (embeds vs)
+every_same ν s one empty_values g a = sym (Value-all_fit-eq_def (desc ν s) P.List-nil-con)
+every_same ν s one (more_values v vs) g a =
+    ap₂ (λ x y. x && y) (one v (g.0.0, g.1.0) a.0) (every_same ν s one vs (g.0.1, g.1.1) a.1)
+    ∙ sym (and_is (Value-fits (desc ν s) (embed v)) (Value-all_fit (desc ν s) (embeds vs)))
+    ∙ sym (Value-all_fit-eq_def (desc ν s) (P.List-cons-con (embed v) (embeds vs)))
+every_same ν s one _ g a = absurd (grind (a))
+
+abbrev Below : Naming → Schema → Type 0
+Below ν s = (v : Value) → Shared s → Valid s → Good v → Apt s v → Same ν s v
+
+-- EthLib's test on a selector is a decided proposition.
+pick : {x y p q : Bool} (t e : Bool) → t ≡ e → (e ≡ true → x ≡ p) → (e ≡ false → y ≡ q) →
+    cond e x y ≡ P.ite {0} {α = Bool} (Eqᵖ {0} Bool t true) ⦃h = P.inst_decidable_eq_bool t true⦄ p q
+pick true true same hit miss = hit refl
+pick false false same hit miss = miss refl
+pick true false same hit miss = absurd (true_ne_false same)
+pick false true same hit miss = absurd (true_ne_false (sym same))
+
+both_same : (x y : Bool) (p q : Bool) → x ≡ p → y ≡ q → x && y ≡ P.Bool-and p q
+both_same x y p q e f = ap₂ (λ a b. a && b) e f ∙ sym (and_is p q)
+
+mutual
+  fits_at : (ν : Naming) (s : Schema) (v : Value) → Shared s → Valid s → Good v → Apt s v → Same ν s v
+  fits_at ν (progressive_of (list_of s n) m) (sequence vs) sh va g a =
+      both_same (leb (value_count vs) n) (every (fits s) vs) (Nat-ble (P.List-length {0} {α = V.Value} (embeds vs)) n) (Value-all_fit (desc ν s) (embeds vs))
+          (le_here (value_count vs) n (P.List-length {0} {α = V.Value} (embeds vs)) (embeds_length vs))
+          (every_same ν s (λ v good apt. fits_at ν s v sh va.1.0 good apt) vs g a)
+      ∙ sym (Value-fits-eq_10 (desc ν s) (P.Option-some-con n) (embeds vs))
+  fits_at ν (progressive_of (bit_list n) m) (bits_value b) sh va g a =
+      le_here (length b) n (P.List-length {0} {α = Bool} (ml_bools b)) (ml_bools_length b)
+      ∙ sym (Value-fits-eq_def (Desc-progressive_bit_list (P.Option-some-con n)) (V.Value-bits (bit_array b)))
+  fits_at ν (progressive_of (container ss) m) (sequence vs) sh va g a =
+      fields_at ν ss vs sh va.1.1 g a
+      ∙ sym (Value-fits-eq_12 (ml_bools m) (placed_names m (ν (length m))) (descs ν ss) (embeds vs))
+  fits_at ν (progressive_of (byte_list n) m) v sh va g a = absurd sh
+  fits_at ν (progressive_of (list_of s n) m) empty_values sh va g a = absurd a
+  fits_at ν (progressive_of (bit_list n) m) empty_values sh va g a = absurd a
+  fits_at ν (progressive_of (container ss) m) empty_values sh va g a = absurd a
+  fits_at ν (progressive_of (list_of s n) m) v sh va g a = sym (Value-fits-eq_def (desc ν (progressive_of (list_of s n) m)) (embed v))
+  fits_at ν (progressive_of (bit_list n) m) v sh va g a = sym (Value-fits-eq_def (desc ν (progressive_of (bit_list n) m)) (embed v))
+  fits_at ν (progressive_of (container ss) m) v sh va g a = sym (Value-fits-eq_def (desc ν (progressive_of (container ss) m)) (embed v))
+  fits_at ν (progressive_of _ m) v sh va g a = absurd (va.0)
+  fits_at ν (unsigned n) (number k x) sh va g a =
+      grind (a) ∙ uint_same n x (subst (λ q. x < 256 ^ q) (sym a) g.0.1)
+  fits_at ν (unsigned n) (wide b) sh va g a =
+      grind (a) ∙ uint_same n (of_little_endian b) (subst (λ q. of_little_endian b < 256 ^ q) (g.0 ∙ sym a) (decoded_bound b g.1))
+  fits_at ν (byte_vector n) (octets b) sh va g a =
+      eq_here (length b) n (P.ByteArray-size (bytes b)) (bytes_size b) ∙ sym (Value-fits-eq_def (Desc-byte_vector n) (V.Value-bytes (bytes b)))
+  fits_at ν (byte_list n) (octets b) sh va g a =
+      le_here (length b) n (P.ByteArray-size (bytes b)) (bytes_size b) ∙ sym (Value-fits-eq_def (Desc-byte_list n) (V.Value-bytes (bytes b)))
+  fits_at ν (bit_vector n) (bits_value b) sh va g a =
+      eq_here (length b) n (P.List-length {0} {α = Bool} (ml_bools b)) (ml_bools_length b)
+      ∙ sym (Value-fits-eq_def (Desc-bit_vector n) (V.Value-bits (bit_array b)))
+  fits_at ν (bit_list n) (bits_value b) sh va g a =
+      le_here (length b) n (P.List-length {0} {α = Bool} (ml_bools b)) (ml_bools_length b)
+      ∙ sym (Value-fits-eq_def (Desc-bit_list n) (V.Value-bits (bit_array b)))
+  fits_at ν (vector_of s n) (sequence vs) sh va g a =
+      both_same (eqb (value_count vs) n) (every (fits s) vs) (Nat-beq (P.List-length {0} {α = V.Value} (embeds vs)) n) (Value-all_fit (desc ν s) (embeds vs))
+          (eq_here (value_count vs) n (P.List-length {0} {α = V.Value} (embeds vs)) (embeds_length vs))
+          (every_same ν s (λ v good apt. fits_at ν s v sh va.1 good apt) vs g a)
+      ∙ sym (Value-fits-eq_8 (desc ν s) n (embeds vs))
+  fits_at ν (list_of s n) (sequence vs) sh va g a =
+      both_same (leb (value_count vs) n) (every (fits s) vs) (Nat-ble (P.List-length {0} {α = V.Value} (embeds vs)) n) (Value-all_fit (desc ν s) (embeds vs))
+          (le_here (value_count vs) n (P.List-length {0} {α = V.Value} (embeds vs)) (embeds_length vs))
+          (every_same ν s (λ v good apt. fits_at ν s v sh va.0 good apt) vs g a)
+      ∙ sym (Value-fits-eq_9 (desc ν s) n (embeds vs))
+  fits_at ν (container ss) (sequence vs) sh va g a =
+      fields_at ν ss vs sh va.1 g a ∙ sym (Value-fits-eq_11 (ν (field_count ss)) (descs ν ss) (embeds vs))
+  fits_at ν (compatible_union ss) (compat_selected id v) sh va g a =
+      option_at ν ss id v sh va.1 g a ∙ sym (Value-fits-eq_13 (chain_selectors ss) (descs ν ss) id (embed v))
+  fits_at ν (compatible_union ss) (selected _ _) sh va g a = absurd a
+  fits_at ν (compatible_union ss) none_value sh va g a = absurd a
+  fits_at ν (union_of _) v sh va g a = absurd sh
+  fits_at ν no_fields v sh va g a = absurd sh
+  fits_at ν none_option v sh va g a = absurd sh
+  fits_at ν (field _ _ _) v sh va g a = absurd sh
+  fits_at ν s empty_values sh va g a = absurd a
+  fits_at ν s (more_values _ _) sh va g a = absurd a
+  fits_at ν s v sh va g a = sym (Value-fits-eq_def (desc ν s) (embed v))
+
+  fields_at : (ν : Naming) (ss : Schema) (vs : Value) → Shape true ss → Valid ss → Good vs → AptFields ss vs →
+      fits_fields ss vs ≡ Value-fields_fit (descs ν ss) (embeds vs)
+  fields_at ν no_fields empty_values sh va g a = sym (Value-fields_fit-eq_def P.List-nil-con P.List-nil-con)
+  fields_at ν no_fields (more_values v vs) sh va g a = sym (Value-fields_fit-eq_def P.List-nil-con (P.List-cons-con (embed v) (embeds vs)))
+  fields_at ν (field t s ss) empty_values sh va g a = sym (Value-fields_fit-eq_def (P.List-cons-con (desc ν s) (descs ν ss)) P.List-nil-con)
+  fields_at ν (field t s ss) (more_values v vs) sh va g a =
+      both_same (fits s v) (fits_fields ss vs) (Value-fits (desc ν s) (embed v)) (Value-fields_fit (descs ν ss) (embeds vs))
+          (fits_at ν s v sh.0 va.0 (g.0.0, g.1.0) a.0) (fields_at ν ss vs sh.1 va.1 (g.0.1, g.1.1) a.1)
+      ∙ sym (Value-fields_fit-eq_def (P.List-cons-con (desc ν s) (descs ν ss)) (P.List-cons-con (embed v) (embeds vs)))
+  fields_at ν _ _ sh va g a = absurd (grind (sh, a))
+
+  option_at : (ν : Naming) (ss : Schema) (id : ℕ) (v : Value) → Shape true ss → Valid ss → Good v → AptOption ss id v →
+      fits_option ss id v ≡ Value-option_fits (chain_selectors ss) (descs ν ss) id (embed v)
+  option_at ν no_fields id v sh va g a = sym (Value-option_fits-eq_def P.List-nil-con P.List-nil-con id (embed v))
+  option_at ν (field tag s ss) id v sh va g a =
+      pick (Nat-beq tag id) (eqb tag id) (Nat-beq_native tag id)
+          (λ hit. fits_at ν s v sh.0 va.0 g (subst (λ b. elim b as (λ _. Type 0) [ true ↦ Apt s v | false ↦ AptOption ss id v ]) hit a))
+          (λ miss. option_at ν ss id v sh.1 va.1 g (subst (λ b. elim b as (λ _. Type 0) [ true ↦ Apt s v | false ↦ AptOption ss id v ]) miss a))
+      ∙ sym (Value-option_fits-eq_def (P.List-cons-con tag (chain_selectors ss)) (P.List-cons-con (desc ν s) (descs ν ss)) id (embed v))
+  option_at ν _ id v sh va g a = absurd (grind (sh))
+
+-- The model of `Schema::fits` answers what EthLib's `Value.fits` answers.
+pub fits_exact : (ν : Naming) (s : Schema) (v : Value) → Shared s → Valid s → NativeValue v → ValueBytes v → Apt s v →
+    fits s v ≡ Value-fits (desc ν s) (embed v)
+fits_exact ν s v shared valid native raw = fits_at ν s v shared valid (native, raw)
+
+-- ---- a value that fits says nothing that EthLib's leaves out
+
+both : (x y : Bool) → x && y ≡ true → (x ≡ true) × (y ≡ true)
+both true y h = (refl, h)
+both false y h = absurd (true_ne_false (sym h))
+
+every_apt : (s : Schema) → ((v : Value) → fits s v ≡ true → Apt s v) → (vs : Value) → every (fits s) vs ≡ true → Each (Apt s) vs
+every_apt s one empty_values h = tt
+every_apt s one (more_values v vs) h =
+    let r = both (fits s v) (every (fits s) vs) h in (one v r.0, every_apt s one vs r.1)
+every_apt s one _ h = absurd (true_ne_false (sym h))
+
+under : (b x y : Bool) (A B : Type 0) → (x ≡ true → A) → (y ≡ true → B) → cond b x y ≡ true →
+    elim b as (λ _. Type 0) [ true ↦ A | false ↦ B ]
+under true x y A B f g h = f h
+under false x y A B f g h = g h
+
+mutual
+  fits_apt : (s : Schema) (v : Value) → Shared s → fits s v ≡ true → Apt s v
+  fits_apt (progressive_of (byte_list _) m) v sh h = absurd sh
+  fits_apt (progressive_of s m) v sh h = fits_apt s v (grind (sh)) h
+  fits_apt (unsigned n) (number k x) sh h = grind (h)
+  fits_apt (unsigned n) (wide b) sh h = grind (h)
+  fits_apt (vector_of s n) (sequence vs) sh h =
+      every_apt s (λ v. fits_apt s v sh) vs (both (eqb (value_count vs) n) (every (fits s) vs) h).1
+  fits_apt (list_of s n) (sequence vs) sh h =
+      every_apt s (λ v. fits_apt s v sh) vs (both (leb (value_count vs) n) (every (fits s) vs) h).1
+  fits_apt (container ss) (sequence vs) sh h = fields_apt ss vs sh h
+  fits_apt (compatible_union ss) (compat_selected id v) sh h = option_apt ss id v sh h
+  fits_apt boolean (truth b) sh h = tt
+  fits_apt (byte_vector n) (octets b) sh h = tt
+  fits_apt (byte_list n) (octets b) sh h = tt
+  fits_apt (bit_vector n) (bits_value b) sh h = tt
+  fits_apt (bit_list n) (bits_value b) sh h = tt
+  fits_apt (union_of _) v sh h = absurd sh
+  fits_apt no_fields v sh h = absurd sh
+  fits_apt none_option v sh h = absurd sh
+  fits_apt (field _ _ _) v sh h = absurd sh
+  fits_apt s v sh h = absurd (true_ne_false (sym h))
+
+  fields_apt : (ss : Schema) (vs : Value) → Shape true ss → fits_fields ss vs ≡ true → AptFields ss vs
+  fields_apt no_fields empty_values sh h = tt
+  fields_apt (field t s ss) (more_values v vs) sh h =
+      let r = both (fits s v) (fits_fields ss vs) h in (fits_apt s v sh.0 r.0, fields_apt ss vs sh.1 r.1)
+  fields_apt _ _ sh h = absurd (grind (sh, h))
+
+  option_apt : (ss : Schema) (id : ℕ) (v : Value) → Shape true ss → fits_option ss id v ≡ true → AptOption ss id v
+  option_apt (field tag s ss) id v sh h =
+      under (eqb tag id) (fits s v) (fits_option ss id v) (Apt s v) (AptOption ss id v) (fits_apt s v sh.0) (option_apt ss id v sh.1) h
+  option_apt no_fields id v sh h = tt
+  option_apt _ id v sh h = absurd (grind (sh))
+
+-- So a value that `Schema::fits` accepts is admissible to EthLib, by its predicate `Fits`.
+pub fits_admits : (ν : Naming) (s : Schema) (v : Value) → WellFormedAt ν s → Shared s → Valid s → NativeValue v → ValueBytes v →
+    fits s v ≡ true → Fits (desc ν s) (embed v)
+fits_admits ν s v wf shared valid native raw h =
+    fits_of_checked (desc ν s) (embed v) wf (sym (fits_exact ν s v shared valid native raw (fits_apt s v shared h)) ∙ h)
+
+-- And back: `Schema::fits` accepts each of our values that EthLib admits, if it holds integers of the type's widths (`Apt`).
+pub admits_fits : (ν : Naming) (s : Schema) (v : Value) → Shared s → Valid s → NativeValue v → ValueBytes v → Apt s v →
+    Fits (desc ν s) (embed v) → fits s v ≡ true
+admits_fits ν s v shared valid native raw apt ok =
+    fits_exact ν s v shared valid native raw apt ∙ Fits-checked (desc ν s) (embed v) ok
+
+-- Under the field names of the other refinement theorems, with premises on the schema alone.
+pub fits_iff_canon : (s : Schema) (v : Value) → Shared s → Valid s → widths_ok s ≡ true → NativeValue v → ValueBytes v →
+    (fits s v ≡ true) ↔ (Apt s v × Fits (desc canon s) (embed v))
+fits_iff_canon s v shared valid widths native raw =
+    ((λ h. (fits_apt s v shared h, fits_admits canon s v (well_formed_canon s shared valid widths) shared valid native raw h)),
+     (λ r. admits_fits canon s v shared valid native raw r.0 r.1))
+
+-- ---- every default passes the check (EthLib's `default_checked`)
+
+every_copy : (ok : Value → Bool) (v : Value) (n : ℕ) → ok v ≡ true → every ok (values (replicate n v)) ≡ true
+unfolding replicate
+every_copy ok v zero h = refl
+every_copy ok v (suc n) h = grind (h, every_copy ok v n h)
+
+values_count : (v : Value) (n : ℕ) → value_count (values (replicate n v)) ≡ n
+unfolding replicate
+values_count v zero = refl
+values_count v (suc n) = ap suc (values_count v n)
+
+self_same : (n : ℕ) → eqb n n ≡ true
+self_same n = grind
+
+vector_passes : (ok : Value → Bool) (n : ℕ) (o : Option Value) (v : Value) → ((w : Value) → o ≡ some w → ok w ≡ true) →
+    (elim o [ none ↦ none | some w ↦ some (sequence (values (replicate n w))) ]) ≡ some v →
+    (vs : Value) × (v ≡ sequence vs) × (value_count vs ≡ n) × (every ok vs ≡ true)
+vector_passes ok n none v one h = absurd (grind (h))
+vector_passes ok n (some w) v one h =
+    (values (replicate n w), grind (h), values_count w n, every_copy ok w n (one w refl))
+
+wrapped : (o : Option Value) (v : Value) → (elim o [ none ↦ none | some vs ↦ some (sequence vs) ]) ≡ some v →
+    (vs : Value) × (o ≡ some vs) × (v ≡ sequence vs)
+wrapped none v h = absurd (grind (h))
+wrapped (some vs) v h = (vs, refl, grind (h))
+
+zero_passes : (w : ℕ) (b : Bool) → eqb w 32 ≡ b → fits (unsigned w) (cond b (wide (replicate 32 0)) (number w 0)) ≡ true
+zero_passes w true same = same
+zero_passes w false same = self_same w
+
+consed : (a b : Option Value) (v : Value) → cons_default a b ≡ some v →
+    (x : Value) × (y : Value) × (a ≡ some x) × (b ≡ some y) × (v ≡ more_values x y)
+consed none b v h = absurd (grind (h))
+consed (some x) none v h = absurd (grind (h))
+consed (some x) (some y) v h = (x, y, refl, refl, grind (h))
+
+mutual
+  -- Our default of a type, where it has one, is one of its values.
+  pub default_passes : (s : Schema) (v : Value) → Shared s → Valid s → default_of s ≡ some v → fits s v ≡ true
+  default_passes boolean v sh va h = grind (h)
+  default_passes (unsigned w) v sh va h =
+      subst (λ x. fits (unsigned w) x ≡ true) (grind (h)) (zero_passes w (eqb w 32) refl)
+  default_passes (byte_vector n) v sh va h = grind (h, length-replicate, self_same)
+  default_passes (byte_list n) v sh va h = grind (h)
+  default_passes (bit_vector n) v sh va h = grind (h, length-replicate, self_same)
+  default_passes (bit_list n) v sh va h = grind (h)
+  default_passes (list_of s n) v sh va h = grind (h)
+  default_passes (vector_of s n) v sh va h =
+      let r = vector_passes (fits s) n (default_of s) v (λ w. default_passes s w sh va.1) h in
+      ap (fits (vector_of s n)) r.1 ∙ ap₂ (λ x y. x && y) (ap (λ c. eqb c n) r.2 ∙ self_same n) r.3
+  default_passes (container ss) v sh va h =
+      let r = wrapped (default_of ss) v h in ap (fits (container ss)) r.2 ∙ fields_pass ss r.0 sh va.1 r.1
+  default_passes (progressive_of (byte_list _) m) v sh va h = absurd sh
+  default_passes (progressive_of s m) v sh va h = default_passes s v (grind (sh)) va.1 h
+  default_passes (compatible_union _) v sh va h = absurd (grind (h))
+  default_passes _ v sh va h = absurd sh
+
+  fields_pass : (ss : Schema) (vs : Value) → Shape true ss → Valid ss → default_of ss ≡ some vs → fits_fields ss vs ≡ true
+  fields_pass no_fields vs sh va h = grind (h)
+  fields_pass (field t s ss) vs sh va h =
+      let r = consed (default_of s) (default_of ss) vs h in
+      ap (fits_fields (field t s ss)) r.4
+      ∙ ap₂ (λ x y. x && y) (default_passes s r.0 sh.0 va.0 r.2) (fields_pass ss r.1 sh.1 va.1 r.3)
+  fields_pass _ vs sh va h = absurd (grind (sh))
