@@ -6,7 +6,7 @@
 
 `set` writes one item and does nothing if it is already there. `get_mut` forgets the hashes above the item when it lends it, whether or not you change it, so use `get` to read. To change much of a list, take `to_vec`, change that, and give it back with `assign`: one pass over the list costs less than a walk down the tree for each item, and what didn't change stays shared. That holds too if items were taken off the end or up to a quarter more were added there.
 
-To read many items, take them a run at a time: `run(i)` gives those from place `i` on that lie one after another in memory. Add its length to `i` until it is empty.
+To read many items, use `iter()`, which goes down the tree once for each leaf and not for each item. Or take them a run at a time: `run(i)` gives those from place `i` on that lie one after another in memory. Add its length to `i` until it is empty.
 
 ## The four states
 
@@ -31,7 +31,7 @@ tools/structs.py writes the states and their proofs, so a new field needs no wor
 | ID | What must hold |
 |---|---|
 | `LIST-LEN`, `LIST-ITEMS`, `LIST-VEC` | Length, limit, each item and `to_vec` are those of the plain `Vec` |
-| `LIST-WALK` | A walk by `run` gives each item once, in order |
+| `LIST-WALK`, `LIST-ITER` | A walk by `run`, and one by `iter`, gives each item once, in order |
 | `LIST-WIRE`, `LIST-ROOT`, `LIST-LOOK` | `ssz_encode`, `hash_tree_root` and `root` are the generic codec's |
 | `LIST-POP` | `pop_front` takes off the first items, and nothing if there are too few |
 | `LIST-LENT` | `get_mut` lends the item that is there |

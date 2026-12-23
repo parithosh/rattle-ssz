@@ -117,7 +117,7 @@ trait Cached<T>: Sized {
 
 macro_rules! cached {
     ($list:ident, $schema:expr, $walk:expr) => {
-        impl<T: Item + Clone> Cached<T> for $list<T> {
+        impl<T: Item + Clone + PartialEq> Cached<T> for $list<T> {
             fn schema(item: Schema, limit: usize) -> Schema { $schema(Schema::List(Box::new(item), limit)) }
             fn start(items: &[T], limit: usize) -> Option<Self> { $list::from_slice(items, limit).ok() }
             fn decode(wire: &[u8], limit: usize) -> Option<Self> { $list::ssz_decode(wire, limit).ok() }
@@ -143,6 +143,9 @@ macro_rules! by_runs {
         |list: &$list| {
             let mut out = Vec::new();
             while !list.run(out.len()).is_empty() { out.extend_from_slice(list.run(out.len())); }
+            let mut each = Vec::new();
+            for x in list.iter() { each.push(x.clone()); }
+            assert!(each == out, "LIST-ITER");
             out
         }
     };
