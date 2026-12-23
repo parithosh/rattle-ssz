@@ -331,6 +331,9 @@ the loops to the mathematical recurrences.
   [src/expr.rt](../src/expr.rt), which rounds each division down, as
   consensus-specs presets do: `7/2*2` is 7 here and 6 there. A numerator or
   denominator from 2^128 up is refused, where dynamic-ssz goes on.
+  Two rarer differences: a carriage return counts as a blank here, and
+  dynamic-ssz first looks up the whole text as one constant's name, so a
+  constant called `A*2` would win over the product.
   `ceiling_reaches` and `ceiling_least` say what rounding up means. The rest
   of the contract is our transcription of dynamic-ssz's rules, tested against it.
 - Views of progressive types: `views::reencode_view` and `project_view` take a

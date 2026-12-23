@@ -15,7 +15,7 @@ FEATURES = [
     ('Presets', [
         ('One type for mainnet and minimal', 'proved', 'native structs and run-time schemas', 'yes', ''),
         ('Any custom preset, at run time', 'proved', 'run-time schemas only, not native structs', 'yes', 'the same Go types'),
-        ('Size expressions in tags', 'proved', 'its rules as we read them, for numbers below 2^128', 'yes', ''),
+        ('Size expressions in tags', 'proved', 'its rules as we read them, for numbers below 2^128, with two rare exceptions in the docs', 'yes', ''),
         ('Preset files', 'proved', '', 'part', 'you load the file'),
         ('Several schemas over one value', 'proved', 'on run-time values', 'yes', ''),
     ]),
