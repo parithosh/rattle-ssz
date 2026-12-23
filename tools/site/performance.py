@@ -84,7 +84,7 @@ def forks_section():
     f, q = raw('final'), raw('final-silver')
     row = lambda name, note, d, c: (name, note, [time_of(d[(c, 'HashTreeRoot')], O), time_of(d[(c, 'HashTreeRoot')], 'libssz-noavx')])
     big = grouped([row('Deneb', 'mainnet fixture', f, 'state-mainnet'), row('Fulu', '100,000 validators', q, 'fulu-state-100k'), row('Gloas', '100,000 validators', q, 'gloas-state-100k')], [(US, OURS), ('libssz', REST)], label='Large state roots by fork')
-    return section('forks', 'State roots take about three quarters of libssz’s time on every fork', f"""<p>The full root of a decoded state, with nothing cached. The number of validators drives the cost.</p><div class="fig">{big}<div class="cap">The Deneb state holds other data than the two beside it, so compare the bars within a fork.</div></div>""")
+    return section('forks', 'The root of a big state takes about three quarters of libssz’s time', f"""<p>The full root of a decoded state, with nothing cached. The number of validators drives the cost.</p><div class="fig">{big}<div class="cap">The Deneb state holds other data than the two beside it, so compare the bars within a fork.</div></div>""")
 
 def packed_section():
     fin = raw('final')

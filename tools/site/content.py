@@ -268,6 +268,7 @@ def index_page(t, libs, s):
     import network
     libsv, (nlibs, nmods, ndecl, nnot), axioms, results = evidence()
     g = against_libssz(); f, tie, slow = tally(g); n = f + tie + slow
+    st = [med([r for _, r in rs]) for name, rows in g if name == 'Root' for lab, rs, _ in rows if 'states' in lab]  # the median of each fork's states
     breaks = [r for r in results if r['id'] not in CONTROL]
     caught = sum(r['verdict'] == 'rejected' for r in breaks)
     live = network.headline(); net, blocks, plain, ours = live[0]; seen = sum(x[1] for x in live)
@@ -287,7 +288,7 @@ def index_page(t, libs, s):
 <div class="readers">
  <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that Rattle builds, down to the SHA-256 instructions, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. A second AI agent read our public statements as a skeptic, and <a href="https://github.com/parithosh/rattle-ssz/blob/main/docs/audit-2.md">what it found is public</a>. <a href="proofs.html">The proofs</a></p></div>
  <div class="reader"><h3>Can it do what dynamic-ssz does?</h3><p>Most of it: presets at run time, streaming, views, progressive types, unions, proofs. It can’t be called from Go. <a href="dynamic.html">Feature by feature</a></p></div>
- <div class="reader"><h3>Is it fast?</h3><p>It hashes most states in 0.75 to 0.84 of libssz’s time and is level on small blocks. libssz decodes some small states a little faster. <a href="performance.html">Every number</a></p></div>
+ <div class="reader"><h3>Is it fast?</h3><p>It hashes states in {min(st):.2f} to {max(st):.2f} of libssz’s time, and small blocks in about the same time. libssz decodes some small states a little faster. <a href="performance.html">Every number</a></p></div>
 </div>
 
 <h2>On a live network</h2>

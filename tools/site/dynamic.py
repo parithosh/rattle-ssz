@@ -97,7 +97,7 @@ def page(t):
 <div class="fig">{matrix()}<div class="cap">“Proved” means that a theorem ties the code to our model. The library features that EthLib doesn’t define, such as views and streaming, are proved against our own definitions. “Tested” code isn’t proved, but calls code that is.</div></div>
 
 <h2 id="agree">On 14.3 million inputs, the two libraries never disagreed</h2>
-<p>We drew 27,300 random schemas and gave both libraries the same values and damaged bytes, through its generated code, its reflection and both of its stream readers. Verdict, value, bytes and root were the same each time. Neither crashed. <a href="{GH}/docs/evidence/parity/README.md">How it was run</a>, and <a href="{GH}/docs/evidence/parity/notes-for-dynamic-ssz.md">three notes for its author</a>.</p>
+<p>We drew 27,300 random schemas and gave both libraries the same values and damaged bytes, through its generated code, its reflection and both of its stream readers. Verdict, value, bytes and root were the same each time. Neither crashed. <a href="{GH}/docs/evidence/parity/README.md">How it was run</a>.</p>
 
 <h2 id="speed">On one core we take {min(rs):.2f} to {max(rs):.2f} of its time on Gloas</h2>
 <p>Decoding takes {band('Unmarshal')} of its time, encoding {band('Marshal')} and roots {band('HashTreeRoot')}. These are the ranges over all {len(rs)} comparisons, against its generated code, the faster of its two paths. Go collects garbage and Rust doesn’t, so part of this is the language.</p>
