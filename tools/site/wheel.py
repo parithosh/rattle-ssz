@@ -62,9 +62,9 @@ SECTORS = [
     (MODEL, 'Cached states', r'Rattle\.ssz\.specs\.Cached'),
     (MODEL, 'Reading in place', r'Rattle\.ssz\.specs\.Borrowed'),
     (MODEL, 'SHA-256 kernels', r'Rattle\.ssz\.specs\.(Wide|Single|ZeroRoots|Hashing)'),
-    (MODEL, 'Streams, JSON, views', r'Rattle\.ssz\.specs\.(Stream|Json|Views|Ext|Expr)'),
+    (MODEL, 'Streams, JSON, views', r'Rattle\.ssz\.specs\.(Stream|Json|Views|Ext|Expr|Tags|Recursive|NamedCompat|Paths)'),
     (MODEL, 'SSZ model', r'Rattle\.ssz'),
-    (REFINE, 'Encode and decode', r'Refine\.(Codec|Decode|DecodeCovered|Packed|Coverage|Embed|WellFormed|Domain|Defaults|Lib)'),
+    (REFINE, 'Encode and decode', r'Refine\.(Codec|Decode|DecodeCovered|Packed|Coverage|Embed|WellFormed|Domain|Defaults|Lib|Described|Shipped|Fits|Slices|Beacon|Messages)'),
     (REFINE, 'Roots and proofs', r'Refine\.(Merkle|Nodes|Sha256|Inherit|Statement|Bind)'),
     (REFINE, 'Paths, JSON, types', r'Refine\.'),
     (ETHLIB, 'EthLib: codec', r"ml\.EthLib\.Serialization\.(Ssz\.(Codec|Error|Typed)|Proofs\.Ssz\.(Codec|Typed))"),
@@ -76,7 +76,7 @@ SECTORS = [
     (FOUND, 'AnTT’s libraries', r'(std|native|Rattle|RattleIeee|RattleIntegers)\.'),
 ]
 HEADLINES = {  # the theorems on the proofs page
-    'Rattle.ssz.specs.round_trip': 'Integers round-trip', 'Rattle.ssz.specs.rejects': 'Wrong lengths are refused',
+    'Refine.Shipped.fulu_mainnet_state': 'Does what EthLib does on its own state', 'Refine.Shipped.fulu_mainnet_signed_block': 'And on its own block',
     'Rattle.ssz.specs.typed_round_trip': 'Decode undoes encode', 'Rattle.ssz.specs.typed_canonical': 'One encoding per value',
     'Refine.Decode.accepts_all': 'Accepts what EthLib accepts', 'Refine.Decode.refusals_all': 'Refuses what EthLib refuses',
     'Refine.Merkle.roots_all': 'Same root as EthLib', 'Refine.Statement.hash_tree_root_binding': 'A root commits to its value',

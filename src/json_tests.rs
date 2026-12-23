@@ -270,3 +270,82 @@ fn long_text_does_not_overflow() {
     let doc = schema.to_json(&value).unwrap();
     assert_eq!(schema.from_json(&doc), Ok(value));
 }
+
+// ---- objects by name
+
+use crate::views::Names;
+
+fn told(s: &str) -> NamedJson {
+    NamedJson::Text(s.as_bytes().to_vec())
+}
+
+fn by_name(members: Vec<(&str, NamedJson)>) -> NamedJson {
+    NamedJson::Object(members.into_iter().map(|(n, d)| (n.as_bytes().to_vec(), d)).collect())
+}
+
+fn names(fields: Vec<(&str, Names)>) -> Names {
+    Names::Fields(fields.into_iter().map(|(n, s)| (n.as_bytes().to_vec(), s)).collect())
+}
+
+// The names over a document that `to_json` wrote, with each object's members turned round.
+fn named(names: &Names, doc: &Json) -> NamedJson {
+    match (names, doc) {
+        (_, Json::Bool(b)) => NamedJson::Bool(*b),
+        (_, Json::Text(t)) => NamedJson::Text(t.clone()),
+        (Names::Items(item), Json::Array(ds)) => NamedJson::Array(ds.iter().map(|d| named(item, d)).collect()),
+        (Names::Leaf, Json::Array(ds)) => NamedJson::Array(ds.iter().map(|d| named(names, d)).collect()),
+        (Names::Fields(fs), Json::Object(ds)) => NamedJson::Object(fs.iter().zip(ds).rev().map(|(f, d)| (f.0.clone(), named(&f.1, d))).collect()),
+        _ => panic!("names do not follow the document"),
+    }
+}
+
+// A signed header as the beacon API writes it: data in named objects, one in the other.
+#[test]
+fn an_object_reads_by_name() {
+    let checkpoint = || Schema::Container(vec![Schema::Uint64, Schema::ByteVector(2)]);
+    let schema = Schema::Container(vec![checkpoint(), Schema::List(Box::new(checkpoint()), 4), Schema::Bool]);
+    let point = || names(vec![("epoch", Names::Leaf), ("root", Names::Leaf)]);
+    let fields = names(vec![("source", point()), ("votes", Names::Items(Box::new(point()))), ("slashed", Names::Leaf)]);
+    let at = |epoch: &str, root: &str| by_name(vec![("root", told(root)), ("epoch", told(epoch))]);
+    let doc = by_name(vec![("slashed", NamedJson::Bool(true)), ("votes", NamedJson::Array(vec![at("7", "0x0102"), at("8", "0x0304")])), ("source", at("5", "0x0506"))]);
+    let value = |epoch, root: [u8; 2]| Value::Sequence(vec![Value::Uint64(epoch), Value::Bytes(root.to_vec())]);
+    let expected = Value::Sequence(vec![value(5, [5, 6]), Value::Sequence(vec![value(7, [1, 2]), value(8, [3, 4])]), Value::Bool(true)]);
+    assert_eq!(schema.from_named_json(&fields, &doc), Ok(expected));
+}
+
+#[test]
+fn a_missing_or_unknown_member_is_refused() {
+    let point = Schema::Container(vec![Schema::Uint64, Schema::Uint64]);
+    let fields = names(vec![("epoch", Names::Leaf), ("slot", Names::Leaf)]);
+    let read = |members: Vec<(&str, &str)>| point.from_named_json(&fields, &by_name(members.into_iter().map(|(n, d)| (n, told(d))).collect()));
+    assert_eq!(read(vec![("slot", "2"), ("epoch", "1")]), Ok(Value::Sequence(vec![Value::Uint64(1), Value::Uint64(2)])));
+    for refused in [
+        vec![("epoch", "1")],
+        vec![],
+        vec![("epoch", "1"), ("slots", "2")],
+        vec![("epoch", "1"), ("slo", "2")],
+        vec![("epoch", "1"), ("slot", "2"), ("root", "3")],
+        vec![("epoch", "1"), ("epoch", "1")],
+        vec![("epoch", "1"), ("slot", "2"), ("slot", "2")],
+    ] {
+        assert_eq!(read(refused), Err(Error::Type));
+    }
+    // A member that is there but of the wrong kind has from_json's own error, and a lacking field one level down refuses the whole.
+    assert_eq!(read(vec![("slot", "2"), ("epoch", "x")]), point.from_json(&Json::Object(vec![text("x"), text("2")])));
+    let outer = Schema::List(Box::new(Schema::Container(vec![Schema::Uint64, Schema::Uint64])), 4);
+    let items = Names::Items(Box::new(names(vec![("epoch", Names::Leaf), ("slot", Names::Leaf)])));
+    let good = || by_name(vec![("slot", told("2")), ("epoch", told("1"))]);
+    assert!(outer.from_named_json(&items, &NamedJson::Array(vec![good(), good()])).is_ok());
+    assert_eq!(outer.from_named_json(&items, &NamedJson::Array(vec![good(), by_name(vec![("slot", told("2"))])])), Err(Error::Type));
+    // Nothing orders the members of an object that the names say nothing of.
+    assert_eq!(point.from_named_json(&Names::Leaf, &good()), Err(Error::Type));
+}
+
+#[test]
+fn a_state_reads_by_name() {
+    let schema = crate::forks::electra_beacon_state(true);
+    let fields = crate::view_names::electra_beacon_state();
+    let value = schema.default_value().unwrap();
+    let doc = named(&fields, &schema.to_json(&value).unwrap());
+    assert!(schema.from_named_json(&fields, &doc) == Ok(value));
+}

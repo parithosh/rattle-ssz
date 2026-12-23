@@ -1,0 +1,497 @@
+#![dialect(Rust)]
+
+//! Schemas whose sizes are dynamic-ssz's `dynssz-size`, `dynssz-max` and `dynssz-bitsize` tags, with the static tag
+//! beside them as the fallback. `expr` reads consensus-specs presets, whose `/` rounds down at once. These sizes are
+//! exact fractions rounded up once at the end, have `%` and `NAME:8` defaults, and leave a missing constant to the
+//! static size, as dynamic-ssz has it. Each function equals its twin in `specs/Tags.antt`, which has the grammar.
+
+ghost { use Rattle.ssz.specs.Expr };
+ghost { use Rattle.ssz.specs.Tags };
+ghost { from std.List use map };
+use crate::Schema;
+use crate::expr::{close, copy_mask, copy_schema, digits, is_digit, is_letter, is_product_op, is_sum_op, lookup, shallow, spaces, word_len};
+
+/// A fraction: whether every name in it was defined, whether it is negative, its numerator and its denominator.
+struct Number {
+    known: bool,
+    negative: bool,
+    top: u128,
+    bottom: u128,
+    ghost whole: { 0 < bottom },
+}
+
+impl core::marker::Model for Number {
+    ghost Value = { Tags.Number };
+    ghost Number = { λ known negative top bottom. Tags.number known negative top bottom };
+}
+
+#[total]
+fn whole(n: u64) -> Number
+    ensures { result ≡ Tags.whole n }
+{
+    Number { known: true, negative: false, top: n as u128, bottom: 1 }
+}
+
+#[total]
+fn undefined() -> Number
+    ensures { result ≡ Tags.undefined }
+{
+    Number { known: false, negative: false, top: 0, bottom: 1 }
+}
+
+#[total]
+fn plus(x: Number, y: Number) -> Option<Number>
+    ensures { result ≡ Tags.plus x y }
+{
+    let Some(a) = x.top.checked_mul(y.bottom) else { return None; };
+    let Some(c) = y.top.checked_mul(x.bottom) else { return None; };
+    let Some(bottom) = x.bottom.checked_mul(y.bottom) else { return None; };
+    let Some(total) = a.checked_add(c) else { return None; };
+    let known = x.known && y.known;
+    if x.negative == y.negative {
+        Some(Number { known, negative: x.negative, top: total, bottom })
+    } else if c <= a {
+        Some(Number { known, negative: x.negative, top: a - c, bottom })
+    } else {
+        Some(Number { known, negative: y.negative, top: c - a, bottom })
+    }
+}
+
+#[total]
+fn negate(x: Number) -> Number
+    ensures { result ≡ Tags.negate x }
+{
+    Number { known: x.known, negative: !x.negative, top: x.top, bottom: x.bottom }
+}
+
+#[total]
+fn times(x: Number, y: Number) -> Option<Number>
+    ensures { result ≡ Tags.times x y }
+{
+    let Some(top) = x.top.checked_mul(y.top) else { return None; };
+    let Some(bottom) = x.bottom.checked_mul(y.bottom) else { return None; };
+    Some(Number { known: x.known && y.known, negative: x.negative != y.negative, top, bottom })
+}
+
+#[total]
+fn quotient(x: Number, y: Number) -> Option<Number>
+    ensures { result ≡ Tags.quotient x y }
+{
+    if y.top == 0 {
+        return if y.known { None } else { Some(undefined()) };
+    }
+    times(x, Number { known: y.known, negative: y.negative, top: y.bottom, bottom: y.top })
+}
+
+#[total]
+fn remainder(x: Number, y: Number) -> Option<Number>
+    ensures { result ≡ Tags.remainder x y }
+{
+    if y.top == 0 {
+        return if y.known { None } else { Some(undefined()) };
+    }
+    if x.top % x.bottom != 0 || y.top % y.bottom != 0 {
+        return None;
+    }
+    let a = x.top / x.bottom;
+    let c = y.top / y.bottom;
+    prove! { 0 < c };
+    let rest = a % c;
+    let top = if x.negative && rest != 0 { c - rest } else { rest };
+    Some(Number { known: x.known && y.known, negative: false, top, bottom: 1 })
+}
+
+#[total]
+fn operate(op: u8, x: Number, y: Number) -> Option<Number>
+    ensures { result ≡ Tags.operate op x y }
+{
+    if op == 43 {
+        plus(x, y)
+    } else if op == 45 {
+        plus(x, negate(y))
+    } else if op == 42 {
+        times(x, y)
+    } else if op == 47 {
+        quotient(x, y)
+    } else {
+        remainder(x, y)
+    }
+}
+
+/// The fraction rounded up to a whole number, when that is a `u64`.
+#[total]
+fn rounded(x: &Number) -> Option<u64>
+    ensures { result ≡ Tags.rounded x.now }
+{
+    if x.negative && x.top != 0 {
+        return None;
+    }
+    let floor = x.top / x.bottom;
+    if floor > u64::MAX as u128 {
+        return None;
+    }
+    let up = if x.top % x.bottom == 0 { floor } else { floor + 1 };
+    if up > u64::MAX as u128 { None } else { Some(up as u64) }
+}
+
+#[total]
+fn defaulted(x: Number, default: u64) -> Option<Number>
+    ensures { result ≡ Tags.defaulted x default }
+{
+    if !x.known || x.top == 0 {
+        return Some(whole(default));
+    }
+    let Some(n) = rounded(&x) else { return None; };
+    Some(whole(n))
+}
+
+/// The default after a `:`, `k` characters into the text.
+#[total]
+fn default_at(x: Number, k: usize, rest: &[u8]) -> Option<(Number, usize)>
+    requires { k + length rest.now < 2 ^ usize_bits }
+    ensures { elim result [ None ↦ Tags.default_at x k rest.now ≡ None | Some p ↦ (Tags.default_at x k rest.now ≡ Some (p.0, p.1)) × (p.1 ≤ k + length rest.now) ] }
+{
+    let s = spaces(rest);
+    let Some((n, m)) = digits(0, rest.split_at(s).1) else { return None; };
+    if m == 0 {
+        return None;
+    }
+    let Some(v) = defaulted(x, n) else { return None; };
+    Some((v, k + s + m))
+}
+
+/// The value read so far, `k` characters into the text, with the default that follows it, if one does.
+#[total]
+fn with_default(x: Number, k: usize, text: &[u8]) -> Option<(Number, usize)>
+    requires { k ≤ length text.now }
+    ensures { Tags.Gives (Tags.with_default x k text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    let j = k + spaces(text.split_at(k).1);
+    let Some((&c, rest)) = text.split_at(j).1.split_first() else { return Some((x, k)); };
+    if c == 58 { default_at(x, j + 1, rest) } else { Some((x, k)) }
+}
+
+#[total]
+fn is_term_op(c: u8) -> bool
+    ensures { result ≡ Tags.is_term_op c }
+{
+    is_product_op(c) || c == 37
+}
+
+#[total]
+fn sum(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(Number, usize)>
+    ensures { Tags.Gives (Tags.sum fuel (map (λ x. (x.0, x.1)) constants.now) text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    if fuel == 0 {
+        return None;
+    }
+    match product(fuel - 1, constants, text) {
+        None => None,
+        Some((v, k)) => sums(fuel - 1, constants, v, k, text),
+    }
+}
+
+#[total]
+fn sums(mut fuel: u64, constants: &[(Vec<u8>, u64)], mut acc: Number, mut k: usize, text: &[u8]) -> Option<(Number, usize)>
+    requires { k ≤ length text.now }
+    ensures { Tags.Gives (Tags.sums fuel (map (λ x. (x.0, x.1)) constants.now) acc k text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    loop {
+        if fuel == 0 {
+            return None;
+        }
+        let j = k + spaces(text.split_at(k).1);
+        let Some((&c, rest)) = text.split_at(j).1.split_first() else { return Some((acc, k)); };
+        if !is_sum_op(c) {
+            return Some((acc, k));
+        }
+        let Some((v, n)) = product(fuel - 1, constants, rest) else { return None; };
+        let Some(w) = operate(c, acc, v) else { return None; };
+        fuel -= 1;
+        acc = w;
+        k = j + 1 + n;
+    }
+}
+
+#[total]
+fn product(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(Number, usize)>
+    ensures { Tags.Gives (Tags.product fuel (map (λ x. (x.0, x.1)) constants.now) text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    if fuel == 0 {
+        return None;
+    }
+    match factor(fuel - 1, constants, text) {
+        None => None,
+        Some((v, k)) => products(fuel - 1, constants, v, k, text),
+    }
+}
+
+#[total]
+fn products(mut fuel: u64, constants: &[(Vec<u8>, u64)], mut acc: Number, mut k: usize, text: &[u8]) -> Option<(Number, usize)>
+    requires { k ≤ length text.now }
+    ensures { Tags.Gives (Tags.products fuel (map (λ x. (x.0, x.1)) constants.now) acc k text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    loop {
+        if fuel == 0 {
+            return None;
+        }
+        let j = k + spaces(text.split_at(k).1);
+        let Some((&c, rest)) = text.split_at(j).1.split_first() else { return Some((acc, k)); };
+        if !is_term_op(c) {
+            return Some((acc, k));
+        }
+        let Some((v, n)) = factor(fuel - 1, constants, rest) else { return None; };
+        let Some(w) = operate(c, acc, v) else { return None; };
+        fuel -= 1;
+        acc = w;
+        k = j + 1 + n;
+    }
+}
+
+#[total]
+fn factor(fuel: u64, constants: &[(Vec<u8>, u64)], text: &[u8]) -> Option<(Number, usize)>
+    ensures { Tags.Gives (Tags.factor fuel (map (λ x. (x.0, x.1)) constants.now) text.now) text.now (elim result [ None ↦ None | Some p ↦ Some (p.0, p.1) ]) }
+{
+    if fuel == 0 {
+        return None;
+    }
+    let s = spaces(text);
+    let after = text.split_at(s).1;
+    let Some((&c, rest)) = after.split_first() else { return None; };
+    if c == 40 {
+        let Some((v, n)) = sum(fuel - 1, constants, rest) else { return None; };
+        let Some((_, k)) = close(0, s + 1 + n, text) else { return None; };
+        with_default(v, k, text)
+    } else if is_digit(c) {
+        let Some((n, k)) = digits(0, after) else { return None; };
+        with_default(whole(n), s + k, text)
+    } else if is_letter(c) {
+        let n = word_len(after);
+        let v = match lookup(after.split_at(n).0, constants) {
+            None => undefined(),
+            Some(v) => whole(v),
+        };
+        with_default(v, s + n, text)
+    } else {
+        None
+    }
+}
+
+/// What a size expression reads as.
+#[derive(Debug, PartialEq)]
+pub enum Reading {
+    Known(u64),
+    /// A constant that it names is missing.
+    Unknown,
+    /// It is no expression, or it divides by zero, is negative or leaves the range of a `u64`, takes `%` of a
+    /// fraction, needs a numerator or denominator from 2^128 up on the way, or nests more than 2000 parentheses.
+    Bad,
+}
+
+impl Drop for Reading {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Reading {
+    ghost Value = { Tags.Reading };
+    ghost Known = { Tags.value };
+    ghost Unknown = { Tags.unknown };
+    ghost Bad = { Tags.bad };
+}
+
+#[total]
+fn settle(x: Number) -> Reading
+    ensures { result ≡ Tags.settle x }
+{
+    if !x.known {
+        return Reading::Unknown;
+    }
+    match rounded(&x) {
+        None => Reading::Bad,
+        Some(n) => Reading::Known(n),
+    }
+}
+
+/// Reads a size expression as dynamic-ssz's `ResolveSpecValue` does.
+#[total]
+pub fn read_size(text: &[u8], constants: &[(Vec<u8>, u64)]) -> Reading
+    ensures { result ≡ Tags.read (map (λ x. (x.0, x.1)) constants.now) text.now }
+{
+    if !shallow(text) { return Reading::Bad; }
+    let fuel = if (text.len() as u64) < 1u64 << 32 { 4 * (text.len() as u64) + 4 } else { 0 };
+    match sum(fuel, constants, text) {
+        None => Reading::Bad,
+        Some((v, k)) => {
+            if k + spaces(text.split_at(k).1) == text.len() { settle(v) } else { Reading::Bad }
+        }
+    }
+}
+
+/// A tag's size: the static `ssz-max:"64"`, the expression of `dynssz-max:"MAX"`, or both. The static size of
+/// `NamedOr` stands in when the expression names a missing constant or is 0.
+pub enum Size {
+    Fixed(usize),
+    Named(Vec<u8>),
+    NamedOr(Vec<u8>, usize),
+}
+
+impl Drop for Size {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Size {
+    ghost Value = { Tags.Size };
+    ghost Fixed = { Tags.fixed_size };
+    ghost Named = { Tags.named_size };
+    ghost NamedOr = { Tags.named_or };
+}
+
+#[total]
+fn fits(n: u64) -> Option<usize>
+    ensures { result ≡ Tags.fits_in usize_bits n }
+{
+    let m = n as usize;
+    if m as u64 != n { None } else { Some(m) }
+}
+
+impl Size {
+    /// The size, or `None` when the expression is bad, or is unknown or 0 with no static size.
+    #[total]
+    pub fn resolve(&self, constants: &[(Vec<u8>, u64)]) -> Option<usize>
+        ensures { result ≡ Tags.size usize_bits (map (λ x. (x.0, x.1)) constants.now) self.now }
+    {
+        match self {
+            Size::Fixed(n) => Some(*n),
+            Size::Named(text) => match read_size(text, constants) {
+                Reading::Known(n) => if n == 0 { None } else { fits(n) },
+                Reading::Unknown => None,
+                Reading::Bad => None,
+            },
+            Size::NamedOr(text, default) => match read_size(text, constants) {
+                Reading::Known(n) => if n == 0 { Some(*default) } else { fits(n) },
+                Reading::Unknown => Some(*default),
+                Reading::Bad => None,
+            },
+        }
+    }
+}
+
+/// A schema whose sizes are tags: `Schema`'s types, each with a `Size` where `Schema` has a number. `Exact` holds a
+/// part with no size to read. A progressive list is `Progressive` of a `List`, as in `Schema`.
+pub enum Tagged {
+    Exact(Schema),
+    List(Box<Tagged>, Size),
+    Vector(Box<Tagged>, Size),
+    ByteList(Size),
+    ByteVector(Size),
+    BitList(Size),
+    BitVector(Size),
+    Container(Vec<Tagged>),
+    Progressive(Box<Tagged>, Vec<bool>),
+    Union(Vec<(u8, Tagged)>),
+    CompatibleUnion(Vec<(u8, Tagged)>),
+}
+
+impl Drop for Tagged {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Tagged {
+    ghost Value = { Tags.Tagged };
+    ghost Exact = { Tags.exact };
+    ghost List = { Tags.tagged_list };
+    ghost Vector = { Tags.tagged_vector };
+    ghost ByteList = { Tags.tagged_byte_list };
+    ghost ByteVector = { Tags.tagged_byte_vector };
+    ghost BitList = { Tags.tagged_bit_list };
+    ghost BitVector = { Tags.tagged_bit_vector };
+    ghost Container = { λ fields. Tags.tagged_container (Tags.parts fields) };
+    ghost Progressive = { Tags.tagged_progressive };
+    ghost Union = { λ options. Tags.tagged_union (Tags.options (map (λ x. (x.0, x.1)) options)) };
+    ghost CompatibleUnion = { λ options. Tags.tagged_compatible (Tags.options (map (λ x. (x.0, x.1)) options)) };
+}
+
+impl Tagged {
+    /// The schema with every size read from `constants`, or `None` when one has no size or does not fit a `usize`.
+    #[total]
+    pub fn resolve(&self, constants: &[(Vec<u8>, u64)]) -> Option<Schema>
+        ensures { result ≡ Tags.resolve usize_bits (map (λ x. (x.0, x.1)) constants.now) self.now }
+    {
+        match self {
+            Tagged::Exact(schema) => Some(copy_schema(schema)),
+            Tagged::List(item, n) => {
+                let Some(item) = item.resolve(constants) else { return None; };
+                let Some(n) = n.resolve(constants) else { return None; };
+                Some(Schema::List(Box::new(item), n))
+            }
+            Tagged::Vector(item, n) => {
+                let Some(item) = item.resolve(constants) else { return None; };
+                let Some(n) = n.resolve(constants) else { return None; };
+                Some(Schema::Vector(Box::new(item), n))
+            }
+            Tagged::ByteList(n) => {
+                let Some(n) = n.resolve(constants) else { return None; };
+                Some(Schema::ByteList(n))
+            }
+            Tagged::ByteVector(n) => {
+                let Some(n) = n.resolve(constants) else { return None; };
+                Some(Schema::ByteVector(n))
+            }
+            Tagged::BitList(n) => {
+                let Some(n) = n.resolve(constants) else { return None; };
+                Some(Schema::BitList(n))
+            }
+            Tagged::BitVector(n) => {
+                let Some(n) = n.resolve(constants) else { return None; };
+                Some(Schema::BitVector(n))
+            }
+            Tagged::Container(fields) => {
+                let Some(fields) = resolve_fields(fields, constants) else { return None; };
+                Some(Schema::Container(fields))
+            }
+            Tagged::Progressive(item, mask) => {
+                let Some(item) = item.resolve(constants) else { return None; };
+                Some(Schema::Progressive(Box::new(item), copy_mask(mask)))
+            }
+            Tagged::Union(options) => {
+                let Some(options) = resolve_options(options, constants) else { return None; };
+                Some(Schema::Union(options))
+            }
+            Tagged::CompatibleUnion(options) => {
+                let Some(options) = resolve_options(options, constants) else { return None; };
+                Some(Schema::CompatibleUnion(options))
+            }
+        }
+    }
+}
+
+#[total]
+fn resolve_fields(mut fields: &[Tagged], constants: &[(Vec<u8>, u64)]) -> Option<Vec<Schema>>
+    ensures { Tags.resolve usize_bits (map (λ x. (x.0, x.1)) constants.now) (Tags.parts fields.now) ≡ elim result [ None ↦ None | Some ss ↦ Some (specs.members ss) ] }
+{
+    let mut out = Vec::new();
+    while !fields.is_empty() {
+        let (field, rest) = fields.split_first().unwrap();
+        let Some(schema) = field.resolve(constants) else { return None; };
+        out.push(schema);
+        fields = rest;
+    }
+    Some(out)
+}
+
+#[total]
+fn resolve_options(mut options: &[(u8, Tagged)], constants: &[(Vec<u8>, u64)]) -> Option<Vec<(u8, Schema)>>
+    ensures { Tags.resolve usize_bits (map (λ x. (x.0, x.1)) constants.now) (Tags.options (map (λ x. (x.0, x.1)) options.now)) ≡ elim result [ None ↦ None | Some os ↦ Some (specs.choices (map (λ x. (x.0, x.1)) os)) ] }
+{
+    let mut out = Vec::new();
+    while !options.is_empty() {
+        let (option, rest) = options.split_first().unwrap();
+        let Some(schema) = option.1.resolve(constants) else { return None; };
+        out.push((option.0, schema));
+        options = rest;
+    }
+    Some(out)
+}

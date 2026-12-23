@@ -44,13 +44,13 @@ struct Attestation<E: EthSpec> {
 
 What the derives write is tested against the proved structs, not proved. [docs/client-api.md](docs/client-api.md) says how to use them and what is trusted, and [docs/client-swap.md](docs/client-swap.md) what Lighthouse needed.
 
-Other ways in: [cached lists and states](docs/cached-lists.md) that rehash only what changed, schemas built at run time (`Schema`, `Packed`), streaming, proofs and multiproofs, JSON, views across forks, and preset files.
+Other ways in: [cached lists and states](docs/cached-lists.md) that rehash only what changed, hashing on several threads, schemas built at run time (`Schema`, `Packed`), streaming, proofs and multiproofs, JSON, views across forks, and preset files.
 
 rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at run time from code that is tested, not proved. [docs/rustc-crate.md](docs/rustc-crate.md) says exactly what you trust there. The proved build uses Rattle's own compiler and runs on x86-64 Linux.
 
 ## What is proved
 
-- For every beacon block and state from Deneb to Gloas, encoding, decoding and hashing give what EthLib gives on its own type of that name, and refuse what it refuses, for data under 4 GiB. [refine/Shipped.antt](refine/Shipped.antt) states it for all 28, one line each.
+- For every beacon block and state from phase0 to Gloas, encoding, decoding and hashing give what EthLib gives on its own type of that name, and refuse what it refuses, for data under 4 GiB. [refine/Shipped.antt](refine/Shipped.antt) states it for all 52, one line each.
 - Encoding undoes decoding and decoding undoes encoding. Each value has one encoding.
 - SHA-256 is SHA-256, down to the AVX-512 machine code.
 - Two values of one type with one root are equal, or you hold a SHA-256 collision.

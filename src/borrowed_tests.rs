@@ -175,6 +175,10 @@ fn gloas_views_agree_with_decode() {
 #[test]
 fn builder_types_agree_with_decode() {
     for minimal in [false, true] {
+        agree!(crate::borrowed::deneb::SignedBuilderBidView, sd::SignedBuilderBid, forks::deneb_signed_builder_bid(minimal), minimal, 4, 100, 3,
+            |v: &crate::borrowed::deneb::SignedBuilderBidView, s: &sd::SignedBuilderBid| {
+                v.message().blob_kzg_commitments().len() == s.message.blob_kzg_commitments.len()
+            });
         agree!(crate::borrowed::electra::SignedBuilderBidView, se::SignedBuilderBid, forks::electra_signed_builder_bid(minimal), minimal, 4, 100, 3,
             |v: &crate::borrowed::electra::SignedBuilderBidView, s: &se::SignedBuilderBid| {
                 v.message().value().as_bytes() == &s.message.value.0[..] && v.message().header().block_hash() == s.message.header.block_hash

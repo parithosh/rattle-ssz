@@ -1,0 +1,313 @@
+-- Merkleization over chunks of another size than 32 bytes, as dynamic-ssz's hash algorithms of a chunk size have it.
+-- SSZ fixes the chunk at 32 bytes, so this is no SSZ unless c is 32: `tree_is` says that the tree is then `build_tree`'s,
+-- and `root_is` that its root under SHA-256 is `root`.
+--
+-- The chunk size c is the size of every leaf and node. A leaf of packed basic values holds the whole values that fit it,
+-- so 40-byte chunks hold five uint64 values, and one uint256 with 8 bytes of zeros. Limits count such leaves.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use eqb, ltb
+from native.List use length, take, drop, replicate, get_or
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, subst, ◌∙◌
+from std.Bool use Bool, true, false, cond
+from std.Option use Option, some, none
+from std.Logic use ◌⊎◌, inl, inr
+from package.Rattle.ssz.specs use Schema, Value, unsigned, list_of, vector_of, bit_list, bit_vector, byte_list, byte_vector, container
+from package.Rattle.ssz.specs use progressive_of, union_of, compatible_union, field, no_fields, select, child, member_at, schema_size, interpret, stable
+from package.Rattle.ssz.specs use bits_value, sequence, selected, compat_selected, more_values, empty_values, value_count, write_value, pack_bits, little_endian
+from package.Rattle.ssz.specs use Tree, tip, fork, root, zero_root, padded, tree_root, spine, progressive, depth, chunk_at, chunks, chunk_count, chunk_roots
+from package.Rattle.ssz.specs use positions, masked_tree, child_nodes, mix_node, basic_width, max_items, is_list, sequence_tree, tree_step, smaller_trees, build_tree, tree_child
+from package.Rattle.ssz.specs use length_chunk, reduce_nodes, child_smaller, selected_smaller, WellTree, pair, Builder, basic, fixed
+from package.Rattle.ssz.specs.Hashing use root_with, zero_with, root_with_pair
+
+abbrev pub zeros : ℕ → List ℕ
+zeros n = replicate n 0
+
+abbrev pub zero_in : (List ℕ → List ℕ → List ℕ) → ℕ → ℕ → List ℕ
+zero_in h c zero = replicate c 0
+zero_in h c (suc d) = h (zero_in h c d) (zero_in h c d)
+
+-- A tip of depth 0 is its chunk. One above it is an all-zero subtree of that depth, whatever chunk it holds.
+abbrev pub root_in : (List ℕ → List ℕ → List ℕ) → ℕ → Tree → List ℕ
+root_in h c (tip r zero) = r
+root_in h c (tip r (suc d)) = zero_in h c (suc d)
+root_in h c (fork l r) = h (root_in h c l) (root_in h c r)
+
+abbrev pub empty : ℕ → ℕ → Tree
+empty c d = tip (replicate c 0) d
+
+abbrev pub fill : ℕ → List ℕ → List ℕ
+fill c part = part ++ replicate (c - length part) 0
+
+-- Leaf i of bytes laid out `stride` to a chunk.
+abbrev pub row : ℕ → ℕ → List ℕ → ℕ → Tree
+row c stride bytes i = tip (fill c (take stride (drop (stride * i) bytes))) 0
+
+unfoldable pub rows : ℕ → ℕ → List ℕ → ℕ → List Tree
+rows c stride bytes zero = []
+rows c stride bytes (suc i) = rows c stride bytes i ++ [ row c stride bytes i ]
+
+abbrev pub count : ℕ → ℕ → ℕ
+count n per = (n + (per - 1)) / per
+
+abbrev pub leaves : ℕ → ℕ → List ℕ → List Tree
+leaves c stride bytes = rows c stride bytes (count (length bytes) stride)
+
+unfoldable pub balanced : ℕ → ℕ → List Tree → Tree
+balanced c zero xs = get_or xs 0 (empty c 0)
+balanced c (suc d) xs = cond (eqb (length xs) 0) (empty c (suc d))
+    (fork (balanced c d (take (2 ^ d) xs)) (balanced c d (drop (2 ^ d) xs)))
+
+abbrev pub capacity : ℕ → List Tree → ℕ
+capacity limit nodes = cond (ltb limit (length nodes)) (length nodes) limit
+
+abbrev pub reduce : ℕ → List Tree → ℕ → Tree
+reduce c nodes n = balanced c (depth (capacity n nodes)) nodes
+
+unfoldable pub spine_in : ℕ → ℕ → ℕ → List Tree → Tree
+spine_in c zero d xs = empty c 0
+spine_in c (suc fuel) d xs = cond (eqb (length xs) 0) (empty c 0)
+    (fork (balanced c d (take (2 ^ d) xs)) (spine_in c fuel (d + 2) (drop (2 ^ d) xs)))
+
+abbrev pub progressive_in : ℕ → ℕ → List Tree → Tree
+progressive_in c d xs = spine_in c ((64 - d) / 2 + 1) d xs
+
+abbrev pub mix : ℕ → Tree → ℕ → Tree
+mix c t n = fork t (tip (fill c (little_endian 8 n)) 0)
+
+abbrev pub placed : ℕ → List Bool → List Tree → List Tree
+placed c [] _ = []
+placed c (false ∷ mask) nodes = empty c 0 ∷ placed c mask nodes
+placed c (true ∷ mask) (x ∷ xs) = x ∷ placed c mask xs
+placed c (true ∷ _) [] = []
+
+abbrev pub masked : ℕ → List Bool → List Tree → Tree
+masked c mask nodes = fork (progressive_in c 0 (placed c mask nodes)) (row c c (pack_bits mask false) 0)
+
+abbrev pub sequence_in : Builder → ℕ → Schema → Value → List ℕ → Bool → List Bool → Tree
+sequence_in build c s vs b prog mask =
+    let n = value_count vs in let limit = max_items s n in
+    let nodes : List Tree = elim (basic_width s) [ none ↦ child_nodes build s 0 vs | some w ↦ leaves c (c / w * w) b ] in
+    let cap : ℕ = elim (basic_width s) [ none ↦ limit | some w ↦ count limit (c / w) ] in
+    let t = reduce c nodes cap in
+    cond prog (cond (eqb (length mask) 0) (mix c (progressive_in c 0 nodes) n) (masked c mask nodes))
+        (cond (is_list s) (mix c t n) t)
+
+abbrev pub step_in : ℕ → Builder → Builder
+step_in c build (progressive_of s mask) v _ _ = build s v true mask
+step_in c build (union_of ss) (selected tag v) _ _ = elim (select ss tag) [ none ↦ empty c 0 | some s ↦ mix c (build s v false []) tag ]
+step_in c build (compatible_union ss) (compat_selected tag v) _ _ = elim (select ss tag) [ none ↦ empty c 0 | some s ↦ mix c (build s v false []) tag ]
+step_in c build (bit_list n) (bits_value bs) prog _ =
+    let nodes = leaves c c (pack_bits bs false) in
+    mix c (cond prog (progressive_in c 0 nodes) (reduce c nodes (count n (8 * c)))) (length bs)
+step_in c build s (sequence vs) prog mask = sequence_in build c s vs (write_value s (sequence vs)).1 prog mask
+step_in c _ (bit_vector n) v _ _ = reduce c (leaves c c (write_value (bit_vector n) v).1) (count n (8 * c))
+step_in c _ (byte_vector n) v _ _ = reduce c (leaves c c (write_value (byte_vector n) v).1) (count n c)
+step_in c _ (byte_list n) v prog _ = let b = (write_value (byte_list n) v).1 in
+    mix c (cond prog (progressive_in c 0 (leaves c c b)) (reduce c (leaves c c b) (count n c))) (length b)
+step_in c _ s v _ _ = reduce c (leaves c c (write_value s v).1) 1
+
+abbrev pub smaller_in : ℕ → Schema → Builder
+smaller_in c s = interpret (step_in c) (λ _ _ _. empty c 0) (schema_size s)
+
+abbrev pub tree_in : ℕ → Builder
+tree_in c s = step_in c (smaller_in c s) s
+
+pub child_in : (c : ℕ) (p s : Schema) → schema_size s < schema_size p → smaller_in c p s ≡ tree_in c s
+child_in c p s less = stable (step_in c) (λ _ _ _. empty c 0) (schema_size p) s less
+
+-- ---- With 32-byte chunks it is SSZ's tree. `build_tree` keeps the SHA-256 root of a zero subtree in its tip, which no
+-- root reads here; `bare` puts zeros there.
+
+abbrev pub bare : Tree → Tree
+bare (tip r zero) = tip r zero
+bare (tip r (suc d)) = tip (replicate 32 0) (suc d)
+bare (fork l r) = fork (bare l) (bare r)
+
+pub zero_is : (h : List ℕ → List ℕ → List ℕ) (d : ℕ) → zero_in h 32 d ≡ zero_with h d
+zero_is h zero = refl
+zero_is h (suc d) = ap (λ z. h z z) (zero_is h d)
+
+pub root_bare : (h : List ℕ → List ℕ → List ℕ) (t : Tree) → root_in h 32 (bare t) ≡ root_with h t
+root_bare h (tip r zero) = refl
+root_bare h (tip r (suc d)) = zero_is h (suc d)
+root_bare h (fork l r) = ap₂ h (root_bare h l) (root_bare h r)
+
+pub bare_padded : (d : ℕ) → bare (padded d) ≡ empty 32 d
+unfolding zero_root
+bare_padded zero = refl
+bare_padded (suc d) = refl
+
+pub bare_append : (xs ys : List Tree) → map bare (xs ++ ys) ≡ map bare xs ++ map bare ys
+bare_append [] ys = refl
+bare_append (x ∷ xs) ys = ap (bare x ∷◌) (bare_append xs ys)
+
+pub bare_length : (xs : List Tree) → length (map bare xs) ≡ length xs
+bare_length [] = refl
+bare_length (x ∷ xs) = ap suc (bare_length xs)
+
+pub bare_take : (n : ℕ) (xs : List Tree) → map bare (take n xs) ≡ take n (map bare xs)
+bare_take zero xs = refl
+bare_take (suc n) [] = refl
+bare_take (suc n) (x ∷ xs) = ap (bare x ∷◌) (bare_take n xs)
+
+pub bare_drop : (n : ℕ) (xs : List Tree) → map bare (drop n xs) ≡ drop n (map bare xs)
+bare_drop zero xs = refl
+bare_drop (suc n) [] = refl
+bare_drop (suc n) (x ∷ xs) = bare_drop n xs
+
+pub bare_first : (xs : List Tree) → bare (get_or xs 0 (padded 0)) ≡ get_or (map bare xs) 0 (empty 32 0)
+unfolding zero_root
+bare_first [] = refl
+bare_first (x ∷ xs) = refl
+
+pub bare_balanced : (d : ℕ) (xs : List Tree) → bare (tree_root d xs) ≡ balanced 32 d (map bare xs)
+unfolding tree_root balanced
+bare_balanced zero xs = bare_first xs
+bare_balanced (suc d) [] = bare_padded (suc d)
+bare_balanced (suc d) (x ∷ xs) =
+    let left = bare_balanced d (take (2 ^ d) (x ∷ xs)) ∙ ap (balanced 32 d) (bare_take (2 ^ d) (x ∷ xs)) in
+    let right = bare_balanced d (drop (2 ^ d) (x ∷ xs)) ∙ ap (balanced 32 d) (bare_drop (2 ^ d) (x ∷ xs)) in
+    grind (left, right)
+
+pub bare_spine : (fuel d : ℕ) (xs : List Tree) → bare (spine fuel d xs) ≡ spine_in 32 fuel d (map bare xs)
+unfolding spine spine_in zero_root
+bare_spine zero d xs = refl
+bare_spine (suc fuel) d [] = refl
+bare_spine (suc fuel) d (x ∷ xs) =
+    let left = bare_balanced d (take (2 ^ d) (x ∷ xs)) ∙ ap (balanced 32 d) (bare_take (2 ^ d) (x ∷ xs)) in
+    let right = bare_spine fuel (d + 2) (drop (2 ^ d) (x ∷ xs)) ∙ ap (spine_in 32 fuel (d + 2)) (bare_drop (2 ^ d) (x ∷ xs)) in
+    grind (left, right)
+
+pub bare_chunks : (bytes : List ℕ) (n : ℕ) → map bare (chunks bytes n) ≡ rows 32 32 bytes n
+unfolding chunks rows
+bare_chunks bytes zero = refl
+bare_chunks bytes (suc i) = bare_append (chunks bytes i) [ tip (chunk_at bytes i) 0 ] ∙ ap (λ r. r ++ [ row 32 32 bytes i ]) (bare_chunks bytes i)
+
+pub bare_positions : (mask : List Bool) (xs : List Tree) → map bare (positions mask xs) ≡ placed 32 mask (map bare xs)
+unfolding zero_root
+bare_positions [] xs = refl
+bare_positions (false ∷ mask) xs = ap (empty 32 0 ∷◌) (bare_positions mask xs)
+bare_positions (true ∷ mask) (x ∷ xs) = ap (bare x ∷◌) (bare_positions mask xs)
+bare_positions (true ∷ mask) [] = refl
+
+-- Whole values fill a 32-byte chunk, as those of SSZ's widths 1, 2, 4, 8, 16 and 32 do.
+abbrev pub Aligned : Schema → Type 0
+Aligned (unsigned n) = 32 / n * n ≡ 32
+Aligned (vector_of s _) = Aligned s
+Aligned (list_of s _) = Aligned s
+Aligned (progressive_of s _) = Aligned s
+Aligned (container ss) = Aligned ss
+Aligned (union_of ss) = Aligned ss
+Aligned (compatible_union ss) = Aligned ss
+Aligned (field _ s ss) = Aligned s × Aligned ss
+Aligned _ = Unit {0}
+
+pub aligned_member : (ss : Schema) (i : ℕ) (s : Schema) → Aligned ss → member_at ss i ≡ some s → Aligned s
+aligned_member (field _ x rest) zero s ok hit = grind
+aligned_member (field _ x rest) (suc i) s ok hit = aligned_member rest i s ok.1 hit
+aligned_member _ i s ok hit = grind
+
+pub aligned_child : (p : Schema) (i : ℕ) (s : Schema) → Aligned p → child p i ≡ some s → Aligned s
+aligned_child (container ss) i s ok hit = aligned_member ss i s ok hit
+aligned_child (progressive_of q _) i s ok hit = aligned_child q i s ok hit
+aligned_child p i s ok hit = grind
+
+pub aligned_option : (ss : Schema) (tag : ℕ) (s : Schema) → Aligned ss → select ss tag ≡ some s → Aligned s
+aligned_option (field id x rest) tag s ok hit = grind (aligned_option rest tag s ok.1)
+aligned_option _ tag s ok hit = grind
+
+pub aligned_width : (s : Schema) (w : ℕ) → Aligned s → basic_width s ≡ some w → 32 / w * w ≡ 32
+aligned_width (list_of (unsigned n) _) w ok hit = grind
+aligned_width (vector_of (unsigned n) _) w ok hit = grind
+aligned_width s w ok hit = grind
+
+abbrev pub TreeIs : Schema → Type 0
+TreeIs s = (v : Value) (prog : Bool) (mask : List Bool) → Aligned s → bare (build_tree s v prog mask) ≡ tree_in 32 s v prog mask
+
+pub nodes_are : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → TreeIs s) → Aligned p → (i : ℕ) (vs : Value) →
+    map bare (child_nodes (smaller_trees p) p i vs) ≡ child_nodes (smaller_in 32 p) p i vs
+nodes_are p ih ok i (more_values v vs) = elim (child p i) as (λ o. child p i ≡ o →
+        map bare (child_nodes (smaller_trees p) p i (more_values v vs)) ≡ child_nodes (smaller_in 32 p) p i (more_values v vs)) [
+  | none ↦ λ e. grind
+  | some s ↦ λ e.
+      let lt = child_smaller p i s e in
+      grind (ih s lt v false [] (aligned_child p i s ok e), tree_child p s lt, child_in 32 p s lt, nodes_are p ih ok (suc i) vs)
+  ] refl
+nodes_are p ih ok i _ = refl
+
+pub leaves_are : (b : List ℕ) → map bare (chunk_roots b) ≡ leaves 32 32 b
+leaves_are b = bare_chunks b (chunk_count (length b))
+
+pub reduce_is : (nodes : List Tree) (n : ℕ) → bare (reduce_nodes nodes n) ≡ reduce 32 (map bare nodes) n
+reduce_is nodes n = grind (bare_balanced (depth (capacity n nodes)) nodes, bare_length nodes)
+
+pub mix_is : (t : Tree) (n : ℕ) → bare (mix_node t n) ≡ mix 32 (bare t) n
+mix_is t n = refl
+
+pub masked_is : (mask : List Bool) (nodes : List Tree) → bare (masked_tree mask nodes) ≡ masked 32 mask (map bare nodes)
+masked_is mask nodes = ap (λ t. fork t (row 32 32 (pack_bits mask false) 0))
+    (bare_spine 33 0 (positions mask nodes) ∙ ap (progressive_in 32 0) (bare_positions mask nodes))
+
+pub nonempty : (n : ℕ) → eqb (suc n) 0 ≡ false
+nonempty n = grind
+
+pub shape_is : (nodes : List Tree) (cap n : ℕ) (prog : Bool) (mask : List Bool) (list : Bool) →
+    bare (cond prog (cond (eqb (length mask) 0) (mix_node (progressive 0 nodes) n) (masked_tree mask nodes))
+        (cond list (mix_node (reduce_nodes nodes cap) n) (reduce_nodes nodes cap))) ≡
+    cond prog (cond (eqb (length mask) 0) (mix 32 (progressive_in 32 0 (map bare nodes)) n) (masked 32 mask (map bare nodes)))
+        (cond list (mix 32 (reduce 32 (map bare nodes) cap) n) (reduce 32 (map bare nodes) cap))
+shape_is nodes cap n true [] list = mix_is (progressive 0 nodes) n ∙ ap (λ t. mix 32 t n) (bare_spine 33 0 nodes)
+shape_is nodes cap n true (b ∷ mask) list =
+    rw (nonempty (length mask)) (masked_is (b ∷ mask) nodes)
+shape_is nodes cap n false mask true = mix_is (reduce_nodes nodes cap) n ∙ ap (λ t. mix 32 t n) (reduce_is nodes cap)
+shape_is nodes cap n false mask false = reduce_is nodes cap
+
+pub tree_is_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → TreeIs s) → TreeIs p
+tree_is_step (progressive_of s mask) ih v _ _ ok =
+    grind (ih s omega v true mask ok, tree_child (progressive_of s mask) s omega, child_in 32 (progressive_of s mask) s omega)
+tree_is_step (union_of ss) ih (selected tag v) prog mask ok = elim (select ss tag) as (λ o. select ss tag ≡ o →
+        bare (build_tree (union_of ss) (selected tag v) prog mask) ≡ tree_in 32 (union_of ss) (selected tag v) prog mask) [
+  | none ↦ λ e. grind (bare_padded 0)
+  | some s ↦ λ e.
+      let lt : schema_size s < schema_size (union_of ss) = omega only (selected_smaller ss tag s e) in
+      grind (ih s lt v false [] (aligned_option ss tag s ok e), tree_child (union_of ss) s lt, child_in 32 (union_of ss) s lt)
+  ] refl
+tree_is_step (compatible_union ss) ih (compat_selected tag v) prog mask ok = elim (select ss tag) as (λ o. select ss tag ≡ o →
+        bare (build_tree (compatible_union ss) (compat_selected tag v) prog mask) ≡ tree_in 32 (compatible_union ss) (compat_selected tag v) prog mask) [
+  | none ↦ λ e. grind (bare_padded 0)
+  | some s ↦ λ e.
+      let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s e) in
+      grind (ih s lt v false [] (aligned_option ss tag s ok e), tree_child (compatible_union ss) s lt, child_in 32 (compatible_union ss) s lt)
+  ] refl
+tree_is_step (bit_list n) ih (bits_value bs) prog mask ok =
+    let nodes = chunk_roots (pack_bits bs false) in
+    grind (leaves_are (pack_bits bs false), bare_spine 33 0 nodes, reduce_is nodes ((n + 255) / 256))
+tree_is_step p ih (sequence vs) prog mask ok =
+    let b = (write_value p (sequence vs)).1 in
+    let limit = max_items p (value_count vs) in
+    elim (basic_width p) as (λ o. basic_width p ≡ o → bare (sequence_tree (smaller_trees p) p vs b prog mask) ≡ sequence_in (smaller_in 32 p) 32 p vs b prog mask) [
+      | none ↦ λ e.
+          let nodes = child_nodes (smaller_trees p) p 0 vs in
+          grind only (e, shape_is nodes limit (value_count vs) prog mask (is_list p), nodes_are p ih ok 0 vs)
+      | some w ↦ λ e.
+          let nodes = chunk_roots b in
+          grind only (e, shape_is nodes ((limit + (32 / w - 1)) / (32 / w)) (value_count vs) prog mask (is_list p), aligned_width p w ok e, leaves_are b)
+      ] refl
+tree_is_step (byte_list n) ih v prog mask ok =
+    let b = (write_value (byte_list n) v).1 in
+    grind only (shape_is (chunk_roots b) (chunk_count n) (length b) prog [] true, leaves_are b)
+tree_is_step p ih v prog mask ok = grind (leaves_are, reduce_is)
+
+pub tree_is_below : (n : ℕ) (s : Schema) → schema_size s < n → TreeIs s
+tree_is_below zero s bad = absurd omega
+tree_is_below (suc n) s lt = tree_is_step s (λ t less. tree_is_below n t omega)
+
+-- The tree over 32-byte chunks is SSZ's.
+pub tree_is : (s : Schema) → TreeIs s
+tree_is s = tree_is_below (suc (schema_size s)) s omega
+
+-- So its root is `hash_tree_root_with`'s under every hash of 32-byte chunks.
+pub root_is : (h : List ℕ → List ℕ → List ℕ) (s : Schema) (v : Value) → Aligned s →
+    root_in h 32 (tree_in 32 s v false []) ≡ root_with h (build_tree s v false [])
+root_is h s v ok = ap (root_in h 32) (sym (tree_is s v false [] ok)) ∙ root_bare h (build_tree s v false [])
