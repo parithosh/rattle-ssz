@@ -170,11 +170,11 @@ def page():
     hs = headline(); total = sum(h[1] for h in hs)
     net, _, a, b = hs[0]
     return f"""<h1>On a live chain, Lighthouse imports a block in {100 * (1 - b / a):.0f}% less time with rattle-ssz</h1>
-<p class="lede">Two Lighthouse nodes follow the same chain on the same machine, two CPU cores each. Hoodi is a public testnet. One node is unmodified. In the other, blocks and the beacon state run on our library. They agreed on every block and state root.</p>
+<p class="lede">Two Lighthouse nodes follow the same chain on the same machine, two CPU cores each. Hoodi is a public testnet. One node is unmodified. In the other, blocks and the beacon state run on our library. They agreed on every block and state root, over 2,712 slots.</p>
 {''.join(network(n) for n in ('mainnet', 'hoodi'))}
 {newer()}
 <h2 id="ledger">Every timing, the slow ones too</h2>
 <p>Our time over plain Lighthouse’s, so below 1 we are faster. Green is faster, brown is slower.</p>
 <div class="fig">{ledger()}<div class="cap">Medians. The nodes swap CPU cores halfway, and network identities too, so neither gets the better pair. The data column row follows the identity, not the library: each node was slower at it in one half.</div></div>
 <h2>How we ran it</h2>
-<p>Lighthouse v8.4.0-rc.2, checkpoint synced, without history and without validators. A stand-in execution client answers “syncing”, so both nodes follow the chain optimistically. Our library is built by ordinary rustc here, without the proved machine code. The patch, the scripts and every sample are on the <a href="https://github.com/parithosh/rattle-ssz/tree/live-node">live-node</a> branch.</p>"""
+<p>Lighthouse v8.4.0-rc.2, checkpoint synced, without history and without validators. A stand-in execution client answers “syncing”, so both nodes follow the chain optimistically. Our library is built by ordinary rustc here, without the proved machine code. The stand-in runs no transactions, so a full node adds that time on both sides. A few types still use Lighthouse’s own code, such as data columns and sync messages. <a href="https://github.com/parithosh/rattle-ssz/blob/main/docs/live-node.md">The report</a> has the rest. The patch, the scripts and every sample are on the <a href="https://github.com/parithosh/rattle-ssz/tree/live-node">live-node</a> branch.</p>"""
