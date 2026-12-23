@@ -8,16 +8,16 @@ Medians in ms:
 
 | State | 1 thread | 2 | 4 | 8 |
 |---|---|---|---|---|
-| Fulu, 1,000,000 validators | 559.1 | 235.9 | 126.2 | 70.8 |
-| Gloas, 1,000,000 validators | 584.2 | 241.6 | 134.6 | 79.9 |
-| Fulu, 100,000 validators | 52.4 | 29.1 | 21.4 | 17.3 |
-| Gloas, 100,000 validators | 53.3 | 32.6 | 25.8 | 23.5 |
-| Fulu, 1,000,000 validators, every thread refused | | 456.1 | 451.6 | 451.9 |
-| Gloas, 1,000,000 validators, every thread refused | | 457.8 | 457.9 | 465.2 |
+| Fulu, 1,000,000 validators | 473.5 | 244.6 | 131.5 | 76.7 |
+| Gloas, 1,000,000 validators | 489.7 | 250.7 | 139.4 | 86.8 |
+| Fulu, 100,000 validators | 50.3 | 29.4 | 20.9 | 17.4 |
+| Gloas, 100,000 validators | 52.6 | 33.8 | 26.5 | 24.2 |
+| Fulu, 1,000,000 validators, every thread refused | | 478.5 | 475.8 | 478.6 |
+| Gloas, 1,000,000 validators, every thread refused | | 479.6 | 480.3 | 480.2 |
 
 `threads` 1 is `hash_tree_root_threads(false, 1)`, which calls `hash_tree_root`. The rows named "by hash_tree_root" time that directly. They ran right after the 8-thread sample, with colder caches, so they are a little slower.
 
-**Part of the gain at a million validators isn't from threads.** The threaded path hashes a list in runs, each to one root, and that alone takes about a fifth less time than `hash_tree_root` on one core. The rows with "every thread refused" show it: the same path, with the system refusing each new thread, so the calling thread did all the work. These runs are also the test of that fallback.
+**The rows with "every thread refused" test the fallback.** The system refused each new thread, so the calling thread did all the work, with the right roots and in the time that one thread takes.
 
 To run it again, on an idle machine:
 
@@ -51,3 +51,11 @@ python3 -c 'import os, resource; resource.setrlimit(resource.RLIMIT_NPROC, (1, 1
 | Deneb state-minimal | 59.6 | 49.2 | -17.7% |
 
 The Deneb states and blocks are the SSZ benchmark suite's; both states have 100,000 validators. Blocks and states of up to 16,384 validators take the same path as before, and their differences are noise.
+
+[one-core-proved.csv](one-core-proved.csv) has the same comparison for the proved binary `//bench:deneb`, 20 samples of each on one core, with the two binaries taking turns: f715e1d before, efa9af7 after.
+
+| Benchmark suite case | Before, ms | After, ms | Change |
+|---|---|---|---|
+| block-mainnet | 0.652 | 0.657 | +1.3% |
+| state-mainnet | 49.9 | 50.1 | +1.4% |
+| state-minimal | 43.7 | 43.7 | +0.2% |
