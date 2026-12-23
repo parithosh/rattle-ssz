@@ -64,6 +64,22 @@ def counts():
     theirs = [r for r in f if r[3] != 'no']
     return len(f), len(theirs), [r[0] for r in theirs if r[1] == 'no']
 
+def slower():
+    """Everything beside decode, encode and root, from docs/evidence/parity/summary.csv: our time over its generated code."""
+    import csv, os
+    rs = {(r['op'], r['case']): r for r in csv.DictReader(open(os.path.join(os.path.dirname(__file__), '../../docs/evidence/parity/summary.csv'))) if r['library'] == 'rattle-ssz' and r['against'] == 'generated@v1.4.0'}
+    ops = [('Prove', 'Make one proof, tree at hand'), ('VerifyMany', 'Check a multiproof of three'), ('Tree', 'Build the tree for proofs'), ('Verify', 'Check one proof'), ('ProveMany', 'Make a multiproof of three'), ('UnmarshalReader', 'Decode from a stream'), ('MarshalWriter', 'Encode to a stream')]
+    cols = [('Deneb block', ('block-mainnet',)), ('Gloas block', ('gloas-block-1',)), ('Deneb state', ('state-mainnet', 'state-minimal'))]
+    out = '<tr><th></th>' + ''.join(f'<th colspan="2">{c}</th>' for c, _ in cols) + '</tr>'
+    for op, name in ops:
+        cells = ''
+        for _, cs in cols:
+            r = next(rs[(op, c)] for c in cs if (op, c) in rs); v = float(r['ratio_median'])
+            c, a = ('var(--accent)', 80) if v < 0.97 else ('var(--highlight)', min(85, 25 + 22 * v ** 0.5))
+            cells += f'<td style="background:color-mix(in srgb,{c} {a:.0f}%,var(--bg));color:{"var(--on-accent)" if a > 58 else "var(--fg)"}">{f"{v:.0f}" if v >= 10 else f"{v:.2g}"}×</td><td class="n">{fmt_ns(float(r["median_ns"]))}</td>'
+        out += f'<tr><th>{esc(name)}</th>{cells}</tr>'
+    return f'<div class="scroll"><table class="hm wide">{out}</table></div>'
+
 def page(t):
     from content import GH
     g = raw(SRC[0])
@@ -88,6 +104,10 @@ def page(t):
 <div class="fig">{panels(items, 280)}</div>
 <h3>Its own benchmark, on Deneb</h3>
 <div class="fig">{panels(den, 280)}<div class="cap">Its reflection path needs no generated code and takes any struct.</div></div>
+
+<h2 id="slower">It is faster at making and checking proofs, and at streaming</h2>
+<p>Each cell is our time over dynamic-ssz’s, with our own time beside it. Below 1 we are faster. Our proved code hashes a single pair in about 0.47 µs, against 0.13, because it can’t use the CPU’s SHA instructions. That makes checking a proof slow. Our streams go through a tree of run-time values, and its streams work on structs.</p>
+<div class="fig">{slower()}<div class="cap">Against its generated code, v1.4.0, on one core. Our build here is feb643e, a few merges before the release.</div></div>
 
 <h2 id="proofs">It proves models of its code, and we prove the code</h2>
 <p>dynamic-ssz’s author has a <a href="https://github.com/pk910/dynamic-ssz/pull/272">draft pull request</a> that proves Lean models of its codecs and its hasher right, against the same EthLib. Go has no verifier that could read the code, so tests hold the code to the models. Ours is written in a language with a proof checker, so the code itself is what is proved.</p>
