@@ -77,7 +77,7 @@ def history_section(s):
     a, z = series[0][1][0], series[2][1][-1]
     return section('history', f'In three days, hashing a mainnet state went from {a:.1f} times libssz’s time to {z:.2f} of it',
         f"""<p>Each point is a commit, rebuilt and timed in one run on one machine. Lower is better, and the solid line is libssz. Dashed lines mark what we tried. Every commit passed every proof it had at the time.</p>
-<div class="fig"><div class="legend">{legend}</div>{chart}<ol class="cap" style="list-style:none;padding:0">{items}</ol><div class="cap">Steps under 5% are noise. The bump at aafe555 and bba4519 is real: those versions asked the system for fresh memory on every large root, and we fixed it. There is no AVX-512 code before 89935d8.</div></div>""")
+<div class="fig"><div class="legend">{legend}</div>{chart}<ol class="cap" style="list-style:none;padding:0">{items}</ol><div class="cap">Steps under 5% are noise, and so is the block’s high point at a460880, whose five samples differ by 40%. The bump at aafe555 and bba4519 is real: those versions asked the system for fresh memory on every large root, and we fixed it. There is no AVX-512 code before 89935d8.</div></div>""")
 
 def forks_section():
     f, q = raw('final'), raw('final-silver')
