@@ -206,7 +206,7 @@ def proofs_page():
 </div>
 
 <h2>Three layers, each checked against the one above</h2>
-<p>A proof is only as good as what it proves things about. Ours runs from Ethereum\u2019s specification down to the code that ships, and the checker reads every step of it, including EthLib\u2019s SSZ library itself (all of it except two modules we don\u2019t use: its random-oracle bounds and its Lean typed-value classes). We don\u2019t take EthLib\u2019s Lean proofs on trust: they are translated and checked again alongside ours.</p>
+<p>A proof is only as good as what it proves things about. Ours runs from Ethereum\u2019s specification down to the code that Rattle builds, and the checker reads every step of it, including EthLib\u2019s SSZ library itself (all of it except two modules we don\u2019t use: its random-oracle bounds and its Lean typed-value classes). We don\u2019t take EthLib\u2019s Lean proofs on trust: they are translated and checked again alongside ours.</p>
 <div class="fig layers">
  <div class="layer"><div class="n">EthLib, Ethereum\u2019s SSZ specification</div><div class="c">{eth[1]:,} declarations</div><div class="w">ethereum/EthLib at 91199f4, translated from Lean and rechecked here. Its own README calls it \u201ca foundation for a later implementation-refinement proof\u201d. This is that proof.</div></div>
  <div class="link">{ARROW}<div><b>{ref[1]:,} declarations of refinement</b> show our model agrees with EthLib: encoding, decoding and its errors, roots, Merkle proofs, indices, defaults and JSON.</div></div>
@@ -251,7 +251,7 @@ def proofs_page():
 <div><h3>What you trust</h3><ul>
 <li><b>Rattle</b>Its checker with fast arithmetic built in, its front end, and its models of x86 and Linux.</li>
 <li><b>The translation of EthLib</b>From Lean, by Rattle’s translator with our small patches. The checker proves the translated theorems. Nothing proves they mean what the Lean ones mean.</li>
-<li><b>EthLib as the reading of the English specification</b>Two checks on that: 49,708 official test cases over 406 types, and every one of our schemas compared with the Python specification’s.</li>
+<li><b>EthLib as the reading of the English specification</b>Two checks on that: 49,708 official test cases over 406 types, and every schema that the Python specification has, compared with it.</li>
 <li><b>Three axioms</b>The usual ones of classical mathematics.</li></ul></div>
 </div>"""
 
@@ -290,7 +290,7 @@ def index_page(t, libs, s):
 </div>
 
 <h2>On a live network</h2>
-<p>Two Lighthouse nodes, one chain, one machine. Each dot is a block. <a href="network.html">More about the run</a></p>
+<p>Two Lighthouse nodes, one chain, one machine. Each dot is a block. rustc built our library here, so this shows its speed in a client, not the proved machine code. <a href="network.html">More about the run</a></p>
 <div class="fig">{network.teaser()}</div>
 
 <h2>Against libssz, the fastest rival</h2>
@@ -331,7 +331,7 @@ def adoption_page():
 
 <h2>Where it already makes sense</h2>
 <h3>As a referee for other libraries</h3>
-<p>Fuzz your library against ours. If the two disagree on an input the proofs cover, the bug is yours, or EthLib itself is wrong. You don’t have to switch anything.</p>
+<p>Fuzz your library against ours. If the two disagree, the bug is most likely yours, and <a href="proofs.html#trust">the list of what we trust</a> says what else it could be. You don’t have to switch anything.</p>
 <h3>Where a wrong answer is expensive</h3>
 <p>Light clients and bridges that verify Merkle proofs, and anything that decodes bytes from strangers.</p>
 

@@ -54,8 +54,8 @@ def threads_section():
         for n, name in (('1000000', 'a million validators'), ('100000', '100,000 validators')):
             v = {k: med(d[(k, f'{f} state of {n} validators')]) for k in (1, 2, 4, 8)}
             items.append((f'{f.capitalize()}, {name}', f'{v[1] / v[8]:.1f} times faster on 8 threads', hbars([(f'{k} thread' + ('s' if k > 1 else ''), x) for k, x in v.items()], us=(), fmt=lambda x: f'{x / 1e6:.0f} ms')))
-    return section('threads', 'On eight threads, a big state’s root takes an eighth of the time',
-        f"""<p>The caller says how many threads to use. The root is proved to be the same for any number of them, in whatever order they finish.</p><div class="fig">{panels(items, 280)}<div class="cap">The full root of a decoded state, nothing cached, on a machine with 8 cores. About a fifth of the gain at a million validators comes from hashing in larger runs, not from threads.</div></div>""")
+    return section('threads', 'A big state’s root is up to 7.9 times faster on eight threads',
+        f"""<p>The caller says how many threads to use. The root is proved to be the same for any number of them, in whatever order they finish, whenever it returns.</p><div class="fig">{panels(items, 280)}<div class="cap">The full root of a decoded state, nothing cached, on a machine with 8 cores. Threads alone give 6.4 times at a million Fulu validators. The rest comes from hashing in larger runs.</div></div>""")
 
 def history_section(s):
     old = defaultdict(list)

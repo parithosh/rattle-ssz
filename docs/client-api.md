@@ -82,7 +82,7 @@ struct MyState {
 }
 ```
 
-All 266 structs have the traits, and `ssz::cached` has `List`, `Vector` and `ProgressiveList` with the limit in the type.
+All 266 structs from Deneb to Gloas have the traits, and `ssz::cached` has `List`, `Vector` and `ProgressiveList` with the limit in the type.
 A list holds a client's own type after one line:
 
 ```rust
@@ -156,4 +156,4 @@ proved structs have no enums, skipped fields or gaps between active fields.
 Fourteen mistakes put into the glue on purpose, one at a time, each fail these tests: among them an offset counted from
 the wrong place, a list's limit left out, fields in the wrong order, a wrong schema, and the wrong preset.
 
-A container added to `src/borrowed` gets its twin when `twins.py` runs again, and one added to `src/structs` its traits.
+A Deneb to Gloas container added to `src/borrowed` gets its twin when `twins.py` runs again, and one added to `src/structs` its traits. The structs of phase0 to Capella have neither yet.

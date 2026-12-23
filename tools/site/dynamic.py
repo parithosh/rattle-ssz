@@ -14,7 +14,7 @@ FEATURES = [
     ]),
     ('Presets', [
         ('One type, sizes chosen at run time', 'proved', '', 'yes', ''),
-        ('Size expressions in tags', 'proved', 'the same rules', 'yes', ''),
+        ('Size expressions in tags', 'proved', 'its rules as we read them, for numbers below 2^128', 'yes', ''),
         ('Preset files', 'proved', '', 'part', 'you load the file'),
         ('Several schemas over one value', 'proved', 'on run-time values', 'yes', ''),
     ]),
