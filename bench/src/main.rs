@@ -153,12 +153,6 @@ fn old_minimal_block() -> Schema {
     deneb_block().resolve(&constants).unwrap()
 }
 
-fn view_check(b: &[u8], minimal: bool) -> bool { ssz::borrowed::fulu::BeaconBlockView::check(b, minimal).is_ok() }
-/// Received bytes to root: checked in place, then hashed from the bytes where they lie.
-fn view_root(b: &[u8], minimal: bool) -> Root { ssz::borrowed::fulu::BeaconBlockView::check(b, minimal).unwrap().hash_tree_root() }
-/// Received bytes to root through the struct: decoded, then hashed.
-fn decode_root(b: &[u8], minimal: bool) -> Root { ssz::structs::fulu::BeaconBlock::ssz_decode(b, minimal).unwrap().hash_tree_root(minimal).unwrap() }
-
 /// Swarm fuzz of the Fulu block view against `Schema::decode` and the struct decode: each mutation kind is
 /// in a run's set with probability 1/2, and every mismatch is logged with the set.
 fn view_fuzz(schema: &Schema, input: &[u8], runs: u64) {
@@ -257,6 +251,10 @@ fn main() {
             (schema, false, bytes)
         }
     };
+    // SSZ_DUMP=path writes the input, such as a fork-<name> state, for another library to read.
+    if let Ok(path) = std::env::var("SSZ_DUMP") {
+        std::fs::write(path, &input).unwrap();
+    }
     let packed = schema.unpack(&input).unwrap();
     assert_eq!(packed.encode(), input);
     assert_eq!(root(&packed, block), expected);
@@ -283,8 +281,10 @@ fn main() {
         }};
     }
     // The native structs agree with the fixture: they read it, write it back and root it; then the struct operation.
+    // $f: the view's field list. Received bytes to root, two ways: checked in place and hashed from the bytes where
+    // they lie (ViewRoot), or decoded into the struct and hashed (DecodeRoot).
     macro_rules! structs_case {
-        ($t:ty, $root:expr) => {{
+        ($t:ty, $f:ty, $root:expr) => {{
             let root_of = $root;
             let v = <$t>::ssz_decode(&input, minimal).unwrap();
             assert_eq!(v.ssz_encode(minimal).unwrap(), input);
@@ -300,15 +300,15 @@ fn main() {
                     assert_eq!(r, input);
                 }
                 Some("ViewCheck") => {
-                    let r = measure("ViewCheck", || view_check(black_box(&input), minimal));
+                    let r = measure("ViewCheck", || ssz::borrowed::View::<$f>::check(black_box(&input), minimal).is_ok());
                     assert!(r);
                 }
                 Some("DecodeRoot") => {
-                    let r = measure("DecodeRoot", || decode_root(black_box(&input), minimal));
+                    let r = measure("DecodeRoot", || root_of(&<$t>::ssz_decode(black_box(&input), minimal).unwrap()));
                     assert_eq!(r, expected);
                 }
                 Some("ViewRoot") => {
-                    let r = measure("ViewRoot", || view_root(black_box(&input), minimal));
+                    let r = measure("ViewRoot", || ssz::borrowed::View::<$f>::check(black_box(&input), minimal).unwrap().hash_tree_root());
                     assert_eq!(r, expected);
                 }
                 Some("StructHashTreeRoot") => {
@@ -351,14 +351,14 @@ fn main() {
             !operation.as_deref().is_some_and(|o| o.starts_with("Struct")),
             "block-minimal has the blob limit of an older preset, which the native structs don't hold"
         ),
-        ("deneb", true) => structs_case!(SignedBeaconBlock, |b: &SignedBeaconBlock| b.message.hash_tree_root(minimal).unwrap()),
-        ("deneb", false) => structs_case!(BeaconState, |s: &BeaconState| s.hash_tree_root(minimal).unwrap()),
-        ("electra", true) => structs_case!(electra::BeaconBlock, |b: &electra::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
-        ("electra", false) => structs_case!(electra::BeaconState, |s: &electra::BeaconState| s.hash_tree_root(minimal).unwrap()),
-        ("fulu", true) => structs_case!(fulu::BeaconBlock, |b: &fulu::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
-        ("fulu", false) => structs_case!(fulu::BeaconState, |s: &fulu::BeaconState| s.hash_tree_root(minimal).unwrap()),
-        ("gloas", true) => structs_case!(gloas::BeaconBlock, |b: &gloas::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
-        ("gloas", false) => structs_case!(gloas::BeaconState, |s: &gloas::BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("deneb", true) => structs_case!(SignedBeaconBlock, ssz::borrowed::deneb::SignedBeaconBlockFields, |b: &SignedBeaconBlock| b.message.hash_tree_root(minimal).unwrap()),
+        ("deneb", false) => structs_case!(BeaconState, ssz::borrowed::deneb::BeaconStateFields, |s: &BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("electra", true) => structs_case!(electra::BeaconBlock, ssz::borrowed::electra::BeaconBlockFields, |b: &electra::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
+        ("electra", false) => structs_case!(electra::BeaconState, ssz::borrowed::electra::BeaconStateFields, |s: &electra::BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("fulu", true) => structs_case!(fulu::BeaconBlock, ssz::borrowed::fulu::BeaconBlockFields, |b: &fulu::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
+        ("fulu", false) => structs_case!(fulu::BeaconState, ssz::borrowed::fulu::BeaconStateFields, |s: &fulu::BeaconState| s.hash_tree_root(minimal).unwrap()),
+        ("gloas", true) => structs_case!(gloas::BeaconBlock, ssz::borrowed::gloas::BeaconBlockFields, |b: &gloas::BeaconBlock| b.hash_tree_root(minimal).unwrap()),
+        ("gloas", false) => structs_case!(gloas::BeaconState, ssz::borrowed::gloas::BeaconStateFields, |s: &gloas::BeaconState| s.hash_tree_root(minimal).unwrap()),
         _ => {}
     }
     if let Some(operation) = operation {

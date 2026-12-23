@@ -151,6 +151,6 @@ def page():
 {''.join(network(n) for n in ('mainnet', 'hoodi'))}
 <h2 id="ledger">Every timing, the slow ones too</h2>
 <p>Our time over plain Lighthouse’s, so below 1 we are faster. Green is faster, brown is slower.</p>
-<div class="fig">{ledger()}<div class="cap">Medians, the halves of a run averaged. The nodes swap CPU cores halfway, so neither gets the better pair.</div></div>
+<div class="fig">{ledger()}<div class="cap">Medians, the halves of a run averaged. The nodes swap CPU cores halfway, and network identities too, so neither gets the better pair. The data column row follows the identity, not the library: each node was slower at it in one half.</div></div>
 <h2>How we ran it</h2>
 <p>Lighthouse v8.4.0-rc.2, checkpoint synced, without history and without validators. A stand-in execution client answers “syncing”, so both nodes follow the chain optimistically. Our library is built by ordinary rustc here, without the proved machine code. The patch, the scripts and every sample are on the <a href="https://github.com/parithosh/rattle-ssz/tree/live-node">live-node</a> branch.</p>"""

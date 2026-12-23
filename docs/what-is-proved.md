@@ -125,12 +125,19 @@ the loops to the mathematical recurrences.
   counts fit in the 64-bit length mix-in). `progressive_layout_binding` proves
   that two valid progressive containers with equal roots have equal active-field
   masks or yield a `Collision`.
+- [`Schema::generalized_index`](../src/paths.rt) turns a schema path (field,
+  element, length, active fields, selector or union payload) into its
+  generalized index. Its contract: the index is the model's
+  `get_generalized_index`; `Error::Type` means that the schema has no such
+  part, and `Error::Overflow` that the index needs more than 64 bits.
+  `Schema::named_index` does the same for paths that name fields, with the
+  names of `views::Names`.
 - AnTT's `get_generalized_index` maps schema paths to mathematical indices.
   `schema_multiproof_sound` connects the resulting directions to tree lookup.
   Callers still need to establish actual list membership and the active union
   selector. An index can identify a packed chunk or a padding position.
-  `deep_list_present` exhibits a valid position at 2^64, outside the current
-  `u64` API. A `u64` proof has at most 63 siblings.
+  `deep_list_present` exhibits a valid position at 2^64, which
+  `generalized_index` refuses as an overflow. A `u64` proof has at most 63 siblings.
 - The [Deneb constructors](../src/deneb.rt) produce the signed block and state
   schemas for both presets in [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0).
   [The extractor](../tools/deneb.py) reads ordered container fields and preset
@@ -188,24 +195,36 @@ the loops to the mathematical recurrences.
   the headline binding. `compatible_refines` shows our compatibility rule
   implies EthLib's `isCompatible` on valid schemas, given one name per field
   slot (`Slotted`, which the canonical naming meets); progressive-container
-  fields are named by slot, as EIP-8016 compares them. That is one direction
-  only: `converse_fails` shows a `Shared` union of a bool and a uint16 that
-  EthLib finds compatible with itself and our rule does not (it is not
-  `Valid`); whether the converse holds on valid schemas is not proved. Our
+  fields are named by slot, as EIP-8016 compares them. `compatible_back` is
+  the converse, so on valid schemas the two rules give one answer
+  (`compatible_exact`). Validity matters: `converse_fails` shows a `Shared`
+  union of a bool and a uint16, which is not `Valid`, that EthLib finds
+  compatible with itself and our rule does not. Compatibility isn't
+  transitive: `compatible_not_transitive` has EthLib's three containers. Our
   rule is symmetric on every schema (`compatible_symmetric`) and reflexive on
   every valid one (`compatible_reflexive`, both in
   [specs/CompatLaws.antt](../specs/CompatLaws.antt)). A legacy union is
   compatible only with itself, option for option. Compatible unions have no
   default.
-- [Electra, Fulu and Gloas constructors](../src/forks.rt) produce every container
-  reachable from `BeaconBlock`, `SignedBeaconBlock` and `BeaconState` for both
-  presets, and Gloas's execution payload envelopes, from
+- [Electra, Fulu and Gloas constructors](../src/forks.rt) produce, for both
+  presets, every container of
   [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0)
-  by [the extractor](../tools/forks.py). A progressive list without a limit takes
-  `usize::MAX`. `tools/check-forks.sh` runs v1.7.0's `ssz_static` fixtures of
-  every container we generate, 17,826 cases of 139 types over both presets,
-  byte for byte and with their expected roots: the native structs of all four
-  forks, and the packed and recursive paths of every type with a constructor.
+  that has `ssz_static` fixtures: blocks and states, what validators sign, what
+  the network carries (sidecars, columns, aggregates), and the light client's
+  types. They also produce the blinded blocks and the builder API's types of
+  [builder-specs](https://github.com/ethereum/builder-specs) at 441cb56.
+  [The extractor](../tools/forks.py) reads both; its translation is trusted. A
+  progressive list without a limit takes `usize::MAX`.
+  `tools/check-forks.sh` runs all 30,252 fixtures of the four forks over both
+  presets, byte for byte and with their expected roots: 235 containers, and 19
+  bare lists that Gloas adds. They go through the native structs, the borrowed
+  views, and the packed and recursive paths of every type with a constructor.
+  86 of them, lists one item past their limit, must be refused. No fixture holds a builder type. A blinded
+  block has the full block's root, so the script blinds every block fixture and
+  expects the official root. The generic codec is the only reference for the
+  other builder types. `*_messages_covered`
+  ([refine/Messages.antt](../refine/Messages.antt)) proves that each of these
+  schemas is valid and in the domain of the theorems about EthLib.
 - [Cached lists](../src/cached.rt): `List`, `Vector` and `ProgressiveList` keep
   their trees' hashes and share them with their clones, so a root after a
   change hashes only what changed. Their contracts are a plain list's, and
@@ -433,7 +452,11 @@ In detail:
   `vector_summary`, `progressive_list_summary`,
   `progressive_container_summary` and `field_summary` (one field replaced by
   its root), each with an instance at a shipped type. `union_summary` does the
-  same for a compatible union's payload (EthLib's `hashTreeRoot_union_congr`).
+  same for a compatible union's payload. `container_congruence`,
+  `progressive_container_congruence` and `union_congruence`
+  ([specs/Summaries.antt](../specs/Summaries.antt)) let any value with the
+  same root stand in, as EthLib's `hashTreeRoot_container_congr` and
+  `hashTreeRoot_union_congr` do.
 - JSON: `Schema::to_json` in [src/json.rt](../src/json.rt) produces the model's
   document; `maps` ties that document to EthLib's `jsonOf`, and
   `round_trip` reads it back with EthLib's `valueOf`, for types EthLib's

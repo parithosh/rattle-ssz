@@ -237,7 +237,7 @@ def proofs_page():
 
 <h2 id="trust">What the proofs don\u2019t cover</h2>
 <p>The domain has edges. The refinement theorems cover every schema without legacy unions, which EthLib doesn\u2019t implement, and inputs under 4 GiB. Every beacon block and state from Deneb to Gloas is inside, for both presets; we haven\u2019t written the older forks. Gloas is as of consensus-specs v1.7.0, with its progressive containers.</p>
-<p>EthLib is the reference, and the English spec isn\u2019t. EthLib\u2019s authors list agreement with the prose spec as a review obligation, and we inherit that. The 384 ssz-specs vectors and the 17,826 consensus test cases we pass, 139 types across four forks and both presets, are a separate check on it. So is a comparison with EthLib\u2019s own descriptions of the blocks and states of all four forks: we prove that all 28 equal ours.</p>
+<p>EthLib is the reference, and the English spec isn\u2019t. EthLib\u2019s authors list agreement with the prose spec as a review obligation, and we inherit that. The 384 ssz-specs vectors and the 30,252 consensus test cases we pass, 235 types across four forks and both presets, are a separate check on it. So is a comparison with EthLib\u2019s own descriptions of the blocks and states of all four forks: we prove that all 28 equal ours.</p>
 <p>Totality has limits. {total_fns:,} of {fns:,} functions are proved to always terminate. The other {fns - total_fns}, mostly in the hash planner and the struct codecs, are proved correct whenever they return. No proof bounds stack depth or memory: a deep enough schema or a large enough input can run out of either, and the process then aborts, which Rattle\u2019s model allows.</p>
 <p>Speed isn\u2019t proved. The benchmark harness and its numbers are ordinary code and measurements, and we claim nothing about constant time.</p>
 <p>Some things are trusted. Rattle\u2019s checker and its x86 and Linux models; the Lean-to-AnTT translator, with our small patches in <code>tools/translator-patches/</code>; the checker\u2019s native arithmetic extension, which answers in the checks of tens of thousands of terms; and the Python extractors that turn consensus-specs into our Deneb to Gloas constructors (the fork fixtures check their output).</p>"""
@@ -265,7 +265,7 @@ def index_page(t, libs, s):
  <div class="key"><div class="v num">{ndecl:,}</div><div class="d">declarations checked by machine, {nnot} rejected</div></div>
  <div class="key"><div class="v num">−{100 * (1 - ours / plain):.0f}%</div><div class="d">time to import a block in Lighthouse on {net}, over {seen:,} live blocks with no root different</div></div>
  <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level, {slow} slower</div></div>
- <div class="key"><div class="v num">17,826</div><div class="d">official test cases passed, every type we have, four forks</div></div>
+ <div class="key"><div class="v num">30,252</div><div class="d">official test cases passed, every container that has them, four forks</div></div>
 </div>
 
 {wheel()}
@@ -314,7 +314,6 @@ def adoption_page():
 <p>The state after the block is byte for byte the one Lighthouse computes. Every suite we reran passes: Lighthouse’s 341 type tests, its mainnet and minimal spec tests, and one group of the fork-choice compliance tests. We also ran both versions side by side on 8.4 million mutated inputs in the first trial and 2.2 million in this one, and they agreed on every one. </p>
 <p>We are also running it live. Two Lighthouse nodes follow the Hoodi testnet, one plain and one with our library, and their block and state roots have matched on all of the first 600 slots. Neither has validators, and the execution client is a stand-in. Lighthouse’s store and network tests pass. One beacon_chain test fails, because it expects writes to a list to wait before they apply and ours apply at once. It passes without that one check.</p>
 <p>Two things got slower. Asking for the root again when nothing changed takes 0.49 ms, up from 0.37. And after 75,000 scattered validator writes, our root takes 1.54 s where Lighthouse’s takes 0.61. The full report is on the <a href="https://github.com/parithosh/rattle-ssz/blob/client-swap/docs/client-swap.md">client-swap</a> branch.</p>
-<p>We didn’t try the same with Silver. It has no SSZ library to swap out: it reads fields straight from the received bytes.</p>
 
 <h2 id="blockers">What a client would still ask for</h2>
 <div class="scroll"><table class="t"><tr><th>Blocker</th><th>State</th><th></th></tr>{bl}</table></div>
@@ -402,7 +401,7 @@ def appendix_page(t, libs, s):
 tools/check-spec.sh RATTLE ETHLIB_TREE                                  # the proof check, under a minute
 bazel test --override_module=rattle=RATTLE --define=processor=avx512 \\
     //:ssz_test //bench:deneb                                           # every contract, and the tests
-tools/check-forks.sh FIXTURES                                           # 17,826 consensus fixtures
+tools/check-forks.sh FIXTURES                                           # 30,252 consensus fixtures
 REPO=$PWD RATTLE=RATTLE ETHLIB=ETHLIB_TREE CLIMB=WORKDIR \\
     python3 tools/evidence/tamper.py HEAD OUT                           # the planted bugs
 # The benchmark: docs/bench-final/measure.sh on branch bench-final</pre>"""

@@ -19,59 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Deneb's field names, in order, from consensus-specs. The later forks' are in specs/Forks.antt's comments.
-FIELDS = {
-    'Fork': ['previous_version', 'current_version', 'epoch'],
-    'Checkpoint': ['epoch', 'root'],
-    'Eth1Data': ['deposit_root', 'deposit_count', 'block_hash'],
-    'BeaconBlockHeader': ['slot', 'proposer_index', 'parent_root', 'state_root', 'body_root'],
-    'SignedBeaconBlockHeader': ['message', 'signature'],
-    'ProposerSlashing': ['signed_header_1', 'signed_header_2'],
-    'AttestationData': ['slot', 'index', 'beacon_block_root', 'source', 'target'],
-    'IndexedAttestation': ['attesting_indices', 'data', 'signature'],
-    'AttesterSlashing': ['attestation_1', 'attestation_2'],
-    'Attestation': ['aggregation_bits', 'data', 'signature'],
-    'DepositData': ['pubkey', 'withdrawal_credentials', 'amount', 'signature'],
-    'Deposit': ['proof', 'data'],
-    'VoluntaryExit': ['epoch', 'validator_index'],
-    'SignedVoluntaryExit': ['message', 'signature'],
-    'SyncAggregate': ['sync_committee_bits', 'sync_committee_signature'],
-    'Withdrawal': ['index', 'validator_index', 'address', 'amount'],
-    'ExecutionPayload': ['parent_hash', 'fee_recipient', 'state_root', 'receipts_root', 'logs_bloom', 'prev_randao',
-                         'block_number', 'gas_limit', 'gas_used', 'timestamp', 'extra_data', 'base_fee_per_gas',
-                         'block_hash', 'transactions', 'withdrawals', 'blob_gas_used', 'excess_blob_gas'],
-    'BLSToExecutionChange': ['validator_index', 'from_bls_pubkey', 'to_execution_address'],
-    'SignedBLSToExecutionChange': ['message', 'signature'],
-    'BeaconBlockBody': ['randao_reveal', 'eth1_data', 'graffiti', 'proposer_slashings', 'attester_slashings',
-                        'attestations', 'deposits', 'voluntary_exits', 'sync_aggregate', 'execution_payload',
-                        'bls_to_execution_changes', 'blob_kzg_commitments'],
-    'BeaconBlock': ['slot', 'proposer_index', 'parent_root', 'state_root', 'body'],
-    'SignedBeaconBlock': ['message', 'signature'],
-    'Validator': ['pubkey', 'withdrawal_credentials', 'effective_balance', 'slashed', 'activation_eligibility_epoch',
-                  'activation_epoch', 'exit_epoch', 'withdrawable_epoch'],
-    'SyncCommittee': ['pubkeys', 'aggregate_pubkey'],
-    'ExecutionPayloadHeader': ['parent_hash', 'fee_recipient', 'state_root', 'receipts_root', 'logs_bloom',
-                               'prev_randao', 'block_number', 'gas_limit', 'gas_used', 'timestamp', 'extra_data',
-                               'base_fee_per_gas', 'block_hash', 'transactions_root', 'withdrawals_root',
-                               'blob_gas_used', 'excess_blob_gas'],
-    'HistoricalSummary': ['block_summary_root', 'state_summary_root'],
-    'BeaconState': ['genesis_time', 'genesis_validators_root', 'slot', 'fork', 'latest_block_header', 'block_roots',
-                    'state_roots', 'historical_roots', 'eth1_data', 'eth1_data_votes', 'eth1_deposit_index',
-                    'validators', 'balances', 'randao_mixes', 'slashings', 'previous_epoch_participation',
-                    'current_epoch_participation', 'justification_bits', 'previous_justified_checkpoint',
-                    'current_justified_checkpoint', 'finalized_checkpoint', 'inactivity_scores',
-                    'current_sync_committee', 'next_sync_committee', 'latest_execution_payload_header',
-                    'next_withdrawal_index', 'next_withdrawal_validator_index', 'historical_summaries'],
-}
-
-
-DENEB_FIELDS = dict(FIELDS)
-
-# The types this run generates, in dependency order.
-TYPES = sys.argv[1:] or ['Fork', 'Checkpoint', 'Eth1Data', 'BeaconBlockHeader', 'SignedBeaconBlockHeader',
-                         'ProposerSlashing', 'AttestationData', 'DepositData', 'Deposit', 'VoluntaryExit',
-                         'SignedVoluntaryExit', 'Withdrawal', 'BLSToExecutionChange', 'SignedBLSToExecutionChange',
-                         'Validator', 'HistoricalSummary']
+# Each container's field names, in order: the comments over the schemas give them.
+FIELDS = {}
 
 
 # ---- schemas, parsed from specs/Lib.antt
@@ -382,7 +331,7 @@ def plain_type(name):
         src = 'out' if i == 0 else 'rest'
         rt.append(f'        let (x{i}, rest) = {src}.split_at_mut({widths[i]});')
         rt.append(f'        self.{f}.put(x{i});')
-    rt.append(f'        self.{names[-1]}.put(rest);')
+    rt.append(f'        self.{names[-1]}.put({"rest" if n > 1 else "out"});')
     rt.append('    }\n\n    #[total]\n    fn root(&self) -> Root {')
     roots = ', '.join(f'self.{f}.root()' for f in names)
     rt.append(f'        merkle(&[{roots}], {d})\n    }}\n\n    #[total]\n    fn valid(&self) {{')
@@ -405,6 +354,9 @@ def plain_type(name):
     rt.append(f'    #[total]\n    pub fn ssz_encode(&self) -> Vec<u8>\n'
               f'        ensures {{ let w = specs.write_value ({S}) self.now in w.0 × (result ≡ w.1) }}\n    {{\n'
               f'        let mut out = Vec::with_capacity({total});\n        self.write(&mut out);\n        out\n    }}\n')
+    rt.append(f'    /// The same bytes, added to the end of `out`.\n    #[total]\n    pub fn ssz_append(&self, out: &mut Vec<u8>)\n'
+              f'        ensures {{ let w = specs.write_value ({S}) self.now in w.0 × (out.new ≡ out.old ++ w.1) }}\n    {{\n'
+              f'        self.write(out);\n    }}\n')
     rt.append(f'    #[total]\n    pub fn hash_tree_root(&self) -> Root\n'
               f'        ensures {{ result ≡ specs.root (specs.build_tree ({S}) self.now false []) }}\n    {{\n        self.root()\n    }}\n')
     vals = ', '.join(to_value(s, f'self.{f}') for f, s in zip(names, fields))
@@ -503,7 +455,7 @@ def plain_type(name):
     xs_k = [f'{splits[i]}.result.0.now' for i in range(n - 1)] + [f'{splits[n - 2]}.result.1.now' if n > 1 else 'known.args.bytes.now']
     rests = ['known.args.bytes.now'] + [f'{splits[i]}.result.1.now' for i in range(n - 2)]
     cat_lets = ''.join(f'    let k{i} = split_cat {rests[i]} {xs_k[i]} {xs_k[i + 1] if i == n - 2 else rests[i + 1]} {widths[i]} {splits[i]}.ensures.front {splits[i]}.ensures.rest in\n' for i in range(n - 1))
-    chain = f'k{n - 2}'
+    chain = f'k{n - 2}' if n > 1 else 'refl'
     for i in reversed(range(n - 2)):
         chain = f'k{i} ∙ ap (λ r. x{i} ++ r) ({chain})'
     xlets = ''.join(f'    let x{i} = {xs_k[i]} in\n' for i in range(n))
@@ -914,7 +866,6 @@ def checked_type(name, variable_item, fixed_item=False):
     names = FIELDS[name]
     assert len(fields) == len(names), name
     n = len(fields)
-    d = depth(n)
     pre = any(preset(f) for f in fields)
     ws = [width(f) for f in fields]
     ptrs = [i for i in range(n) if ws[i] is None]
@@ -1096,44 +1047,15 @@ def checked_type(name, variable_item, fixed_item=False):
     rt.append(f'        prove! {{ let r = specs.read_value ({S}) bytes.now in r.0 × (specs.sequence (specs.values [ {vmods} ]) ≡ r.1) }};')
     rt.append(f'        Ok({name} {{ {", ".join(names)} }})\n    }}\n')
 
-    # root
-    rn = Names()
-    codec_end = len(rt)
-    hashed = [] if direct or CACHED else list(zip(names, fields))
-    rt.append(f'    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
-              f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ ((specs.write_value ({S}) self.now).0 → ⊥) ] }}\n    {{')
-    rfacts = []
-    leaves = []
-    for i, (f, s) in enumerate(hashed):
-        c = root_call(s, f)
-        if c[2]:
-            ex = []
-            for _ in range(c[0].count('pick(')):
-                ex.append(rn.call('pick'))
-                rfacts.append(('pick', ex[-1]))
-            cn = rn.call(c[1])
-            if c[3]:
-                ex.append(rn.call('deref'))
-                rfacts.append(('deref', ex[-1]))
-            okn, errn = rn.ok(c[1])
-            rfacts.append(('ok', okn, cn, c[1], i, errn, ex, rn.matches))
-            rt.append(f'        let r{i} = match {c[0]} {{ Ok(r) => r, Err(e) => return Err(e) }};')
-            leaves.append(f'r{i}')
-        else:
-            leaves.append(c[0])
-    # the plain roots are evaluated in the array, after the matches
-    for i, (f, s) in enumerate(hashed):
-        c = root_call(s, f)
-        if not c[2]:
-            for _ in range(c[0].count('pick(')):
-                rfacts.append(('pick', rn.call('pick')))
-            if c[3]:
-                rfacts.append(('deref', rn.call('deref')))
-            rfacts.append(('plain', rn.call(c[1])))
-    rt.append(f'        Ok(merkle(&[{", ".join(leaves)}], {d}))\n    }}\n')
+    # root: only what a list, a vector or a union holds needs one; the public root starts its own plan
+    if (variable_item or fixed_item or SM not in ('specs.', 'Forks.')) and not direct and not CACHED:
+        rt.append(f'    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
+                  f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ ((specs.write_value ({S}) self.now).0 → ⊥) ] }}\n    {{\n'
+                  '        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };\n'
+                  '        let mut plan = start(n);\n        let r = self.plan_at(minimal, &mut plan);\n'
+                  '        Ok(finish(plan, r, crate::lanes::WIDE))\n    }\n')
 
     # plan: the fields' nodes in a plan of hashes, reduced to the container's node, or put along a progressive one's spine
-    codec_plan = len(rt)
     SP = f'{SM}{F}_{name} minimal'
     rt.append(f'    /// The value as a node in a plan of hashes, when it writes.\n    #[total]\n    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref\n'
               f'        requires {{ specs.Sound plan.old × (specs.write_value ({SP}) self.now).0 }}\n'
@@ -1156,8 +1078,6 @@ def checked_type(name, variable_item, fixed_item=False):
     else:
         rt.append(f'        plan.reduce(&[{refs_}], {n})\n    }}\n')
 
-    if direct or CACHED:
-        del rt[codec_end:codec_plan]
     if CACHED:
         rt.append(cached_public(name, names, fields, SP, direct))
     # nativeness: cached states drop it
@@ -1193,6 +1113,10 @@ def checked_type(name, variable_item, fixed_item=False):
               f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
               f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
               f'        let mut out = Vec::with_capacity(n);\n        self.write_at({ma}, &mut out);\n        Ok(out)\n    }}\n')
+    rt.append(f'    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.\n    #[total]\n    pub fn ssz_append(&self{", " + mp if mp else ""}, out: &mut Vec<u8>) -> Result<(), Error>\n'
+              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}\n    {{\n'
+              f'        match self.size_at({ma}) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}\n'
+              f'        self.write_at({ma}, out);\n        Ok(())\n    }}\n')
     rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
               f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
               f'        {name}::read_at(bytes, {ma})\n    }}\n')
@@ -1334,11 +1258,6 @@ def checked_type(name, variable_item, fixed_item=False):
     if name in PACKED_ROOT and not direct:
         sp.append(f'pub {T}_native : (m : Bool) → NativeSchema ({T} m) × Packable ({T} m)\n' +
                   clause(f'{T}_native', '', '    (grind, grind)').replace(f'{T}_native false  =', f'{T}_native false =').replace(f'{T}_native true  =', f'{T}_native true =') + '\n')
-    rootlist = ', '.join(f'root (build_tree ({sch[i]}) v{i} false [])' for i in range(n))
-    sp.append(f'pub {T}_root : (m : Bool) ({vars_} : Value) →\n'
-              f'    root (build_tree ({T} m) (sequence (values {vs})) false []) ≡ merkle_roots {d} [ {rootlist} ]\n' +
-              clause(f'{T}_root', vars_, f'    let ss = {ss_txt} in let vs = {vs} in\n    ap root (struct_tree ss vs) ∙ tree_roots {d} _') + '\n')
-
     # ---- proofs
     fm = lambda i: '(' + cmodel(fields[i], f's.{an(names[i])}').replace('specs.', '') + ')'
     mv = ' '.join(fm(i) for i in range(n))
@@ -1522,17 +1441,6 @@ def checked_type(name, variable_item, fixed_item=False):
         g = f'{p}-read_at-returns-in-Err-{k}'
         pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n'
                   f'    let bad = rw known.{errn}.is at known.{cn}.ensures.value in λ ok. bad (known.prove ok){"" if n == 1 else "." + str(i)}\n')
-    # root_at: a field without a root does not write, so neither does the value.
-    for r in rfacts:
-        if r[0] != 'ok':
-            continue
-        _, okn, cn, callee, i, errn, ex, k = r
-        g = f'{p}-root_at-returns-in-Err' + ('' if k == 1 else f'-{k}')
-        exs = ''.join(f', known.{x}.ensures.value' for x in ex)
-        pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n'
-                  '    let s = known.fields_of-self in let m = known.args.minimal in\n'
-                  f'    rw (s.is) (λ ok. let u = {T}_unwrite m {mv} ok in (rw known.{errn}.is at known.{cn}.ensures.value) (grind (u.{upos[i]}{exs})))\n')
-
     if fixed_item:
         q = f'structs-{F}-impl-Checked-for-{name}'
         pf.append(f'pub {q}-width-returns {{𝓁}} : needs.{q}-width-returns-goal {{𝓁}}\n{q}-width-returns known =\n'
@@ -1634,25 +1542,7 @@ def checked_type(name, variable_item, fixed_item=False):
         own = lambda ls: [re.sub(rf'({p_}-(?:size|write|read))_at-', r'\1_fields-', l) for l in ls]
         rt = [re.sub(r'fn (size|write|read)_at\(', r'fn \1_fields(', l) for l in rt]
         return '\n'.join(rt), '\n'.join(sp), '\n'.join(own(pf))
-    if CACHED:
-        return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
-    lines = [f'pub {p}-root_at-returns {{𝓁}} : needs.{p}-root_at-returns-goal {{𝓁}}\n{p}-root_at-returns known =',
-             '    let s = known.fields_of-self in let m = known.args.minimal in',
-             f'    let t = {T}_root m {mv} in']
-    facts = ['t', 'known.merkle.ensures.value']
-    for r in rfacts:
-        if r[0] == 'deref':
-            facts.append(f'known.{r[1]}.ensures.value')
-        elif r[0] == 'ok':
-            okn, callee = r[1], r[3]
-            lines.append(f'    let r{r[4]} = rw known.{okn}.is at known.{r[2]}.ensures.value in')
-            facts.append(f'r{r[4]}')
-        else:
-            facts.append(f'known.{r[1]}.ensures.value')
-    lines.append(f'    rw (s.is) (grind ({", ".join(facts)}))')
-    pf.append('\n'.join(lines) + '\n')
     return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
-
 
 
 # ---- states whose lists keep their hashes, for src/cached/
@@ -1697,12 +1587,31 @@ def cached_public(name, names, fields, S, direct):
         Ok(out)
     }}
 
+    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.
+    #[total]
+    pub fn ssz_append(&self, minimal: bool, out: &mut Vec<u8>) -> Result<(), Error>
+        ensures {{ let w = specs.write_value ({S}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}
+    {{
+        match self.size_at(minimal) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}
+        self.write_at(minimal, out);
+        Ok(())
+    }}
+
     /// The state whose SSZ bytes these are, if they are one.
     #[total]
     pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<{name}, Error>
         ensures {{ let r = specs.read_value ({S}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}
     {{
         {name}::read_at(bytes, minimal)
+    }}
+
+    /// `ssz_decode` with only its promise about the limits, for src/contract_tests.rt: a tactic loses sight of it beside
+    /// the schema.
+    #[total]
+    pub(crate) fn decoded(bytes: &[u8], minimal: bool) -> Option<{name}>
+        ensures {{ LIMITS }}
+    {{
+        match {name}::ssz_decode(bytes, minimal) {{ Ok(state) => return Some(state), Err(_) => return None }}
     }}
 
     /// Finds and keeps every hash of the lists and of what seldom changes.
@@ -1780,9 +1689,29 @@ def cached_item(name):
     fn copies(items: &[Self]) -> Vec<Self> { items.to_vec() }
 
     #[total]
+    fn same(&self, other: &Self) -> bool {
+        SAME
+    }
+
+    #[total]
     fn valid(&self) { <Self as Fixed>::valid(self) }
 }
 """
+    tests = []
+
+    def compare(t, at):
+        for f, x in zip(FIELDS[t[1]], SCHEMAS[t[1]][1]):
+            if x[0] == 'struct':
+                compare(x, f'{at}.{f}')
+            elif x[0] == 'byte_vector':
+                tests.append(f'super::equal_bytes(&self{at}.{f}, &other{at}.{f})')
+            else:
+                assert x[0] in ('uint', 'bool'), x
+                tests.append(f'self{at}.{f} == other{at}.{f}')
+    compare(ty, '')
+    # The numbers first: they are what changes.
+    tests.sort(key=lambda t: t.startswith('super'))
+    methods = methods.replace('SAME', '\n            && '.join(tests))
     return (f'impl super::Item for {name} {{\n    ghost schema = {{ {SM}{F}_{name} false }};\n    ghost value = {{ λ it. it }};\n'
             f'    ghost width = {{ {fixed_size(ty)} }};\n\n' + methods)
 
@@ -1839,6 +1768,30 @@ def cached_keep_vector(s):
 """
 
 
+def with_bounds(rt, lists):
+    """A cached state's model is its value and its lists' limits: a clone and a root then promise to keep the limits,
+    and a decoded state has those of its preset."""
+    rt = rt.replace('ghost Value = { specs.Value };', 'ghost Value = { Cached.State };', 1)
+    of = ', '.join(f'Cached.limit {an(f)}' for f, _ in lists)
+    rt = re.sub(r'(    ghost BeaconState = \{ λ [^.]*\. )(.*)( \};)', lambda m: f'{m[1]}Cached.state ({m[2]}) [ {of} ]{m[3]}', rt, count=1)
+    limits = ', '.join(num_sp(s[-1], 'minimal') for _, s in lists)
+    out = []
+    for line in rt.split('\n'):
+        if re.match(r'\s*(ensures|requires) ', line):
+            whole = '(self.new ≡ self.old)'
+            line = line.replace(whole, '@@').replace('self.new ≡ self.old', '@')
+            line = re.sub(r'self\.(now|old)\b', r'(Cached.plain self.\1)', line)
+            line = line.replace('@@', whole).replace('@', 'self.new ≡ self.old')
+            bounds = f'(Cached.bounds v ≡ [ {limits} ])'
+            if 'pub fn ssz_decode' in out[-1]:
+                out.append(line.replace('ensures {', 'ensures value {').replace('(v ≡ r.1)', '(Cached.plain v ≡ r.1)'))
+                line = f'        ensures limits {{ elim result [ Ok v ↦ {bounds[1:-1]} | Err e ↦ ⊤ ] }}'
+            line = line.replace('(v ≡ r.1)', f'(Cached.plain v ≡ r.1) × {bounds}')
+            line = line.replace('LIMITS', f'elim result [ Some v ↦ {bounds[1:-1]} | None ↦ ⊤ ]')
+        out.append(line)
+    return '\n'.join(out)
+
+
 def cached_state(fork):
     """src/cached/FORK.rt and proofs/Cached{Fork}.antt: the fork's state, with lists that keep their hashes. Its schema
     lemmas are the plain state's."""
@@ -1847,7 +1800,9 @@ def cached_state(fork):
     fields = SCHEMAS['BeaconState'][1]
     CACHED = True
     rt, _, pf = checked_type('BeaconState', False)
+    lists = [(f, inside(s)) for f, s in zip(FIELDS['BeaconState'], fields) if re.match('(Progressive)?List<', rtype(s))]
     CACHED = False
+    rt = with_bounds(rt, lists)
     items, kept = [], []
     for s in map(inside, fields):
         if s[0] in ('list_of', 'vector_of') and s[1][0] == 'struct' and s[1][1] not in items:
@@ -1872,6 +1827,8 @@ def cached_state(fork):
     names = ', '.join(f'{F}_{t}' for t in types + ['BeaconState'] + ([T] if direct else []))
     proof = PROOF_HEAD.format(Fork=Fork, spec_module='specs' if fork == 'deneb' else 'specs.Forks', imports=names, lemmas=lemmas)
     proof = proof.replace(f'mod Structs{Fork} ', f'mod Cached{Fork} ') + 'use Rattle.ssz.specs.Cached as Cached\n'
+    g = f'cached-{F}-impl-BeaconState-decoded-returns-in-Ok'
+    pf += f'\npub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known = rw (known.in-Ok.is) at known.ssz_decode.ensures.limits\n'
     for v in vectors:
         g = f'cached-{F}-impl-super-Keep-for-Vec-{v[1][1]}-root-returns'
         same = 'known.as_slice.ensures.value' + (', known.pick.ensures.value' if 'pick(' in num_rt(v[2]) else '')
@@ -2115,6 +2072,10 @@ def exotic_type(name, variable_item, fixed_item=False):
               f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
               f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
               f'        let mut out = Vec::with_capacity(n);\n        self.write_at({ma}, &mut out);\n        Ok(out)\n    }}\n')
+    rt.append(f'    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.\n    #[total]\n    pub fn ssz_append(&self{", " + mp if mp else ""}, out: &mut Vec<u8>) -> Result<(), Error>\n'
+              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}\n    {{\n'
+              f'        match self.size_at({ma}) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}\n'
+              f'        self.write_at({ma}, out);\n        Ok(())\n    }}\n')
     rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
               f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
               f'        {name}::read_at(bytes, {ma})\n    }}\n')
@@ -2395,7 +2356,7 @@ def configure(fork):
         return
     SM = 'specs.' if fork == 'deneb' else 'Forks.'
     SCHEMAS, names = parse_schemas()
-    FIELDS.update(DENEB_FIELDS if fork == 'deneb' else names)
+    FIELDS.update(names)
 
 
 # ---- descriptions: any containers, unions and progressive types
@@ -2595,7 +2556,7 @@ def generate(fork):
         ('from package.Rattle.ssz.specs use progressive_of\n' if fields_of else '') + '\n' + sps)
     proofs = set(re.findall(r'[\w-]+', '\n'.join(pfs)))
     lemmas = ', '.join(l for l in [f'{F}_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
-                       [f'{F}_{t}_{k}' for t in checked + fields_of for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count', 'root')] +
+                       [f'{F}_{t}_{k}' for t in checked + fields_of for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count')] +
                        [f'{F}_{t}_native' for t in checked if t in PACKED_ROOT and SCHEMAS[t][0] == 'container'] +
                        [f'{F}_{t}_fixed' for t in checked if t in fixed_items] if l in proofs)
     proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas)
@@ -2629,7 +2590,7 @@ PACKED_ROOT = {}
 def byte_widths():
     """Give every byte array width the consensus types or a description use a `Fixed` impl: the arguments of
     byte_vectors! in src/structs.rt. [u8; 32] has its own impl."""
-    widths = {4, 20, 48, 96, 256}
+    widths = {4, 20, 48, 96, 256, 2048, 131072}
     for f in (ROOT / 'tools/structs').glob('*.ssz'):
         schemas, _ = read_description(f)
         todo = [x for t in schemas.values() for x in (t[1] if t[0] == 'container' else

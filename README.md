@@ -67,7 +67,7 @@ You need a built [Rattle at 3237c14](https://github.com/anthropics/rattle/tree/3
 ```sh
 tools/check-spec.sh RATTLE ETHLIB_TREE       # the mathematics: must say 0 not admitted, and name the same three axioms
 bazel test --jobs=2 --override_module=rattle=RATTLE --define=processor=avx512 //:ssz_test //bench:deneb
-                                             # the code: Rattle proves every contract. About 20 minutes and 25 GB
+                                             # the code: Rattle proves every contract. About 26 minutes and 32 GB
 tools/check-forks.sh VECTORS                 # Ethereum's official test vectors, v1.7.0
 python3 tools/theorems.py OLD_TREE NEW_TREE  # whether a change altered any public promise
 python3 tools/evidence/tamper.py HEAD OUT    # plants bugs and shows that the checks catch them
