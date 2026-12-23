@@ -31,6 +31,29 @@ let view = SignedBeaconBlockView::check(&bytes, false)?;
 let slot = view.message().slot();
 ```
 
+Or keep your own structs. The derives have the names and attributes of `ethereum_ssz` and `tree_hash`, so a client on those can switch in its `Cargo.toml`:
+
+```rust
+#[derive(Encode, Decode, TreeHash)]
+struct Attestation<E: EthSpec> {
+    aggregation_bits: BitList<E::MaxValidatorsPerCommittee>,
+    data: AttestationData,
+    signature: AggregateSignature,
+}
+```
+
+What the derives write is tested against the proved structs, not proved. [docs/client-api.md](docs/client-api.md) says how to use them and what is trusted, and [docs/client-swap.md](docs/client-swap.md) what Lighthouse needed.
+
+Or keep your own structs, with the derive macros and traits of `ethereum_ssz` and `tree_hash`. The code they write is tested, not proved, and calls proved functions. [docs/client-api.md](docs/client-api.md) has the details.
+
+```rust
+#[derive(Encode, Decode, TreeHash)]
+struct Status {
+    finalized: rattle_ssz::structs::fulu::Checkpoint,
+    head_slot: u64,
+}
+```
+
 Other ways in: [cached lists and states](docs/cached-lists.md) that rehash only what changed, schemas built at run time (`Schema`, `Packed`), streaming, proofs and multiproofs, JSON, views across forks, and preset files.
 
 rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at run time from code that is tested, not proved. [docs/rustc-crate.md](docs/rustc-crate.md) says exactly what you trust there. The proved build uses Rattle's own compiler and runs on x86-64 Linux.
@@ -54,7 +77,7 @@ You need a built [Rattle at 3237c14](https://github.com/anthropics/rattle/tree/3
 ```sh
 tools/check-spec.sh RATTLE ETHLIB_TREE       # the mathematics: must say 0 not admitted, and name the same three axioms
 bazel test --jobs=2 --override_module=rattle=RATTLE --define=processor=avx512 //:ssz_test //bench:deneb
-                                             # the code: Rattle proves every contract. About 20 minutes and 25 GB
+                                             # the code: Rattle proves every contract. About 26 minutes and 32 GB
 tools/check-forks.sh VECTORS                 # Ethereum's official test vectors, v1.7.0
 python3 tools/theorems.py OLD_TREE NEW_TREE  # whether a change altered any public promise
 python3 tools/evidence/tamper.py HEAD OUT    # plants bugs and shows that the checks catch them

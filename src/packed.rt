@@ -6,7 +6,6 @@ ghost { use Rattle.ssz.specs.Refusal };
 ghost { from native.List use get_elem?, replicate };
 
 use crate::{Error, Schema, Value, bitlist_length, codec::list_count};
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// The largest input whose records share one copy of it.
@@ -15,7 +14,7 @@ pub(crate) mod hash;
 
 /// Fixed bytes: a range of a buffer that several records may share, such as one copy of a small input.
 struct Bytes {
-    wire: Rc<Vec<u8>>,
+    wire: Arc<Vec<u8>>,
     start: usize,
     len: usize,
     ghost fits: { start + len ≤ length wire },
@@ -29,7 +28,7 @@ impl core::marker::Model for Bytes {
 
 /// Variable children: none, or a vector of them, or one of a vector that several records may share.
 struct Kids<'a> {
-    all: Option<Rc<Vec<(usize, Packed<'a>)>>>,
+    all: Option<Arc<Vec<(usize, Packed<'a>)>>>,
     // Zero for them all, or one past the place of the only one. A pair of numbers would have every record take more room.
     pick: usize,
     ghost fits: { elim all [ None ↦ ⊤ | Some w ↦ pick ≤ length w ] },
@@ -53,12 +52,12 @@ impl<'a> Kids<'a> {
         ensures { result ≡ own }
     {
         if own.is_empty() { return Kids { all: None, pick: 0 }; }
-        Kids { all: Some(Rc::new(own)), pick: 0 }
+        Kids { all: Some(Arc::new(own)), pick: 0 }
     }
 
     /// One child of a vector whose children are all of one schema.
     #[total]
-    fn one(all: &Rc<Vec<(usize, Packed<'a>)>>, at: usize) -> Kids<'a>
+    fn one(all: &Arc<Vec<(usize, Packed<'a>)>>, at: usize) -> Kids<'a>
         requires { (at < length all.now) × ((j k : ℕ) (x y : ℕ × specs.Record) → get_elem? all.now j ≡ Some x → get_elem? all.now k ≡ Some y → x.1.kind ≡ y.1.kind) }
         ensures { result ≡ take 1 (drop at all.now) }
     {
@@ -87,12 +86,12 @@ impl Bytes {
         ensures { result ≡ own }
     {
         let len = own.len();
-        Bytes { wire: Rc::new(own), start: 0, len }
+        Bytes { wire: Arc::new(own), start: 0, len }
     }
 
     /// The range of `wire` that `bytes` is, or else a copy of `bytes`.
     #[total]
-    fn shared(bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, start: usize) -> Bytes
+    fn shared(bytes: &[u8], wire: Option<&Arc<Vec<u8>>>, start: usize) -> Bytes
         requires { elim wire [ None ↦ ⊤ | Some w ↦ (start + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop start w.now)) ] }
         ensures { result ≡ bytes.now }
     {
@@ -180,7 +179,7 @@ impl<'a> Prepared<'a> {
         if bytes.len() > SHARED_LIMIT { return schema.unpack_valid(bytes, None, 0, None, Some(self.width), plan); }
         let mut copy = Vec::with_capacity(bytes.len());
         crate::append_bytes(&mut copy, bytes);
-        let wire = Rc::new(copy);
+        let wire = Arc::new(copy);
         let mut record = match schema.unpack_valid(bytes, Some(&wire), 0, None, Some(self.width), plan) { Ok(r) => r, Err(e) => return Err(e) };
         if self.planned { record.tab = Some(self.plan.clone()); }
         Ok(record)
@@ -205,7 +204,7 @@ impl Schema {
         if bytes.len() > SHARED_LIMIT { return self.unpack_valid(bytes, None, 0, None, Some(width), plan); }
         let mut copy = Vec::with_capacity(bytes.len());
         crate::append_bytes(&mut copy, bytes);
-        let wire = Rc::new(copy);
+        let wire = Arc::new(copy);
         let mut record = match self.unpack_valid(bytes, Some(&wire), 0, None, Some(width), plan) { Ok(r) => r, Err(e) => return Err(e) };
         if planned.is_some() { record.tab = Some(Arc::new(t)); }
         Ok(record)
@@ -228,7 +227,7 @@ impl Schema {
 
     /// `unpack` for a schema that `fixed` has checked: a child of a checked schema needs no check of its own.
     #[total]
-    fn unpack_valid(&self, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, hint: Option<(&[Option<usize>], &[Option<usize>])>, known: Option<Option<usize>>, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<Packed<'_>, Error>
+    fn unpack_valid(&self, bytes: &[u8], wire: Option<&Arc<Vec<u8>>>, at: usize, hint: Option<(&[Option<usize>], &[Option<usize>])>, known: Option<Option<usize>>, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<Packed<'_>, Error>
         requires { specs.Valid self.now × specs.NativeSchema self.now × specs.Positive (specs.fixed self.now) × (specs.fixed_err self.now ≡ None) × elim hint [ None ↦ ⊤ | Some h ↦ specs.HintFor self.now h.0.now h.1.now ] × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] × elim known [ None ↦ ⊤ | Some w ↦ w ≡ specs.fixed self.now ] × elim plan [ None ↦ ⊤ | Some p ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) p.0.now) p.1 self.now ] }
         ensures { let ok = (specs.read_value self.now bytes.now).0 in let refusal = specs.pack_kind self.now bytes.now in let total = Refusal.pack_refusal self.now bytes.now in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) × (refusal ≡ None) × (total ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.Valid self.now → specs.Packable self.now → specs.decode_kind self.now bytes.now ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (specs.Valid self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (total ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
@@ -289,7 +288,7 @@ impl Schema {
     /// Lay out common variable leaves directly while decoding a parent's offsets.
     #[inline(always)]
     #[total]
-    fn packed_leaf(&self, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize) -> Option<Packed<'_>>
+    fn packed_leaf(&self, bytes: &[u8], wire: Option<&Arc<Vec<u8>>>, at: usize) -> Option<Packed<'_>>
         requires { (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] }
         ensures { elim result [ None ↦ ⊤ | Some r ↦ (specs.read_value self.now bytes.now).0 × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × (specs.fixed self.now ≡ None) × (specs.pack_kind self.now bytes.now ≡ None) ] }
     {
@@ -526,7 +525,7 @@ impl Schema {
     }
 
     #[total]
-    fn pack_sequence(&self, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, count: usize, early: bool, hint: Option<(&[Option<usize>], &[Option<usize>])>, iw: Option<Option<usize>>, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<(Bytes, Vec<(usize, Packed<'_>)>), Error>
+    fn pack_sequence(&self, bytes: &[u8], wire: Option<&Arc<Vec<u8>>>, at: usize, count: usize, early: bool, hint: Option<(&[Option<usize>], &[Option<usize>])>, iw: Option<Option<usize>>, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<(Bytes, Vec<(usize, Packed<'_>)>), Error>
         requires { specs.Valid self.now × specs.NativeSchema self.now × (length bytes.now < 2 ^ 32) × specs.Sized self.now bytes.now × specs.SequenceInput self.now count bytes.now × elim hint [ None ↦ ⊤ | Some h ↦ specs.Children self.now count × (h.0.now ≡ specs.field_widths self.now count) × specs.Frees self.now h.1.now ] × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] × elim iw [ None ↦ ⊤ | Some w ↦ (s : specs.Schema) → specs.Repeats self.now s → specs.fixed s ≡ w ] × elim plan [ None ↦ ⊤ | Some p ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) p.0.now) p.1 self.now ] }
         ensures { let ok = (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 in let refusal = specs.table_kind (specs.smaller_pack self.now) self.now bytes.now count early in elim result [ Ok r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in ok × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
@@ -669,7 +668,7 @@ impl Schema {
 
     /// The items of a list or vector of variable-size items, read straight from their offsets.
     #[total]
-    fn pack_list<'s>(&'s self, item: &'s Schema, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, count: usize, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<(Bytes, Vec<(usize, Packed<'s>)>), Error>
+    fn pack_list<'s>(&'s self, item: &'s Schema, bytes: &[u8], wire: Option<&Arc<Vec<u8>>>, at: usize, count: usize, plan: Option<(&[(usize, usize, usize)], usize)>) -> Result<(Bytes, Vec<(usize, Packed<'s>)>), Error>
         requires { specs.Valid self.now × specs.NativeSchema self.now × (length bytes.now < 2 ^ 32) × specs.Repeats self.now item.now × specs.Arity self.now count × (specs.fixed item.now ≡ None) × (0 < count) × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] × elim plan [ None ↦ ⊤ | Some p ↦ specs.PlanFor (map (λ x. (x.0, x.1, x.2)) p.0.now) p.1 self.now ] }
         ensures { let ok = (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 in let refusal = specs.table_kind (specs.smaller_pack self.now) self.now bytes.now count false in elim result [ Ok r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in ok × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.NativeSchema self.now → specs.Arity self.now count → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
     {
@@ -713,7 +712,7 @@ impl Schema {
     /// The variable children of a list's items when each is a container with an offset and then two fields,
     /// read in order until one is not such an item.
     #[total]
-    fn three_kids<'s>(&'s self, bytes: &[u8], wire: &Rc<Vec<u8>>, at: usize, count: usize) -> Rc<Vec<(usize, Packed<'s>)>>
+    fn three_kids<'s>(&'s self, bytes: &[u8], wire: &Arc<Vec<u8>>, at: usize, count: usize) -> Arc<Vec<(usize, Packed<'s>)>>
         requires { (at + length bytes.now < 2 ^ 32) × (at + length bytes.now ≤ length wire.now) × (bytes.now ≡ take (length bytes.now) (drop at wire.now)) × (4 * count ≤ length bytes.now) }
         ensures { (j : ℕ) (x : ℕ × specs.Record) → get_elem? result j ≡ Some x → specs.child self.now 0 ≡ Some x.1.kind }
     {
@@ -740,13 +739,13 @@ impl Schema {
                 }
             }
         }
-        Rc::new(kids)
+        Arc::new(kids)
     }
 
     /// An item that is a container with an offset and then two fields in place, whose variable child a list read
     /// before as `kids[j]`.
     #[total]
-    fn three_node<'s>(&'s self, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, hint: Option<(&[Option<usize>], &[Option<usize>])>, kids: Option<&Rc<Vec<(usize, Packed<'s>)>>>, j: usize) -> Option<Packed<'s>>
+    fn three_node<'s>(&'s self, bytes: &[u8], wire: Option<&Arc<Vec<u8>>>, at: usize, hint: Option<(&[Option<usize>], &[Option<usize>])>, kids: Option<&Arc<Vec<(usize, Packed<'s>)>>>, j: usize) -> Option<Packed<'s>>
         requires { specs.Valid self.now × (specs.fixed self.now ≡ None) × elim hint [ None ↦ ⊤ | Some h ↦ specs.HintFor self.now h.0.now h.1.now ] × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] × elim kids [ None ↦ ⊤ | Some ks ↦ (k : ℕ) (x : ℕ × specs.Record) → get_elem? ks.now k ≡ Some x → specs.child self.now 0 ≡ Some x.1.kind ] }
         ensures { elim result [ None ↦ ⊤ | Some r ↦ (specs.read_value self.now bytes.now).0 × (r.kind ≡ self.now) × (r.wire ≡ bytes.now) × (specs.fixed self.now ≡ None) × (specs.pack_kind self.now bytes.now ≡ None) ] }
     {
@@ -758,7 +757,7 @@ impl Schema {
                     if size >= fixed {
                         if let Ok(first) = crate::offset(bytes, 0) {
                             let (slot, kid) = &kids.as_slice()[j];
-                            if first == fixed && *slot == 0 && kid.fields.all.is_none() && Rc::ptr_eq(&kid.fixed_bytes.wire, wire)
+                            if first == fixed && *slot == 0 && kid.fields.all.is_none() && Arc::ptr_eq(&kid.fixed_bytes.wire, wire)
                                 && kid.fixed_bytes.start == at + fixed && kid.fixed_bytes.len == size - fixed {
                                 let bs = Bytes::shared(bytes.split_at(4).1.split_at(*a + *b).0, Some(wire), at + 4);
                                 return Some(Packed { schema: self, fixed_bytes: bs, fields: Kids::one(kids, j), size, tab: None });
@@ -772,7 +771,7 @@ impl Schema {
     }
 
     #[total]
-    fn pack_three(&self, bytes: &[u8], wire: Option<&Rc<Vec<u8>>>, at: usize, count: usize, early: bool, widths: &[Option<usize>], small: Option<[&[u8]; 3]>, hint: Option<(&[Option<usize>], &[Option<usize>])>) -> Option<(Bytes, Vec<(usize, Packed<'_>)>)>
+    fn pack_three(&self, bytes: &[u8], wire: Option<&Arc<Vec<u8>>>, at: usize, count: usize, early: bool, widths: &[Option<usize>], small: Option<[&[u8]; 3]>, hint: Option<(&[Option<usize>], &[Option<usize>])>) -> Option<(Bytes, Vec<(usize, Packed<'_>)>)>
         requires { specs.Valid self.now × (count ≤ length bytes.now) × (length bytes.now < 2 ^ 32) × (widths.now ≡ specs.field_widths self.now count) × (elim hint [ None ↦ ⊤ | Some h ↦ specs.Frees self.now h.1.now ]) × elim small [ None ↦ ⊤ | Some ps ↦ specs.AcceptFields (specs.widths widths.now) bytes.now × (map (λ x. x.now) ps ≡ specs.parse_fields (specs.widths widths.now) bytes.now) ] × (at + length bytes.now < 2 ^ 32) × elim wire [ None ↦ ⊤ | Some w ↦ (at + length bytes.now ≤ length w.now) × (bytes.now ≡ take (length bytes.now) (drop at w.now)) ] }
         ensures { elim result [ None ↦ ⊤ | Some r ↦ let fs : specs.Inserts = map (λ x. (x.0, x.1)) r.1 in (specs.read_sequence (specs.smaller_reads self.now) self.now bytes.now count).0 × specs.LayoutOK self.now bytes.now r.0 fs × (specs.sequence_layout self.now bytes.now count ≡ (r.0, fs)) × specs.InlineChildren self.now count × (specs.table_kind (specs.smaller_pack self.now) self.now bytes.now count early ≡ None) ] }
     {
@@ -1119,6 +1118,15 @@ impl Packed<'_> {
         let mut out = Vec::with_capacity(self.size);
         self.write(&mut out);
         out
+    }
+
+    /// The same bytes, added to the end of `out`.
+    #[total]
+    pub fn append(&self, out: &mut Vec<u8>)
+        ensures { out.new ≡ out.old ++ self.now.wire }
+    {
+        out.reserve(self.size);
+        self.write(out);
     }
 
     #[total]

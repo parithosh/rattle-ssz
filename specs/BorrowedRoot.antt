@@ -23,6 +23,9 @@ from package.Rattle.ssz.specs.Structs use mixed
 from package.Rattle.ssz.specs use bit_vector, bit_list, Progressive, boolean, unsigned, byte_vector, byte_list, union_of, compatible_union, no_fields, field, none_option, Ready
 from package.Rattle.ssz.specs.StructsBits use BitvectorBytes, BitlistBytes
 from package.Rattle.ssz.specs.StructsList use uniform_parts_read
+from package.Rattle.ssz.specs use Rows, row_trees, list_rows
+from native.List use length-eq-zero_iff, length-drop
+from native.Nat use suc-mul
 
 -- ---- a container's fields, as trees
 
@@ -265,6 +268,57 @@ list_basic_built s m w b p q r i j plain hit bytes ok bt a =
     let tree : tree_of (list_of s m) b ≡ mix_node (reduce_nodes (chunk_roots b) ((m + (32 / w - 1)) / (32 / w))) (item_count v) =
         rw (sh.1) (grind (sh.0, node, wire)) in
     subst (λ x. Builds p r j (root x)) (sym tree) mx
+
+-- ---- lists of fixed items, as the packed hasher's rows
+
+-- Rows that each read: they are `Rows`, and their row trees are the trees of what they read.
+pub rows_read : (s : Schema) (w n : ℕ) (b : List ℕ) → length b ≡ n * w → (uniform_reads s (rows w n b)).0 →
+    Rows s w n b × (row_trees s w n b ≡ uniform_trees s (uniform_reads s (rows w n b)).1)
+rows_read s w zero b size ok = (grind (length-eq-zero_iff b), refl)
+rows_read s w (suc n) b size ok =
+    let step = suc-mul n w in
+    let ih = rows_read s w n (drop w b) (grind (length-drop w b)) ok.1 in
+    ((grind, ok.0, ih.0), rw (ih.1) refl)
+
+-- A list of fixed items that reads is rows of their width, and its root is that of their row trees, reduced and mixed
+-- with their count.
+pub list_rows_built : (s : Schema) (m w : ℕ) (b : List ℕ) → Valid s → fixed s ≡ some w → 0 < w →
+    (read_value (list_of s m) b).0 → let n = length b / w in let v = (read_value (list_of s m) b).1 in
+    Rows s w n b × ((p q r : Schedule) (i j : Id) → basic s ≡ false →
+      Builds p q i (root (reduce_nodes (row_trees s w n b) m)) →
+      Adds q r j (pair (fetch (table q) i) (length_chunk (item_count v))) → Builds p r j (root (tree_of (list_of s m) b)))
+list_rows_built s m w b valid hit pos ok =
+    let n = length b / w in let v = (read_value (list_of s m) b).1 in
+    let rd = read_list_fixed s m w b valid hit pos in
+    let got = rd.0.0 ok in
+    let f = uniform_reads s (rows w n b) in
+    let eq : v ≡ sequence (values f.1) = rd.1 got.0 in
+    let size : length b ≡ n * w = (list_rows s m w n b valid hit got.0 refl).0 in
+    let rr = rows_read s w n b size got.1 in
+    let xs : seq_items v ≡ f.1 = subst (λ u. seq_items u ≡ f.1) (sym eq) (unvalues_values f.1) in
+    (rr.0, λ p q r i j plain bt a.
+        let sh = list_seq s m b ok in
+        let bt1 = subst (λ ts. Builds p q i (root (reduce_nodes ts m))) rr.1 bt in
+        let bt2 = subst (λ ys. Builds p q i (root (reduce_nodes (uniform_trees s ys) m))) (sym xs) bt1 in
+        let mx = mixed p q r i j (reduce_nodes (uniform_trees s (seq_items v)) m) (item_count v) bt2 a in
+        let node = list_node s m (seq_items v) plain sh.2 in
+        let tree : tree_of (list_of s m) b ≡ mix_node (reduce_nodes (uniform_trees s (seq_items v)) m) (item_count v) = rw (sh.1) (grind (sh.0, node)) in
+        subst (λ x. Builds p r j (root x)) (sym tree) mx)
+
+-- A list of fixed items that reads is rows of their width, whose row trees are its items' trees.
+pub list_row_trees : (s : Schema) (m w : ℕ) (b : List ℕ) → Valid s → fixed s ≡ some w → 0 < w →
+    (read_value (list_of s m) b).0 → let n = length b / w in
+    Rows s w n b × (row_trees s w n b ≡ uniform_trees s (seq_items (read_value (list_of s m) b).1))
+list_row_trees s m w b valid hit pos ok =
+    let n = length b / w in let v = (read_value (list_of s m) b).1 in
+    let rd = read_list_fixed s m w b valid hit pos in
+    let got = rd.0.0 ok in
+    let f = uniform_reads s (rows w n b) in
+    let eq : v ≡ sequence (values f.1) = rd.1 got.0 in
+    let size : length b ≡ n * w = (list_rows s m w n b valid hit got.0 refl).0 in
+    let rr = rows_read s w n b size got.1 in
+    let xs : seq_items v ≡ f.1 = subst (λ u. seq_items u ≡ f.1) (sym eq) (unvalues_values f.1) in
+    (rr.0, rr.1 ∙ ap (λ ys. uniform_trees s ys) (sym xs))
 
 pub vector_items_built : (s : Schema) (k : ℕ) (b : List ℕ) (p q r : Schedule) (refs : List Id) (i : Id) → basic s ≡ false →
     (read_value (vector_of s k) b).0 → let v = (read_value (vector_of s k) b).1 in

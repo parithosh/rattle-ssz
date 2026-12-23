@@ -127,3 +127,44 @@ To let the view root walk items of any `Kind`, the first impl block of `List` an
 | `Vector::len`, `Vector::as_bytes` | `T: At<'a>` | `T: Kind` |
 
 The signatures and contracts of these five are unchanged word for word. `tools/theorems.py` keys a contract by its impl header, so it lists all five as gone.
+
+## Cached states promise their lists' limits (branch proved-api, base origin/release)
+
+A cached `BeaconState`'s model was its SSZ value, which says nothing of the limits that its lists were made with. So no caller could prove that a decoded state's lists had room for an item, and `clone` and `hash_tree_root` could have changed a limit without breaking their contracts. The same holds for the four forks.
+
+The model is now `Cached.State` (specs/Cached.antt): the value (`Cached.plain`) and the list fields' limits in the order of the fields (`Cached.bounds`). Every contract that spoke of `self.now` as a value now says `Cached.plain self.now` and is otherwise in the same words. What is stronger:
+
+- **`ssz_decode`** and `read_at`: on `Ok`, the state's limits are those of the preset that was passed.
+- **`clone`, `hash_tree_root` and `settle`** keep their words, `copy ≡ old` and `self.new ≡ self.old`, which now cover the limits.
+- **`read_list`, `progressive_read_list` and `read_bytes`** (src/cached.rt, private to the crate) promise the limit they were given.
+
+`ssz_decode` has its promises in two clauses, `value` and `limits`, since a tactic loses sight of the limits beside the schema of 28 or more fields.
+
+`tools/theorems.py` against origin/release lists 20 names: the model, `ssz_encode`, `ssz_decode`, `root` and `hash_tree_root` of each fork's cached state.
+
+A state built by hand may still have other limits, as before: no contract asks for more. `src/contract_tests.rt` has a caller for each fork that decodes a state, clones it, takes its root and then proves that a vote fits. `List`, `ProgressiveList` and `Vector` promised their limits and lengths already.
+
+## Views: stronger contracts (audit-2)
+
+Every contract here says more than before; none says less. They close two gaps the audit found in the borrowed views.
+
+**A view now keeps the preset it was read under.** Before, an accessor or `get` promised the field's value under `result.minimal` but never that `result.minimal` was the view's own preset. A nested view under the other preset met the contract and had another root: for Fulu's withdrawals, limits 4 and 16, the empty list is the same value under both, and the two roots differ.
+
+`At<'a>` gains a ghost, `holds : Self → Bool → Type 0`: that a view holds preset `m`. It is `x.minimal ≡ m` for `List`, `Vector`, `View`, `Bytes`, `ByteList`, `BitVector` and `BitList`, `⊤` for `u64`, `u8`, `bool`, `[u8; N]` and `U256`, whose value no preset sets, and the inner list's for `Prog`.
+
+| Contract | Added to its ensures |
+| --- | --- |
+| `At::at` (trait, src/borrowed.rt) | `× holds result minimal` |
+| `View::field` (crate-private) | `× A-At.holds result self.now.minimal` |
+| `List::get`, `Vector::get` | in `Some x`: `× T-At.holds x self.now.minimal`, which for a list, vector, view or byte or bit view is `x.minimal ≡ self.now.minimal` |
+| Each generated accessor (src/borrowed/{deneb,electra,fulu,gloas}.rt) whose field the preset can set | `× (result.minimal ≡ self.now.minimal)`, or `result.inner.minimal` for a Gloas `Prog` |
+
+**Three public functions had no contract.** Each now has one.
+
+| Function (src/borrowed.rt) | New ensures |
+| --- | --- |
+| `U256::as_bytes` | `result.now ≡ self.now.bytes.now` |
+| `as_bytes` of `Bytes`, `ByteList`, `BitVector`, `BitList` (the `leaf_view!` macro) | `result.now ≡ self.now.bytes.now` |
+| `Prog::inner` | `result ≡ self.now.inner` |
+
+Every public function in src/borrowed.rt and the generated views now has an `ensures`. `tools/theorems.py` lists the changed contracts, and does not list the three new ones, which had no theorem before.

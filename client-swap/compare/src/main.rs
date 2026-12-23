@@ -1,10 +1,16 @@
-//! Lighthouse's types through rattle-ssz against the derived code, outside Lighthouse's own tests.
-//!   compare fuzz VECTORS SECONDS SEED   (RATTLE_SSZ=shadow) mutated spec vectors: both must accept or refuse alike
-//!   compare hash                        nanoseconds per hash of two nodes, theirs and ours
-//!   compare lists SECONDS SEED          our lists behind milhouse's interface against milhouse's own
-//!   compare cost                        the price of each list operation, ours and milhouse's
-//!   compare native block|state FILE     our own Fulu structs, without Lighthouse's types around them
-//!   compare time TYPE FILE              (RATTLE_SSZ=upstream|swap) decode, encode and root of one input
+//! Lighthouse's types with and without rattle-ssz. This program is built twice: here, against the Lighthouse that uses
+//! rattle-ssz, and in baseline/, against an unmodified one.
+//!
+//!   compare verdicts VECTORS ROUNDS SEED   what this build makes of the vectors and of changed copies; diff the two builds'
+//!   compare time TYPE FILE                 decode, encode and root of one input
+//!
+//! Only here:
+//!   compare hash                           nanoseconds per hash of two nodes, theirs and ours
+//!   compare lists SECONDS SEED             our lists behind milhouse's interface against milhouse's own
+//!   compare cost                           the price of each list operation, ours and milhouse's
+//!   compare native block|state FILE        our own Fulu structs, without Lighthouse's types around them
+
+#[cfg(feature = "ours")]
 mod lists;
 
 use rand::{Rng, SeedableRng, rngs::StdRng};
@@ -16,12 +22,14 @@ use std::time::{Duration, Instant};
 use tree_hash::TreeHash;
 use types::*;
 
-/// Decode, and if that works, encode and hash. Shadow mode compares inside each call.
-fn check<T: Decode + Encode + TreeHash>(bytes: &[u8]) -> bool {
-    let Ok(value) = T::from_ssz_bytes(bytes) else { return false };
-    assert!(value.as_ssz_bytes() == bytes, "an accepted input re-encodes differently");
-    value.tree_hash_root();
-    true
+/// Decode, and if that works, encode and hash: a digest of both, or nothing.
+fn check<T: Decode + Encode + TreeHash>(bytes: &[u8]) -> Option<u64> {
+    let value = T::from_ssz_bytes(bytes).ok()?;
+    let encoding = value.as_ssz_bytes();
+    assert!(encoding.len() == value.ssz_bytes_len());
+    let root = value.tree_hash_root();
+    let digest = |h: u64, b: &u8| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3);
+    Some(root.as_slice().iter().fold(encoding.iter().fold(0xcbf2_9ce4_8422_2325, digest), digest))
 }
 
 /// The median of the runs of `f` that fit in a second and a half, at least five.
@@ -59,7 +67,7 @@ fn time<T: Decode + Encode + TreeHash>(bytes: &[u8]) {
     println!("{} bytes: decode {decode:.1} us, encode {encode:.1} us, root {root:.1} us", bytes.len());
 }
 
-type Run = fn(&[u8]) -> bool;
+type Run = fn(&[u8]) -> Option<u64>;
 type Time = fn(&[u8]);
 
 macro_rules! table {
@@ -80,8 +88,27 @@ fn lookup<E: EthSpec>(fork: &str, name: &str) -> Option<(Run, Time)> {
         "DepositRequest" DepositRequest, "WithdrawalRequest" WithdrawalRequest,
         "ConsolidationRequest" ConsolidationRequest, "PendingDeposit" PendingDeposit,
         "PendingPartialWithdrawal" PendingPartialWithdrawal, "PendingConsolidation" PendingConsolidation,
-        "SyncAggregate" SyncAggregate<E>, "SyncCommittee" SyncCommittee<E>,);
+        "SyncAggregate" SyncAggregate<E>, "SyncCommittee" SyncCommittee<E>,
+        "ForkData" ForkData, "SigningData" SigningData, "HistoricalBatch" HistoricalBatch<E>,
+        "SyncCommitteeMessage" SyncCommitteeMessage, "SyncCommitteeContribution" SyncCommitteeContribution<E>,
+        "ContributionAndProof" ContributionAndProof<E>, "SignedContributionAndProof" SignedContributionAndProof<E>,
+        "SyncAggregatorSelectionData" SyncAggregatorSelectionData, "DepositMessage" DepositMessage,
+        "BlobIdentifier" BlobIdentifier, "DataColumnsByRootIdentifier" DataColumnsByRootIdentifier<E>,);
     shared.or_else(|| match fork {
+        "phase0" => table!((fork, name), E;
+            "Attestation" AttestationBase<E>, "BeaconBlockBody" BeaconBlockBodyBase<E>, "BeaconBlock" BeaconBlockBase<E>,
+            "SignedBeaconBlock" SignedBeaconBlockBase<E>, "BeaconState" BeaconStateBase<E>,),
+        "altair" => table!((fork, name), E;
+            "BeaconBlockBody" BeaconBlockBodyAltair<E>, "BeaconBlock" BeaconBlockAltair<E>,
+            "SignedBeaconBlock" SignedBeaconBlockAltair<E>, "BeaconState" BeaconStateAltair<E>,),
+        "bellatrix" => table!((fork, name), E;
+            "ExecutionPayload" ExecutionPayloadBellatrix<E>, "BeaconBlockBody" BeaconBlockBodyBellatrix<E>,
+            "BeaconBlock" BeaconBlockBellatrix<E>, "SignedBeaconBlock" SignedBeaconBlockBellatrix<E>,
+            "BeaconState" BeaconStateBellatrix<E>,),
+        "capella" => table!((fork, name), E;
+            "ExecutionPayload" ExecutionPayloadCapella<E>, "BeaconBlockBody" BeaconBlockBodyCapella<E>,
+            "BeaconBlock" BeaconBlockCapella<E>, "SignedBeaconBlock" SignedBeaconBlockCapella<E>,
+            "BeaconState" BeaconStateCapella<E>,),
         "deneb" => table!((fork, name), E;
             "Attestation" AttestationBase<E>, "IndexedAttestation" IndexedAttestationBase<E>,
             "AttesterSlashing" AttesterSlashingBase<E>, "ExecutionPayload" ExecutionPayloadDeneb<E>,
@@ -134,7 +161,7 @@ fn cases(root: &Path) -> Vec<Case> {
         v
     };
     for preset in ["mainnet", "minimal"] {
-        for fork in ["deneb", "electra", "fulu"] {
+        for fork in ["phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu"] {
             for ty in dirs(&root.join(preset).join(fork).join("ssz_static")) {
                 let name = ty.file_name().unwrap().to_string_lossy().into_owned();
                 let Some((run, _)) = runner(preset, fork, &name) else { continue };
@@ -191,42 +218,41 @@ fn mutate(rng: &mut StdRng, bytes: &mut Vec<u8>, other: &[u8], on: &[bool]) {
     }
 }
 
-fn fuzz(root: &Path, seconds: u64, seed: u64) {
+/// What this build makes of the vectors and of changed copies of them: a line to each input, with whether it decodes and
+/// a digest of the encoding and the root. The builds with and without rattle-ssz must print the same.
+fn verdicts(root: &Path, rounds: usize, seed: u64) {
     let cases = cases(root);
     let mut rng = StdRng::seed_from_u64(seed);
-    let mut valid = 0;
-    for case in &cases {
-        assert!((case.run)(&read(&case.path)), "{} refused", case.path.display());
-        valid += 1;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let mut say = |label: &str, what: std::fmt::Arguments, run: Run, bytes: &[u8]| {
+        let seen = catch_unwind(AssertUnwindSafe(|| run(bytes)));
+        use std::io::Write;
+        match seen {
+            Ok(Some(d)) => writeln!(out, "{label} {what} accepted {d:016x}"),
+            Ok(None) => writeln!(out, "{label} {what} refused"),
+            Err(_) => writeln!(out, "{label} {what} PANIC"),
+        }.unwrap();
+    };
+    for (i, case) in cases.iter().enumerate() {
+        say(&case.label, format_args!("{i}"), case.run, &read(&case.path));
     }
-    println!("{valid} unmodified vectors agree");
-    let mut seen: std::collections::BTreeMap<&str, (u64, u64)> = Default::default();
-    let start = Instant::now();
-    while start.elapsed().as_secs() < seconds {
-        let case = &cases[rng.random_range(0..cases.len())];
+    for round in 0..rounds {
+        let i = rng.random_range(0..cases.len());
+        let case = &cases[i];
         let base = read(&case.path);
         let other = read(&cases[rng.random_range(0..cases.len())].path);
-        for _ in 0..if base.len() > 100_000 { 4 } else { 100 } {
+        for k in 0..if base.len() > 100_000 { 2 } else { 50 } {
             // Swarm testing: each test draws from its own half of the features.
             let on: Vec<bool> = FEATURES.iter().map(|_| rng.random()).collect();
             let mut bytes = base.clone();
             mutate(&mut rng, &mut bytes, &other, &on);
-            let ok = catch_unwind(AssertUnwindSafe(|| (case.run)(&bytes))).unwrap_or_else(|_| {
-                std::fs::write("/tmp/fuzz-failure.ssz", &bytes).unwrap();
-                let on: Vec<_> = FEATURES.iter().zip(&on).filter(|x| *x.1).map(|x| x.0).collect();
-                panic!("{} from {}, seed {seed}, features {on:?}: /tmp/fuzz-failure.ssz", case.label, case.path.display())
-            });
-            let count = seen.entry(&case.label).or_default();
-            if ok { count.0 += 1 } else { count.1 += 1 }
+            let set: String = on.iter().map(|x| if *x { '1' } else { '0' }).collect();
+            say(&case.label, format_args!("{i} round {round}.{k} features {set}"), case.run, &bytes);
         }
     }
-    for (label, (accepted, refused)) in &seen {
-        println!("{label}: {accepted} accepted, {refused} refused");
-    }
-    let (a, r) = seen.values().fold((0, 0), |t, c| (t.0 + c.0, t.1 + c.1));
-    println!("seed {seed}: {} mutated inputs over {} types agree: {a} accepted by both, {r} refused by both", a + r, seen.len());
 }
 
+#[cfg(feature = "ours")]
 /// Lighthouse hashes one pair at a time; ours has that, and a path that hashes a tree's pairs in batches.
 fn hash() {
     use rattle_ssz::hashing::{PairHash, Sha256};
@@ -253,6 +279,7 @@ fn hash() {
 }
 
 /// Decode, encode and root of one of our structs.
+#[cfg(feature = "ours")]
 macro_rules! native {
     ($t:ty, $bytes:expr) => {{
         let bytes: &[u8] = $bytes;
@@ -274,11 +301,16 @@ macro_rules! native {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["fuzz", root, seconds, seed] => fuzz(Path::new(root), seconds.parse().unwrap(), seed.parse().unwrap()),
+        ["verdicts", root, rounds, seed] => verdicts(Path::new(root), rounds.parse().unwrap(), seed.parse().unwrap()),
+        #[cfg(feature = "ours")]
         ["lists", seconds, seed] => lists::fuzz(seconds.parse().unwrap(), seed.parse().unwrap()),
+        #[cfg(feature = "ours")]
         ["cost"] => lists::cost(),
+        #[cfg(feature = "ours")]
         ["hash"] => hash(),
+        #[cfg(feature = "ours")]
         ["native", "block", file] => native!(rattle_ssz::structs::fulu::SignedBeaconBlock, &read(Path::new(file))),
+        #[cfg(feature = "ours")]
         ["native", _, file] => native!(rattle_ssz::structs::fulu::BeaconState, &read(Path::new(file))),
         ["time", ty, file] => {
             let mut parts = ty.split('/');
@@ -286,6 +318,6 @@ fn main() {
             let (_, time) = runner(next(), next(), next()).expect("a type we cover");
             time(&read(Path::new(file)));
         }
-        _ => panic!("compare fuzz VECTORS SECONDS SEED | compare lists SECONDS SEED | compare cost | compare hash | compare native block|state FILE | compare time preset/fork/Type FILE"),
+        _ => panic!("see the top of main.rs"),
     }
 }
