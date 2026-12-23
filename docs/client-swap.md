@@ -70,8 +70,8 @@ byte the unmodified client's.
 
 Another run, before the derives and with the same lists, covered the rest of the node. Lighthouse's `store` and `network`
 tests pass. One `beacon_chain` test fails, because it expects a write to a list to wait until it is applied, and ours
-applies at once. Without that one check it passes. Two nodes, one plain and one on our lists, follow the Hoodi testnet
-with equal block and state roots.
+applies at once. Without that one check it passes. Two nodes, one plain and one on our lists, followed
+mainnet and the Hoodi testnet with equal block and state roots.
 
 Not run: those three suites and the nodes with the derives, the other five compliance groups, and the minimal preset
 with real signatures.
