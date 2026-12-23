@@ -2,6 +2,292 @@
 
 use super::{Case, check};
 
+pub mod phase0_minimal {
+    use super::super::*;
+    #[allow(unused_imports)]
+    pub use super::deneb_minimal::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, Fork, Validator, ForkData, SigningData, DepositMessage, Eth1Block, AggregateAndProof, SignedAggregateAndProof};
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlockBody { pub f0: [u8; 96], pub f1: Eth1Data, pub f2: [u8; 32], pub f3: List<ProposerSlashing, 16>, pub f4: List<AttesterSlashing, 2>, pub f5: List<Attestation, 128>, pub f6: List<Deposit, 16>, pub f7: List<SignedVoluntaryExit, 16> }
+    impl Make for BeaconBlockBody { fn make(r: &mut Rng) -> Self { BeaconBlockBody { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlock { pub f0: u64, pub f1: u64, pub f2: [u8; 32], pub f3: [u8; 32], pub f4: BeaconBlockBody }
+    impl Make for BeaconBlock { fn make(r: &mut Rng) -> Self { BeaconBlock { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct SignedBeaconBlock { pub f0: BeaconBlock, pub f1: [u8; 96] }
+    impl Make for SignedBeaconBlock { fn make(r: &mut Rng) -> Self { SignedBeaconBlock { f0: Make::make(r), f1: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct PendingAttestation { pub f0: ssz::BitList<typenum::U2048>, pub f1: AttestationData, pub f2: u64, pub f3: u64 }
+    impl Make for PendingAttestation { fn make(r: &mut Rng) -> Self { PendingAttestation { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconState { pub f0: u64, pub f1: [u8; 32], pub f2: u64, pub f3: Fork, pub f4: BeaconBlockHeader, pub f5: Vector<[u8; 32], 64>, pub f6: Vector<[u8; 32], 64>, pub f7: List<[u8; 32], 16777216>, pub f8: Eth1Data, pub f9: List<Eth1Data, 32>, pub f10: u64, pub f11: List<Validator, 1099511627776>, pub f12: List<u64, 1099511627776>, pub f13: Vector<[u8; 32], 64>, pub f14: Vector<u64, 64>, pub f15: List<PendingAttestation, 1024>, pub f16: List<PendingAttestation, 1024>, pub f17: ssz::BitVector<typenum::U4>, pub f18: Checkpoint, pub f19: Checkpoint, pub f20: Checkpoint }
+    impl Make for BeaconState { fn make(r: &mut Rng) -> Self { BeaconState { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r), f15: Make::make(r), f16: Make::make(r), f17: Make::make(r), f18: Make::make(r), f19: Make::make(r), f20: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct HistoricalBatch { pub f0: Vector<[u8; 32], 64>, pub f1: Vector<[u8; 32], 64> }
+    impl Make for HistoricalBatch { fn make(r: &mut Rng) -> Self { HistoricalBatch { f0: Make::make(r), f1: Make::make(r) } } }
+}
+pub mod phase0_mainnet {
+    use super::super::*;
+    #[allow(unused_imports)]
+    pub use super::deneb_mainnet::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, Fork, Validator, ForkData, SigningData, DepositMessage, Eth1Block, AggregateAndProof, SignedAggregateAndProof};
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlockBody { pub f0: [u8; 96], pub f1: Eth1Data, pub f2: [u8; 32], pub f3: List<ProposerSlashing, 16>, pub f4: List<AttesterSlashing, 2>, pub f5: List<Attestation, 128>, pub f6: List<Deposit, 16>, pub f7: List<SignedVoluntaryExit, 16> }
+    impl Make for BeaconBlockBody { fn make(r: &mut Rng) -> Self { BeaconBlockBody { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlock { pub f0: u64, pub f1: u64, pub f2: [u8; 32], pub f3: [u8; 32], pub f4: BeaconBlockBody }
+    impl Make for BeaconBlock { fn make(r: &mut Rng) -> Self { BeaconBlock { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct SignedBeaconBlock { pub f0: BeaconBlock, pub f1: [u8; 96] }
+    impl Make for SignedBeaconBlock { fn make(r: &mut Rng) -> Self { SignedBeaconBlock { f0: Make::make(r), f1: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct PendingAttestation { pub f0: ssz::BitList<typenum::U2048>, pub f1: AttestationData, pub f2: u64, pub f3: u64 }
+    impl Make for PendingAttestation { fn make(r: &mut Rng) -> Self { PendingAttestation { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconState { pub f0: u64, pub f1: [u8; 32], pub f2: u64, pub f3: Fork, pub f4: BeaconBlockHeader, pub f5: Vector<[u8; 32], 8192>, pub f6: Vector<[u8; 32], 8192>, pub f7: List<[u8; 32], 16777216>, pub f8: Eth1Data, pub f9: List<Eth1Data, 2048>, pub f10: u64, pub f11: List<Validator, 1099511627776>, pub f12: List<u64, 1099511627776>, pub f13: Vector<[u8; 32], 65536>, pub f14: Vector<u64, 8192>, pub f15: List<PendingAttestation, 4096>, pub f16: List<PendingAttestation, 4096>, pub f17: ssz::BitVector<typenum::U4>, pub f18: Checkpoint, pub f19: Checkpoint, pub f20: Checkpoint }
+    impl Make for BeaconState { fn make(r: &mut Rng) -> Self { BeaconState { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r), f15: Make::make(r), f16: Make::make(r), f17: Make::make(r), f18: Make::make(r), f19: Make::make(r), f20: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct HistoricalBatch { pub f0: Vector<[u8; 32], 8192>, pub f1: Vector<[u8; 32], 8192> }
+    impl Make for HistoricalBatch { fn make(r: &mut Rng) -> Self { HistoricalBatch { f0: Make::make(r), f1: Make::make(r) } } }
+}
+pub mod altair_minimal {
+    use super::super::*;
+    #[allow(unused_imports)]
+    pub use super::deneb_minimal::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, SyncAggregate, Fork, Validator, SyncCommittee, ForkData, SigningData, DepositMessage, Eth1Block, AggregateAndProof, SignedAggregateAndProof, SyncCommitteeMessage, SyncCommitteeContribution, ContributionAndProof, SignedContributionAndProof, SyncAggregatorSelectionData};
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlockBody { pub f0: [u8; 96], pub f1: Eth1Data, pub f2: [u8; 32], pub f3: List<ProposerSlashing, 16>, pub f4: List<AttesterSlashing, 2>, pub f5: List<Attestation, 128>, pub f6: List<Deposit, 16>, pub f7: List<SignedVoluntaryExit, 16>, pub f8: SyncAggregate }
+    impl Make for BeaconBlockBody { fn make(r: &mut Rng) -> Self { BeaconBlockBody { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlock { pub f0: u64, pub f1: u64, pub f2: [u8; 32], pub f3: [u8; 32], pub f4: BeaconBlockBody }
+    impl Make for BeaconBlock { fn make(r: &mut Rng) -> Self { BeaconBlock { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct SignedBeaconBlock { pub f0: BeaconBlock, pub f1: [u8; 96] }
+    impl Make for SignedBeaconBlock { fn make(r: &mut Rng) -> Self { SignedBeaconBlock { f0: Make::make(r), f1: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconState { pub f0: u64, pub f1: [u8; 32], pub f2: u64, pub f3: Fork, pub f4: BeaconBlockHeader, pub f5: Vector<[u8; 32], 64>, pub f6: Vector<[u8; 32], 64>, pub f7: List<[u8; 32], 16777216>, pub f8: Eth1Data, pub f9: List<Eth1Data, 32>, pub f10: u64, pub f11: List<Validator, 1099511627776>, pub f12: List<u64, 1099511627776>, pub f13: Vector<[u8; 32], 64>, pub f14: Vector<u64, 64>, pub f15: List<u8, 1099511627776>, pub f16: List<u8, 1099511627776>, pub f17: ssz::BitVector<typenum::U4>, pub f18: Checkpoint, pub f19: Checkpoint, pub f20: Checkpoint, pub f21: List<u64, 1099511627776>, pub f22: SyncCommittee, pub f23: SyncCommittee }
+    impl Make for BeaconState { fn make(r: &mut Rng) -> Self { BeaconState { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r), f15: Make::make(r), f16: Make::make(r), f17: Make::make(r), f18: Make::make(r), f19: Make::make(r), f20: Make::make(r), f21: Make::make(r), f22: Make::make(r), f23: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientHeader { pub f0: BeaconBlockHeader }
+    impl Make for LightClientHeader { fn make(r: &mut Rng) -> Self { LightClientHeader { f0: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientBootstrap { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5> }
+    impl Make for LightClientBootstrap { fn make(r: &mut Rng) -> Self { LightClientBootstrap { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientUpdate { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5>, pub f3: LightClientHeader, pub f4: Vector<[u8; 32], 6>, pub f5: SyncAggregate, pub f6: u64 }
+    impl Make for LightClientUpdate { fn make(r: &mut Rng) -> Self { LightClientUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientFinalityUpdate { pub f0: LightClientHeader, pub f1: LightClientHeader, pub f2: Vector<[u8; 32], 6>, pub f3: SyncAggregate, pub f4: u64 }
+    impl Make for LightClientFinalityUpdate { fn make(r: &mut Rng) -> Self { LightClientFinalityUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientOptimisticUpdate { pub f0: LightClientHeader, pub f1: SyncAggregate, pub f2: u64 }
+    impl Make for LightClientOptimisticUpdate { fn make(r: &mut Rng) -> Self { LightClientOptimisticUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct HistoricalBatch { pub f0: Vector<[u8; 32], 64>, pub f1: Vector<[u8; 32], 64> }
+    impl Make for HistoricalBatch { fn make(r: &mut Rng) -> Self { HistoricalBatch { f0: Make::make(r), f1: Make::make(r) } } }
+}
+pub mod altair_mainnet {
+    use super::super::*;
+    #[allow(unused_imports)]
+    pub use super::deneb_mainnet::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, SyncAggregate, Fork, Validator, SyncCommittee, ForkData, SigningData, DepositMessage, Eth1Block, AggregateAndProof, SignedAggregateAndProof, SyncCommitteeMessage, SyncCommitteeContribution, ContributionAndProof, SignedContributionAndProof, SyncAggregatorSelectionData};
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlockBody { pub f0: [u8; 96], pub f1: Eth1Data, pub f2: [u8; 32], pub f3: List<ProposerSlashing, 16>, pub f4: List<AttesterSlashing, 2>, pub f5: List<Attestation, 128>, pub f6: List<Deposit, 16>, pub f7: List<SignedVoluntaryExit, 16>, pub f8: SyncAggregate }
+    impl Make for BeaconBlockBody { fn make(r: &mut Rng) -> Self { BeaconBlockBody { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlock { pub f0: u64, pub f1: u64, pub f2: [u8; 32], pub f3: [u8; 32], pub f4: BeaconBlockBody }
+    impl Make for BeaconBlock { fn make(r: &mut Rng) -> Self { BeaconBlock { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct SignedBeaconBlock { pub f0: BeaconBlock, pub f1: [u8; 96] }
+    impl Make for SignedBeaconBlock { fn make(r: &mut Rng) -> Self { SignedBeaconBlock { f0: Make::make(r), f1: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconState { pub f0: u64, pub f1: [u8; 32], pub f2: u64, pub f3: Fork, pub f4: BeaconBlockHeader, pub f5: Vector<[u8; 32], 8192>, pub f6: Vector<[u8; 32], 8192>, pub f7: List<[u8; 32], 16777216>, pub f8: Eth1Data, pub f9: List<Eth1Data, 2048>, pub f10: u64, pub f11: List<Validator, 1099511627776>, pub f12: List<u64, 1099511627776>, pub f13: Vector<[u8; 32], 65536>, pub f14: Vector<u64, 8192>, pub f15: List<u8, 1099511627776>, pub f16: List<u8, 1099511627776>, pub f17: ssz::BitVector<typenum::U4>, pub f18: Checkpoint, pub f19: Checkpoint, pub f20: Checkpoint, pub f21: List<u64, 1099511627776>, pub f22: SyncCommittee, pub f23: SyncCommittee }
+    impl Make for BeaconState { fn make(r: &mut Rng) -> Self { BeaconState { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r), f15: Make::make(r), f16: Make::make(r), f17: Make::make(r), f18: Make::make(r), f19: Make::make(r), f20: Make::make(r), f21: Make::make(r), f22: Make::make(r), f23: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientHeader { pub f0: BeaconBlockHeader }
+    impl Make for LightClientHeader { fn make(r: &mut Rng) -> Self { LightClientHeader { f0: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientBootstrap { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5> }
+    impl Make for LightClientBootstrap { fn make(r: &mut Rng) -> Self { LightClientBootstrap { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientUpdate { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5>, pub f3: LightClientHeader, pub f4: Vector<[u8; 32], 6>, pub f5: SyncAggregate, pub f6: u64 }
+    impl Make for LightClientUpdate { fn make(r: &mut Rng) -> Self { LightClientUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientFinalityUpdate { pub f0: LightClientHeader, pub f1: LightClientHeader, pub f2: Vector<[u8; 32], 6>, pub f3: SyncAggregate, pub f4: u64 }
+    impl Make for LightClientFinalityUpdate { fn make(r: &mut Rng) -> Self { LightClientFinalityUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientOptimisticUpdate { pub f0: LightClientHeader, pub f1: SyncAggregate, pub f2: u64 }
+    impl Make for LightClientOptimisticUpdate { fn make(r: &mut Rng) -> Self { LightClientOptimisticUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct HistoricalBatch { pub f0: Vector<[u8; 32], 8192>, pub f1: Vector<[u8; 32], 8192> }
+    impl Make for HistoricalBatch { fn make(r: &mut Rng) -> Self { HistoricalBatch { f0: Make::make(r), f1: Make::make(r) } } }
+}
+pub mod bellatrix_minimal {
+    use super::super::*;
+    #[allow(unused_imports)]
+    pub use super::deneb_minimal::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, SyncAggregate, Fork, Validator, SyncCommittee, ForkData, SigningData, DepositMessage, Eth1Block, PowBlock, AggregateAndProof, SignedAggregateAndProof, SyncCommitteeMessage, SyncCommitteeContribution, ContributionAndProof, SignedContributionAndProof, SyncAggregatorSelectionData};
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct ExecutionPayload { pub f0: [u8; 32], pub f1: [u8; 20], pub f2: [u8; 32], pub f3: [u8; 32], pub f4: [u8; 256], pub f5: [u8; 32], pub f6: u64, pub f7: u64, pub f8: u64, pub f9: u64, pub f10: List<u8, 32>, pub f11: U256, pub f12: [u8; 32], pub f13: List<List<u8, 1073741824>, 1048576> }
+    impl Make for ExecutionPayload { fn make(r: &mut Rng) -> Self { ExecutionPayload { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlockBody { pub f0: [u8; 96], pub f1: Eth1Data, pub f2: [u8; 32], pub f3: List<ProposerSlashing, 16>, pub f4: List<AttesterSlashing, 2>, pub f5: List<Attestation, 128>, pub f6: List<Deposit, 16>, pub f7: List<SignedVoluntaryExit, 16>, pub f8: SyncAggregate, pub f9: ExecutionPayload }
+    impl Make for BeaconBlockBody { fn make(r: &mut Rng) -> Self { BeaconBlockBody { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlock { pub f0: u64, pub f1: u64, pub f2: [u8; 32], pub f3: [u8; 32], pub f4: BeaconBlockBody }
+    impl Make for BeaconBlock { fn make(r: &mut Rng) -> Self { BeaconBlock { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct SignedBeaconBlock { pub f0: BeaconBlock, pub f1: [u8; 96] }
+    impl Make for SignedBeaconBlock { fn make(r: &mut Rng) -> Self { SignedBeaconBlock { f0: Make::make(r), f1: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct ExecutionPayloadHeader { pub f0: [u8; 32], pub f1: [u8; 20], pub f2: [u8; 32], pub f3: [u8; 32], pub f4: [u8; 256], pub f5: [u8; 32], pub f6: u64, pub f7: u64, pub f8: u64, pub f9: u64, pub f10: List<u8, 32>, pub f11: U256, pub f12: [u8; 32], pub f13: [u8; 32] }
+    impl Make for ExecutionPayloadHeader { fn make(r: &mut Rng) -> Self { ExecutionPayloadHeader { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconState { pub f0: u64, pub f1: [u8; 32], pub f2: u64, pub f3: Fork, pub f4: BeaconBlockHeader, pub f5: Vector<[u8; 32], 64>, pub f6: Vector<[u8; 32], 64>, pub f7: List<[u8; 32], 16777216>, pub f8: Eth1Data, pub f9: List<Eth1Data, 32>, pub f10: u64, pub f11: List<Validator, 1099511627776>, pub f12: List<u64, 1099511627776>, pub f13: Vector<[u8; 32], 64>, pub f14: Vector<u64, 64>, pub f15: List<u8, 1099511627776>, pub f16: List<u8, 1099511627776>, pub f17: ssz::BitVector<typenum::U4>, pub f18: Checkpoint, pub f19: Checkpoint, pub f20: Checkpoint, pub f21: List<u64, 1099511627776>, pub f22: SyncCommittee, pub f23: SyncCommittee, pub f24: ExecutionPayloadHeader }
+    impl Make for BeaconState { fn make(r: &mut Rng) -> Self { BeaconState { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r), f15: Make::make(r), f16: Make::make(r), f17: Make::make(r), f18: Make::make(r), f19: Make::make(r), f20: Make::make(r), f21: Make::make(r), f22: Make::make(r), f23: Make::make(r), f24: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientHeader { pub f0: BeaconBlockHeader }
+    impl Make for LightClientHeader { fn make(r: &mut Rng) -> Self { LightClientHeader { f0: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientBootstrap { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5> }
+    impl Make for LightClientBootstrap { fn make(r: &mut Rng) -> Self { LightClientBootstrap { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientUpdate { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5>, pub f3: LightClientHeader, pub f4: Vector<[u8; 32], 6>, pub f5: SyncAggregate, pub f6: u64 }
+    impl Make for LightClientUpdate { fn make(r: &mut Rng) -> Self { LightClientUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientFinalityUpdate { pub f0: LightClientHeader, pub f1: LightClientHeader, pub f2: Vector<[u8; 32], 6>, pub f3: SyncAggregate, pub f4: u64 }
+    impl Make for LightClientFinalityUpdate { fn make(r: &mut Rng) -> Self { LightClientFinalityUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientOptimisticUpdate { pub f0: LightClientHeader, pub f1: SyncAggregate, pub f2: u64 }
+    impl Make for LightClientOptimisticUpdate { fn make(r: &mut Rng) -> Self { LightClientOptimisticUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct HistoricalBatch { pub f0: Vector<[u8; 32], 64>, pub f1: Vector<[u8; 32], 64> }
+    impl Make for HistoricalBatch { fn make(r: &mut Rng) -> Self { HistoricalBatch { f0: Make::make(r), f1: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct NewPayloadRequest { pub f0: ExecutionPayload }
+    impl Make for NewPayloadRequest { fn make(r: &mut Rng) -> Self { NewPayloadRequest { f0: Make::make(r) } } }
+}
+pub mod bellatrix_mainnet {
+    use super::super::*;
+    #[allow(unused_imports)]
+    pub use super::deneb_mainnet::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, SyncAggregate, Fork, Validator, SyncCommittee, ForkData, SigningData, DepositMessage, Eth1Block, PowBlock, AggregateAndProof, SignedAggregateAndProof, SyncCommitteeMessage, SyncCommitteeContribution, ContributionAndProof, SignedContributionAndProof, SyncAggregatorSelectionData};
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct ExecutionPayload { pub f0: [u8; 32], pub f1: [u8; 20], pub f2: [u8; 32], pub f3: [u8; 32], pub f4: [u8; 256], pub f5: [u8; 32], pub f6: u64, pub f7: u64, pub f8: u64, pub f9: u64, pub f10: List<u8, 32>, pub f11: U256, pub f12: [u8; 32], pub f13: List<List<u8, 1073741824>, 1048576> }
+    impl Make for ExecutionPayload { fn make(r: &mut Rng) -> Self { ExecutionPayload { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlockBody { pub f0: [u8; 96], pub f1: Eth1Data, pub f2: [u8; 32], pub f3: List<ProposerSlashing, 16>, pub f4: List<AttesterSlashing, 2>, pub f5: List<Attestation, 128>, pub f6: List<Deposit, 16>, pub f7: List<SignedVoluntaryExit, 16>, pub f8: SyncAggregate, pub f9: ExecutionPayload }
+    impl Make for BeaconBlockBody { fn make(r: &mut Rng) -> Self { BeaconBlockBody { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlock { pub f0: u64, pub f1: u64, pub f2: [u8; 32], pub f3: [u8; 32], pub f4: BeaconBlockBody }
+    impl Make for BeaconBlock { fn make(r: &mut Rng) -> Self { BeaconBlock { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct SignedBeaconBlock { pub f0: BeaconBlock, pub f1: [u8; 96] }
+    impl Make for SignedBeaconBlock { fn make(r: &mut Rng) -> Self { SignedBeaconBlock { f0: Make::make(r), f1: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct ExecutionPayloadHeader { pub f0: [u8; 32], pub f1: [u8; 20], pub f2: [u8; 32], pub f3: [u8; 32], pub f4: [u8; 256], pub f5: [u8; 32], pub f6: u64, pub f7: u64, pub f8: u64, pub f9: u64, pub f10: List<u8, 32>, pub f11: U256, pub f12: [u8; 32], pub f13: [u8; 32] }
+    impl Make for ExecutionPayloadHeader { fn make(r: &mut Rng) -> Self { ExecutionPayloadHeader { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconState { pub f0: u64, pub f1: [u8; 32], pub f2: u64, pub f3: Fork, pub f4: BeaconBlockHeader, pub f5: Vector<[u8; 32], 8192>, pub f6: Vector<[u8; 32], 8192>, pub f7: List<[u8; 32], 16777216>, pub f8: Eth1Data, pub f9: List<Eth1Data, 2048>, pub f10: u64, pub f11: List<Validator, 1099511627776>, pub f12: List<u64, 1099511627776>, pub f13: Vector<[u8; 32], 65536>, pub f14: Vector<u64, 8192>, pub f15: List<u8, 1099511627776>, pub f16: List<u8, 1099511627776>, pub f17: ssz::BitVector<typenum::U4>, pub f18: Checkpoint, pub f19: Checkpoint, pub f20: Checkpoint, pub f21: List<u64, 1099511627776>, pub f22: SyncCommittee, pub f23: SyncCommittee, pub f24: ExecutionPayloadHeader }
+    impl Make for BeaconState { fn make(r: &mut Rng) -> Self { BeaconState { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r), f15: Make::make(r), f16: Make::make(r), f17: Make::make(r), f18: Make::make(r), f19: Make::make(r), f20: Make::make(r), f21: Make::make(r), f22: Make::make(r), f23: Make::make(r), f24: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientHeader { pub f0: BeaconBlockHeader }
+    impl Make for LightClientHeader { fn make(r: &mut Rng) -> Self { LightClientHeader { f0: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientBootstrap { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5> }
+    impl Make for LightClientBootstrap { fn make(r: &mut Rng) -> Self { LightClientBootstrap { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientUpdate { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5>, pub f3: LightClientHeader, pub f4: Vector<[u8; 32], 6>, pub f5: SyncAggregate, pub f6: u64 }
+    impl Make for LightClientUpdate { fn make(r: &mut Rng) -> Self { LightClientUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientFinalityUpdate { pub f0: LightClientHeader, pub f1: LightClientHeader, pub f2: Vector<[u8; 32], 6>, pub f3: SyncAggregate, pub f4: u64 }
+    impl Make for LightClientFinalityUpdate { fn make(r: &mut Rng) -> Self { LightClientFinalityUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientOptimisticUpdate { pub f0: LightClientHeader, pub f1: SyncAggregate, pub f2: u64 }
+    impl Make for LightClientOptimisticUpdate { fn make(r: &mut Rng) -> Self { LightClientOptimisticUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct HistoricalBatch { pub f0: Vector<[u8; 32], 8192>, pub f1: Vector<[u8; 32], 8192> }
+    impl Make for HistoricalBatch { fn make(r: &mut Rng) -> Self { HistoricalBatch { f0: Make::make(r), f1: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct NewPayloadRequest { pub f0: ExecutionPayload }
+    impl Make for NewPayloadRequest { fn make(r: &mut Rng) -> Self { NewPayloadRequest { f0: Make::make(r) } } }
+}
+pub mod capella_minimal {
+    use super::super::*;
+    #[allow(unused_imports)]
+    pub use super::deneb_minimal::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, SyncAggregate, Withdrawal, BLSToExecutionChange, SignedBLSToExecutionChange, Fork, Validator, SyncCommittee, HistoricalSummary, ForkData, SigningData, DepositMessage, Eth1Block, PowBlock, AggregateAndProof, SignedAggregateAndProof, SyncCommitteeMessage, SyncCommitteeContribution, ContributionAndProof, SignedContributionAndProof, SyncAggregatorSelectionData};
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct ExecutionPayload { pub f0: [u8; 32], pub f1: [u8; 20], pub f2: [u8; 32], pub f3: [u8; 32], pub f4: [u8; 256], pub f5: [u8; 32], pub f6: u64, pub f7: u64, pub f8: u64, pub f9: u64, pub f10: List<u8, 32>, pub f11: U256, pub f12: [u8; 32], pub f13: List<List<u8, 1073741824>, 1048576>, pub f14: List<Withdrawal, 4> }
+    impl Make for ExecutionPayload { fn make(r: &mut Rng) -> Self { ExecutionPayload { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlockBody { pub f0: [u8; 96], pub f1: Eth1Data, pub f2: [u8; 32], pub f3: List<ProposerSlashing, 16>, pub f4: List<AttesterSlashing, 2>, pub f5: List<Attestation, 128>, pub f6: List<Deposit, 16>, pub f7: List<SignedVoluntaryExit, 16>, pub f8: SyncAggregate, pub f9: ExecutionPayload, pub f10: List<SignedBLSToExecutionChange, 16> }
+    impl Make for BeaconBlockBody { fn make(r: &mut Rng) -> Self { BeaconBlockBody { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlock { pub f0: u64, pub f1: u64, pub f2: [u8; 32], pub f3: [u8; 32], pub f4: BeaconBlockBody }
+    impl Make for BeaconBlock { fn make(r: &mut Rng) -> Self { BeaconBlock { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct SignedBeaconBlock { pub f0: BeaconBlock, pub f1: [u8; 96] }
+    impl Make for SignedBeaconBlock { fn make(r: &mut Rng) -> Self { SignedBeaconBlock { f0: Make::make(r), f1: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct ExecutionPayloadHeader { pub f0: [u8; 32], pub f1: [u8; 20], pub f2: [u8; 32], pub f3: [u8; 32], pub f4: [u8; 256], pub f5: [u8; 32], pub f6: u64, pub f7: u64, pub f8: u64, pub f9: u64, pub f10: List<u8, 32>, pub f11: U256, pub f12: [u8; 32], pub f13: [u8; 32], pub f14: [u8; 32] }
+    impl Make for ExecutionPayloadHeader { fn make(r: &mut Rng) -> Self { ExecutionPayloadHeader { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconState { pub f0: u64, pub f1: [u8; 32], pub f2: u64, pub f3: Fork, pub f4: BeaconBlockHeader, pub f5: Vector<[u8; 32], 64>, pub f6: Vector<[u8; 32], 64>, pub f7: List<[u8; 32], 16777216>, pub f8: Eth1Data, pub f9: List<Eth1Data, 32>, pub f10: u64, pub f11: List<Validator, 1099511627776>, pub f12: List<u64, 1099511627776>, pub f13: Vector<[u8; 32], 64>, pub f14: Vector<u64, 64>, pub f15: List<u8, 1099511627776>, pub f16: List<u8, 1099511627776>, pub f17: ssz::BitVector<typenum::U4>, pub f18: Checkpoint, pub f19: Checkpoint, pub f20: Checkpoint, pub f21: List<u64, 1099511627776>, pub f22: SyncCommittee, pub f23: SyncCommittee, pub f24: ExecutionPayloadHeader, pub f25: u64, pub f26: u64, pub f27: List<HistoricalSummary, 16777216> }
+    impl Make for BeaconState { fn make(r: &mut Rng) -> Self { BeaconState { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r), f15: Make::make(r), f16: Make::make(r), f17: Make::make(r), f18: Make::make(r), f19: Make::make(r), f20: Make::make(r), f21: Make::make(r), f22: Make::make(r), f23: Make::make(r), f24: Make::make(r), f25: Make::make(r), f26: Make::make(r), f27: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientHeader { pub f0: BeaconBlockHeader, pub f1: ExecutionPayloadHeader, pub f2: Vector<[u8; 32], 4> }
+    impl Make for LightClientHeader { fn make(r: &mut Rng) -> Self { LightClientHeader { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientBootstrap { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5> }
+    impl Make for LightClientBootstrap { fn make(r: &mut Rng) -> Self { LightClientBootstrap { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientUpdate { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5>, pub f3: LightClientHeader, pub f4: Vector<[u8; 32], 6>, pub f5: SyncAggregate, pub f6: u64 }
+    impl Make for LightClientUpdate { fn make(r: &mut Rng) -> Self { LightClientUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientFinalityUpdate { pub f0: LightClientHeader, pub f1: LightClientHeader, pub f2: Vector<[u8; 32], 6>, pub f3: SyncAggregate, pub f4: u64 }
+    impl Make for LightClientFinalityUpdate { fn make(r: &mut Rng) -> Self { LightClientFinalityUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientOptimisticUpdate { pub f0: LightClientHeader, pub f1: SyncAggregate, pub f2: u64 }
+    impl Make for LightClientOptimisticUpdate { fn make(r: &mut Rng) -> Self { LightClientOptimisticUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct NewPayloadRequest { pub f0: ExecutionPayload }
+    impl Make for NewPayloadRequest { fn make(r: &mut Rng) -> Self { NewPayloadRequest { f0: Make::make(r) } } }
+}
+pub mod capella_mainnet {
+    use super::super::*;
+    #[allow(unused_imports)]
+    pub use super::deneb_mainnet::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, SyncAggregate, Withdrawal, BLSToExecutionChange, SignedBLSToExecutionChange, Fork, Validator, SyncCommittee, HistoricalSummary, ForkData, SigningData, DepositMessage, Eth1Block, PowBlock, AggregateAndProof, SignedAggregateAndProof, SyncCommitteeMessage, SyncCommitteeContribution, ContributionAndProof, SignedContributionAndProof, SyncAggregatorSelectionData};
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct ExecutionPayload { pub f0: [u8; 32], pub f1: [u8; 20], pub f2: [u8; 32], pub f3: [u8; 32], pub f4: [u8; 256], pub f5: [u8; 32], pub f6: u64, pub f7: u64, pub f8: u64, pub f9: u64, pub f10: List<u8, 32>, pub f11: U256, pub f12: [u8; 32], pub f13: List<List<u8, 1073741824>, 1048576>, pub f14: List<Withdrawal, 16> }
+    impl Make for ExecutionPayload { fn make(r: &mut Rng) -> Self { ExecutionPayload { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlockBody { pub f0: [u8; 96], pub f1: Eth1Data, pub f2: [u8; 32], pub f3: List<ProposerSlashing, 16>, pub f4: List<AttesterSlashing, 2>, pub f5: List<Attestation, 128>, pub f6: List<Deposit, 16>, pub f7: List<SignedVoluntaryExit, 16>, pub f8: SyncAggregate, pub f9: ExecutionPayload, pub f10: List<SignedBLSToExecutionChange, 16> }
+    impl Make for BeaconBlockBody { fn make(r: &mut Rng) -> Self { BeaconBlockBody { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconBlock { pub f0: u64, pub f1: u64, pub f2: [u8; 32], pub f3: [u8; 32], pub f4: BeaconBlockBody }
+    impl Make for BeaconBlock { fn make(r: &mut Rng) -> Self { BeaconBlock { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct SignedBeaconBlock { pub f0: BeaconBlock, pub f1: [u8; 96] }
+    impl Make for SignedBeaconBlock { fn make(r: &mut Rng) -> Self { SignedBeaconBlock { f0: Make::make(r), f1: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct ExecutionPayloadHeader { pub f0: [u8; 32], pub f1: [u8; 20], pub f2: [u8; 32], pub f3: [u8; 32], pub f4: [u8; 256], pub f5: [u8; 32], pub f6: u64, pub f7: u64, pub f8: u64, pub f9: u64, pub f10: List<u8, 32>, pub f11: U256, pub f12: [u8; 32], pub f13: [u8; 32], pub f14: [u8; 32] }
+    impl Make for ExecutionPayloadHeader { fn make(r: &mut Rng) -> Self { ExecutionPayloadHeader { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct BeaconState { pub f0: u64, pub f1: [u8; 32], pub f2: u64, pub f3: Fork, pub f4: BeaconBlockHeader, pub f5: Vector<[u8; 32], 8192>, pub f6: Vector<[u8; 32], 8192>, pub f7: List<[u8; 32], 16777216>, pub f8: Eth1Data, pub f9: List<Eth1Data, 2048>, pub f10: u64, pub f11: List<Validator, 1099511627776>, pub f12: List<u64, 1099511627776>, pub f13: Vector<[u8; 32], 65536>, pub f14: Vector<u64, 8192>, pub f15: List<u8, 1099511627776>, pub f16: List<u8, 1099511627776>, pub f17: ssz::BitVector<typenum::U4>, pub f18: Checkpoint, pub f19: Checkpoint, pub f20: Checkpoint, pub f21: List<u64, 1099511627776>, pub f22: SyncCommittee, pub f23: SyncCommittee, pub f24: ExecutionPayloadHeader, pub f25: u64, pub f26: u64, pub f27: List<HistoricalSummary, 16777216> }
+    impl Make for BeaconState { fn make(r: &mut Rng) -> Self { BeaconState { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r), f7: Make::make(r), f8: Make::make(r), f9: Make::make(r), f10: Make::make(r), f11: Make::make(r), f12: Make::make(r), f13: Make::make(r), f14: Make::make(r), f15: Make::make(r), f16: Make::make(r), f17: Make::make(r), f18: Make::make(r), f19: Make::make(r), f20: Make::make(r), f21: Make::make(r), f22: Make::make(r), f23: Make::make(r), f24: Make::make(r), f25: Make::make(r), f26: Make::make(r), f27: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientHeader { pub f0: BeaconBlockHeader, pub f1: ExecutionPayloadHeader, pub f2: Vector<[u8; 32], 4> }
+    impl Make for LightClientHeader { fn make(r: &mut Rng) -> Self { LightClientHeader { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientBootstrap { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5> }
+    impl Make for LightClientBootstrap { fn make(r: &mut Rng) -> Self { LightClientBootstrap { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientUpdate { pub f0: LightClientHeader, pub f1: SyncCommittee, pub f2: Vector<[u8; 32], 5>, pub f3: LightClientHeader, pub f4: Vector<[u8; 32], 6>, pub f5: SyncAggregate, pub f6: u64 }
+    impl Make for LightClientUpdate { fn make(r: &mut Rng) -> Self { LightClientUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r), f5: Make::make(r), f6: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientFinalityUpdate { pub f0: LightClientHeader, pub f1: LightClientHeader, pub f2: Vector<[u8; 32], 6>, pub f3: SyncAggregate, pub f4: u64 }
+    impl Make for LightClientFinalityUpdate { fn make(r: &mut Rng) -> Self { LightClientFinalityUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r), f3: Make::make(r), f4: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct LightClientOptimisticUpdate { pub f0: LightClientHeader, pub f1: SyncAggregate, pub f2: u64 }
+    impl Make for LightClientOptimisticUpdate { fn make(r: &mut Rng) -> Self { LightClientOptimisticUpdate { f0: Make::make(r), f1: Make::make(r), f2: Make::make(r) } } }
+    #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
+    pub struct NewPayloadRequest { pub f0: ExecutionPayload }
+    impl Make for NewPayloadRequest { fn make(r: &mut Rng) -> Self { NewPayloadRequest { f0: Make::make(r) } } }
+}
 pub mod deneb_minimal {
     use super::super::*;
     #[derive(Debug, Clone, PartialEq, Encode, Decode, TreeHash)]
@@ -1647,6 +1933,88 @@ pub mod gloas_mainnet {
 
 /// Each container: its name, the check of its twin, and what the proved struct makes of some bytes.
 pub const CASES: &[Case] = &[
+    ("minimal/phase0/BeaconBlockBody", check::<phase0_minimal::BeaconBlockBody, rattle_ssz::structs::phase0::BeaconBlockBody>, |b| rattle_ssz::structs::phase0::BeaconBlockBody::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("minimal/phase0/BeaconBlock", check::<phase0_minimal::BeaconBlock, rattle_ssz::structs::phase0::BeaconBlock>, |b| rattle_ssz::structs::phase0::BeaconBlock::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("minimal/phase0/SignedBeaconBlock", check::<phase0_minimal::SignedBeaconBlock, rattle_ssz::structs::phase0::SignedBeaconBlock>, |b| rattle_ssz::structs::phase0::SignedBeaconBlock::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("minimal/phase0/PendingAttestation", check::<phase0_minimal::PendingAttestation, rattle_ssz::structs::phase0::PendingAttestation>, |b| rattle_ssz::structs::phase0::PendingAttestation::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("minimal/phase0/BeaconState", check::<phase0_minimal::BeaconState, ssz::Minimal<rattle_ssz::structs::phase0::BeaconState>>, |b| rattle_ssz::structs::phase0::BeaconState::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/phase0/HistoricalBatch", check::<phase0_minimal::HistoricalBatch, ssz::Minimal<rattle_ssz::structs::phase0::HistoricalBatch>>, |b| rattle_ssz::structs::phase0::HistoricalBatch::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("mainnet/phase0/BeaconBlockBody", check::<phase0_mainnet::BeaconBlockBody, rattle_ssz::structs::phase0::BeaconBlockBody>, |b| rattle_ssz::structs::phase0::BeaconBlockBody::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("mainnet/phase0/BeaconBlock", check::<phase0_mainnet::BeaconBlock, rattle_ssz::structs::phase0::BeaconBlock>, |b| rattle_ssz::structs::phase0::BeaconBlock::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("mainnet/phase0/SignedBeaconBlock", check::<phase0_mainnet::SignedBeaconBlock, rattle_ssz::structs::phase0::SignedBeaconBlock>, |b| rattle_ssz::structs::phase0::SignedBeaconBlock::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("mainnet/phase0/PendingAttestation", check::<phase0_mainnet::PendingAttestation, rattle_ssz::structs::phase0::PendingAttestation>, |b| rattle_ssz::structs::phase0::PendingAttestation::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("mainnet/phase0/BeaconState", check::<phase0_mainnet::BeaconState, ssz::Mainnet<rattle_ssz::structs::phase0::BeaconState>>, |b| rattle_ssz::structs::phase0::BeaconState::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/phase0/HistoricalBatch", check::<phase0_mainnet::HistoricalBatch, ssz::Mainnet<rattle_ssz::structs::phase0::HistoricalBatch>>, |b| rattle_ssz::structs::phase0::HistoricalBatch::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("minimal/altair/BeaconBlockBody", check::<altair_minimal::BeaconBlockBody, ssz::Minimal<rattle_ssz::structs::altair::BeaconBlockBody>>, |b| rattle_ssz::structs::altair::BeaconBlockBody::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/altair/BeaconBlock", check::<altair_minimal::BeaconBlock, ssz::Minimal<rattle_ssz::structs::altair::BeaconBlock>>, |b| rattle_ssz::structs::altair::BeaconBlock::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/altair/SignedBeaconBlock", check::<altair_minimal::SignedBeaconBlock, ssz::Minimal<rattle_ssz::structs::altair::SignedBeaconBlock>>, |b| rattle_ssz::structs::altair::SignedBeaconBlock::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/altair/BeaconState", check::<altair_minimal::BeaconState, ssz::Minimal<rattle_ssz::structs::altair::BeaconState>>, |b| rattle_ssz::structs::altair::BeaconState::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/altair/LightClientHeader", check::<altair_minimal::LightClientHeader, rattle_ssz::structs::altair::LightClientHeader>, |b| rattle_ssz::structs::altair::LightClientHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode(), x.hash_tree_root()))),
+    ("minimal/altair/LightClientBootstrap", check::<altair_minimal::LightClientBootstrap, ssz::Minimal<rattle_ssz::structs::altair::LightClientBootstrap>>, |b| rattle_ssz::structs::altair::LightClientBootstrap::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/altair/LightClientUpdate", check::<altair_minimal::LightClientUpdate, ssz::Minimal<rattle_ssz::structs::altair::LightClientUpdate>>, |b| rattle_ssz::structs::altair::LightClientUpdate::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/altair/LightClientFinalityUpdate", check::<altair_minimal::LightClientFinalityUpdate, ssz::Minimal<rattle_ssz::structs::altair::LightClientFinalityUpdate>>, |b| rattle_ssz::structs::altair::LightClientFinalityUpdate::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/altair/LightClientOptimisticUpdate", check::<altair_minimal::LightClientOptimisticUpdate, ssz::Minimal<rattle_ssz::structs::altair::LightClientOptimisticUpdate>>, |b| rattle_ssz::structs::altair::LightClientOptimisticUpdate::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/altair/HistoricalBatch", check::<altair_minimal::HistoricalBatch, ssz::Minimal<rattle_ssz::structs::altair::HistoricalBatch>>, |b| rattle_ssz::structs::altair::HistoricalBatch::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("mainnet/altair/BeaconBlockBody", check::<altair_mainnet::BeaconBlockBody, ssz::Mainnet<rattle_ssz::structs::altair::BeaconBlockBody>>, |b| rattle_ssz::structs::altair::BeaconBlockBody::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/altair/BeaconBlock", check::<altair_mainnet::BeaconBlock, ssz::Mainnet<rattle_ssz::structs::altair::BeaconBlock>>, |b| rattle_ssz::structs::altair::BeaconBlock::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/altair/SignedBeaconBlock", check::<altair_mainnet::SignedBeaconBlock, ssz::Mainnet<rattle_ssz::structs::altair::SignedBeaconBlock>>, |b| rattle_ssz::structs::altair::SignedBeaconBlock::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/altair/BeaconState", check::<altair_mainnet::BeaconState, ssz::Mainnet<rattle_ssz::structs::altair::BeaconState>>, |b| rattle_ssz::structs::altair::BeaconState::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/altair/LightClientHeader", check::<altair_mainnet::LightClientHeader, rattle_ssz::structs::altair::LightClientHeader>, |b| rattle_ssz::structs::altair::LightClientHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode(), x.hash_tree_root()))),
+    ("mainnet/altair/LightClientBootstrap", check::<altair_mainnet::LightClientBootstrap, ssz::Mainnet<rattle_ssz::structs::altair::LightClientBootstrap>>, |b| rattle_ssz::structs::altair::LightClientBootstrap::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/altair/LightClientUpdate", check::<altair_mainnet::LightClientUpdate, ssz::Mainnet<rattle_ssz::structs::altair::LightClientUpdate>>, |b| rattle_ssz::structs::altair::LightClientUpdate::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/altair/LightClientFinalityUpdate", check::<altair_mainnet::LightClientFinalityUpdate, ssz::Mainnet<rattle_ssz::structs::altair::LightClientFinalityUpdate>>, |b| rattle_ssz::structs::altair::LightClientFinalityUpdate::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/altair/LightClientOptimisticUpdate", check::<altair_mainnet::LightClientOptimisticUpdate, ssz::Mainnet<rattle_ssz::structs::altair::LightClientOptimisticUpdate>>, |b| rattle_ssz::structs::altair::LightClientOptimisticUpdate::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/altair/HistoricalBatch", check::<altair_mainnet::HistoricalBatch, ssz::Mainnet<rattle_ssz::structs::altair::HistoricalBatch>>, |b| rattle_ssz::structs::altair::HistoricalBatch::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("minimal/bellatrix/ExecutionPayload", check::<bellatrix_minimal::ExecutionPayload, rattle_ssz::structs::bellatrix::ExecutionPayload>, |b| rattle_ssz::structs::bellatrix::ExecutionPayload::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("minimal/bellatrix/BeaconBlockBody", check::<bellatrix_minimal::BeaconBlockBody, ssz::Minimal<rattle_ssz::structs::bellatrix::BeaconBlockBody>>, |b| rattle_ssz::structs::bellatrix::BeaconBlockBody::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/bellatrix/BeaconBlock", check::<bellatrix_minimal::BeaconBlock, ssz::Minimal<rattle_ssz::structs::bellatrix::BeaconBlock>>, |b| rattle_ssz::structs::bellatrix::BeaconBlock::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/bellatrix/SignedBeaconBlock", check::<bellatrix_minimal::SignedBeaconBlock, ssz::Minimal<rattle_ssz::structs::bellatrix::SignedBeaconBlock>>, |b| rattle_ssz::structs::bellatrix::SignedBeaconBlock::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/bellatrix/ExecutionPayloadHeader", check::<bellatrix_minimal::ExecutionPayloadHeader, rattle_ssz::structs::bellatrix::ExecutionPayloadHeader>, |b| rattle_ssz::structs::bellatrix::ExecutionPayloadHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("minimal/bellatrix/BeaconState", check::<bellatrix_minimal::BeaconState, ssz::Minimal<rattle_ssz::structs::bellatrix::BeaconState>>, |b| rattle_ssz::structs::bellatrix::BeaconState::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/bellatrix/LightClientHeader", check::<bellatrix_minimal::LightClientHeader, rattle_ssz::structs::bellatrix::LightClientHeader>, |b| rattle_ssz::structs::bellatrix::LightClientHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode(), x.hash_tree_root()))),
+    ("minimal/bellatrix/LightClientBootstrap", check::<bellatrix_minimal::LightClientBootstrap, ssz::Minimal<rattle_ssz::structs::bellatrix::LightClientBootstrap>>, |b| rattle_ssz::structs::bellatrix::LightClientBootstrap::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/bellatrix/LightClientUpdate", check::<bellatrix_minimal::LightClientUpdate, ssz::Minimal<rattle_ssz::structs::bellatrix::LightClientUpdate>>, |b| rattle_ssz::structs::bellatrix::LightClientUpdate::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/bellatrix/LightClientFinalityUpdate", check::<bellatrix_minimal::LightClientFinalityUpdate, ssz::Minimal<rattle_ssz::structs::bellatrix::LightClientFinalityUpdate>>, |b| rattle_ssz::structs::bellatrix::LightClientFinalityUpdate::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/bellatrix/LightClientOptimisticUpdate", check::<bellatrix_minimal::LightClientOptimisticUpdate, ssz::Minimal<rattle_ssz::structs::bellatrix::LightClientOptimisticUpdate>>, |b| rattle_ssz::structs::bellatrix::LightClientOptimisticUpdate::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/bellatrix/HistoricalBatch", check::<bellatrix_minimal::HistoricalBatch, ssz::Minimal<rattle_ssz::structs::bellatrix::HistoricalBatch>>, |b| rattle_ssz::structs::bellatrix::HistoricalBatch::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/bellatrix/NewPayloadRequest", check::<bellatrix_minimal::NewPayloadRequest, rattle_ssz::structs::bellatrix::NewPayloadRequest>, |b| rattle_ssz::structs::bellatrix::NewPayloadRequest::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("mainnet/bellatrix/ExecutionPayload", check::<bellatrix_mainnet::ExecutionPayload, rattle_ssz::structs::bellatrix::ExecutionPayload>, |b| rattle_ssz::structs::bellatrix::ExecutionPayload::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("mainnet/bellatrix/BeaconBlockBody", check::<bellatrix_mainnet::BeaconBlockBody, ssz::Mainnet<rattle_ssz::structs::bellatrix::BeaconBlockBody>>, |b| rattle_ssz::structs::bellatrix::BeaconBlockBody::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/bellatrix/BeaconBlock", check::<bellatrix_mainnet::BeaconBlock, ssz::Mainnet<rattle_ssz::structs::bellatrix::BeaconBlock>>, |b| rattle_ssz::structs::bellatrix::BeaconBlock::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/bellatrix/SignedBeaconBlock", check::<bellatrix_mainnet::SignedBeaconBlock, ssz::Mainnet<rattle_ssz::structs::bellatrix::SignedBeaconBlock>>, |b| rattle_ssz::structs::bellatrix::SignedBeaconBlock::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/bellatrix/ExecutionPayloadHeader", check::<bellatrix_mainnet::ExecutionPayloadHeader, rattle_ssz::structs::bellatrix::ExecutionPayloadHeader>, |b| rattle_ssz::structs::bellatrix::ExecutionPayloadHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("mainnet/bellatrix/BeaconState", check::<bellatrix_mainnet::BeaconState, ssz::Mainnet<rattle_ssz::structs::bellatrix::BeaconState>>, |b| rattle_ssz::structs::bellatrix::BeaconState::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/bellatrix/LightClientHeader", check::<bellatrix_mainnet::LightClientHeader, rattle_ssz::structs::bellatrix::LightClientHeader>, |b| rattle_ssz::structs::bellatrix::LightClientHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode(), x.hash_tree_root()))),
+    ("mainnet/bellatrix/LightClientBootstrap", check::<bellatrix_mainnet::LightClientBootstrap, ssz::Mainnet<rattle_ssz::structs::bellatrix::LightClientBootstrap>>, |b| rattle_ssz::structs::bellatrix::LightClientBootstrap::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/bellatrix/LightClientUpdate", check::<bellatrix_mainnet::LightClientUpdate, ssz::Mainnet<rattle_ssz::structs::bellatrix::LightClientUpdate>>, |b| rattle_ssz::structs::bellatrix::LightClientUpdate::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/bellatrix/LightClientFinalityUpdate", check::<bellatrix_mainnet::LightClientFinalityUpdate, ssz::Mainnet<rattle_ssz::structs::bellatrix::LightClientFinalityUpdate>>, |b| rattle_ssz::structs::bellatrix::LightClientFinalityUpdate::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/bellatrix/LightClientOptimisticUpdate", check::<bellatrix_mainnet::LightClientOptimisticUpdate, ssz::Mainnet<rattle_ssz::structs::bellatrix::LightClientOptimisticUpdate>>, |b| rattle_ssz::structs::bellatrix::LightClientOptimisticUpdate::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/bellatrix/HistoricalBatch", check::<bellatrix_mainnet::HistoricalBatch, ssz::Mainnet<rattle_ssz::structs::bellatrix::HistoricalBatch>>, |b| rattle_ssz::structs::bellatrix::HistoricalBatch::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/bellatrix/NewPayloadRequest", check::<bellatrix_mainnet::NewPayloadRequest, rattle_ssz::structs::bellatrix::NewPayloadRequest>, |b| rattle_ssz::structs::bellatrix::NewPayloadRequest::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("minimal/capella/ExecutionPayload", check::<capella_minimal::ExecutionPayload, ssz::Minimal<rattle_ssz::structs::capella::ExecutionPayload>>, |b| rattle_ssz::structs::capella::ExecutionPayload::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/capella/BeaconBlockBody", check::<capella_minimal::BeaconBlockBody, ssz::Minimal<rattle_ssz::structs::capella::BeaconBlockBody>>, |b| rattle_ssz::structs::capella::BeaconBlockBody::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/capella/BeaconBlock", check::<capella_minimal::BeaconBlock, ssz::Minimal<rattle_ssz::structs::capella::BeaconBlock>>, |b| rattle_ssz::structs::capella::BeaconBlock::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/capella/SignedBeaconBlock", check::<capella_minimal::SignedBeaconBlock, ssz::Minimal<rattle_ssz::structs::capella::SignedBeaconBlock>>, |b| rattle_ssz::structs::capella::SignedBeaconBlock::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/capella/ExecutionPayloadHeader", check::<capella_minimal::ExecutionPayloadHeader, rattle_ssz::structs::capella::ExecutionPayloadHeader>, |b| rattle_ssz::structs::capella::ExecutionPayloadHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("minimal/capella/BeaconState", check::<capella_minimal::BeaconState, ssz::Minimal<rattle_ssz::structs::capella::BeaconState>>, |b| rattle_ssz::structs::capella::BeaconState::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/capella/LightClientHeader", check::<capella_minimal::LightClientHeader, rattle_ssz::structs::capella::LightClientHeader>, |b| rattle_ssz::structs::capella::LightClientHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("minimal/capella/LightClientBootstrap", check::<capella_minimal::LightClientBootstrap, ssz::Minimal<rattle_ssz::structs::capella::LightClientBootstrap>>, |b| rattle_ssz::structs::capella::LightClientBootstrap::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/capella/LightClientUpdate", check::<capella_minimal::LightClientUpdate, ssz::Minimal<rattle_ssz::structs::capella::LightClientUpdate>>, |b| rattle_ssz::structs::capella::LightClientUpdate::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/capella/LightClientFinalityUpdate", check::<capella_minimal::LightClientFinalityUpdate, ssz::Minimal<rattle_ssz::structs::capella::LightClientFinalityUpdate>>, |b| rattle_ssz::structs::capella::LightClientFinalityUpdate::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/capella/LightClientOptimisticUpdate", check::<capella_minimal::LightClientOptimisticUpdate, ssz::Minimal<rattle_ssz::structs::capella::LightClientOptimisticUpdate>>, |b| rattle_ssz::structs::capella::LightClientOptimisticUpdate::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("minimal/capella/NewPayloadRequest", check::<capella_minimal::NewPayloadRequest, ssz::Minimal<rattle_ssz::structs::capella::NewPayloadRequest>>, |b| rattle_ssz::structs::capella::NewPayloadRequest::ssz_decode(b, true).ok().map(|x| (x.ssz_encode(true).unwrap(), x.hash_tree_root(true).unwrap()))),
+    ("mainnet/capella/ExecutionPayload", check::<capella_mainnet::ExecutionPayload, ssz::Mainnet<rattle_ssz::structs::capella::ExecutionPayload>>, |b| rattle_ssz::structs::capella::ExecutionPayload::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/capella/BeaconBlockBody", check::<capella_mainnet::BeaconBlockBody, ssz::Mainnet<rattle_ssz::structs::capella::BeaconBlockBody>>, |b| rattle_ssz::structs::capella::BeaconBlockBody::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/capella/BeaconBlock", check::<capella_mainnet::BeaconBlock, ssz::Mainnet<rattle_ssz::structs::capella::BeaconBlock>>, |b| rattle_ssz::structs::capella::BeaconBlock::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/capella/SignedBeaconBlock", check::<capella_mainnet::SignedBeaconBlock, ssz::Mainnet<rattle_ssz::structs::capella::SignedBeaconBlock>>, |b| rattle_ssz::structs::capella::SignedBeaconBlock::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/capella/ExecutionPayloadHeader", check::<capella_mainnet::ExecutionPayloadHeader, rattle_ssz::structs::capella::ExecutionPayloadHeader>, |b| rattle_ssz::structs::capella::ExecutionPayloadHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("mainnet/capella/BeaconState", check::<capella_mainnet::BeaconState, ssz::Mainnet<rattle_ssz::structs::capella::BeaconState>>, |b| rattle_ssz::structs::capella::BeaconState::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/capella/LightClientHeader", check::<capella_mainnet::LightClientHeader, rattle_ssz::structs::capella::LightClientHeader>, |b| rattle_ssz::structs::capella::LightClientHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode().unwrap(), x.hash_tree_root().unwrap()))),
+    ("mainnet/capella/LightClientBootstrap", check::<capella_mainnet::LightClientBootstrap, ssz::Mainnet<rattle_ssz::structs::capella::LightClientBootstrap>>, |b| rattle_ssz::structs::capella::LightClientBootstrap::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/capella/LightClientUpdate", check::<capella_mainnet::LightClientUpdate, ssz::Mainnet<rattle_ssz::structs::capella::LightClientUpdate>>, |b| rattle_ssz::structs::capella::LightClientUpdate::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/capella/LightClientFinalityUpdate", check::<capella_mainnet::LightClientFinalityUpdate, ssz::Mainnet<rattle_ssz::structs::capella::LightClientFinalityUpdate>>, |b| rattle_ssz::structs::capella::LightClientFinalityUpdate::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/capella/LightClientOptimisticUpdate", check::<capella_mainnet::LightClientOptimisticUpdate, ssz::Mainnet<rattle_ssz::structs::capella::LightClientOptimisticUpdate>>, |b| rattle_ssz::structs::capella::LightClientOptimisticUpdate::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
+    ("mainnet/capella/NewPayloadRequest", check::<capella_mainnet::NewPayloadRequest, ssz::Mainnet<rattle_ssz::structs::capella::NewPayloadRequest>>, |b| rattle_ssz::structs::capella::NewPayloadRequest::ssz_decode(b, false).ok().map(|x| (x.ssz_encode(false).unwrap(), x.hash_tree_root(false).unwrap()))),
     ("minimal/deneb/Eth1Data", check::<deneb_minimal::Eth1Data, rattle_ssz::structs::deneb::Eth1Data>, |b| rattle_ssz::structs::deneb::Eth1Data::ssz_decode(b).ok().map(|x| (x.ssz_encode(), x.hash_tree_root()))),
     ("minimal/deneb/BeaconBlockHeader", check::<deneb_minimal::BeaconBlockHeader, rattle_ssz::structs::deneb::BeaconBlockHeader>, |b| rattle_ssz::structs::deneb::BeaconBlockHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode(), x.hash_tree_root()))),
     ("minimal/deneb/SignedBeaconBlockHeader", check::<deneb_minimal::SignedBeaconBlockHeader, rattle_ssz::structs::deneb::SignedBeaconBlockHeader>, |b| rattle_ssz::structs::deneb::SignedBeaconBlockHeader::ssz_decode(b).ok().map(|x| (x.ssz_encode(), x.hash_tree_root()))),

@@ -143,7 +143,7 @@ rattle-ssz has 307 containers as proved structs, each for two presets.
 [The test](../tools/crate/client/tests/containers.rs) gives both the same bytes: random values, the consensus specs'
 vectors, and changed copies of both. The verdict, the bytes and the root must agree. Each input also goes through the
 proved struct as a field of a derived type, and twins of a fixed length go into cached lists that are then edited. A run with the vectors covers
-820,894 inputs, 336,627 of them refused by both.
+1,039,888 inputs, 422,569 of them refused by both.
 
 ```sh
 cd OUT/client

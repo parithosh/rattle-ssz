@@ -35,7 +35,7 @@ macro_rules! checked {
 
 ''', note + 'both! {\n'
 fixed, checked = [], []
-for fork in ['deneb', 'electra', 'fulu', 'gloas']:
+for fork in ['phase0', 'altair', 'bellatrix', 'capella', 'deneb', 'electra', 'fulu', 'gloas']:
     text = (src / f'structs/{fork}.rt').read_text()
     for name in re.findall(r'^pub struct (\w+) \{', text, re.M):
         blocks = ''.join(re.findall(rf'^impl {name} \{{\n.*?^\}}', text, re.M | re.S))
