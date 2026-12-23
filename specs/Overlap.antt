@@ -1,0 +1,249 @@
+-- Multiproofs whose claims overlap: the root, an index twice, or an index above another. `Collect_same` is `Collect`
+-- with one condition loosened: where the strict fold wants an index to be free, this one takes an index that holds the
+-- same hash. `overlapping_sound` is `multiproof_sound` for it: every accepted claim is the node at its index, unless
+-- the proof holds a collision of SHA-256. `collect_same_of` says that it accepts whatever the strict verifier does.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌/◌
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌, reverse, reverse-append, reverse-reverse, append_assoc
+from std.Path use ◌≡◌, refl, sym, subst
+from std.Logic use ◌⊎◌, ◌↔◌, ◌≢◌, inl, inr
+from std.Option use Option, some, none
+from package.Rattle.ssz.specs use Tree, root, WellTree, Root32Tree, Branch, HasRoot, lookup, lookup_one, walk, Collision, ByteRoot, ByteRoots
+from package.Rattle.ssz.specs use Check, Frontier, find_root, put_root, erase_root, sibling_index, parent_hash, parent_hash_byte_root, weight, end_weight, erase_weight, put_weight
+from package.Rattle.ssz.specs use combine_roots, reduce_last, reduce_step, reduce_below, Fold, Collect, Located, Live, live_put, live_take, live_end, live_parent, AllPresent
+from package.Rattle.ssz.specs use ByteFrontier, byte_frontier_put, byte_frontier_erase, byte_frontier_find, byte_frontier_end
+from package.Rattle.ssz.specs use PathTo, Paths, paths_restore, paths_append, LeafPaths, paths_sound
+from package.Rattle.ssz.specs.MerkleNodes use Asc, asc_end
+
+-- An index is free, or holds this hash.
+abbrev pub Agrees : Option (List ℕ) → List ℕ → Type 0
+Agrees none _ = zero ≡ zero
+Agrees (some y) h = y ≡ h
+
+abbrev pub combine_same : Check → Frontier → ℕ → List ℕ → List ℕ → List (List ℕ) → List ℕ → Type 0
+combine_same next xs i h other hs r =
+    Agrees (find_root (i / 2) xs) (parent_hash i h other) × next (put_root (i / 2) (parent_hash i h other) xs) hs r
+
+abbrev pub last_same : Check → Frontier → ℕ → List ℕ → List (List ℕ) → List ℕ → Type 0
+last_same next xs i h hs r =
+    ((i ≡ 1) × (xs ≡ []) × (hs ≡ []) × (h ≡ r)) ⊎
+    ((1 < i) × let j = sibling_index i in let rest = erase_root j xs in
+        elim (find_root j xs) [ some other ↦ combine_same next rest i h other hs r
+        | none ↦ elim hs [ [] ↦ ⊥ | ◌∷◌ other more ↦ combine_same next rest i h other more r ] ])
+
+abbrev pub step_same : Check → Check
+step_same next xs hs r = elim (reverse xs) [ [] ↦ ⊥ | ◌∷◌ x rest ↦ last_same next (reverse rest) x.0 x.1 hs r ]
+
+abbrev pub below_same : ℕ → Check
+below_same zero _ _ _ = ⊥
+below_same (suc n) xs hs r = cond (ltb (weight xs) n) (below_same n xs hs r) (step_same (below_same n) xs hs r)
+
+abbrev pub Fold_same : Check
+Fold_same xs = step_same (below_same (weight xs)) xs
+
+pub stable_same : (n : ℕ) (xs : Frontier) → weight xs < n → (hs : List (List ℕ)) (r : List ℕ) →
+    below_same n xs hs r ≡ Fold_same xs hs r
+stable_same zero xs bad _ _ = absurd omega
+stable_same (suc n) xs lt hs r =
+    let split : (weight xs ≡ n) ⊎ (weight xs < n) = omega in
+    elim split [ inl same ↦ grind | inr less ↦ grind (stable_same n xs less hs r) ]
+
+pub fold_last_same : (xs : Frontier) (i : ℕ) (h : List ℕ) (hs : List (List ℕ)) (r : List ℕ) →
+    Fold_same (xs ++ [ (i, h) ]) hs r ↔ last_same Fold_same xs i h hs r
+fold_last_same xs i h hs r =
+    let n = weight (xs ++ [ (i, h) ]) in
+    let rest = erase_root (sibling_index i) xs in
+    let less : (other : List ℕ) → 1 < i → weight (put_root (i / 2) (parent_hash i h other) rest) < n = λ other gt.
+        omega only (gt, end_weight xs i h, erase_weight (sibling_index i) xs, put_weight (i / 2) (parent_hash i h other) rest) in
+    let stable_next = λ (other : List ℕ) (gt : 1 < i). stable_same n _ (less other gt) in
+    grind (reverse-append xs [ (i, h) ], reverse-reverse xs, stable_next)
+
+abbrev pub Collect_same : Frontier → List ℕ → List (List ℕ) → List (List ℕ) → List ℕ → Type 0
+Collect_same xs [] [] hs r = Fold_same xs hs r
+Collect_same xs (i ∷ is) (h ∷ hashes) hs r =
+    (0 < i) × Agrees (find_root i xs) h × Collect_same (put_root i h xs) is hashes hs r
+Collect_same _ _ _ _ _ = ⊥
+
+-- ---- What the strict verifier accepts, this one does.
+abbrev pub Carries : Check → Check → Type 0
+Carries next next' = (xs : Frontier) (hs : List (List ℕ)) (r : List ℕ) → next xs hs r → next' xs hs r
+
+pub combine_same_of : (next next' : Check) → Carries next next' →
+    (xs : Frontier) (i : ℕ) (h other : List ℕ) (hs : List (List ℕ)) (r : List ℕ) →
+    combine_roots next xs i h other hs r → combine_same next' xs i h other hs r
+combine_same_of next next' up xs i h other hs r (free, ok) = (subst (λ o. Agrees o (parent_hash i h other)) (sym free) refl, up _ hs r ok)
+
+pub with_helper_of : (next next' : Check) → Carries next next' → (xs : Frontier) (i : ℕ) (h : List ℕ) (hs : List (List ℕ)) (r : List ℕ) →
+    elim hs [ [] ↦ ⊥ | ◌∷◌ other more ↦ combine_roots next xs i h other more r ] →
+    elim hs [ [] ↦ ⊥ | ◌∷◌ other more ↦ combine_same next' xs i h other more r ]
+with_helper_of next next' up xs i h [] r bad = bad
+with_helper_of next next' up xs i h (other ∷ more) r ok = combine_same_of next next' up xs i h other more r ok
+
+pub with_sibling_of : (next next' : Check) → Carries next next' → (o : Option (List ℕ)) (xs : Frontier) (i : ℕ) (h : List ℕ) (hs : List (List ℕ)) (r : List ℕ) →
+    elim o [ some other ↦ combine_roots next xs i h other hs r | none ↦ elim hs [ [] ↦ ⊥ | ◌∷◌ other more ↦ combine_roots next xs i h other more r ] ] →
+    elim o [ some other ↦ combine_same next' xs i h other hs r | none ↦ elim hs [ [] ↦ ⊥ | ◌∷◌ other more ↦ combine_same next' xs i h other more r ] ]
+with_sibling_of next next' up none xs i h hs r ok = with_helper_of next next' up xs i h hs r ok
+with_sibling_of next next' up (some other) xs i h hs r ok = combine_same_of next next' up xs i h other hs r ok
+
+pub last_same_of : (next next' : Check) → Carries next next' →
+    (xs : Frontier) (i : ℕ) (h : List ℕ) (hs : List (List ℕ)) (r : List ℕ) → reduce_last next xs i h hs r → last_same next' xs i h hs r
+last_same_of next next' up xs i h hs r (inl done) = inl done
+last_same_of next next' up xs i h hs r (inr go) =
+    let j = sibling_index i in
+    inr (go.0, with_sibling_of next next' up (find_root j xs) (erase_root j xs) i h hs r go.1)
+
+pub reversed_same_of : (next next' : Check) → Carries next next' → (ys : Frontier) (hs : List (List ℕ)) (r : List ℕ) →
+    elim ys [ [] ↦ ⊥ | ◌∷◌ x rest ↦ reduce_last next (reverse rest) x.0 x.1 hs r ] →
+    elim ys [ [] ↦ ⊥ | ◌∷◌ x rest ↦ last_same next' (reverse rest) x.0 x.1 hs r ]
+reversed_same_of next next' up [] hs r bad = bad
+reversed_same_of next next' up (x ∷ rest) hs r ok = last_same_of next next' up (reverse rest) x.0 x.1 hs r ok
+
+pub step_same_of : (next next' : Check) → Carries next next' → (xs : Frontier) (hs : List (List ℕ)) (r : List ℕ) →
+    reduce_step next xs hs r → step_same next' xs hs r
+step_same_of next next' up xs hs r = reversed_same_of next next' up (reverse xs) hs r
+
+pub below_same_of : (n : ℕ) (xs : Frontier) (hs : List (List ℕ)) (r : List ℕ) → reduce_below n xs hs r → below_same n xs hs r
+below_same_of zero xs hs r bad = bad
+below_same_of (suc n) xs hs r ok = grind (below_same_of n xs hs r, step_same_of (reduce_below n) (below_same n) (below_same_of n) xs hs r)
+
+pub fold_same_of : (xs : Frontier) (hs : List (List ℕ)) (r : List ℕ) → Fold xs hs r → Fold_same xs hs r
+fold_same_of xs hs r = step_same_of (reduce_below (weight xs)) (below_same (weight xs)) (below_same_of (weight xs)) xs hs r
+
+pub collect_same_of : (xs : Frontier) (is : List ℕ) (ls hs : List (List ℕ)) (r : List ℕ) → Collect xs is ls hs r → Collect_same xs is ls hs r
+collect_same_of xs [] [] hs r ok = fold_same_of xs hs r ok
+collect_same_of xs (i ∷ is) (h ∷ ls) hs r (gt, free, ok) =
+    (omega only gt, subst (λ o. Agrees o h) (sym free) refl, collect_same_of (put_root i h xs) is ls hs r ok)
+collect_same_of xs [] (h ∷ ls) hs r bad = absurd bad
+collect_same_of xs (i ∷ is) [] hs r bad = absurd bad
+
+-- ---- Soundness: the fold backwards, as `paths_below` and `collect_paths`.
+pub paths_put_same : (r : List ℕ) (xs : Frontier) (i : ℕ) (h : List ℕ) → Agrees (find_root i xs) h →
+    Paths r (put_root i h xs) → PathTo r i h × Paths r xs
+paths_put_same r [] i h agree ok = ok
+paths_put_same r (x ∷ xs) i h agree ok = grind (paths_put_same r xs i h)
+
+pub paths_join_same : (r : List ℕ) (xs : Frontier) (i : ℕ) (h other : List ℕ) → 1 < i →
+    ByteRoot h → ByteRoot other →
+    let j = sibling_index i in let rest = erase_root j xs in
+    ((y : List ℕ) → find_root j xs ≡ some y → other ≡ y) → Agrees (find_root (i / 2) rest) (parent_hash i h other) →
+    Paths r (put_root (i / 2) (parent_hash i h other) rest) → Paths r (xs ++ [ (i, h) ])
+paths_join_same r xs i h other gt bh bother hit agree ok =
+    let j = sibling_index i in let rest = erase_root j xs in
+    let p = paths_put_same r rest (i / 2) (parent_hash i h other) agree ok in
+    let ys = p.0.0 in let bys = p.0.1 in let br = p.0.2 in
+    let sib : Branch j other (h ∷ ys) r = grind (br) in
+    let before = paths_restore r xs j p.1 (λ y eq. (h ∷ ys, (bh, bys), grind (hit y eq))) in
+    paths_append r xs (i, h) before (other ∷ ys, (bother, bys), (gt, br))
+
+pub paths_last_same : (r : List ℕ) (xs : Frontier) (i : ℕ) (h : List ℕ) (hs : List (List ℕ)) (next : Check) →
+    ((ys : Frontier) (more : List (List ℕ)) → ByteFrontier ys → ByteRoots more → next ys more r → Paths r ys) →
+    ByteFrontier xs → ByteRoot h → ByteRoots hs →
+    last_same next xs i h hs r → Paths r (xs ++ [ (i, h) ])
+paths_last_same r xs i h hs next ih bxs bh bhs accepted =
+    let j = sibling_index i in let rest = erase_root j xs in
+    let step : (y : List ℕ) (more : List (List ℕ)) → 1 < i → ByteRoot y → ByteRoots more →
+        ((a : List ℕ) → find_root j xs ≡ some a → y ≡ a) →
+        combine_same next rest i h y more r → Paths r (xs ++ [ (i, h) ]) = λ y more gt by bmore same ok.
+        let bf = byte_frontier_put rest (i / 2) (parent_hash i h y) (byte_frontier_erase xs j bxs) (parent_hash_byte_root i h y) in
+        paths_join_same r xs i h y gt bh by same ok.0 (ih _ more bf bmore ok.1) in
+    elim accepted [ inl final_case ↦ paths_append r xs (i, h) grind ([], refl, grind) | inr go ↦
+        let use_sib : (y : List ℕ) → find_root j xs ≡ some y → Paths r (xs ++ [ (i, h) ]) =
+            λ y eq. step y hs go.0 (byte_frontier_find xs j y bxs eq) bhs (λ a same. grind) grind in
+        let helper : (y : List ℕ) (more : List (List ℕ)) → find_root j xs ≡ none → hs ≡ y ∷ more → Paths r (xs ++ [ (i, h) ]) =
+            λ y more miss eq.
+                let bh2 : ByteRoot y × ByteRoots more = grind in
+                step y more go.0 bh2.0 bh2.1 (λ a same. grind) grind in grind ]
+
+pub paths_step_same : (r : List ℕ) (xs : Frontier) (hs : List (List ℕ)) (next : Check) →
+    ((ys : Frontier) (more : List (List ℕ)) → ByteFrontier ys → ByteRoots more → next ys more r → Paths r ys) →
+    ByteFrontier xs → ByteRoots hs → step_same next xs hs r → Paths r xs
+paths_step_same r xs hs next ih bxs bhs ok =
+    let tail : (x : ℕ × List ℕ) (ys : Frontier) → reverse xs ≡ x ∷ ys → Paths r xs = λ x ys eq.
+        let same : xs ≡ reverse ys ++ [ x ] = grind (reverse-append [ x ] ys, reverse-reverse xs) in
+        let split = byte_frontier_end (reverse ys) x.0 x.1 grind in
+        let last_ok = paths_last_same r (reverse ys) x.0 x.1 hs next ih split.0 split.1 bhs grind in grind in grind
+
+pub paths_below_same : (n : ℕ) (r : List ℕ) (xs : Frontier) (hs : List (List ℕ)) →
+    ByteFrontier xs → ByteRoots hs → below_same n xs hs r → Paths r xs
+paths_below_same zero r xs hs _ _ bad = absurd bad
+paths_below_same (suc n) r xs hs bxs bhs ok =
+    grind (paths_below_same n r xs hs bxs bhs, paths_step_same r xs hs (below_same n) (paths_below_same n r) bxs bhs)
+
+pub collect_paths_same : (r : List ℕ) (xs : Frontier) (is : List ℕ) (ls hs : List (List ℕ)) →
+    ByteFrontier xs → ByteRoots ls → ByteRoots hs →
+    Collect_same xs is ls hs r → Paths r xs × LeafPaths r is ls
+collect_paths_same r xs [] [] hs bxs _ bhs ok =
+    (paths_step_same r xs hs (below_same (weight xs)) (paths_below_same (weight xs) r) bxs bhs ok, refl)
+collect_paths_same r xs (i ∷ is) (h ∷ ls) hs bxs (bh, bls) bhs ok =
+    let tail = collect_paths_same r (put_root i h xs) is ls hs (byte_frontier_put xs i h bxs bh) bls bhs ok.2 in
+    let p = paths_put_same r xs i h ok.1 tail.0 in (p.1, (p.0, tail.1))
+collect_paths_same _ _ _ _ _ _ _ _ bad = absurd bad
+
+-- Every claim that MultiProof::verify_overlapping accepts is the node at its index.
+pub overlapping_sound : (t : Tree) (is : List ℕ) (ls hs : List (List ℕ)) →
+    WellTree t → Root32Tree t → AllPresent t is → ByteRoots ls → ByteRoots hs →
+    Collect_same [] is ls hs (root t) → Located t is ls ⊎ Collision
+overlapping_sound t is ls hs well r32 present bls bhs ok =
+    paths_sound t is ls well r32 present bls (collect_paths_same (root t) [] is ls hs refl bls bhs ok).1
+
+-- ---- The prover: what it holds is always the tree's own, so two hashes for one index agree.
+pub live_agrees : (t : Tree) (i : ℕ) (h : List ℕ) (xs : Frontier) → Live t xs → HasRoot (lookup t i) h → Agrees (find_root i xs) h
+live_agrees t i h xs live found = grind (live_take t i xs live)
+
+-- No node sits at index 0.
+pub found_pos : (t : Tree) (i : ℕ) (h : List ℕ) → HasRoot (lookup t i) h → 0 < i
+unfolding walk
+found_pos t zero h bad = absurd bad
+found_pos t (suc i) h found = omega
+
+pub put_some : (i : ℕ) (h : List ℕ) (xs : Frontier) → put_root i h xs ≢ []
+put_some i h [] = grind
+put_some i h (x ∷ xs) = grind
+
+-- With the root on top, nothing else is left.
+pub root_alone : (t : Tree) (xs : Frontier) (h : List ℕ) → Live t (xs ++ [ (1, h) ]) → Asc (xs ++ [ (1, h) ]) → (xs ≡ []) × (h ≡ root t)
+root_alone t [] h live asc = grind (lookup_one t)
+root_alone t (x ∷ xs) h live asc = absurd (grind (asc_end (x ∷ xs) 1 h asc))
+
+abbrev pub Advance : Tree → Frontier → Frontier → List (List ℕ) → Type 0
+Advance t start xs prefix = Live t xs × (xs ≢ []) ×
+    ((hs : List (List ℕ)) → Fold_same xs hs (root t) → Fold_same start (prefix ++ hs) (root t))
+
+pub advance_same : (t : Tree) (start xs : Frontier) (i : ℕ) (h other : List ℕ) (prefix more : List (List ℕ)) →
+    WellTree t → Advance t start (xs ++ [ (i, h) ]) prefix → i ≢ 1 →
+    let j = sibling_index i in let rest = erase_root j xs in
+    elim (find_root j xs) [ some y ↦ (other ≡ y) × (more ≡ prefix) | none ↦ HasRoot (lookup t j) other × (more ≡ prefix ++ [ other ]) ] →
+    Advance t start (put_root (i / 2) (parent_hash i h other) rest) more
+advance_same t start xs i h other prefix more well inv ne sibling =
+    let popped = live_end t xs i h inv.0 in
+    let gt : 1 < i = omega only (ne, popped.1) in
+    let j = sibling_index i in
+    let rest = erase_root j xs in
+    let erased = live_take t j xs popped.0 in
+    let parent = live_parent t i h well gt popped.2 in
+    let found : HasRoot (lookup t j) other = grind in
+    let ph = parent_hash i h other in
+    let hit = parent.1 other found in
+    let live = live_put t (i / 2) ph rest erased.0 omega hit in
+    let agree = live_agrees t (i / 2) ph rest erased.0 hit in
+    let step : (hs : List (List ℕ)) → Fold_same (put_root (i / 2) ph rest) hs (root t) → Fold_same start (more ++ hs) (root t) =
+        λ hs ok. grind (fold_last_same xs i h hs (root t), fold_last_same xs i h (other ∷ hs) (root t),
+            inv.2 hs, inv.2 (other ∷ hs), append_assoc prefix [ other ] hs) in
+    (live, put_some (i / 2) ph rest, step)
+
+abbrev pub Gathered : Tree → List ℕ → Frontier → List ℕ → List (List ℕ) → Type 0
+Gathered t all xs is prefix = Live t xs × (xs ≡ [] → is ≡ all) × (AllPresent t all → AllPresent t is) ×
+    ((ls hs : List (List ℕ)) → Located t is ls → Collect_same xs is ls hs (root t) →
+        Located t all (prefix ++ ls) × Collect_same [] all (prefix ++ ls) hs (root t))
+
+pub gathered_step : (t : Tree) (all : List ℕ) (xs : Frontier) (i : ℕ) (is : List ℕ) (prefix : List (List ℕ)) (h : List ℕ) →
+    Gathered t all xs (i ∷ is) prefix → 0 < i → HasRoot (lookup t i) h → Gathered t all (put_root i h xs) is (prefix ++ [ h ])
+gathered_step t all xs i is prefix h inv pos found =
+    let live = live_put t i h xs inv.0 pos found in
+    let agree = live_agrees t i h xs inv.0 found in
+    let step : (ls hs : List (List ℕ)) → Located t is ls → Collect_same (put_root i h xs) is ls hs (root t) →
+        Located t all ((prefix ++ [ h ]) ++ ls) × Collect_same [] all ((prefix ++ [ h ]) ++ ls) hs (root t) =
+        λ ls hs at ok. subst (λ zs. Located t all zs × Collect_same [] all zs hs (root t)) (sym (append_assoc prefix [ h ] ls))
+            (inv.3 (h ∷ ls) hs (found, at) (pos, agree, ok)) in
+    (live, λ e. absurd (put_some i h xs e), λ present. (inv.2 present).2, step)
