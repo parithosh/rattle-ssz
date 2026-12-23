@@ -43,7 +43,7 @@ LOOK = {'proved': ('Proved', 'background:var(--accent);color:var(--on-accent)'),
 CSS = """<style>.ft{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr);gap:3px 6px;font-size:14px;align-items:stretch}
 .ft .h{font-weight:600;padding:0 0 4px}.ft .g{grid-column:1/-1;margin:18px 0 2px}.ft .w{padding:7px 0}.ft .c{padding:7px 10px;border-radius:3px;line-height:1.35}.ft .c small{display:block;font-size:12px;opacity:.85}
 .ch{display:grid;grid-template-columns:minmax(110px,190px) repeat(3,minmax(0,1fr));gap:6px;font-size:14px}.ch>div{padding:10px 12px;border-radius:3px;line-height:1.35}.ch .r{padding-left:0;font-weight:600}.ch small{display:block;font-size:12px;opacity:.85}
-@media(max-width:640px){.ft,.ch{font-size:12px}.ft .c,.ch>div{padding:6px}}</style>"""
+@media(max-width:640px){.ch{grid-template-columns:repeat(3,minmax(0,1fr))}.ch>div:nth-child(4n+1){grid-column:1/-1;padding:6px 0 0}.ft,.ch{font-size:12px}.ft .c,.ch>div:not(:nth-child(4n+1)){padding:6px;overflow-wrap:anywhere}.ch small{font-size:11px}}</style>"""
 
 def matrix():
     cell = lambda k, note: f'<div class="c" style="{LOOK[k][1]}">{LOOK[k][0]}{f"<small>{esc(note)}</small>" if note else ""}</div>'
