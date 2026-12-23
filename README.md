@@ -31,6 +31,19 @@ let view = SignedBeaconBlockView::check(&bytes, false)?;
 let slot = view.message().slot();
 ```
 
+Or keep your own structs. The derives have the names and attributes of `ethereum_ssz` and `tree_hash`, so a client on those can switch in its `Cargo.toml`:
+
+```rust
+#[derive(Encode, Decode, TreeHash)]
+struct Attestation<E: EthSpec> {
+    aggregation_bits: BitList<E::MaxValidatorsPerCommittee>,
+    data: AttestationData,
+    signature: AggregateSignature,
+}
+```
+
+What the derives write is tested against the proved structs, not proved. [docs/client-api.md](docs/client-api.md) says how to use them and what is trusted, and [docs/client-swap.md](docs/client-swap.md) what Lighthouse needed.
+
 Other ways in: [cached lists and states](docs/cached-lists.md) that rehash only what changed, schemas built at run time (`Schema`, `Packed`), streaming, proofs and multiproofs, JSON, views across forks, and preset files.
 
 rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at run time from code that is tested, not proved. [docs/rustc-crate.md](docs/rustc-crate.md) says exactly what you trust there. The proved build uses Rattle's own compiler and runs on x86-64 Linux.
@@ -41,9 +54,9 @@ rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at 
 - Encoding undoes decoding and decoding undoes encoding. Each value has one encoding.
 - SHA-256 is SHA-256, down to the AVX-512 machine code.
 - Two values of one type with one root are equal, or you hold a SHA-256 collision.
-- Proofs and multiproofs are EthLib's, and cached states and borrowed views are proved to agree with the plain ones. [The audit](docs/audit-2.md) lists where those two still promise too little.
+- Proofs and multiproofs are EthLib's, and cached states and borrowed views are proved to agree with the plain ones.
 
-[docs/what-is-proved.md](docs/what-is-proved.md) has every theorem by name, with its premises. [docs/ethlib-coverage.csv](docs/ethlib-coverage.csv) compares us with EthLib's own list, row by row.
+[docs/what-is-proved.md](docs/what-is-proved.md) has every theorem by name, with its premises. [docs/ethlib-coverage.csv](docs/ethlib-coverage.csv) compares us with EthLib's own list, row by row. [docs/audit-2.md](docs/audit-2.md) is a second AI agent's skeptical reading of the public statements.
 
 **What you still trust.** Rattle: its checker with native arithmetic, its front end, and its models of x86 and Linux. The Lean translator, with [our patches](tools/translator-patches). Three axioms of classical mathematics. And EthLib itself, as the reading of the English specification. No proof covers speed, stack depth or memory use.
 

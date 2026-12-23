@@ -27,9 +27,8 @@ pub mod progressive_list {
 use ::serde::{Deserialize, Deserializer, Serialize, Serializer};
 use bytemuck::TransparentWrapper;
 use rattle_ssz::cached::{self, Item};
-use rattle_ssz::{Error as SszError, Root, Schema};
+use ssz::cached::Held;
 use ssz::{Decode, DecodeError, Encode, TryFromIter};
-use std::cell::RefCell;
 use std::fmt::{self, Debug};
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -40,104 +39,9 @@ use vec_map::VecMap;
 
 // ---- Items
 
-/// What a list holds. The defaults go through the client's own `ssz` and `tree_hash` traits. Our `Item` can't be
-/// implemented for a type of a third crate, such as `Hash256`, so this trait stands between, and `Held` carries it over.
-pub trait Value: Encode + Decode + TreeHash + PartialEq + Clone {
-    fn read(bytes: &[u8]) -> Result<Self, SszError> {
-        // The reason is lost: `Item::read` has our error type.
-        Self::from_ssz_bytes(bytes).map_err(|_| SszError::Type)
-    }
-
-    fn put(&self, out: &mut [u8]) {
-        thread_local!(static BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) });
-        BUF.with_borrow_mut(|buf| {
-            buf.clear();
-            self.ssz_append(buf);
-            out.copy_from_slice(buf);
-        })
-    }
-
-    fn raw(_items: &[Self]) -> Option<&[u8]> {
-        None
-    }
-
-    fn root(&self) -> Root {
-        self.tree_hash_root().0
-    }
-
-    fn parts() -> Option<Vec<Schema>> {
-        None
-    }
-}
-
-impl Value for u8 {
-    fn raw(items: &[u8]) -> Option<&[u8]> {
-        Some(items)
-    }
-}
-
-impl Value for u64 {
-    fn read(bytes: &[u8]) -> Result<u64, SszError> {
-        <u64 as Item>::read(bytes)
-    }
-    fn put(&self, out: &mut [u8]) {
-        out.copy_from_slice(&self.to_le_bytes());
-    }
-    #[cfg(target_endian = "little")]
-    fn raw(items: &[u64]) -> Option<&[u8]> {
-        Some(bytemuck::cast_slice(items))
-    }
-}
-
-impl Value for Hash256 {
-    fn read(bytes: &[u8]) -> Result<Hash256, SszError> {
-        <Root as Item>::read(bytes).map(Hash256::from)
-    }
-    fn put(&self, out: &mut [u8]) {
-        out.copy_from_slice(&self.0);
-    }
-    fn root(&self) -> Root {
-        self.0
-    }
-}
-
-impl<N: Unsigned> Value for ssz_types::FixedVector<u64, N> {}
-
-/// A `Value` as an `Item`.
-#[derive(TransparentWrapper)]
-#[repr(transparent)]
-struct Held<T>(T);
-
-impl<T: Value> Item for Held<T> {
-    fn width() -> usize {
-        <T as Encode>::ssz_fixed_len()
-    }
-    fn basic() -> bool {
-        matches!(T::tree_hash_type(), TreeHashType::Basic)
-    }
-    fn read(bytes: &[u8]) -> Result<Self, SszError> {
-        T::read(bytes).map(Held)
-    }
-    fn put(&self, out: &mut [u8]) {
-        self.0.put(out)
-    }
-    fn raw(items: &[Self]) -> Option<&[u8]> {
-        T::raw(Held::peel_slice(items))
-    }
-    fn root(&self) -> Root {
-        self.0.root()
-    }
-    fn parts() -> Option<Vec<Schema>> {
-        T::parts()
-    }
-    fn copies(items: &[Self]) -> Vec<Self> {
-        items.iter().map(|x| Held(x.0.clone())).collect()
-    }
-    fn same(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-    fn valid(&self) {}
-}
+/// What a list holds: any type of a fixed length that has the traits, as in milhouse. `Held` makes it an item of ours.
+pub trait Value: Encode + Decode + TreeHash + PartialEq + Clone {}
+impl<T: Encode + Decode + TreeHash + PartialEq + Clone> Value for T {}
 
 /// Our three lists where only reading and writing matters.
 enum Read<'a, T: Value> {

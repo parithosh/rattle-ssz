@@ -1,0 +1,511 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index ba63e75..9902602 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -41,6 +41,6 @@ harness = false
+ name = "encode_decode"
+ 
+ [patch.crates-io]
+-tree_hash = { git = "https://github.com/sigp/tree_hash", branch = "progressive" }
+-tree_hash_derive = { git = "https://github.com/sigp/tree_hash", branch = "progressive" }
+-ethereum_ssz = { git = "https://github.com/sigp/ethereum_ssz", branch = "progressive" }
++tree_hash = { path = "../shims/tree_hash" }
++tree_hash_derive = { path = "../shims/tree_hash_derive" }
++ethereum_ssz = { path = "../shims/ethereum_ssz" }
+diff --git a/src/fixed_vector.rs b/src/fixed_vector.rs
+index b114438..0aa36ca 100644
+--- a/src/fixed_vector.rs
++++ b/src/fixed_vector.rs
+@@ -2,9 +2,7 @@ use crate::tree_hash::vec_tree_hash_root;
+ use crate::Error;
+ use serde::Deserialize;
+ use serde_derive::Serialize;
+-use std::any::TypeId;
+ use std::marker::PhantomData;
+-use std::mem;
+ use std::ops::{Deref, DerefMut, Index, IndexMut};
+ use std::slice::SliceIndex;
+ use tree_hash::Hash256;
+@@ -212,6 +210,10 @@ where
+     fn tree_hash_root(&self) -> Hash256 {
+         vec_tree_hash_root::<T>(&self.vec, N::to_usize())
+     }
++
++    fn tree_hash_node(&self, hasher: &mut tree_hash::Hasher) -> tree_hash::Node {
++        tree_hash::vector_node(&self.vec, N::to_usize(), hasher)
++    }
+ }
+ 
+ impl<T, N: Unsigned> ssz::Encode for FixedVector<T, N>
+@@ -235,22 +237,7 @@ where
+     }
+ 
+     fn ssz_append(&self, buf: &mut Vec<u8>) {
+-        if T::is_ssz_fixed_len() {
+-            buf.reserve(T::ssz_fixed_len() * self.len());
+-
+-            for item in &self.vec {
+-                item.ssz_append(buf);
+-            }
+-        } else {
+-            let mut encoder =
+-                ssz::SszEncoder::container(buf, self.len() * ssz::BYTES_PER_LENGTH_OFFSET);
+-
+-            for item in &self.vec {
+-                encoder.append(item);
+-            }
+-
+-            encoder.finalize();
+-        }
++        self.vec.ssz_append(buf)
+     }
+ }
+ 
+@@ -300,73 +287,37 @@ where
+     }
+ 
+     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, ssz::DecodeError> {
+-        let fixed_len = N::to_usize();
+-
+         if bytes.is_empty() {
+-            Err(ssz::DecodeError::InvalidByteLength {
++            return Err(ssz::DecodeError::InvalidByteLength {
+                 len: 0,
+                 expected: 1,
+-            })
+-        } else if TypeId::of::<T>() == TypeId::of::<u8>() {
+-            if bytes.len() != fixed_len {
+-                return Err(ssz::DecodeError::BytesInvalid(format!(
+-                    "FixedVector of {} items has {} items",
+-                    fixed_len,
+-                    bytes.len(),
+-                )));
+-            }
+-
+-            // Safety: We've verified T is u8, so Vec<T> *is* Vec<u8>.
+-            let vec_u8 = bytes.to_vec();
+-            let vec_t = unsafe { mem::transmute::<Vec<u8>, Vec<T>>(vec_u8) };
+-            Self::new(vec_t).map_err(|e| {
+-                ssz::DecodeError::BytesInvalid(format!(
+-                    "Wrong number of FixedVector elements: {:?}",
+-                    e
+-                ))
+-            })
+-        } else if T::is_ssz_fixed_len() {
+-            let num_items = bytes
+-                .len()
+-                .checked_div(T::ssz_fixed_len())
+-                .ok_or(ssz::DecodeError::ZeroLengthItem)?;
+-
+-            if num_items != fixed_len {
+-                return Err(ssz::DecodeError::BytesInvalid(format!(
+-                    "FixedVector of {} items has {} items",
+-                    fixed_len, num_items
+-                )));
+-            }
+-
+-            // Check that we have a whole number of items and that it is safe to use chunks_exact
+-            if !bytes.len().is_multiple_of(T::ssz_fixed_len()) {
+-                return Err(ssz::DecodeError::BytesInvalid(format!(
+-                    "FixedVector of {} items has {} bytes",
+-                    num_items,
+-                    bytes.len()
+-                )));
+-            }
+-
+-            let mut vec = Vec::with_capacity(num_items);
+-            for chunk in bytes.chunks_exact(T::ssz_fixed_len()) {
+-                vec.push(T::from_ssz_bytes(chunk)?);
+-            }
+-
+-            Self::new(vec).map_err(|e| {
+-                ssz::DecodeError::BytesInvalid(format!(
+-                    "Wrong number of FixedVector elements: {:?}",
++            });
++        }
++        let fixed_len = N::to_usize();
++        ssz::decode_list(bytes, Some(fixed_len))
++            .map_err(|e| {
++                // `decode_list` decides; this words its refusal of items that have a fixed length.
++                let width = T::ssz_fixed_len();
++                if !T::is_ssz_fixed_len() || width == 0 {
++                    return e;
++                }
++                let (items, extra) = (bytes.len() / width, bytes.len() % width);
++                if items != fixed_len {
++                    ssz::DecodeError::BytesInvalid(format!("FixedVector of {fixed_len} items has {items} items"))
++                } else if extra != 0 {
++                    ssz::DecodeError::BytesInvalid(format!("FixedVector of {items} items has {} bytes", bytes.len()))
++                } else {
+                     e
+-                ))
++                }
+             })
+-        } else {
+-            let vec = ssz::decode_list_of_variable_length_items(bytes, Some(fixed_len))?;
+-            Self::new(vec).map_err(|e| {
+-                ssz::DecodeError::BytesInvalid(format!(
+-                    "Wrong number of FixedVector elements: {:?}",
+-                    e
+-                ))
++            .and_then(|vec| {
++                let items = vec.len();
++                Self::new(vec).map_err(|_| {
++                    ssz::DecodeError::BytesInvalid(format!(
++                        "FixedVector of {fixed_len} items has {items} items"
++                    ))
++                })
+             })
+-        }
+     }
+ }
+ 
+@@ -411,6 +362,7 @@ impl<'a, T: arbitrary::Arbitrary<'a>, N: 'static + Unsigned> arbitrary::Arbitrar
+ 
+ #[cfg(test)]
+ mod test {
++    use std::mem;
+     use super::*;
+     use ssz::*;
+     use std::collections::HashSet;
+diff --git a/src/lib.rs b/src/lib.rs
+index 83703c4..7fbbdc3 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -67,20 +67,6 @@ mod list_encoded_option;
+ 
+ pub use list_encoded_option::ListEncodedOption;
+ 
+-/// Reinterpret `bytes` as a `Vec<T>`, for the common `T == u8` SSZ fast-path.
+-///
+-/// Safety: the caller must have verified `TypeId::of::<T>() == TypeId::of::<u8>()`, so that
+-/// `Vec<u8>` and `Vec<T>` have identical layout.
+-pub(crate) fn u8_bytes_to_vec<T: 'static>(bytes: &[u8]) -> Vec<T> {
+-    debug_assert_eq!(
+-        core::any::TypeId::of::<T>(),
+-        core::any::TypeId::of::<u8>(),
+-        "u8_bytes_to_vec called with T != u8",
+-    );
+-    // Safety: caller verified `T == u8`, so the transmute is a no-op reinterpretation.
+-    unsafe { core::mem::transmute::<Vec<u8>, Vec<T>>(bytes.to_vec()) }
+-}
+-
+ /// Returned when an item encounters an error.
+ #[derive(PartialEq, Debug, Clone)]
+ pub enum Error {
+diff --git a/src/progressive_variable_list.rs b/src/progressive_variable_list.rs
+index 7594a0b..7a3f02e 100644
+--- a/src/progressive_variable_list.rs
++++ b/src/progressive_variable_list.rs
+@@ -1,9 +1,7 @@
+-use crate::tree_hash::progressive_vec_tree_hash_root;
+ use crate::variable_list::MAX_ELEMENTS_TO_PRE_ALLOCATE;
+ use crate::Error;
+ use serde::Deserialize;
+ use serde_derive::Serialize;
+-use std::any::TypeId;
+ use std::marker::PhantomData;
+ use std::ops::{Deref, DerefMut, Index, IndexMut};
+ use std::slice::SliceIndex;
+@@ -252,9 +250,13 @@ where
+     }
+ 
+     fn tree_hash_root(&self) -> Hash256 {
+-        let root = progressive_vec_tree_hash_root::<T>(&self.vec);
++        tree_hash::hash_root(std::mem::size_of_val(&self.vec[..]), |hasher| {
++            self.tree_hash_node(hasher)
++        })
++    }
+ 
+-        tree_hash::mix_in_length(&root, self.len())
++    fn tree_hash_node(&self, hasher: &mut tree_hash::Hasher) -> tree_hash::Node {
++        tree_hash::progressive_list_node(&self.vec, hasher)
+     }
+ }
+ 
+@@ -312,60 +314,26 @@ where
+             ));
+         }
+ 
+-        if bytes.is_empty() {
+-            return Ok(Self::default());
+-        }
+-
+         let max_len = Self::max_len();
+-
+-        if TypeId::of::<T>() == TypeId::of::<u8>() {
+-            if let Some(max) = max_len {
+-                if bytes.len() > max {
+-                    return Err(ssz::DecodeError::BytesInvalid(format!(
+-                        "ProgressiveVariableList of {} items exceeds maximum of {}",
+-                        bytes.len(),
+-                        max
+-                    )));
++        ssz::decode_list(bytes, max_len)
++            .map_err(|e| {
++                // `decode_list` decides; this words its refusal of items that have a fixed length.
++                let width = T::ssz_fixed_len();
++                if !T::is_ssz_fixed_len() || width == 0 {
++                    return e;
+                 }
+-            }
+-            return Self::new(crate::u8_bytes_to_vec(bytes))
+-                .map_err(|e| ssz::DecodeError::BytesInvalid(e.to_string()));
+-        }
+-
+-        if T::is_ssz_fixed_len() {
+-            let item_len = T::ssz_fixed_len();
+-            // A zero-length item is a distinct error, matching `VariableList::from_ssz_bytes`.
+-            // It also guards the `chunks_exact` below against a zero divisor.
+-            let num_items = bytes
+-                .len()
+-                .checked_div(item_len)
+-                .ok_or(ssz::DecodeError::ZeroLengthItem)?;
+-
+-            if let Some(max) = max_len {
+-                if num_items > max {
+-                    return Err(ssz::DecodeError::BytesInvalid(format!(
+-                        "ProgressiveVariableList of {} items exceeds maximum of {}",
+-                        num_items, max
+-                    )));
++                let (items, extra) = (bytes.len() / width, bytes.len() % width);
++                if let Some(max) = max_len.filter(|max| items > *max) {
++                    ssz::DecodeError::BytesInvalid(format!("ProgressiveVariableList of {items} items exceeds maximum of {max}"))
++                } else if extra != 0 {
++                    ssz::DecodeError::BytesInvalid(format!("ProgressiveVariableList has {} bytes, not a multiple of item length {width}", bytes.len()))
++                } else {
++                    e
+                 }
+-            }
+-
+-            if !bytes.len().is_multiple_of(item_len) {
+-                return Err(ssz::DecodeError::BytesInvalid(format!(
+-                    "ProgressiveVariableList has {} bytes, not a multiple of item length {}",
+-                    bytes.len(),
+-                    item_len
+-                )));
+-            }
+-
+-            let mut vec = Vec::with_capacity(num_items);
+-            for chunk in bytes.chunks_exact(item_len) {
+-                vec.push(T::from_ssz_bytes(chunk)?);
+-            }
+-            Self::new(vec).map_err(|e| ssz::DecodeError::BytesInvalid(e.to_string()))
+-        } else {
+-            ssz::decode_list_of_variable_length_items(bytes, max_len)
+-        }
++            })
++            .and_then(|vec| {
++                Self::new(vec).map_err(|e| ssz::DecodeError::BytesInvalid(e.to_string()))
++            })
+     }
+ }
+ 
+diff --git a/src/tree_hash.rs b/src/tree_hash.rs
+index b3a6fe2..c733487 100644
+--- a/src/tree_hash.rs
++++ b/src/tree_hash.rs
+@@ -1,65 +1,4 @@
+-use tree_hash::{Hash256, MerkleHasher, ProgressiveMerkleHasher, TreeHash, TreeHashType};
+-
+-/// A hasher that accepts leaf chunks one at a time and produces a root.
+-///
+-/// Lets `hash_vec` drive either the fixed-depth `MerkleHasher` or the progressive
+-/// `ProgressiveMerkleHasher` with one shared loop.
+-trait VecHasher: Sized {
+-    type Error: std::fmt::Debug;
+-
+-    fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
+-    fn finish(self) -> Result<Hash256, Self::Error>;
+-}
+-
+-impl VecHasher for MerkleHasher {
+-    type Error = tree_hash::Error;
+-
+-    fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+-        MerkleHasher::write(self, bytes)
+-    }
+-    fn finish(self) -> Result<Hash256, Self::Error> {
+-        MerkleHasher::finish(self)
+-    }
+-}
+-
+-impl VecHasher for ProgressiveMerkleHasher {
+-    type Error = tree_hash::ProgressiveMerkleHasherError;
+-
+-    fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+-        ProgressiveMerkleHasher::write(self, bytes)
+-    }
+-    fn finish(self) -> Result<Hash256, Self::Error> {
+-        ProgressiveMerkleHasher::finish(self)
+-    }
+-}
+-
+-/// Feed `vec` into `hasher` (packed encodings for basic types, chunk roots otherwise) and finish.
+-fn hash_vec<T, H>(mut hasher: H, vec: &[T]) -> Hash256
+-where
+-    T: TreeHash,
+-    H: VecHasher,
+-{
+-    match T::tree_hash_type() {
+-        TreeHashType::Basic => {
+-            for item in vec {
+-                hasher
+-                    .write(&item.tree_hash_packed_encoding())
+-                    .expect("ssz_types vec should not contain more elements than max");
+-            }
+-        }
+-        TreeHashType::Container | TreeHashType::List | TreeHashType::Vector => {
+-            for item in vec {
+-                hasher
+-                    .write(item.tree_hash_root().as_slice())
+-                    .expect("ssz_types vec should not contain more elements than max");
+-            }
+-        }
+-    }
+-
+-    hasher
+-        .finish()
+-        .expect("ssz_types vec should not have a remaining buffer")
+-}
++use tree_hash::{hash_root, vector_node, Hash256, TreeHash};
+ 
+ /// A helper function providing common functionality between the `TreeHash` implementations for
+ /// `FixedVector` and `VariableList`.
+@@ -67,17 +6,7 @@ pub fn vec_tree_hash_root<T>(vec: &[T], max_leaves: usize) -> Hash256
+ where
+     T: TreeHash,
+ {
+-    let leaves = match T::tree_hash_type() {
+-        TreeHashType::Basic => max_leaves.div_ceil(T::tree_hash_packing_factor()),
+-        TreeHashType::Container | TreeHashType::List | TreeHashType::Vector => max_leaves,
+-    };
+-    hash_vec(MerkleHasher::with_leaves(leaves), vec)
+-}
+-
+-/// Like `vec_tree_hash_root`, but uses progressive merkleization from EIP-7916.
+-pub fn progressive_vec_tree_hash_root<T>(vec: &[T]) -> Hash256
+-where
+-    T: TreeHash,
+-{
+-    hash_vec(ProgressiveMerkleHasher::new(), vec)
++    hash_root(std::mem::size_of_val(vec), |hasher| {
++        vector_node(vec, max_leaves, hasher)
++    })
+ }
+diff --git a/src/variable_list.rs b/src/variable_list.rs
+index 1bc8b15..2516e60 100644
+--- a/src/variable_list.rs
++++ b/src/variable_list.rs
+@@ -1,8 +1,6 @@
+-use crate::tree_hash::vec_tree_hash_root;
+ use crate::Error;
+ use serde::Deserialize;
+ use serde_derive::Serialize;
+-use std::any::TypeId;
+ use std::marker::PhantomData;
+ use std::ops::{Deref, DerefMut, Index, IndexMut};
+ use std::slice::SliceIndex;
+@@ -237,9 +235,13 @@ where
+     }
+ 
+     fn tree_hash_root(&self) -> Hash256 {
+-        let root = vec_tree_hash_root::<T>(&self.vec, N::to_usize());
++        tree_hash::hash_root(std::mem::size_of_val(&self.vec[..]), |hasher| {
++            self.tree_hash_node(hasher)
++        })
++    }
+ 
+-        tree_hash::mix_in_length(&root, self.len())
++    fn tree_hash_node(&self, hasher: &mut tree_hash::Hasher) -> tree_hash::Node {
++        tree_hash::list_node(&self.vec, N::to_usize(), hasher)
+     }
+ }
+ 
+@@ -298,64 +300,30 @@ where
+ 
+     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, ssz::DecodeError> {
+         let max_len = N::to_usize();
+-
+-        if bytes.is_empty() {
+-            return Ok(Self::default());
+-        }
+-
+-        if TypeId::of::<T>() == TypeId::of::<u8>() {
+-            if bytes.len() > max_len {
+-                return Err(ssz::DecodeError::BytesInvalid(format!(
+-                    "VariableList of {} items exceeds maximum of {}",
+-                    bytes.len(),
+-                    max_len
+-                )));
+-            }
+-
+-            let vec_t = crate::u8_bytes_to_vec(bytes);
+-            return Self::new(vec_t).map_err(|e| {
+-                ssz::DecodeError::BytesInvalid(format!(
+-                    "Wrong number of VariableList elements: {:?}",
++        ssz::decode_list(bytes, Some(max_len))
++            .map_err(|e| {
++                // `decode_list` decides; this words its refusal of items that have a fixed length.
++                let width = T::ssz_fixed_len();
++                if !T::is_ssz_fixed_len() || width == 0 {
++                    return e;
++                }
++                let (items, extra) = (bytes.len() / width, bytes.len() % width);
++                if items > max_len {
++                    ssz::DecodeError::BytesInvalid(format!("VariableList of {items} items exceeds maximum of {max_len}"))
++                } else if extra != 0 {
++                    ssz::DecodeError::BytesInvalid(format!("VariableList of {items} items has {} bytes", bytes.len()))
++                } else {
+                     e
+-                ))
+-            });
+-        }
+-
+-        if T::is_ssz_fixed_len() {
+-            let num_items = bytes
+-                .len()
+-                .checked_div(T::ssz_fixed_len())
+-                .ok_or(ssz::DecodeError::ZeroLengthItem)?;
+-
+-            if num_items > max_len {
+-                return Err(ssz::DecodeError::BytesInvalid(format!(
+-                    "VariableList of {} items exceeds maximum of {}",
+-                    num_items, max_len
+-                )));
+-            }
+-
+-            // Check that we have a whole number of items and that it is safe to use chunks_exact
+-            if !bytes.len().is_multiple_of(T::ssz_fixed_len()) {
+-                return Err(ssz::DecodeError::BytesInvalid(format!(
+-                    "VariableList of {} items has {} bytes",
+-                    num_items,
+-                    bytes.len()
+-                )));
+-            }
+-
+-            let mut vec = Vec::with_capacity(num_items);
+-            for chunk in bytes.chunks_exact(T::ssz_fixed_len()) {
+-                vec.push(T::from_ssz_bytes(chunk)?);
+-            }
+-            Self::new(vec).map_err(|e| {
+-                ssz::DecodeError::BytesInvalid(format!(
+-                    "Wrong number of VariableList elements: {:?}",
+-                    e
+-                ))
++                }
++            })
++            .and_then(|vec| {
++                Self::new(vec).map_err(|e| {
++                    ssz::DecodeError::BytesInvalid(format!(
++                        "Wrong number of VariableList elements: {:?}",
++                        e
++                    ))
++                })
+             })
+-        } else {
+-            ssz::decode_list_of_variable_length_items(bytes, Some(max_len))
+-        }
+     }
+ }
+ 

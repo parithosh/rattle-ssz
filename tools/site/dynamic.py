@@ -10,7 +10,7 @@ FEATURES = [
         ('Legacy and compatible unions', 'proved', 'refuses incompatible options, except by field name', 'yes', 'compatibility is yours to check'),
         ('Signed integers, floats, big integers, optionals', 'proved', 'opt-in, not inside progressive types or unions', 'yes', 'opt-in'),
         ('Types that contain themselves', 'no', '', 'yes', ''),
-        ('Your own native types', 'part', 'run-time schemas, or the generator in our repository', 'yes', 'any Go struct, or generated code'),
+        ('Your own native types', 'tested', 'derive macros over proved functions', 'yes', 'any Go struct, or generated code'),
         ('Blocks and states ready to use', 'proved', 'Deneb to Gloas', 'part', 'you bring the structs'),
     ]),
     ('Presets', [
@@ -74,7 +74,7 @@ def page(t):
     band = lambda o: f'{min(by[o]):.2f} to {max(by[o]):.2f}'
     return f"""{CSS}<h1>We do most of what dynamic-ssz does</h1>
 <p class="lede">dynamic-ssz takes any type and any preset at run time, and is the most complete SSZ library we know. We used it as the list of what to build. Of the {nt} features below that it has, we have {nt - len(missing)}.</p>
-<div class="fig">{matrix()}<div class="cap">“Proved” means that a theorem ties the code to our model. The library features that EthLib doesn’t define, such as views and streaming, are proved against our own definitions.</div></div>
+<div class="fig">{matrix()}<div class="cap">“Proved” means that a theorem ties the code to our model. The library features that EthLib doesn’t define, such as views and streaming, are proved against our own definitions. “Tested” code isn’t proved, but calls code that is.</div></div>
 
 <h2 id="speed">On one core we take {min(rs):.2f} to {max(rs):.2f} of its time on Gloas</h2>
 <p>Decoding takes {band('Unmarshal')} of its time, encoding {band('Marshal')} and roots {band('HashTreeRoot')}. Its generated code is the rival here, its faster path. Go collects garbage and Rust doesn’t, so part of this is the language.</p>
