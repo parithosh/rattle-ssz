@@ -167,7 +167,7 @@ strip_contracts codec.rt > "$work/codec.rs"
 strip_contracts deneb.rt > "$work/deneb.rs"
 strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
-for m in gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive overlap hashing hashing_toy compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
+for m in preset gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive overlap hashing hashing_toy compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
 for f in phase0 altair bellatrix capella deneb electra fulu gloas examples; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
 for f in phase0 altair bellatrix capella deneb electra fulu gloas; do strip_contracts borrowed/$f.rt | sed '/^#\[keyed_by(/d' > "$work/borrowed_$f.rs"; done
@@ -180,7 +180,7 @@ strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod ha
 {
     echo '#![feature(portable_simd)]'
     echo "#[path = \"$POOL\"] mod pool;"
-    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|gindex|paths|stream|typed|defaults|json|streaming|expr|tags|views|chunked|chunked_toy|recursive|overlap|hashing|hashing_toy|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@" | sed '/^#\[cfg(test)\]$/d; /^mod tests;$/d; /^mod vectors;$/d; /^mod [a-z]*_tests;$/d; /^mod preset_files;$/d; /^mod view_names;$/d'
+    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|preset|gindex|paths|stream|typed|defaults|json|streaming|expr|tags|views|chunked|chunked_toy|recursive|overlap|hashing|hashing_toy|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@" | sed '/^#\[cfg(test)\]$/d; /^mod tests;$/d; /^mod vectors;$/d; /^mod [a-z]*_tests;$/d; /^mod preset_files;$/d; /^mod view_names;$/d'
 } > "$work/lib.rs"
 cat >> "$work/lib.rs" <<EOF
 
