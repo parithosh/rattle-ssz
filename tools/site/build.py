@@ -150,6 +150,12 @@ COMMIT = os.environ.get('SITE_COMMIT', 'unknown')
 def raw(name):
     """{(case, op): {version: {round: ns}}} of one *.raw file."""
     d = defaultdict(dict)
+    if name in ('new', 'after'):  # the release's rounds, each case on one of two like machines
+        for f in ('deneb', 'heldout', 'gloas', 'fulu') if name == 'new' else ('afterroot',):
+            for r in csv.DictReader(open(os.path.join(DATA, f'pairs-{f}-{REL}.csv'))):
+                v = {US: r['variant'] + '-structs', US + '-packed': r['variant']}.get(r['library'], r['library'] + ('' if r['variant'] == '-' else '-' + r['variant']))
+                d[(r['case'], r['op'])].setdefault(v, {})[int(r['round'])] = float(r['sample_ns'])
+        return d
     if name.startswith('final'):  # the final run's paired rounds; Silver's phase repeats three Gloas blocks, so it stays apart
         for f in ('deneb', 'heldout', 'afterroot', 'gloas') if name == 'final' else ('silver',):
             for r in csv.DictReader(open(os.path.join(DATA, f'pairs-{f}.csv'))):
@@ -172,21 +178,14 @@ def time_of(rows, *names):
     return min(med(list(rows[n].values())) for n in names if n in rows)
 
 # Where each fork's newest paired rounds against libssz are: (group, op) -> (file, case prefix, our version's name)
-HEAD = [
-    ('Decode', 'Unmarshal', [('Deneb block', 'final', 'block-mainnet', '33277dc-structs'), ('Electra blocks', 'final', 'electra-block', '33277dc-structs'),
-        ('Fulu blocks', 'final-silver', 'fulu-block', '33277dc-structs'), ('Gloas blocks', 'final', 'gloas-block', '33277dc-structs'),
-        ('Deneb states', 'final', 'state-', '33277dc-structs'), ('Electra states', 'final', 'electra-state', '33277dc-structs'),
-        ('Fulu states', 'final-silver', 'fulu-state', '33277dc-structs'), ('Gloas states', 'final', 'gloas-state', '33277dc-structs')]),
-    ('Encode', 'Marshal', [('Deneb block', 'final', 'block-mainnet', '33277dc-structs'), ('Electra blocks', 'final', 'electra-block', '33277dc-structs'),
-        ('Fulu blocks', 'final-silver', 'fulu-block', '33277dc-structs'), ('Gloas blocks', 'final', 'gloas-block', '33277dc-structs'),
-        ('Deneb states', 'final', 'state-', '33277dc-structs'), ('Electra states', 'final', 'electra-state', '33277dc-structs'),
-        ('Fulu states', 'final-silver', 'fulu-state', '33277dc-structs'), ('Gloas states', 'final', 'gloas-state', '33277dc-structs')]),
-    ('Root', 'HashTreeRoot', [('Deneb block', 'final', 'block-mainnet', '33277dc-structs'), ('Electra blocks', 'final', 'electra-block', '33277dc-structs'),
-        ('Fulu blocks', 'final-silver', 'fulu-block', '33277dc-structs'), ('Gloas blocks', 'final', 'gloas-block', '33277dc-structs'),
-        ('Deneb states', 'final', 'state-', '33277dc-structs'), ('Electra states', 'final', 'electra-state', '33277dc-structs'),
-        ('Fulu states', 'final-silver', 'fulu-state', '33277dc-structs'), ('Gloas states', 'final', 'gloas-state', '33277dc-structs')]),
-]
-VERSION = {'final': '33277dc', 'final-silver': '33277dc', 'close': 'bba4519', 'gloas': 'bba4519', 'silver-blocks': 'bc903aa', 'silver-states': 'bc903aa', 'lean-codec': '0ebda3d',
+REL = os.environ.get('REL', '6274fa8')  # the release that was timed against libssz last
+NEW = os.path.exists(os.path.join(DATA, f'pairs-deneb-{REL}.csv'))
+if not NEW: REL = '33277dc'
+SRC = ('new', 'new') if NEW else ('final', 'final-silver')
+KINDS = [('Deneb block', 0, 'block-mainnet'), ('Electra blocks', 0, 'electra-block'), ('Fulu blocks', 1, 'fulu-block'), ('Gloas blocks', 0, 'gloas-block'),
+         ('Deneb states', 0, 'state-'), ('Electra states', 0, 'electra-state'), ('Fulu states', 1, 'fulu-state'), ('Gloas states', 0, 'gloas-state')]
+HEAD = [(name, op, [(k, SRC[f], prefix, REL + '-structs') for k, f, prefix in KINDS]) for name, op in (('Decode', 'Unmarshal'), ('Encode', 'Marshal'), ('Root', 'HashTreeRoot'))]
+VERSION = {'new': REL, 'final': '33277dc', 'final-silver': '33277dc', 'close': 'bba4519', 'gloas': 'bba4519', 'silver-blocks': 'bc903aa', 'silver-states': 'bc903aa', 'lean-codec': '0ebda3d',
            'lean-roots': '0ebda3d', 'silver-roots': '0ebda3d'}
 
 def against_libssz():
@@ -377,7 +376,7 @@ def css_vars(svg):
 
 def main():
     s = {}
-    for f in ('go.csv', 'rust.csv', 'rattle.csv'): s.update(load_samples(os.path.join(DATA, f)))
+    for f in ('go.csv', 'rust.csv', 'rattle.csv') + ((f'rattle-{REL}.csv',) if NEW else ()): s.update(load_samples(os.path.join(DATA, f)))
     t, _ = best_variant({k: v for k, v in s.items() if not k[0].startswith('rattle') or k[:2] == (US, 'avx512')})
     libs = sorted({l for (l, c, o) in t if all((l, cc, oo) in t for cc in ('block-mainnet', 'state-mainnet') for oo in OPS)})
     import content, dynamic, network, performance

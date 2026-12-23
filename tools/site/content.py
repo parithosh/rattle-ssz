@@ -1,6 +1,6 @@
 """Narrative pages for the rattle-ssz site: overview, proofs, adoption, appendix."""
 import csv, json, math, os, re
-from build import (esc, CASES, OPS, CNAME, ONAME, US, DATA, VERSION, fmt_ns, lang, med, ROOT, raw, ratio, against_libssz, forkheat, tally, forest, hbars, panels)
+from build import (REL, esc, CASES, OPS, CNAME, ONAME, US, DATA, VERSION, fmt_ns, lang, med, ROOT, raw, ratio, against_libssz, forkheat, tally, forest, hbars, panels)
 
 EV = os.path.join(ROOT, 'docs/evidence/tamper-' + os.environ.get('EVIDENCE', 'c78a6d7'))
 TAMPER = os.environ.get('TAMPER', os.environ.get('EVIDENCE', 'c78a6d7'))  # an older full run, while the newest is under way
@@ -320,7 +320,7 @@ def adoption_page():
         ('Root, nothing changed', '', hbars([('Lighthouse', 0.33), ('with ours', 0.21)], us=('with ours',), fmt=ms)),
         ('Root after 75,000 writes', 'validators all over the list', hbars([('Lighthouse', 449), ('with ours', 239)], us=('with ours',), fmt=ms)),
         ('32 empty slots and an epoch', '', hbars([('Lighthouse', 1240), ('with ours', 640)], us=('with ours',), fmt=lambda v: f'{v / 1000:.2f} s'))], 280)
-    return f"""<h1>Lighthouse runs on it, and processes a real block in nearly half the time</h1>
+    return f"""<h1>Lighthouse runs on it, and processes a real block in about half the time</h1>
 <p class="lede">Lighthouse keeps its own types and derives our traits for them. Its state holds our cached lists.</p>
 
 <h2 id="lighthouse">One real mainnet block through Lighthouse</h2>
@@ -359,7 +359,7 @@ def appendix_page(t, libs, s):
         for label, rs, f in rows:
             d = raw(f)
             for c, r in rs:
-                row = d[(c, op)]; ours = next(k for k in ('33277dc-structs', '0ebda3d-structs', 'ours-structs', 'structs') if k in row)
+                row = d[(c, op)]; ours = next(k for k in (REL + '-structs', '33277dc-structs', '0ebda3d-structs', 'ours-structs', 'structs') if k in row)
                 lib = min(med(list(row[k].values())) for k in row if k.startswith('libssz'))
                 pairs += f'<tr><td>{name}</td><td>{esc(c)}</td><td class="n">{fmt_ns(med(list(row[ours].values())))}</td><td class="n">{fmt_ns(lib)}</td><td class="n">{r:.3f}</td><td><code>{VERSION[f]}</code></td></tr>'
     raws = ''
@@ -383,7 +383,7 @@ def appendix_page(t, libs, s):
 <p>Our native structs, AVX-512 build. The ratio is the median over the rounds of our time over the faster of libssz\u2019s two builds in that round, so it can differ a little from the ratio of the two medians. The last column is our commit.</p>
 <div class="scroll"><table class="t"><tr><th>Operation</th><th>Input</th><th class="n">rattle-ssz</th><th class="n">libssz</th><th class="n">Ratio</th><th>Version</th></tr>{pairs}</table></div>
 <h2 id="raw">All libraries, median times</h2>
-<p>Nanoseconds per operation, median of 10 samples, with the ratio to the fastest library in each case. Ours is commit 33277dc. Each Rust library shows its faster build.</p>
+<p>Nanoseconds per operation, median of 10 samples, with the ratio to the fastest library in each case. Ours is commit {REL}. Each Rust library shows its faster build.</p>
 <div class="scroll"><table class="t"><tr><th>Case</th><th>Operation</th><th>Library</th><th class="n">ns</th><th class="n">vs best</th></tr>{raws}</table></div>
 <h2 id="checker">What the checker read</h2>
 <p>One run of tools/check-spec.sh on commit {os.environ.get('EVIDENCE', 'c78a6d7')}: {ndecl:,} declarations in {nmods} modules and {nlibs} libraries, {nnot} rejected, with axioms {", ".join(axioms)}.</p>

@@ -1,7 +1,7 @@
 """The performance page: who is faster at what, from the raw rounds."""
 import csv, os
 from collections import defaultdict
-from build import (US, CASES, OPS, CNAME, ONAME, DATA, LIBSSZ, esc, med, fmt_ns, lang, raw, ratio, time_of, against_libssz, forkheat, tally,
+from build import (NEW, REL, US, CASES, OPS, CNAME, ONAME, DATA, LIBSSZ, esc, med, fmt_ns, lang, raw, ratio, time_of, against_libssz, forkheat, tally,
                    forest, hbars, panels, small_multiples, heat, stacked, grouped, svg_line, load_samples)
 
 OURS, REST, OTHER = 'var(--signal)', 'var(--line-strong)', 'var(--accent)'
@@ -37,7 +37,7 @@ def cached_section():
 <div class="fig">{panels(items, 250)}<div class="cap">One core, our AVX-512 build of commit c9f4b1d, Lighthouse v8.3.3, Silver 81d5b27. Lighthouse here is its own state type, timed outside the client. Silver’s memory wasn’t measured. Its times include the commit that makes a version readable.</div></div>
 <p>Silver keeps its hashes in flat pages. We took that idea into our tree, proved it, and went from 8.8 ms to 6.9 in the same session. The rest of the gap is mostly in the writes: ours take 2.9 ms and Silver’s 0.1, because a write to a state that shares its pages with an older one copies the page. That sharing also has a price in memory. Each further state costs 10.6 MB a block later, where Lighthouse’s costs 4.4.</p>""")
 
-HISTORY = '5a547b8 087f27a a696062 3057dac cdf29cb 41011f6 47594ad 000d5d5 cce7b00 89935d8 0744c7e 49e2648 a460880 226cb8a bc0539e 94def69 5e893fe f80370a aafe555 bba4519 bc903aa 0ebda3d 33277dc'.split()
+HISTORY = '5a547b8 087f27a a696062 3057dac cdf29cb 41011f6 47594ad 000d5d5 cce7b00 89935d8 0744c7e 49e2648 a460880 226cb8a bc0539e 94def69 5e893fe f80370a aafe555 bba4519 bc903aa 0ebda3d'.split() + [REL]
 TRIED = [
     ('3057dac', 'An automated search: many short-lived agents, each keeping a change only if the proofs held and the benchmark improved. Gains found on other machines didn’t hold up on the reference one.'),
     ('000d5d5', 'A hand redesign after profiling, with the allocator as the main cost.'),
@@ -63,7 +63,7 @@ def history_section(s):
     def at(kind, sha, c):
         """The commit's fastest build over libssz, from one run on one machine."""
         name = US + ('' if kind == 'structs' else '-packed')
-        vs = [med(v) for (l, b, cc, o), v in {**d[kind], **{(l, 'avx512@33277dc', cc, o): v for (l, b, cc, o), v in s.items() if b == 'avx512'}}.items() if l == name and b.endswith('@' + sha) and cc == c and o == 'HashTreeRoot']
+        vs = [med(v) for (l, b, cc, o), v in {**d[kind], **{(l, 'avx512@' + REL, cc, o): v for (l, b, cc, o), v in s.items() if b == 'avx512'}}.items() if l == name and b.endswith('@' + sha) and cc == c and o == 'HashTreeRoot']
         return min(vs) / lib[c] if vs else None
     shas = HISTORY
     series = [('Mainnet state, run-time schema', [at('packed', h, 'state-mainnet') for h in shas], 'var(--fg-muted)'),
@@ -108,9 +108,9 @@ def portable_section(s):
 <div class="fig">{st}<div class="cap">Proved builds run on x86-64 Linux only, the one target Rattle has. The same source passes its tests on ARM64 and RISC-V when ordinary rustc compiles it, but then rustc is trusted.</div></div>""")
 
 def page(t, libs, s):
-    fin = raw('final')
+    fin, rel = (raw('after'), REL) if NEW and os.path.exists(os.path.join(DATA, f'pairs-afterroot-{REL}.csv')) else (raw('final'), '33277dc')
     def after(op):
-        rs = sorted(ratio(fin[(c, op + 'AfterRoot')], '33277dc-structs', ('libssz-native-codec', 'libssz-noavx')) for c in ('state-mainnet', 'gloas-state-big'))
+        rs = sorted(ratio(fin[(c, op + 'AfterRoot')], rel + '-structs', ('libssz-native-codec', 'libssz-noavx')) for c in ('state-mainnet', 'gloas-state-big'))
         return f'{rs[0]:.2f} to {rs[1]:.2f}'
     g = against_libssz(); f, tie, sl = tally(g)
     slow = [f'{lab} ({name.lower()}, {med([r for _, r in rs]):.2f})' for name, rows in g for lab, rs, _ in rows if med([r for _, r in rs]) > 1.03]

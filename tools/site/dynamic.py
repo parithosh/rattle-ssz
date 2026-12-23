@@ -1,7 +1,7 @@
 """The page next to dynamic-ssz: what each can do, how fast, and how far each proof reaches."""
-from build import US, CASES, OPS, CNAME, ONAME, LIBSSZ, esc, raw, ratio, time_of, hbars, panels, fmt_ns, css_vars
+from build import REL, SRC, US, CASES, OPS, CNAME, ONAME, LIBSSZ, esc, raw, ratio, time_of, hbars, panels, fmt_ns, css_vars
 
-O = '33277dc-structs'
+O = REL + '-structs'
 # (what, ours, how ours works, theirs, how theirs works); ours: proved | tested | no, theirs: yes | part | no
 FEATURES = [
     ('Types', [
@@ -66,7 +66,7 @@ def counts():
 
 def page(t):
     from content import GH
-    g = raw('final')
+    g = raw(SRC[0])
     rs = [ratio(g[k], O, ('dynamic-ssz',)) for k in g if 'dynamic-ssz' in g[k]]
     by = {o: [ratio(g[k], O, ('dynamic-ssz',)) for k in g if 'dynamic-ssz' in g[k] and k[1] == o] for o in OPS}
     items = []
