@@ -55,8 +55,8 @@ def threads_section():
         for n, name in (('1000000', 'a million validators'), ('100000', '100,000 validators')):
             v = {k: med(d[(k, f'{f} state of {n} validators')]) for k in (1, 2, 4, 8)}
             items.append((f'{f.capitalize()}, {name}', f'{v[1] / v[8]:.1f} times faster on 8 threads', hbars([(f'{k} thread' + ('s' if k > 1 else ''), x) for k, x in v.items()], us=(), fmt=lambda x: f'{x / 1e6:.0f} ms')))
-    return section('threads', 'A big state’s root is up to 7.9 times faster on eight threads',
-        f"""<p>The caller says how many threads to use. The root is proved to be the same for any number of them, in whatever order they finish, whenever it returns.</p><div class="fig">{panels(items, 280)}<div class="cap">The full root of a decoded state, nothing cached, on a machine with 8 cores. Threads alone give 6.4 times at a million Fulu validators. The rest comes from hashing in larger runs.</div></div>""")
+    return section('threads', 'A big state’s root is up to 6.2 times faster on eight threads',
+        f"""<p>The caller says how many threads to use. The root is proved to be the same for any number of them, in whatever order they finish, whenever it returns.</p><div class="fig">{panels(items, 280)}<div class="cap">The full root of a decoded state, nothing cached, on a machine with 8 cores. This is the code on main, which hashes a million validators 18% faster on one thread than the release timed above. At 100,000 validators the gain is 2 to 7%.</div></div>""")
 
 def history_section(s):
     d = {'packed': load_samples(os.path.join(DATA, 'rattle-history.csv')), 'structs': load_samples(os.path.join(DATA, 'rattle-history-structs.csv'))}
