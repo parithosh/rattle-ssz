@@ -2,9 +2,11 @@
 
 `tamper.py COMMIT OUTDIR` runs negative controls. It copies the tree at COMMIT and makes one change at a time: a
 broken spec, a broken refinement to EthLib, a smuggled axiom, a wrong decoder, a flipped SHA-256 constant, a changed
-AVX-512 instruction, a missing check in the hash planner, a deleted theorem, a weakened contract. It records whether
-check-spec, the Rattle build or [theorems.py](../theorems.py) rejects each. Three controls have to pass: the unchanged
-tree in both checkers, and a wrong hashing schedule, which can only cost time. The newest run is in
+AVX-512 instruction, a missing check in the hash planner, four wrong bodies that weaker contracts once let through (see
+the [audit](../../docs/audit-2.md)), a deleted theorem, a weakened contract. It records whether check-spec, the Rattle
+build or [theorems.py](../theorems.py) rejects each, and for the reason it should. Three controls have to pass: the
+unchanged tree in both checkers, and a wrong hashing schedule, which can only cost time. The newest run is in
 [docs/evidence](../../docs/evidence).
 
-Paths default to one machine's layout (`~/climb`, `~/rattle/rattle`); set `REPO`, `RATTLE`, `ETHLIB` and `CLIMB` on another.
+Paths default to one machine's layout (`~/climb`, `~/rattle/rattle`); set `REPO`, `RATTLE`, `ETHLIB` and `DISK_CACHE` on
+another. A bug in src/ needs a proved build, of up to 16 GB; `JOBS=2` runs two at a time, and `ONLY=C1,C7` runs just those.
