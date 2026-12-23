@@ -48,6 +48,12 @@ Other ways in: [cached lists and states](docs/cached-lists.md) that rehash only 
 
 rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at run time from code that is tested, not proved. [docs/rustc-crate.md](docs/rustc-crate.md) says exactly what you trust there. The proved build uses Rattle's own compiler and runs on x86-64 Linux.
 
+## How fast it is
+
+On a server CPU with AVX-512, against [libssz](https://github.com/lambdaclass/libssz), the fastest rival: faster in 60 of 90 comparisons, level within 3% in 16 and slower in 14. Hashing a state takes 0.65 to 0.90 of its time. libssz decodes small states about 10% faster. In Lighthouse a mainnet block is imported in 121 ms, against 187 with Lighthouse's own code, with a build from the day before the release. Without AVX-512, the proved build hashes slower than libssz.
+
+`site/` has every number, the slow ones too.
+
 ## What is proved
 
 - For every beacon block and state from phase0 to Gloas, encoding, decoding and hashing give what EthLib gives on its own type of that name, and refuse what it refuses, for data under 4 GiB. [refine/Shipped.antt](refine/Shipped.antt) states it for all 52, one line each.
