@@ -318,7 +318,7 @@ def adoption_page():
         ('Applying the block', 'reads and writes of the state', hbars([('Lighthouse', 26.4), ('with ours', 17.2)], us=('with ours',), fmt=ms)),
         ('Whole block, signatures too', 'what an operator notices', hbars([('Lighthouse', 85.0), ('with ours', 51.6)], us=('with ours',), fmt=ms)),
         ('32 empty slots and an epoch', '', hbars([('Lighthouse', 1280), ('with ours', 630)], us=('with ours',), fmt=lambda v: f'{v / 1000:.2f} s'))], 230)
-    return f"""<h1>Lighthouse runs on it, and a real block takes 40% less time</h1>
+    return f"""<h1>Lighthouse runs on it, and a real block takes about 40% less time</h1>
 <p class="lede">Lighthouse keeps its own types and derives our traits for them. Its state holds our cached lists.</p>
 
 <h2 id="lighthouse">One real mainnet block through Lighthouse</h2>
