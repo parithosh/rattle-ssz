@@ -85,6 +85,15 @@ macro_rules! list {
             pub fn get_mut(&mut self, i: usize) -> Option<&mut T> { self.0.get_mut(i) }
             /// Writes one item, if it is there. A write of an equal item forgets no hash.
             pub fn set(&mut self, i: usize, x: T) -> Result<(), Error> { self.0.set(i, x) }
+            /// The items in order.
+            pub fn iter(&self) -> impl Iterator<Item = &T> {
+                let mut at = 0;
+                std::iter::from_fn(move || {
+                    let run = self.0.run(at);
+                    at += run.len();
+                    (!run.is_empty()).then_some(run)
+                }).flatten()
+            }
             /// Replaces every item. What didn't change stays shared, with its hashes.
             pub fn assign(&mut self, items: &[T]) -> Result<(), Error> { self.0.assign(items) }
             /// The root, after which every hash is kept: the next root costs only what changed.
@@ -132,6 +141,10 @@ impl<T: Item, const N: usize> List<T, N> {
     /// Adds an item at the end, unless the list is full.
     pub fn push(&mut self, x: T) -> Result<(), Error> { self.0.push(x) }
     pub fn from_slice(items: &[T]) -> Result<Self, Error> { cached::List::from_slice(items, N).map(List) }
+    /// Takes the items without copying them.
+    pub fn from_vec(items: Vec<T>) -> Result<Self, Error> { cached::List::from_vec(items, N).map(List) }
+    /// Takes the first `n` items off, if there are as many. The tree is built again.
+    pub fn pop_front(&mut self, n: usize) -> Result<(), Error> { self.0.pop_front(n) }
 }
 impl<T: Item, const N: usize> Vector<T, N> {
     pub fn from_slice(items: &[T]) -> Result<Self, Error> {
@@ -144,6 +157,10 @@ impl<T: Item, const N: usize> ProgressiveList<T, N> {
     /// Adds an item at the end, unless the list is full.
     pub fn push(&mut self, x: T) -> Result<(), Error> { self.0.push(x) }
     pub fn from_slice(items: &[T]) -> Result<Self, Error> { cached::ProgressiveList::from_slice(items, N).map(ProgressiveList) }
+    /// Takes the items without copying them.
+    pub fn from_vec(items: Vec<T>) -> Result<Self, Error> { cached::ProgressiveList::from_vec(items, N).map(ProgressiveList) }
+    /// Takes the first `n` items off, if there are as many. The tree is built again.
+    pub fn pop_front(&mut self, n: usize) -> Result<(), Error> { self.0.pop_front(n) }
 }
 impl<T: Item, const N: usize> Default for List<T, N> {
     fn default() -> Self { Self::new() }
