@@ -261,7 +261,7 @@ the loops to the mathematical recurrences.
 - Roots on several threads. A large state's root can use several cores, with the
   same contract: `state.hash_tree_root_threads(false, 8)?`.
   `BeaconState::hash_tree_root_threads(minimal, threads)`
-  of the native structs, in all four forks, has `hash_tree_root`'s contract
+  of the native structs, from Deneb to Gloas, has `hash_tree_root`'s contract
   word for word. It returns the root of `build_tree` for that value, and refuses
   exactly the values that don't write. The contract holds for every thread
   count and every schedule. `threads` counts the calling thread, 256 is the most
@@ -297,7 +297,7 @@ the loops to the mathematical recurrences.
   overflows the offset space. Compatible unions have no
   default on either side: where one is reached, `default_value` errs and
   EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
-- [JSON](../src/json.rt): `to_json` and `from_json` follow simple-serialize.md's
+- [JSON](../src/json.rt): `to_json` and `from_json` follow the SSZ specification's
   mapping, except that a `Json` object here carries no field names, since a
   `Schema` has none: its members are in field order. And `read_write` proves a written document reads back. A union of
   either kind is `{"selector": string, "data": …}`. A legacy union's `None`
@@ -595,7 +595,8 @@ buffer as one value. It does not measure buffer contents, temporary storage,
 allocator capacity or peak heap bytes.
 
 Which functions promise the kind of an error: `Schema::encode`,
-`Schema::decode` and `Packed`'s `unpack`. The native structs, cached states,
+`Schema::decode`, `Packed`'s `unpack`, a borrowed view's `check` and the
+generalized-index functions. The native structs, cached states,
 streaming decoders, JSON, extended types and defaults promise only that they
 refuse exactly what the model refuses.
 

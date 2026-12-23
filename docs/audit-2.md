@@ -1,8 +1,8 @@
 # Audit of the statements, 22 and 23 December 2026
 
-**No proof is wrong, and I found no wrong output from the released code.** Three groups of public contracts were too weak, so that Rattle also proved wrong code against them (findings 2 to 4). They are fixed, and Rattle now refuses that wrong code. What is left are limits that the docs state, and the wordings of findings 9 and 10.
+**No proof is wrong, and I found no wrong output from the released code.** Three groups of public contracts were too weak, so that Rattle also proved wrong code against them (findings 2 to 4). They are fixed, and Rattle now refuses that wrong code. What is left are limits that the docs state, and the wording of one theorem in finding 9.
 
-This is an audit of what the theorems say. I read `f6444af` first, then the changes after it, up to `6c58b65`. Line numbers are those of `f6444af`. "The site" is `tools/site/content.py`, which writes `site/`.
+This is an audit of what the theorems say. I read `f6444af` first, then the changes after it, up to `6c58b65`. The release, `6274fa8`, has the same code, model and proofs as that commit. Line numbers are those of `f6444af`. "The site" is `tools/site/content.py`, which writes `site/`.
 
 **Who did it.** An AI agent, in the same project as the agents that wrote the proofs, and with no part in writing them. That isn't an independent audit. I read the statements that users and EthLib's readers rely on: public contracts, models and the theorems of refine/. I didn't read every lemma.
 
@@ -17,7 +17,7 @@ This is an audit of what the theorems say. I read `f6444af` first, then the chan
 | 7 | The coverage table counted too much | Fixed |
 | 8 | The list of what is trusted was too short | Fixed |
 | 9 | Smaller claims | One open |
-| 10 | Pages and docs that disagree with each other | Open at `6c58b65` |
+| 10 | Pages and docs that disagree with each other | Fixed |
 
 ## Serious
 
@@ -152,18 +152,27 @@ README and docs/what-is-proved.md now list, beside the three axioms, Rattle's ow
 
 ### 10. Pages and docs that disagree with each other
 
-None of these touches a theorem. All are as of `6c58b65`, and of the site that `f6f16b8` builds from it.
+None of these touched a theorem. The table shows what I found at `6c58b65`. **All eight are fixed.**
 
-| Where | What it says | What is so | Smallest fix |
-|---|---|---|---|
-| docs/evidence/parity/features.csv | No hashing on several threads; ready types from Deneb on; names in unions are the caller's to check | All three exist now | Update the three rows |
-| docs/client-swap.md | "I did not run a node, the `beacon_chain`, `store` or `network` tests" | README and the site report such runs | Correct the sentence, and say which run gave which times: 5.3 ms for a root here, 10.1 on the site |
-| docs/client-swap.md | Links to rattle.rs, ethereum_ssz.patch and tree_hash.patch | Those files are on the branch `client-swap` only | Link the branch |
-| The site, overview and proofs page | 30,820 declarations in 774 modules, and bugs planted in "the published code" | Both runs are of `33277dc`, before the older forks' theorems. `6c58b65` has 33,099 in 796 | Check the released commit again and build the site from that log, and name the commit of the planted bugs |
-| The site, "Using it" | If a library disagrees with ours, "the bug is yours, or EthLib itself is wrong" | It could also be in what we trust: Rattle, the translator, or rustc and the crate's SHA-256 | Say "most likely yours", and point to that list |
-| docs/client-api.md | All structs have the client traits, and a container added to src/borrowed gets its tested twin | tools/crate does both from Deneb to Gloas only | Say so |
-| The site, dynamic-ssz page | Size expressions follow "the same rules", proved | Our reading of the rules is what the proof is about. We refuse numbers from 2^128 up, which was 42,165 of 5,000,000 random expressions | Say so |
-| The site, proofs page | The proof runs "down to the code that ships" | The Cargo crate ships too, and rustc builds it | "the code that Rattle builds" |
+| Where | What it said | What is so |
+|---|---|---|
+| docs/evidence/parity/features.csv | No hashing on several threads; ready types from Deneb on; names in unions are the caller's to check | All three exist now |
+| docs/client-swap.md | No node and no `beacon_chain`, `store` or `network` tests had run | They had. The report now says which version of the swap each test ran on |
+| docs/client-swap.md | Links to three files that were only on the branch `client-swap` | The report describes the present swap, whose files are here |
+| The site, overview and proofs page | 30,820 declarations, and bugs planted in "the published code", both from `33277dc` | Both now come from `6274fa8`: 33,099 declarations, and 16 planted bugs |
+| The site, "Using it" | If a library disagrees with ours, "the bug is yours, or EthLib itself is wrong" | It could also be in what we trust. The page now says so |
+| docs/client-api.md | All structs have the client traits and a tested twin | That was so from Deneb to Gloas only. It is now so for all 307 |
+| The site, dynamic-ssz page | Size expressions follow "the same rules", proved | The proof is about our reading of the rules, for numbers below 2^128. The page now says so |
+| The site, proofs page | The proof runs "down to the code that ships" | It runs down to the code that Rattle builds. rustc builds the Cargo crate |
+
+I then read README, six of the docs and the site once more, as of `5eebff9`, and corrected these:
+
+- README linked a page of the SSZ specification that no longer exists.
+- docs/live-node.md pointed to the present swap and to files that aren't here. The nodes ran an older swap, which is on the branch `live-node` with all the samples.
+- README and the site said that Lighthouse follows live networks. It did so for one night.
+- The overview gave only the smallest of the factors by which dynamic-ssz is faster at Merkle proofs.
+- The overview called 4,023 contracts "public functions". 349 of them are models of public types.
+- docs/client-swap.md and the site didn't say that the times of the 75,000 writes are single measurements.
 
 ## What I checked and found sound
 
@@ -198,7 +207,7 @@ None of these touches a theorem. All are as of `6c58b65`, and of the site that `
 
 **Trust.** src/, specs/, proofs/ and refine/ contain no axiom, `#[trusted]`, `extern` or admitted goal. The 16-lane SHA-256 instructions are proved against Rattle's x86 model. rustc-crate.md states plainly what tools/crate trusts.
 
-**Tests.** On `6c58b65`, `tools/check-spec.sh` admits all 33,099 declarations and reports the three axioms, `tools/check-host.sh` passes, and `tools/check-forks.sh` passes on all 49,708 official fixtures from phase0 to Gloas. `tools/theorems.py` finds none of the 6,794 statements it knew at `bdcdb70` changed. I didn't run the whole proof build of that commit. I ran it only on trees with wrong bodies in them.
+**Tests.** On `6c58b65`, `tools/check-spec.sh` admits all 33,099 declarations and reports the three axioms, `tools/check-host.sh` passes, and `tools/check-forks.sh` passes on all 49,708 official fixtures from phase0 to Gloas. `tools/theorems.py` finds none of the 6,794 statements it knew at `bdcdb70` changed. `tools/theorems.py` finds no difference between the statements of that commit and those on `main`. I didn't run the whole proof build of either. I ran it only on trees with wrong bodies in them.
 
 ## What I didn't check
 

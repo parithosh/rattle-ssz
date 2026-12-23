@@ -4,7 +4,7 @@ We read [dynamic-ssz](https://github.com/pk910/dynamic-ssz) v1.4.0 and its main 
 
 ## They agree on 14.3 million cases
 
-[gen.py](diff/gen.py) draws random schemas as Go types with his tags and as our schemas. Testing is by swarm: each schema draws each feature with probability one half, and each kind of damage likewise, and every failure prints the chosen set. [run.sh](diff/run.sh) feeds each case to our library and to four paths through his: reflection, generated code, and the generated stream reader with and without a known size. It compares verdict, value, bytes and root.
+[gen.py](diff/gen.py) draws random schemas as Go types with dynamic-ssz's tags and as our schemas. Testing is by swarm: each schema draws each feature with probability one half, and each kind of damage likewise, and every failure prints the chosen set. [run.sh](diff/run.sh) feeds each case to our library and to four paths through dynamic-ssz: reflection, generated code, and the generated stream reader with and without a known size. It compares verdict, value, bytes and root.
 
 | What | Compared | Differ |
 |---|---|---|
@@ -14,9 +14,9 @@ We read [dynamic-ssz](https://github.com/pk910/dynamic-ssz) v1.4.0 and its main 
 | Single proofs and multiproofs, 26,089 of them with overlapping indices | 46,100 of each | 0, save that `prove` refuses the root |
 | The same proofs damaged | 39,036 of each | 0 |
 | Roots under another hash, and over chunks of 32 to 64 bytes | 46,100 and 184,400 | 0 |
-| Size expressions | 5,000,000 | 42,165: we refuse a numerator or denominator of 2^128 or more, he computes on |
+| Size expressions | 5,000,000 | 42,165: we refuse a numerator or denominator of 2^128 or more, dynamic-ssz computes on |
 
-The seeds of the first row are 2001 to 2060, 3001 to 3130 and 5001 to 5083, each `run.sh SEED 100 300`. Sets of features that he can't state, such as a list of capacity 0, are not drawn.
+The seeds of the first row are 2001 to 2060, 3001 to 3130 and 5001 to 5083, each `run.sh SEED 100 300`. Sets of features that dynamic-ssz can't state, such as a list of capacity 0, are not drawn.
 
 [plant.sh](diff/plant.sh) puts one bug at a time in our library to see whether the comparison notices. All eight are caught:
 
@@ -37,19 +37,19 @@ A ninth, a list that may hold one item too many, changed nothing, because the de
 
 | Input | rattle-ssz | dynamic-ssz | The specification |
 |---|---|---|---|
-| `List[uint64, 0]`, bytes `04000000 0100000000000000` in a container | Refused | Accepted, as `ssz-max:"0"` means no limit | Refused. His pull request #313 adds a tag for it |
-| A compatible union of `uint8` and `uint16` | The type is refused | Accepted: compatibility is left to the author, and his tests list it | The type is illegal (EIP-8016) |
+| `List[uint64, 0]`, bytes `04000000 0100000000000000` in a container | Refused | Accepted, as `ssz-max:"0"` means no limit | Refused. dynamic-ssz's pull request #313 adds a tag for it |
+| A compatible union of `uint8` and `uint16` | The type is refused | Accepted: compatibility is left to the author, and its tests list it | The type is illegal (EIP-8016) |
 | `prove(1)` | None | The root, with no siblings | Not a proof of anything; EthLib refuses it |
 
 ## Timings
 
 ### Our structs are faster at every block and state
 
-Against his generated code, our structs take 0.12 to 0.54 of his time to decode, 0.16 to 0.64 to encode and 0.66 to 0.95 to hash. Roots of blocks are the closest: over his main branch they take 0.91 to 0.97. Our packed record ties with him on them. Our structs have no Deneb block of the minimal preset, because the fixture has an older blob limit.
+Against dynamic-ssz's generated code, our structs take 0.12 to 0.54 of its time to decode, 0.16 to 0.64 to encode and 0.66 to 0.95 to hash. Roots of blocks are the closest: over its main branch they take 0.91 to 0.97. Our packed record ties with it on them. Our structs have no Deneb block of the minimal preset, because the fixture has an older blob limit. The site shows another run, so its ratios differ a little from these.
 
-**Decode**: median time, then our structs over his generated code v1.4.0, median and quartiles of the 8 rounds.
+**Decode**: median time, then our structs over its generated code v1.4.0, median and quartiles of the 8 rounds.
 
-| Input | Our structs | His generated code | His main | His reflection | Ours over his |
+| Input | Our structs | Its generated code | Its main | Its reflection | Ours over dynamic-ssz |
 |---|---|---|---|---|---|
 | Gloas block 0, 7 kB | 959 ns | 4.69 µs | 4.67 µs | 13.4 µs | 0.21 (0.20 to 0.22) |
 | Gloas block 1, 11 kB | 1.37 µs | 7.01 µs | 7.31 µs | 20.7 µs | 0.20 (0.19 to 0.22) |
@@ -61,9 +61,9 @@ Against his generated code, our structs take 0.12 to 0.54 of his time to decode,
 | Deneb state, minimal, 14 MB | 1.07 ms | 6 ms | 5.6 ms | 22.3 ms | 0.18 (0.17 to 0.20) |
 | Both Deneb states, two presets | 2.44 ms | 10.4 ms | 10.2 ms | 44 ms | 0.24 (0.23 to 0.25) |
 
-**Encode**: median time, then our structs over his generated code v1.4.0, median and quartiles of the 8 rounds.
+**Encode**: median time, then our structs over its generated code v1.4.0, median and quartiles of the 8 rounds.
 
-| Input | Our structs | His generated code | His main | His reflection | Ours over his |
+| Input | Our structs | Its generated code | Its main | Its reflection | Ours over dynamic-ssz |
 |---|---|---|---|---|---|
 | Gloas block 0, 7 kB | 312 ns | 1.91 µs | 1.93 µs | 6.83 µs | 0.16 (0.16 to 0.17) |
 | Gloas block 1, 11 kB | 526 ns | 2.21 µs | 2.19 µs | 10.7 µs | 0.23 (0.22 to 0.25) |
@@ -75,9 +75,9 @@ Against his generated code, our structs take 0.12 to 0.54 of his time to decode,
 | Deneb state, minimal, 14 MB | 1.08 ms | 2.69 ms | 2.67 ms | 12.1 ms | 0.40 (0.37 to 0.41) |
 | Both Deneb states, two presets | 2.42 ms | 6.59 ms | 6.67 ms | 26.5 ms | 0.35 (0.35 to 0.37) |
 
-**Root**: median time, then our structs over his generated code v1.4.0, median and quartiles of the 8 rounds.
+**Root**: median time, then our structs over its generated code v1.4.0, median and quartiles of the 8 rounds.
 
-| Input | Our structs | His generated code | His main | His reflection | Ours over his |
+| Input | Our structs | Its generated code | Its main | Its reflection | Ours over dynamic-ssz |
 |---|---|---|---|---|---|
 | Gloas block 0, 7 kB | 34.3 µs | 36.1 µs | 35.9 µs | 42.9 µs | 0.93 (0.93 to 0.98) |
 | Gloas block 1, 11 kB | 50.3 µs | 53.6 µs | 55.1 µs | 65.2 µs | 0.94 (0.93 to 0.95) |
@@ -89,9 +89,9 @@ Against his generated code, our structs take 0.12 to 0.54 of his time to decode,
 | Deneb state, minimal, 14 MB | 43.6 ms | 66 ms | 63.4 ms | 77.5 ms | 0.66 (0.65 to 0.67) |
 | Both Deneb states, two presets | 91.7 ms | 137 ms | 134 ms | 160 ms | 0.67 (0.65 to 0.67) |
 
-Our packed record, whose schema is chosen at run time, has rows of its own. Its unpacking and encoding are other work than his, so only the root has a ratio.
+Our packed record, whose schema is chosen at run time, has rows of its own. Its unpacking and encoding are other work than decoding to a struct, so only the root has a ratio.
 
-| Input | Unpack | Encode | Root | His root | Root, ours over his | Over his main |
+| Input | Unpack | Encode | Root | Its root | Root, ours over dynamic-ssz | Over its main |
 |---|---|---|---|---|---|---|
 | Gloas block 0, 7 kB | 3.89 µs | 206 ns | 37.2 µs | 36.1 µs | 1.02 (1.00 to 1.03) | 1.02 (0.99 to 1.05) |
 | Gloas block 1, 11 kB | 3.96 µs | 291 ns | 52.4 µs | 53.6 µs | 0.99 (0.96 to 1.01) | 0.96 (0.95 to 0.99) |
@@ -105,9 +105,9 @@ Our packed record, whose schema is chosen at run time, has rows of its own. Its 
 | Both Deneb blocks, two presets | 20.4 µs | 11.2 µs | 1.22 ms | 1.3 ms | 0.94 (0.91 to 0.95) | 1.02 (0.99 to 1.05) |
 | Both Deneb states, two presets | 2.95 ms | 2.15 ms | 89.3 ms | 137 ms | 0.63 (0.62 to 0.66) | 0.67 (0.65 to 0.68) |
 
-### He is faster at trees, multiproofs, verifying and streaming
+### dynamic-ssz is faster at trees, multiproofs, verifying and streaming
 
-| Input | Work | Ours | His generated code | Ours over his |
+| Input | Work | Ours | Its generated code | Ours over dynamic-ssz |
 |---|---|---|---|---|
 | Deneb block, mainnet, 130 kB | Build a tree | 5.26 ms | 1.61 ms | 3.28 (3.19 to 3.33) |
 | Deneb block, mainnet, 130 kB | One proof | 59 ns | 436 ns | 0.13 (0.13 to 0.14) |
@@ -125,9 +125,9 @@ Our packed record, whose schema is chosen at run time, has rows of its own. Its 
 | Deneb state, minimal, 14 MB | Verify one | 22.5 µs | 6.09 µs | 3.67 (3.64 to 3.72) |
 | Deneb state, minimal, 14 MB | Verify a multiproof | 39.2 µs | 22 µs | 1.78 (1.71 to 1.86) |
 
-Only a single proof is faster with us. Our proved code hashes one pair at a time without the processor's SHA instructions, about 0.47 µs a pair here where he takes about 0.13 µs. With 7 to 46 siblings in these proofs, that explains the gap in verifying one. Building a tree also hashes pair by pair with us, and in batches with him. Our `prove_many` hashes from the leaves to the root again to check itself, and his copies the hashes that the tree keeps.
+Only a single proof is faster with us. Our proved code hashes one pair at a time without the processor's SHA instructions, about 0.47 µs a pair here where dynamic-ssz takes about 0.13 µs. With 7 to 46 siblings in these proofs, that explains the gap in verifying one. Building a tree also hashes pair by pair with us, and in batches with dynamic-ssz. Our `prove_many` hashes from the leaves to the root again to check itself, and its copies the hashes that the tree keeps.
 
-| Input | Work | Ours | His generated code | His reflection |
+| Input | Work | Ours | Its generated code | Its reflection |
 |---|---|---|---|---|
 | Deneb block, mainnet, 130 kB | Read, ours to a tree of values | 255 µs | 86.5 µs | 174 µs |
 | Deneb block, mainnet, 130 kB | Write, ours from a tree of values | 2.99 ms | 17.1 µs | 75.5 µs |
@@ -136,13 +136,13 @@ Only a single proof is faster with us. Our proved code hashes one pair at a time
 | Deneb state, mainnet, 17 MB | Read, ours to a tree of values | 69.9 ms | 10.4 ms | 25 ms |
 | Deneb state, mainnet, 17 MB | Write, ours from a tree of values | 54.1 ms | 3.05 ms | 10.7 ms |
 
-Our streams read and write generic trees of values, and his work on structs. The two columns end with different things, so take the gap as what each library offers today.
+Our streams read and write generic trees of values, and dynamic-ssz's work on structs. The two columns end with different things, so take the gap as what each library offers today.
 
 ### Two presets in one process
 
 Both libraries hold mainnet and minimal side by side, and neither slows down: the rows of two presets above take about what their two parts take, or less. To make a new one:
 
-| Type | Ours, resolve the schema | His instance, generated code | His instance, reflection |
+| Type | Ours, resolve the schema | Its instance, generated code | Its instance, reflection |
 |---|---|---|---|
 | Deneb block | 4.48 µs | 22.6 µs | 219 µs |
 | Deneb state | 3.39 µs | 30.2 µs | 133 µs |
@@ -155,10 +155,10 @@ The contestants are dynamic-ssz v1.4.0 with generated code and with reflection, 
 
 Each row of [timings.csv](timings.csv) names its `kind` of work, and kinds are not to be compared with each other:
 
-- `decode` builds a native value with every field: our structs, and his two ways.
+- `decode` builds a native value with every field: our structs, and dynamic-ssz's two ways.
 - `packed unpack` checks the bytes against a schema chosen at run time and copies them, with no named fields. `packed encode` returns those bytes.
-- `decode, tree of values` is our stream decoder, whose result is a generic tree of values, where his fills a struct.
-- `root`, `build a tree`, `prove` and `verify` do the same work in both libraries. A tree of ours comes from a tree of values and his from a struct.
-- `new preset` makes a schema for the minimal preset from constants already read. Ours resolves the size expressions of one type. His makes an instance and checks one type.
+- `decode, tree of values` is our stream decoder, whose result is a generic tree of values, where dynamic-ssz fills a struct.
+- `root`, `build a tree`, `prove` and `verify` do the same work in both libraries. A tree of ours comes from a tree of values and dynamic-ssz's from a struct.
+- `new preset` makes a schema for the minimal preset from constants already read. Ours resolves the size expressions of one type. dynamic-ssz makes an instance and checks one type.
 
 The rows `two-blocks` and `two-states` do the mainnet and then the minimal fixture in every iteration, in one process.

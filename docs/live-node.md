@@ -11,14 +11,15 @@ run on Hoodi.
 |---|---|
 | Client | Lighthouse v8.4.0-rc.2 (2ffb26de). v8.3.3 has no Gloas date for Hoodi, which forked on 15 December 2026 |
 | "Unmodified" | the same tag without a patch, built with the same cargo flags: `--release --features network/disable-backfill` |
-| "Ours" | the swap in [client-swap](../client-swap), with the library at 33277dc, or at 57d847a where it says so |
+| "Ours" | the swap in [client-swap on branch live-node](https://github.com/parithosh/rattle-ssz/tree/live-node/client-swap), with the library at 33277dc, or at 57d847a where it says so |
 | Machine | one cloud machine, Xeon at 2.60 GHz with SHA-NI and AVX-512, 8 cores with 2 threads each, 31 GB |
 | Each node | two physical cores, 50 target peers, checkpoint sync without history, no validators |
 | Execution client | `lcli mock-el`, which answers SYNCING, so payloads were never executed: both nodes ran in optimistic mode |
 
 Neither build sets `target-cpu`. The library at 33277dc hashes with portable code, and at 57d847a it picks the
 processor's SHA-256 instructions at run time. Neither is the build that Rattle proves; [rustc-crate.md](rustc-crate.md)
-on the release branch says what is trusted.
+says what is trusted. The swap that ran copies blocks into our structs. The derives that
+[client-swap.md](client-swap.md) describes came later and have not followed a network.
 
 | Phase | Network, fork | Timed | Cores 0-1 | Cores 2-3 | Library |
 |---|---|---|---|---|---|
@@ -108,8 +109,8 @@ network identity, which decides the columns a node takes, not the library.
 
 ## Which types ran through us
 
-- **The state's lists**, on both networks, are our cached lists. The rest of the state still uses Lighthouse's derived
-  code, as in [client-swap.md](client-swap.md).
+- **The state's lists**, on both networks, are our cached lists. The rest of the state still used Lighthouse's own derived
+  code.
 - **Gloas**: blocks, bodies, bids, payloads, envelopes, execution requests, attestations, slashings, payload attestations
   and builder records go through our structs. This is new: the first trials covered Deneb, Electra and Fulu.
 - **Fulu**: blocks and payloads as before.
@@ -142,8 +143,8 @@ that one assertion the test passes. The suites ran with 33277dc, not with 57d847
 
 ## The data
 
-Everything is in [evidence/live-node](evidence/live-node). `blocks.csv`, `epochs.csv`, `summary.csv` and `usage.csv` are
-for charts. Each phase's directory has the raw samples, both nodes' metrics pages and the roots by slot, and `scripts` has
+[evidence/live-node](evidence/live-node) has `blocks.csv`, `epochs.csv`, `summary.csv` and `usage.csv`, which are for
+charts. The rest is in [the same directory on branch live-node](https://github.com/parithosh/rattle-ssz/tree/live-node/docs/evidence/live-node). There each phase's directory has the raw samples, both nodes' metrics pages and the roots by slot, and `scripts` has
 what ran it. Import times leave out calls for blocks the node already had, which `summary.csv` does too; the `.md` tables
 beside it include them. A few blocks have no row because two of them fell between two readings of the metrics.
-`client-swap/setup.sh DIR` rebuilds the sources that ran with 33277dc.
+`client-swap/setup.sh DIR` on that branch rebuilds the sources that ran with 33277dc.

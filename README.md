@@ -1,10 +1,10 @@
 # rattle-ssz
 
-Ethereum's [Simple Serialize](https://github.com/ethereum/consensus-specs/blob/master/ssz/simple-serialize.md), with a machine-checked proof that the code does what the specification says.
+Ethereum's [Simple Serialize](https://github.com/ethereum/ssz-specs), with a machine-checked proof that the code does what the specification says.
 
 It is written in [Rattle](https://github.com/anthropics/rattle), a dialect of Rust whose compiler checks proofs about the code. The specification is [EthLib](https://github.com/ethereum/EthLib), Ethereum's own SSZ in Lean, translated and checked again here. EthLib decides what encoding, decoding and hashing mean.
 
-It is an experiment, and no client ships it yet. Lighthouse with rattle-ssz follows mainnet beside an unmodified node, and their roots agree.
+It is an experiment, and no client ships it yet. Lighthouse with rattle-ssz [followed mainnet and a testnet](docs/live-node.md) beside an unmodified node for a night, and no root differed.
 
 ## Use it
 
