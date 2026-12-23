@@ -5,7 +5,7 @@ from build import (REL, esc, CASES, OPS, CNAME, ONAME, US, DATA, VERSION, fmt_ns
 EV = os.path.join(ROOT, 'docs/evidence/tamper-' + os.environ.get('EVIDENCE', '6274fa8'))
 TAMPER = os.environ.get('TAMPER', os.environ.get('EVIDENCE', '6274fa8'))  # an older full run, while the newest is under way
 TV = os.path.join(ROOT, 'docs/evidence/tamper-' + TAMPER)
-GH = 'https://github.com/parithosh/rattle-ssz/blob/' + os.environ.get('SITE_COMMIT', 'main')
+GH = 'https://github.com/parithosh/rattle-ssz/blob/main'
 
 def src_stats():
     """Functions in the library itself: all, with a contract of their own, proved to terminate, machine code."""
