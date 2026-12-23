@@ -16,6 +16,7 @@ ghost { from std.Bool use cond };
 use crate::packed::hash::{Plan, Ref, finish, part, start, strip_marker};
 use crate::{Error, Root, Schema, Value, append_bytes, decode_bool, decode_fixed, encode_bool, decode_uint64, encode_uint64, merkle::padding};
 use crate::sha256::pair;
+use widths::Sizes;
 use crate::cached::threads::crown;
 
 pub mod phase0;
@@ -27,6 +28,7 @@ pub mod electra;
 pub mod fulu;
 pub mod gloas;
 pub mod examples;
+pub(crate) mod widths;
 
 /// The root of a uint64: its bytes, in the first chunk.
 #[total]
@@ -170,7 +172,7 @@ impl Fixed for u64 {
 
     #[total]
     fn plan(&self, plan: &mut Plan) -> Ref {
-        plan.leaf(self.root())
+        plan.leaf(<Self as Fixed>::root(self))
     }
 
     #[total]
@@ -211,7 +213,7 @@ macro_rules! uints {
 
             #[total]
             fn plan(&self, plan: &mut Plan) -> Ref {
-                plan.leaf(self.root())
+                plan.leaf(<Self as Fixed>::root(self))
             }
 
             #[total]
@@ -254,7 +256,7 @@ impl Fixed for u8 {
 
     #[total]
     fn plan(&self, plan: &mut Plan) -> Ref {
-        plan.leaf(self.root())
+        plan.leaf(<Self as Fixed>::root(self))
     }
 
     #[total]
@@ -291,7 +293,7 @@ impl Fixed for [u8; 32] {
 
     #[total]
     fn plan(&self, plan: &mut Plan) -> Ref {
-        plan.leaf(self.root())
+        plan.leaf(<Self as Fixed>::root(self))
     }
 
     #[total]
@@ -336,7 +338,7 @@ impl Fixed for bool {
 
     #[total]
     fn plan(&self, plan: &mut Plan) -> Ref {
-        plan.leaf(self.root())
+        plan.leaf(<Self as Fixed>::root(self))
     }
 
     #[total]
@@ -382,7 +384,7 @@ impl Fixed for U256 {
 
     #[total]
     fn plan(&self, plan: &mut Plan) -> Ref {
-        plan.leaf(self.root())
+        plan.leaf(<Self as Fixed>::root(self))
     }
 
     #[total]
@@ -899,6 +901,7 @@ fn progressive_plan_long_rows<T: Rowed>(items: &[T], limit: usize, plan: &mut Pl
 
 /// A list of fixed containers, as a node in a plan of hashes: their bytes as rows, so that a field equal to the one
 /// above it, as most of the validators' are, joins the plan once.
+#[inline(always)]
 #[total]
 pub(crate) fn plan_rows<T: Rowed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
     requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
@@ -992,6 +995,7 @@ pub(crate) fn list_size<T: Fixed>(items: &[T], limit: usize) -> Result<usize, Er
 }
 
 /// A list of items of one width that writes.
+#[inline(always)]
 #[total]
 pub(crate) fn write_list<T: Fixed>(items: &[T], limit: usize, out: &mut Vec<u8>)
     requires { (specs.write_value (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 }
@@ -1083,6 +1087,7 @@ pub(crate) fn vector_size<T: Fixed>(items: &[T], count: usize) -> Result<usize, 
 }
 
 /// A vector of items of one width that writes.
+#[inline(always)]
 #[total]
 pub(crate) fn write_vector<T: Fixed>(items: &[T], count: usize, out: &mut Vec<u8>)
     requires { (specs.write_value (specs.vector_of T-Fixed.schema count) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 }
@@ -1488,6 +1493,72 @@ pub trait Variable: Sized {
     ;
 }
 
+/// `Variable` for a type whose schema depends on a `C`: a `Preset`, or the `bool` that picks the minimal preset. The lists of
+/// such items are written once, over any `C`.
+pub trait VariableIn<C>: Sized {
+    ghost schema: { C → specs.Schema };
+    ghost value: { Self → specs.Value };
+
+    /// Nothing at run time: what the proofs of lists need of the schema.
+    fn facts(on: C)
+        ensures { (specs.fixed (schema on) ≡ None) × specs.Valid (schema on) × (specs.basic (schema on) ≡ false) × (specs.is_none_option (schema on) ≡ false) }
+    ;
+
+    fn size(&self, on: C) -> Result<usize, Error>
+        ensures { let w = specs.write_value (schema on) (value self.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    ;
+
+    fn write(&self, on: C, out: &mut Vec<u8>)
+        requires { (specs.write_value (schema on) (value self.now)).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (schema on) (value self.now)).1 }
+    ;
+
+    fn read(bytes: &[u8], on: C) -> Result<Self, Error>
+        ensures { let r = specs.read_value (schema on) bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ;
+
+    fn root(&self, on: C) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (schema on) (value self.now) false []) | Err e ↦ ((specs.write_value (schema on) (value self.now)).0 → ⊥) ] }
+    ;
+
+    /// The value's node in a plan of hashes, when it writes.
+    fn plan(&self, on: C, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (schema on) (value self.now)).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (schema on) (value self.now) false [])) }
+    ;
+
+    /// Nothing at run time: the value is one that reads back as itself.
+    fn native(&self)
+        ensures { specs.NativeValue (value self.now) }
+    ;
+}
+
+impl<T: Variable> VariableIn<bool> for T {
+    ghost schema = { T-Variable.schema };
+    ghost value = { T-Variable.value };
+
+    #[total]
+    fn facts(on: bool) { <T as Variable>::facts(on); }
+
+    #[total]
+    fn size(&self, on: bool) -> Result<usize, Error> { <T as Variable>::size(self, on) }
+
+    #[total]
+    fn write(&self, on: bool, out: &mut Vec<u8>) { <T as Variable>::write(self, on, out); }
+
+    #[total]
+    fn read(bytes: &[u8], on: bool) -> Result<T, Error> { <T as Variable>::read(bytes, on) }
+
+    #[total]
+    fn root(&self, on: bool) -> Result<Root, Error> { <T as Variable>::root(self, on) }
+
+    #[total]
+    fn plan(&self, on: bool, plan: &mut Plan) -> Ref { <T as Variable>::plan(self, on, plan) }
+
+    #[total]
+    fn native(&self) { <T as Variable>::native(self); }
+}
+
 /// A union option of one width that always writes, such as a uint64: its size, bytes, value, root and node, with the
 /// contracts a union's other options have.
 #[total]
@@ -1653,17 +1724,55 @@ impl Variable for Transaction {
     }
 }
 
+impl<P: Sizes> VariableIn<P> for Transaction {
+    ghost schema = { λ m. specs.byte_list (P-Sizes.numbers m).max_bytes_per_transaction };
+    ghost value = { λ it. it };
+
+    #[total]
+    fn facts(preset: P) {}
+
+    #[total]
+    fn size(&self, preset: P) -> Result<usize, Error> {
+        bytelist_size(&self.0, preset.max_bytes_per_transaction())
+    }
+
+    #[total]
+    fn write(&self, preset: P, out: &mut Vec<u8>) {
+        write_bytelist(&self.0, preset.max_bytes_per_transaction(), out);
+    }
+
+    #[total]
+    fn read(bytes: &[u8], preset: P) -> Result<Transaction, Error> {
+        match read_bytelist(bytes, preset.max_bytes_per_transaction()) { Ok(v) => Ok(Transaction(v)), Err(e) => Err(e) }
+    }
+
+    #[total]
+    fn root(&self, preset: P) -> Result<Root, Error> {
+        Ok(bytelist_root(&self.0, preset.max_bytes_per_transaction()))
+    }
+
+    #[total]
+    fn plan(&self, preset: P, plan: &mut Plan) -> Ref {
+        plan_bytelist(&self.0, preset.max_bytes_per_transaction(), plan)
+    }
+
+    #[total]
+    fn native(&self) {
+        let _ = &self.0;
+    }
+}
+
 /// The size of a list of items of variable size, if it writes.
 #[total]
-pub(crate) fn var_list_size<T: Variable>(mut items: &[T], limit: usize, minimal: bool) -> Result<usize, Error>
-    ensures { let w = specs.write_value (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+pub(crate) fn var_list_size<C: Copy, T: VariableIn<C>>(mut items: &[T], limit: usize, on: C) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.list_of (T-VariableIn.schema on) limit) (specs.sequence (specs.values (map T-VariableIn.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
 {
-    T::facts(minimal);
+    T::facts(on);
     if items.len() > limit { return Err(Error::Length); }
     let mut total = match crate::vector_size(4, items.len()) { Ok(n) => n, Err(e) => return Err(e) };
     while !items.is_empty() {
         let (x, rest) = items.split_first().unwrap();
-        let n = match x.size(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let n = match x.size(on) { Ok(n) => n, Err(e) => return Err(e) };
         total = match crate::add(total, n) { Ok(t) => t, Err(e) => return Err(e) };
         items = rest;
     }
@@ -1672,34 +1781,34 @@ pub(crate) fn var_list_size<T: Variable>(mut items: &[T], limit: usize, minimal:
 
 /// A list of items of variable size that writes: their offsets, then the items.
 #[total]
-pub(crate) fn write_var_list<T: Variable>(items: &[T], limit: usize, minimal: bool, out: &mut Vec<u8>)
-    requires { (specs.write_value (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 }
-    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).1 }
+pub(crate) fn write_var_list<C: Copy, T: VariableIn<C>>(items: &[T], limit: usize, on: C, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.list_of (T-VariableIn.schema on) limit) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of (T-VariableIn.schema on) limit) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).1 }
 {
-    T::facts(minimal);
+    T::facts(on);
     let mut offset = match crate::vector_size(4, items.len()) { Ok(n) => n, Err(_) => 0 };
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
         append_bytes(out, &crate::encode_uint32(offset as u32));
-        let n = match x.size(minimal) { Ok(n) => n, Err(_) => 0 };
+        let n = match x.size(on) { Ok(n) => n, Err(_) => 0 };
         offset = match crate::add(offset, n) { Ok(t) => t, Err(_) => 0 };
         rest = more;
     }
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        x.write(minimal, out);
+        x.write(on, out);
         rest = more;
     }
 }
 
 /// A list of items of variable size, read from its offsets and parts.
 #[total]
-pub(crate) fn read_var_list<T: Variable + Drop>(bytes: &[u8], limit: usize, minimal: bool) -> Result<Vec<T>, Error>
-    ensures { let r = specs.read_value (specs.list_of (T-Variable.schema minimal) limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Variable.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+pub(crate) fn read_var_list<C: Copy, T: VariableIn<C> + Drop>(bytes: &[u8], limit: usize, on: C) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.list_of (T-VariableIn.schema on) limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-VariableIn.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
 {
-    T::facts(minimal);
+    T::facts(on);
     if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
     let count = match crate::codec::list_count(None, limit, bytes) { Ok(n) => n, Err(e) => return Err(e) };
     let mut widths = Vec::with_capacity(count);
@@ -1713,7 +1822,7 @@ pub(crate) fn read_var_list<T: Variable + Drop>(bytes: &[u8], limit: usize, mini
     let mut rest = parts.as_slice();
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        match T::read(x, minimal) {
+        match T::read(x, on) {
             Ok(v) => out.push(v),
             Err(e) => return Err(e),
         }
@@ -1724,16 +1833,16 @@ pub(crate) fn read_var_list<T: Variable + Drop>(bytes: &[u8], limit: usize, mini
 
 /// The root of a list of items of variable size.
 #[total]
-pub(crate) fn var_list_root<T: Variable>(items: &[T], limit: usize, minimal: bool) -> Result<Root, Error>
-    ensures { let t = specs.build_tree (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 → ⊥) ] }
+pub(crate) fn var_list_root<C: Copy, T: VariableIn<C>>(items: &[T], limit: usize, on: C) -> Result<Root, Error>
+    ensures { let t = specs.build_tree (specs.list_of (T-VariableIn.schema on) limit) (specs.sequence (specs.values (map T-VariableIn.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.list_of (T-VariableIn.schema on) limit) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).0 → ⊥) ] }
 {
-    T::facts(minimal);
+    T::facts(on);
     if items.len() > limit { return Err(Error::Length); }
     let mut roots = Vec::with_capacity(items.len());
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        match x.root(minimal) {
+        match x.root(on) {
             Ok(r) => roots.push(r),
             Err(e) => return Err(e),
         }
@@ -1783,17 +1892,84 @@ pub trait Checked: Sized {
     ;
 }
 
+/// `Checked` for a type whose schema and width depend on a `C`.
+pub trait CheckedIn<C>: Sized {
+    ghost schema: { C → specs.Schema };
+    ghost value: { Self → specs.Value };
+    ghost width: { C → ℕ };
+
+    /// The width, and what the proofs of lists need of the schema.
+    fn width(on: C) -> usize
+        ensures { (result ≡ width on) × (0 < result) × (result < 2 ^ 32) × (specs.fixed (schema on) ≡ Some result) × specs.Valid (schema on) × (specs.basic (schema on) ≡ false) }
+    ;
+
+    fn size(&self, on: C) -> Result<usize, Error>
+        ensures { let w = specs.write_value (schema on) (value self.now) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) × (n ≡ width on) | Err e ↦ (w.0 → ⊥) ] }
+    ;
+
+    fn write(&self, on: C, out: &mut Vec<u8>)
+        requires { (specs.write_value (schema on) (value self.now)).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (schema on) (value self.now)).1 }
+    ;
+
+    fn read(bytes: &[u8], on: C) -> Result<Self, Error>
+        ensures { let r = specs.read_value (schema on) bytes.now in elim result [ Ok v ↦ r.0 × (value v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    ;
+
+    fn root(&self, on: C) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree (schema on) (value self.now) false []) | Err e ↦ ((specs.write_value (schema on) (value self.now)).0 → ⊥) ] }
+    ;
+
+    /// The value's node in a plan of hashes, when it writes.
+    fn plan(&self, on: C, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (schema on) (value self.now)).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (schema on) (value self.now) false [])) }
+    ;
+
+    /// Nothing at run time: the value is one that reads back as itself.
+    fn native(&self)
+        ensures { specs.NativeValue (value self.now) }
+    ;
+}
+
+impl<T: Checked> CheckedIn<bool> for T {
+    ghost schema = { T-Checked.schema };
+    ghost value = { T-Checked.value };
+    ghost width = { T-Checked.width };
+
+    #[total]
+    fn width(on: bool) -> usize { <T as Checked>::width(on) }
+
+    #[total]
+    fn size(&self, on: bool) -> Result<usize, Error> { <T as Checked>::size(self, on) }
+
+    #[total]
+    fn write(&self, on: bool, out: &mut Vec<u8>) { <T as Checked>::write(self, on, out); }
+
+    #[total]
+    fn read(bytes: &[u8], on: bool) -> Result<T, Error> { <T as Checked>::read(bytes, on) }
+
+    #[total]
+    fn root(&self, on: bool) -> Result<Root, Error> { <T as Checked>::root(self, on) }
+
+    #[total]
+    fn plan(&self, on: bool, plan: &mut Plan) -> Ref { <T as Checked>::plan(self, on, plan) }
+
+    #[total]
+    fn native(&self) { <T as Checked>::native(self); }
+}
+
 /// The size of a list of checked items of one width, if it writes.
 #[total]
-pub(crate) fn checked_list_size<T: Checked>(items: &[T], limit: usize, minimal: bool) -> Result<usize, Error>
-    ensures { let w = specs.write_value (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+pub(crate) fn checked_list_size<C: Copy, T: CheckedIn<C>>(items: &[T], limit: usize, on: C) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.list_of (T-CheckedIn.schema on) limit) (specs.sequence (specs.values (map T-CheckedIn.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
 {
-    let w = T::width(minimal);
+    let w = T::width(on);
     if items.len() > limit { return Err(Error::Length); }
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        match x.size(minimal) {
+        match x.size(on) {
             Ok(_) => {}
             Err(e) => return Err(e),
         }
@@ -1807,25 +1983,25 @@ pub(crate) fn checked_list_size<T: Checked>(items: &[T], limit: usize, minimal: 
 
 /// A list of checked items of one width that writes.
 #[total]
-pub(crate) fn write_checked_list<T: Checked>(items: &[T], limit: usize, minimal: bool, out: &mut Vec<u8>)
-    requires { (specs.write_value (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
-    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now)))).1 }
+pub(crate) fn write_checked_list<C: Copy, T: CheckedIn<C>>(items: &[T], limit: usize, on: C, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.list_of (T-CheckedIn.schema on) limit) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.list_of (T-CheckedIn.schema on) limit) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).1 }
 {
-    T::width(minimal);
+    T::width(on);
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        x.write(minimal, out);
+        x.write(on, out);
         rest = more;
     }
 }
 
 /// A list of checked items of one width, read from its bytes.
 #[total]
-pub(crate) fn read_checked_list<T: Checked + Drop>(bytes: &[u8], limit: usize, minimal: bool) -> Result<Vec<T>, Error>
-    ensures { let r = specs.read_value (specs.list_of (T-Checked.schema minimal) limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Checked.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+pub(crate) fn read_checked_list<C: Copy, T: CheckedIn<C> + Drop>(bytes: &[u8], limit: usize, on: C) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.list_of (T-CheckedIn.schema on) limit) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-CheckedIn.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
 {
-    let w = T::width(minimal);
+    let w = T::width(on);
     if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
     if bytes.len() % w != 0 || bytes.len() / w > limit {
         return Err(Error::Length);
@@ -1834,7 +2010,7 @@ pub(crate) fn read_checked_list<T: Checked + Drop>(bytes: &[u8], limit: usize, m
     let mut rest = bytes;
     while !rest.is_empty() {
         let (item, more) = rest.split_at(w);
-        match T::read(item, minimal) {
+        match T::read(item, on) {
             Ok(v) => out.push(v),
             Err(e) => return Err(e),
         }
@@ -1845,16 +2021,16 @@ pub(crate) fn read_checked_list<T: Checked + Drop>(bytes: &[u8], limit: usize, m
 
 /// The root of a list of checked items of one width.
 #[total]
-pub(crate) fn checked_list_root<T: Checked>(items: &[T], limit: usize, minimal: bool) -> Result<Root, Error>
-    ensures { let t = specs.build_tree (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 → ⊥) ] }
+pub(crate) fn checked_list_root<C: Copy, T: CheckedIn<C>>(items: &[T], limit: usize, on: C) -> Result<Root, Error>
+    ensures { let t = specs.build_tree (specs.list_of (T-CheckedIn.schema on) limit) (specs.sequence (specs.values (map T-CheckedIn.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.list_of (T-CheckedIn.schema on) limit) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).0 → ⊥) ] }
 {
-    T::width(minimal);
+    T::width(on);
     if items.len() > limit { return Err(Error::Length); }
     let mut roots = Vec::with_capacity(items.len());
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        match x.root(minimal) {
+        match x.root(on) {
             Ok(r) => roots.push(r),
             Err(e) => return Err(e),
         }
@@ -1865,15 +2041,15 @@ pub(crate) fn checked_list_root<T: Checked>(items: &[T], limit: usize, minimal: 
 
 /// The size of a vector of checked items of one width, if it writes.
 #[total]
-pub(crate) fn checked_vector_size<T: Checked>(items: &[T], count: usize, minimal: bool) -> Result<usize, Error>
-    ensures { let w = specs.write_value (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+pub(crate) fn checked_vector_size<C: Copy, T: CheckedIn<C>>(items: &[T], count: usize, on: C) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.vector_of (T-CheckedIn.schema on) count) (specs.sequence (specs.values (map T-CheckedIn.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
 {
-    let w = T::width(minimal);
+    let w = T::width(on);
     if items.len() != count || count == 0 { return Err(Error::Length); }
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        match x.size(minimal) {
+        match x.size(on) {
             Ok(_) => {}
             Err(e) => return Err(e),
         }
@@ -1887,25 +2063,25 @@ pub(crate) fn checked_vector_size<T: Checked>(items: &[T], count: usize, minimal
 
 /// A vector of checked items of one width that writes.
 #[total]
-pub(crate) fn write_checked_vector<T: Checked>(items: &[T], count: usize, minimal: bool, out: &mut Vec<u8>)
-    requires { (specs.write_value (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
-    ensures { out.new ≡ out.old ++ (specs.write_value (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now)))).1 }
+pub(crate) fn write_checked_vector<C: Copy, T: CheckedIn<C>>(items: &[T], count: usize, on: C, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.vector_of (T-CheckedIn.schema on) count) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.vector_of (T-CheckedIn.schema on) count) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).1 }
 {
-    T::width(minimal);
+    T::width(on);
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        x.write(minimal, out);
+        x.write(on, out);
         rest = more;
     }
 }
 
 /// A vector of checked items of one width, read from its bytes.
 #[total]
-pub(crate) fn read_checked_vector<T: Checked + Drop>(bytes: &[u8], count: usize, minimal: bool) -> Result<Vec<T>, Error>
-    ensures { let r = specs.read_value (specs.vector_of (T-Checked.schema minimal) count) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Checked.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+pub(crate) fn read_checked_vector<C: Copy, T: CheckedIn<C> + Drop>(bytes: &[u8], count: usize, on: C) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.vector_of (T-CheckedIn.schema on) count) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-CheckedIn.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
 {
-    let w = T::width(minimal);
+    let w = T::width(on);
     if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
     if count == 0 { return Err(Error::Schema); }
     if bytes.len() % w != 0 || bytes.len() / w != count {
@@ -1915,7 +2091,7 @@ pub(crate) fn read_checked_vector<T: Checked + Drop>(bytes: &[u8], count: usize,
     let mut rest = bytes;
     while !rest.is_empty() {
         let (item, more) = rest.split_at(w);
-        match T::read(item, minimal) {
+        match T::read(item, on) {
             Ok(v) => out.push(v),
             Err(e) => return Err(e),
         }
@@ -1926,16 +2102,16 @@ pub(crate) fn read_checked_vector<T: Checked + Drop>(bytes: &[u8], count: usize,
 
 /// The root of a vector of checked items of one width.
 #[total]
-pub(crate) fn checked_vector_root<T: Checked>(items: &[T], count: usize, minimal: bool) -> Result<Root, Error>
-    ensures { let t = specs.build_tree (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 → ⊥) ] }
+pub(crate) fn checked_vector_root<C: Copy, T: CheckedIn<C>>(items: &[T], count: usize, on: C) -> Result<Root, Error>
+    ensures { let t = specs.build_tree (specs.vector_of (T-CheckedIn.schema on) count) (specs.sequence (specs.values (map T-CheckedIn.value items.now))) false [] in elim result [ Ok r ↦ r ≡ specs.root t | Err e ↦ ((specs.write_value (specs.vector_of (T-CheckedIn.schema on) count) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).0 → ⊥) ] }
 {
-    T::width(minimal);
+    T::width(on);
     if items.len() != count { return Err(Error::Length); }
     let mut roots = Vec::with_capacity(items.len());
     let mut rest = items;
     while !rest.is_empty() {
         let (x, more) = rest.split_first().unwrap();
-        match x.root(minimal) {
+        match x.root(on) {
             Ok(r) => roots.push(r),
             Err(e) => return Err(e),
         }
@@ -1946,12 +2122,12 @@ pub(crate) fn checked_vector_root<T: Checked>(items: &[T], count: usize, minimal
 
 /// A vector of checked items that writes, as a node in a plan of hashes.
 #[total]
-pub(crate) fn plan_checked_vector<T: Checked>(items: &[T], count: usize, minimal: bool, plan: &mut Plan) -> Ref
-    requires { specs.Sound plan.old × (specs.write_value (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
-    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of (T-Checked.schema minimal) count) (specs.sequence (specs.values (map T-Checked.value items.now))) false [])) }
+pub(crate) fn plan_checked_vector<C: Copy, T: CheckedIn<C>>(items: &[T], count: usize, on: C, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.write_value (specs.vector_of (T-CheckedIn.schema on) count) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).0 }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.vector_of (T-CheckedIn.schema on) count) (specs.sequence (specs.values (map T-CheckedIn.value items.now))) false [])) }
 {
-    T::width(minimal);
-    let refs = plan_checked_items(items, minimal, plan);
+    T::width(on);
+    let refs = plan_checked_items(items, on, plan);
     plan.reduce(&refs, count)
 }
 
@@ -1969,17 +2145,17 @@ pub(crate) fn native_checked_items<T: Checked>(mut items: &[T])
 
 /// Items of variable size that write, as nodes in a plan of hashes, one after another.
 #[total]
-pub(crate) fn plan_var_items<T: Variable>(items: &[T], minimal: bool, plan: &mut Plan) -> Vec<Ref>
-    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-Variable.schema minimal) (specs.values (map T-Variable.value items.now))).0 }
-    ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees (T-Variable.schema minimal) (map T-Variable.value items.now)) }
+pub(crate) fn plan_var_items<C: Copy, T: VariableIn<C>>(items: &[T], on: C, plan: &mut Plan) -> Vec<Ref>
+    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-VariableIn.schema on) (specs.values (map T-VariableIn.value items.now))).0 }
+    ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees (T-VariableIn.schema on) (map T-VariableIn.value items.now)) }
 {
     let mut refs = Vec::with_capacity(items.len());
     let mut rest = items;
-    let since = plan.size();
+    let since = Plan::size(plan);
     while !rest.is_empty() {
-        if plan.crowded(since) { return plan_var_parts(rest, minimal, plan, refs); }
+        if plan.crowded(since) { return plan_var_parts(rest, on, plan, refs); }
         let (x, more) = rest.split_first().unwrap();
-        let r = x.plan(minimal, plan);
+        let r = x.plan(on, plan);
         refs.push(r);
         rest = more;
     }
@@ -1988,16 +2164,16 @@ pub(crate) fn plan_var_items<T: Variable>(items: &[T], minimal: bool, plan: &mut
 
 // The rest of `plan_var_items`: a plan to every few items, for their roots alone.
 #[total]
-fn plan_var_parts<T: Variable>(mut rest: &[T], minimal: bool, plan: &mut Plan, mut refs: Vec<Ref>) -> Vec<Ref>
-    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-Variable.schema minimal) (specs.values (map T-Variable.value rest.now))).0 × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs ts) }
-    ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs ts → Structs.Grown plan.old plan.new result (ts ++ StructsList.uniform_trees (T-Variable.schema minimal) (map T-Variable.value rest.now)) }
+fn plan_var_parts<C: Copy, T: VariableIn<C>>(mut rest: &[T], on: C, plan: &mut Plan, mut refs: Vec<Ref>) -> Vec<Ref>
+    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-VariableIn.schema on) (specs.values (map T-VariableIn.value rest.now))).0 × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs ts) }
+    ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs ts → Structs.Grown plan.old plan.new result (ts ++ StructsList.uniform_trees (T-VariableIn.schema on) (map T-VariableIn.value rest.now)) }
 {
     while !rest.is_empty() {
         let mut some = part();
         let mut roots = Vec::new();
         while !rest.is_empty() && (roots.is_empty() || !some.crowded(0)) {
             let (x, more) = rest.split_first().unwrap();
-            let r = x.plan(minimal, &mut some);
+            let r = x.plan(on, &mut some);
             roots.push(r);
             rest = more;
         }
@@ -2008,29 +2184,29 @@ fn plan_var_parts<T: Variable>(mut rest: &[T], minimal: bool, plan: &mut Plan, m
 
 /// A list of items of variable size that writes, as a node in a plan of hashes.
 #[total]
-pub(crate) fn plan_var_list<T: Variable>(items: &[T], limit: usize, minimal: bool, plan: &mut Plan) -> Ref
-    requires { specs.Sound plan.old × (specs.write_value (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 }
-    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of (T-Variable.schema minimal) limit) (specs.sequence (specs.values (map T-Variable.value items.now))) false [])) }
+pub(crate) fn plan_var_list<C: Copy, T: VariableIn<C>>(items: &[T], limit: usize, on: C, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.write_value (specs.list_of (T-VariableIn.schema on) limit) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).0 }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of (T-VariableIn.schema on) limit) (specs.sequence (specs.values (map T-VariableIn.value items.now))) false [])) }
 {
-    T::facts(minimal);
-    let refs = plan_var_items(items, minimal, plan);
+    T::facts(on);
+    let refs = plan_var_items(items, on, plan);
     let node = plan.reduce(&refs, limit);
     plan.mix(node, items.len())
 }
 
 /// Checked items that write, as nodes in a plan of hashes, one after another.
 #[total]
-pub(crate) fn plan_checked_items<T: Checked>(items: &[T], minimal: bool, plan: &mut Plan) -> Vec<Ref>
-    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-Checked.schema minimal) (specs.values (map T-Checked.value items.now))).0 }
-    ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees (T-Checked.schema minimal) (map T-Checked.value items.now)) }
+pub(crate) fn plan_checked_items<C: Copy, T: CheckedIn<C>>(items: &[T], on: C, plan: &mut Plan) -> Vec<Ref>
+    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-CheckedIn.schema on) (specs.values (map T-CheckedIn.value items.now))).0 }
+    ensures { Structs.Grown plan.old plan.new result (StructsList.uniform_trees (T-CheckedIn.schema on) (map T-CheckedIn.value items.now)) }
 {
     let mut refs = Vec::with_capacity(items.len());
     let mut rest = items;
-    let since = plan.size();
+    let since = Plan::size(plan);
     while !rest.is_empty() {
-        if plan.crowded(since) { return plan_checked_parts(rest, minimal, plan, refs); }
+        if plan.crowded(since) { return plan_checked_parts(rest, on, plan, refs); }
         let (x, more) = rest.split_first().unwrap();
-        let r = x.plan(minimal, plan);
+        let r = x.plan(on, plan);
         refs.push(r);
         rest = more;
     }
@@ -2039,16 +2215,16 @@ pub(crate) fn plan_checked_items<T: Checked>(items: &[T], minimal: bool, plan: &
 
 // The rest of `plan_checked_items`: a plan to every few items, for their roots alone.
 #[total]
-fn plan_checked_parts<T: Checked>(mut rest: &[T], minimal: bool, plan: &mut Plan, mut refs: Vec<Ref>) -> Vec<Ref>
-    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-Checked.schema minimal) (specs.values (map T-Checked.value rest.now))).0 × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs ts) }
-    ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs ts → Structs.Grown plan.old plan.new result (ts ++ StructsList.uniform_trees (T-Checked.schema minimal) (map T-Checked.value rest.now)) }
+fn plan_checked_parts<C: Copy, T: CheckedIn<C>>(mut rest: &[T], on: C, plan: &mut Plan, mut refs: Vec<Ref>) -> Vec<Ref>
+    requires { specs.Sound plan.old × (StructsList.uniform_writes (T-CheckedIn.schema on) (specs.values (map T-CheckedIn.value rest.now))).0 × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs ts) }
+    ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs ts → Structs.Grown plan.old plan.new result (ts ++ StructsList.uniform_trees (T-CheckedIn.schema on) (map T-CheckedIn.value rest.now)) }
 {
     while !rest.is_empty() {
         let mut some = part();
         let mut roots = Vec::new();
         while !rest.is_empty() && (roots.is_empty() || !some.crowded(0)) {
             let (x, more) = rest.split_first().unwrap();
-            let r = x.plan(minimal, &mut some);
+            let r = x.plan(on, &mut some);
             roots.push(r);
             rest = more;
         }
@@ -2059,12 +2235,12 @@ fn plan_checked_parts<T: Checked>(mut rest: &[T], minimal: bool, plan: &mut Plan
 
 /// A list of checked items that writes, as a node in a plan of hashes.
 #[total]
-pub(crate) fn plan_checked_list<T: Checked>(items: &[T], limit: usize, minimal: bool, plan: &mut Plan) -> Ref
-    requires { specs.Sound plan.old × (specs.write_value (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
-    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of (T-Checked.schema minimal) limit) (specs.sequence (specs.values (map T-Checked.value items.now))) false [])) }
+pub(crate) fn plan_checked_list<C: Copy, T: CheckedIn<C>>(items: &[T], limit: usize, on: C, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.write_value (specs.list_of (T-CheckedIn.schema on) limit) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).0 }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.list_of (T-CheckedIn.schema on) limit) (specs.sequence (specs.values (map T-CheckedIn.value items.now))) false [])) }
 {
-    T::width(minimal);
-    let refs = plan_checked_items(items, minimal, plan);
+    T::width(on);
+    let refs = plan_checked_items(items, on, plan);
     let node = plan.reduce(&refs, limit);
     plan.mix(node, items.len())
 }
@@ -2080,6 +2256,7 @@ pub(crate) fn progressive_list_size<T: Fixed>(items: &[T], limit: usize) -> Resu
 }
 
 /// A progressive list of items of one width that writes.
+#[inline(always)]
 #[total]
 pub(crate) fn progressive_write_list<T: Fixed>(items: &[T], limit: usize, out: &mut Vec<u8>)
     requires { (specs.write_value (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 }
@@ -2089,6 +2266,7 @@ pub(crate) fn progressive_write_list<T: Fixed>(items: &[T], limit: usize, out: &
 }
 
 /// A progressive list of items of one width, read from its bytes.
+#[inline(always)]
 #[total]
 pub(crate) fn progressive_read_list<T: Fixed + Drop>(bytes: &[u8], limit: usize) -> Result<Vec<T>, Error>
     ensures { let r = specs.read_value (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Fixed.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -2132,52 +2310,52 @@ pub(crate) fn progressive_read_list_u8(bytes: &[u8], limit: usize) -> Result<Vec
 
 /// The size of a progressive list of items of variable size, if it writes.
 #[total]
-pub(crate) fn progressive_var_list_size<T: Variable>(items: &[T], limit: usize, minimal: bool) -> Result<usize, Error>
-    ensures { let w = specs.write_value (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) (specs.sequence (specs.values (map T-Variable.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+pub(crate) fn progressive_var_list_size<C: Copy, T: VariableIn<C>>(items: &[T], limit: usize, on: C) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.progressive_of (specs.list_of (T-VariableIn.schema on) limit) []) (specs.sequence (specs.values (map T-VariableIn.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
 {
-    var_list_size(items, limit, minimal)
+    var_list_size(items, limit, on)
 }
 
 /// A progressive list of items of variable size that writes.
 #[total]
-pub(crate) fn progressive_write_var_list<T: Variable>(items: &[T], limit: usize, minimal: bool, out: &mut Vec<u8>)
-    requires { (specs.write_value (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 }
-    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) (specs.sequence (specs.values (map T-Variable.value items.now)))).1 }
+pub(crate) fn progressive_write_var_list<C: Copy, T: VariableIn<C>>(items: &[T], limit: usize, on: C, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of (T-VariableIn.schema on) limit) []) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of (T-VariableIn.schema on) limit) []) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).1 }
 {
-    write_var_list(items, limit, minimal, out);
+    write_var_list(items, limit, on, out);
 }
 
 /// A progressive list of items of variable size, read from its bytes.
 #[total]
-pub(crate) fn progressive_read_var_list<T: Variable + Drop>(bytes: &[u8], limit: usize, minimal: bool) -> Result<Vec<T>, Error>
-    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Variable.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+pub(crate) fn progressive_read_var_list<C: Copy, T: VariableIn<C> + Drop>(bytes: &[u8], limit: usize, on: C) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of (T-VariableIn.schema on) limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-VariableIn.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
 {
-    read_var_list(bytes, limit, minimal)
+    read_var_list(bytes, limit, on)
 }
 
 /// The size of a progressive list of checked items of one width, if it writes.
 #[total]
-pub(crate) fn progressive_checked_list_size<T: Checked>(items: &[T], limit: usize, minimal: bool) -> Result<usize, Error>
-    ensures { let w = specs.write_value (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) (specs.sequence (specs.values (map T-Checked.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+pub(crate) fn progressive_checked_list_size<C: Copy, T: CheckedIn<C>>(items: &[T], limit: usize, on: C) -> Result<usize, Error>
+    ensures { let w = specs.write_value (specs.progressive_of (specs.list_of (T-CheckedIn.schema on) limit) []) (specs.sequence (specs.values (map T-CheckedIn.value items.now))) in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
 {
-    checked_list_size(items, limit, minimal)
+    checked_list_size(items, limit, on)
 }
 
 /// A progressive list of checked items of one width that writes.
 #[total]
-pub(crate) fn progressive_write_checked_list<T: Checked>(items: &[T], limit: usize, minimal: bool, out: &mut Vec<u8>)
-    requires { (specs.write_value (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
-    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) (specs.sequence (specs.values (map T-Checked.value items.now)))).1 }
+pub(crate) fn progressive_write_checked_list<C: Copy, T: CheckedIn<C>>(items: &[T], limit: usize, on: C, out: &mut Vec<u8>)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of (T-CheckedIn.schema on) limit) []) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).0 }
+    ensures { out.new ≡ out.old ++ (specs.write_value (specs.progressive_of (specs.list_of (T-CheckedIn.schema on) limit) []) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).1 }
 {
-    write_checked_list(items, limit, minimal, out);
+    write_checked_list(items, limit, on, out);
 }
 
 /// A progressive list of checked items of one width, read from its bytes.
 #[total]
-pub(crate) fn progressive_read_checked_list<T: Checked + Drop>(bytes: &[u8], limit: usize, minimal: bool) -> Result<Vec<T>, Error>
-    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-Checked.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+pub(crate) fn progressive_read_checked_list<C: Copy, T: CheckedIn<C> + Drop>(bytes: &[u8], limit: usize, on: C) -> Result<Vec<T>, Error>
+    ensures { let r = specs.read_value (specs.progressive_of (specs.list_of (T-CheckedIn.schema on) limit) []) bytes.now in elim result [ Ok v ↦ r.0 × (specs.sequence (specs.values (map T-CheckedIn.value v)) ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
 {
-    read_checked_list(bytes, limit, minimal)
+    read_checked_list(bytes, limit, on)
 }
 
 /// The size of a progressive byte list, if it writes.
@@ -2206,6 +2384,7 @@ pub(crate) fn progressive_read_bytelist(bytes: &[u8], limit: usize) -> Result<Ve
 }
 
 /// A progressive list of composite items of one width, as a node in a plan of hashes.
+#[inline(always)]
 #[total]
 pub(crate) fn progressive_plan_list<T: Fixed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
     requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
@@ -2217,6 +2396,7 @@ pub(crate) fn progressive_plan_list<T: Fixed>(items: &[T], limit: usize, plan: &
 }
 
 /// A progressive list of fixed containers, as a node in a plan of hashes: their bytes as rows, as `plan_rows` has them.
+#[inline(always)]
 #[total]
 pub(crate) fn progressive_plan_rows<T: Rowed>(items: &[T], limit: usize, plan: &mut Plan) -> Ref
     requires { specs.Sound plan.old × (specs.basic T-Fixed.schema ≡ false) × (length items.now ≤ limit) }
@@ -2274,25 +2454,26 @@ pub(crate) fn progressive_plan_bytelist(bytes: &[u8], limit: usize, plan: &mut P
 }
 
 /// A progressive list of items of variable size that writes, as a node in a plan of hashes.
+#[inline(always)]
 #[total]
-pub(crate) fn progressive_plan_var_list<T: Variable>(items: &[T], limit: usize, minimal: bool, plan: &mut Plan) -> Ref
-    requires { specs.Sound plan.old × (specs.write_value (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) (specs.sequence (specs.values (map T-Variable.value items.now)))).0 }
-    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of (T-Variable.schema minimal) limit) []) (specs.sequence (specs.values (map T-Variable.value items.now))) false [])) }
+pub(crate) fn progressive_plan_var_list<C: Copy, T: VariableIn<C>>(items: &[T], limit: usize, on: C, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.write_value (specs.progressive_of (specs.list_of (T-VariableIn.schema on) limit) []) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).0 }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of (T-VariableIn.schema on) limit) []) (specs.sequence (specs.values (map T-VariableIn.value items.now))) false [])) }
 {
-    T::facts(minimal);
-    let refs = plan_var_items(items, minimal, plan);
+    T::facts(on);
+    let refs = plan_var_items(items, on, plan);
     let node = plan.spine(&refs, 0);
     plan.mix(node, items.len())
 }
 
 /// A progressive list of checked items that writes, as a node in a plan of hashes.
 #[total]
-pub(crate) fn progressive_plan_checked_list<T: Checked>(items: &[T], limit: usize, minimal: bool, plan: &mut Plan) -> Ref
-    requires { specs.Sound plan.old × (specs.write_value (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) (specs.sequence (specs.values (map T-Checked.value items.now)))).0 }
-    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of (T-Checked.schema minimal) limit) []) (specs.sequence (specs.values (map T-Checked.value items.now))) false [])) }
+pub(crate) fn progressive_plan_checked_list<C: Copy, T: CheckedIn<C>>(items: &[T], limit: usize, on: C, plan: &mut Plan) -> Ref
+    requires { specs.Sound plan.old × (specs.write_value (specs.progressive_of (specs.list_of (T-CheckedIn.schema on) limit) []) (specs.sequence (specs.values (map T-CheckedIn.value items.now)))).0 }
+    ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of (T-CheckedIn.schema on) limit) []) (specs.sequence (specs.values (map T-CheckedIn.value items.now))) false [])) }
 {
-    T::width(minimal);
-    let refs = plan_checked_items(items, minimal, plan);
+    T::width(on);
+    let refs = plan_checked_items(items, on, plan);
     let node = plan.spine(&refs, 0);
     plan.mix(node, items.len())
 }
@@ -2337,6 +2518,46 @@ impl Variable for ProgressiveBytes {
 
     #[total]
     fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {
+        progressive_plan_bytelist(&self.0, 18446744073709551615, plan)
+    }
+
+    #[total]
+    fn native(&self) {
+        let _ = &self.0;
+    }
+}
+
+impl<P: Sizes> VariableIn<P> for ProgressiveBytes {
+    ghost schema = { λ m. specs.progressive_of (specs.byte_list 18446744073709551615) [] };
+    ghost value = { λ it. it };
+
+    #[total]
+    fn facts(preset: P) {}
+
+    #[total]
+    fn size(&self, preset: P) -> Result<usize, Error> {
+        progressive_bytelist_size(&self.0, 18446744073709551615)
+    }
+
+    #[total]
+    fn write(&self, preset: P, out: &mut Vec<u8>) {
+        progressive_write_bytelist(&self.0, 18446744073709551615, out);
+    }
+
+    #[total]
+    fn read(bytes: &[u8], preset: P) -> Result<ProgressiveBytes, Error> {
+        match progressive_read_bytelist(bytes, 18446744073709551615) { Ok(v) => Ok(ProgressiveBytes(v)), Err(e) => Err(e) }
+    }
+
+    #[total]
+    fn root(&self, preset: P) -> Result<Root, Error> {
+        let mut plan = start(self.0.len());
+        let node = progressive_plan_bytelist(&self.0, 18446744073709551615, &mut plan);
+        Ok(finish(plan, node, crate::lanes::WIDE))
+    }
+
+    #[total]
+    fn plan(&self, preset: P, plan: &mut Plan) -> Ref {
         progressive_plan_bytelist(&self.0, 18446744073709551615, plan)
     }
 

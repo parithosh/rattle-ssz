@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Behavior only: check the consensus-spec-tests ssz_static fixtures (v1.7.0) of every container we generate for
 # every fork from phase0 to Gloas, both presets, through its native struct (from Deneb on, a state also on four threads
-# and through the one that keeps its hashes), and also through its schema where a
+# and through the one that keeps its hashes), through its methods over the preset that the files of consensus-specs give,
+# and also through its schema where a
 # constructor builds one: the packed record and the generic codec.
 # No fixture holds a blinded block, but its root is the full block's: each block and body is blinded, and must have the
 # official root and survive its own codec.
@@ -69,15 +70,21 @@ here = pathlib.Path(sys.argv[3])
 FORKS = ('deneb', 'phase0', 'altair', 'bellatrix', 'capella', 'electra', 'fulu', 'gloas')
 # Each struct's codec, from its signatures: whether it takes the preset, and whether its root can fail.
 cases, structs = [], {}
+# The types whose schema a preset changes: their methods also take a `Preset`.
+over = set()
 for fork in FORKS:
     text = (here / f'src/structs/{fork}.rt').read_text()
     for name, body in re.findall(r'^pub struct (\w+)\b(.*?)(?=^pub struct |\Z)', text, re.M | re.S):
         preset = 'pub fn ssz_decode(bytes: &[u8], minimal: bool)' in body
         fallible = re.search(r'pub fn ssz_encode\(&self[^)]*\) -> Result', body) is not None
         structs[fork, name] = (preset, fallible)
+        if 'pub fn ssz_decode_with(' in body:
+            over.add((fork, name))
     # A fork before Deneb re-exports the types that are Deneb's.
     shared = re.search(r'^pub use super::deneb::\{(.*)\};$', text, re.M)
-    structs |= {(fork, name): structs['deneb', name] for name in (shared[1].split(', ') if shared else ())}
+    shared = shared[1].split(', ') if shared else []
+    structs |= {(fork, name): structs['deneb', name] for name in shared}
+    over |= {(fork, name) for name in shared if ('deneb', name) in over}
 schemas = {(f, n): fn for fn, f, n in re.findall(
     r'^pub fn (\w+)\(minimal: bool\) -> Schema\n    ensures \{ result ≡ (?:Forks|specs)\.([a-z0-9]+)_(\w+) minimal \}', (here / 'src/forks.rt').read_text(), re.M)}
 schemas = {k: f'forks::{fn}' for k, fn in schemas.items()}
@@ -143,12 +150,23 @@ for fork, name in sorted(seen & set(structs)):
     if (fork, 'Blinded' + name) in structs:
         check += f'''
             blinded::{fork}::{name.removeprefix("Signed").removeprefix("Beacon").lower() if name != "SignedBeaconBlock" else "signed"}(&v, minimal, expected, line);'''
+    if (fork, name) in over:
+        # Over the preset that the files of consensus-specs give.
+        check += f'''
+            let p = file_preset(minimal);
+            assert!(structs::{fork}::{name}::ssz_decode_with(input, p).unwrap() == v, "preset decode {{line}}");
+            assert!(v.ssz_encode_with(p).unwrap() == input, "preset encode {{line}}");
+            assert_eq!(v.hash_tree_root_with(p).unwrap(), expected, "preset root {{line}}");'''
+        if cached:
+            check += '''
+            assert_eq!(v.hash_tree_root_threads_with(p, 4).unwrap(), expected, "threaded preset root {line}");'''
     arms.append(f'''        ("{fork}", "{name}") => {{
             let v = structs::{fork}::{name}::ssz_decode(input{", " + m if p else ""}).unwrap_or_else(|e| panic!("struct decode {{line}}: {{e:?}}"));
             assert_eq!(v.ssz_encode({m}){u}, input, "struct encode {{line}}");
             assert_eq!(v.hash_tree_root({m}){u}, expected, "struct root {{line}}");{cached}{check}
         }}''')
     refused = [f'structs::{fork}::{name}::ssz_decode(input{", " + m if p else ""}).is_err()']
+    refused += [f'structs::{fork}::{name}::ssz_decode_with(input, file_preset(minimal)).is_err()'] if (fork, name) in over else []
     refused += [f'borrowed::{fork}::{name}View::check(input, minimal).is_err()'] if view else []
     refused += [f'cached::{fork}::BeaconState::ssz_decode(input, minimal).is_err()'] if cached else []
     refusals.append(f'        ("{fork}", "{name}") => assert!({" && ".join(refused)}, "accepted {{line}}"),')
@@ -169,10 +187,10 @@ strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
 for m in preset gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive overlap hashing hashing_toy compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
-for f in phase0 altair bellatrix capella deneb electra fulu gloas examples; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
+for f in phase0 altair bellatrix capella deneb electra fulu gloas examples widths; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
 for f in phase0 altair bellatrix capella deneb electra fulu gloas; do strip_contracts borrowed/$f.rt | sed '/^#\[keyed_by(/d' > "$work/borrowed_$f.rs"; done
 strip_contracts borrowed.rt | sed '/^#\[keyed_by(/d' | sed -E "s@^pub mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas);@#[path = \"$work/borrowed_\1.rs\"] pub mod \1;@" > "$work/borrowed.rs"
-strip_contracts structs.rt | sed -E "s@^pub mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas|examples);@#[path = \"$work/structs_\1.rs\"] pub mod \1;@" > "$work/structs.rs"
+strip_contracts structs.rt | sed -E "s@^(pub|pub\(crate\)) mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas|examples|widths);@#[path = \"$work/structs_\2.rs\"] \1 mod \2;@" > "$work/structs.rs"
 cp lanes.rs "$work/lanes.rs"
 for f in cached/*.rt; do strip_contracts $f > "$work/cached_$(basename $f .rt).rs"; done
 strip_contracts cached.rt | sed -E "s@^(pub(\(crate\))?) mod ([a-z]+);@#[path = \"$work/cached_\3.rs\"] \1 mod \3;@" > "$work/cached.rs"
@@ -203,6 +221,19 @@ fn field(schema: Schema, i: usize) -> Schema {
 
 fn schema(minimal: bool, fork: &str, typ: &str) -> Option<Schema> {
     include!("$work/schema_arms.rs")
+}
+
+/// The preset that consensus-specs' own files give, all forks' in one table.
+fn file_preset(minimal: bool) -> &'static preset::Preset {
+    static KNOWN: [std::sync::OnceLock<preset::Preset>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    KNOWN[minimal as usize].get_or_init(|| {
+        let mut constants = Vec::new();
+        for fork in ["phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas"] {
+            let text = fs::read(format!("$here/tools/presets/{}/{fork}.yaml", if minimal { "minimal" } else { "mainnet" })).unwrap();
+            assert_eq!(expr::load_preset(&text, &mut constants), 0);
+        }
+        preset::Preset::from_constants(&constants).unwrap()
+    })
 }
 
 fn check_struct(minimal: bool, fork: &str, typ: &str, input: &[u8], expected: [u8; 32], line: &str) {

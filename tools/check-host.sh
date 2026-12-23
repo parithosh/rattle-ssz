@@ -20,8 +20,8 @@ strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
 for m in preset gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive overlap hashing hashing_toy contract_tests compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
-for f in phase0 altair bellatrix capella deneb electra fulu gloas examples; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
-strip_contracts structs.rt | sed -E "s@^pub mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas|examples);@#[path = \"$work/structs_\1.rs\"] pub mod \1;@" > "$work/structs.rs"
+for f in phase0 altair bellatrix capella deneb electra fulu gloas examples widths; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
+strip_contracts structs.rt | sed -E "s@^(pub|pub\(crate\)) mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas|examples|widths);@#[path = \"$work/structs_\2.rs\"] \1 mod \2;@" > "$work/structs.rs"
 for f in cached/*.rt; do strip_contracts $f > "$work/cached_$(basename $f .rt).rs"; done
 strip_contracts cached.rt | sed -E "s@^(pub(\(crate\))?) mod ([a-z]+);@#[path = \"$work/cached_\3.rs\"] \1 mod \3;@" > "$work/cached.rs"
 for f in phase0 altair bellatrix capella deneb electra fulu gloas; do strip_contracts borrowed/$f.rt | sed '/^#\[keyed_by(/d' > "$work/borrowed_$f.rs"; done
