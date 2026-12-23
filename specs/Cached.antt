@@ -4,7 +4,7 @@ from std.Bool use Bool, false, true, cond
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, subst
 from std.Logic use ◌⊎◌, inl, inr
 from std.Option use Option, some, none
-from native.List use length-take_of_le, take-append-drop, get_elem?, set, length-append, take_left, drop_left, take_of_length-le, drop_of_length-le, length, take, drop, length-map
+from native.List use take-append_of_le, take-append, drop-append_of_le, drop-append, length-drop, length-take, length-take_of_le, take-append-drop, get_elem?, set, length-append, take_left, drop_left, take_of_length-le, drop_of_length-le, length, take, drop, length-map
 from native.Bool use ltb
 from native.Bits use log2_self-le
 from Prim.Native.Nat use log2
@@ -483,6 +483,16 @@ limit (listing m _) = m
 abbrev pub entries : {A : Type 0} → Listing A → List A
 entries (listing _ xs) = xs
 
+-- A state whose lists keep their hashes: its value, and the limits of those lists in the order of its fields.
+pub data State : Type 0 where
+    state : Value → List ℕ → State
+
+abbrev pub plain : State → Value
+plain (state v _) = v
+
+abbrev pub bounds : State → List ℕ
+bounds (state _ ms) = ms
+
 -- The leaves that `m` items take at most, and the levels above them.
 abbrev pub span : Schema → ℕ → ℕ → ℕ
 span s w m = cond (basic s) ((m + (32 / w - 1)) / (32 / w)) m
@@ -774,3 +784,45 @@ some_height s w m n sh it ok low le lt =
     elim cases [
       inl small ↦ (levels s w m, low, small, omega only (le, span_room s w m it))
     | inr big ↦ (64, good_deep s w sh ok, omega, omega only (lt, mul-le-mul_right (2 ^ 64) (pack_pos s w it))) ]
+
+-- ---- the first items of a subtree
+
+-- They are all in the left half: nothing is left in the right one.
+pub cut_left : {A : Type 0} → (s : Schema) (w d n : ℕ) (l r m : Shape A) (h : Option (List ℕ)) → Good s w (halves d l r h) → n ≤ length (items l) →
+    items m ≡ take n (items l) → height m ≡ height l → Good s w m →
+    (items m ++ [] ≡ take n (items l ++ items r)) × Good s w (halves d m (run (height r) [] none) none)
+cut_left s w d n l r m h ok le is high good =
+    (append-nil (items m) ∙ is ∙ sym (take-append_of_le n (items l) (items r) le),
+     (good, (omega, omega only (ok.2, ok.3, ok.4), inl refl), grind (ok.2, high), grind (ok.3, high), ok.4, inl refl))
+
+-- Or the left half stays as it is.
+pub cut_right : {A : Type 0} → (s : Schema) (w d n : ℕ) (l r m : Shape A) (h : Option (List ℕ)) → Good s w (halves d l r h) → length (items l) ≤ n →
+    items m ≡ take (n - length (items l)) (items r) → height m ≡ height r → Good s w m →
+    (items l ++ items m ≡ take n (items l ++ items r)) × Good s w (halves d l m none)
+cut_right s w d n l r m h ok le is high good =
+    (ap (λ z. items l ++ z) is ∙ sym (take-append n (items l) (items r) ∙ ap (λ z. z ++ take (n - length (items l)) (items r)) (take_of_length-le (items l) {i = n} le)),
+     (ok.0, good, ok.2, high ∙ ok.3, ok.4,
+      elim ok.5 [ inl nil ↦ inl (is ∙ ap (take (n - length (items l))) nil ∙ take_of_length-le [] {i = n - length (items l)} omega) | inr full ↦ inr full ]))
+
+-- The items from place `i` on, up to the end of a leaf.
+abbrev pub Along : {A : Type 0} → List A → ℕ → List A → Type 0
+Along xs i ys = (ys ≡ take (length ys) (drop i xs)) × (i < length xs → 0 < length ys)
+
+pub along_here : {A : Type 0} → (xs ys : List A) (i n : ℕ) → ys ≡ drop n xs → (i < length xs → n ≡ i) → (length xs ≤ i → n ≡ length xs) → Along xs i ys
+along_here xs ys i n is near far =
+    let cases : (i < length xs) ⊎ (length xs ≤ i) = omega in
+    elim cases [
+      inl lt ↦ let e : ys ≡ drop i xs = is ∙ ap (λ k. drop k xs) (near lt) in
+          (e ∙ sym (ap (λ k. take k (drop i xs)) (ap length e) ∙ take_of_length-le (drop i xs) {i = length (drop i xs)} omega), λ _. omega only (ap length e, length-drop i xs, lt))
+    | inr le ↦ let e : ys ≡ [] = is ∙ ap (λ k. drop k xs) (far le) ∙ drop_of_length-le xs {i = length xs} omega in
+          (rw (e) refl, λ lt. absurd (omega only (lt, le))) ]
+
+pub along_left : {A : Type 0} → (xs more ys : List A) (i : ℕ) → i < length xs → Along xs i ys → Along (xs ++ more) i ys
+along_left xs more ys i lt a =
+    let few : length ys ≤ length (drop i xs) = omega only (ap length a.0, length-take (length ys) (drop i xs)) in
+    (a.0 ∙ sym (ap (take (length ys)) (drop-append_of_le i xs more (omega only (lt))) ∙ take-append_of_le (length ys) (drop i xs) more few), λ _. a.1 lt)
+
+pub along_right : {A : Type 0} → (xs more ys : List A) (i : ℕ) → length xs ≤ i → Along more (i - length xs) ys → Along (xs ++ more) i ys
+along_right xs more ys i le a =
+    (a.0 ∙ ap (take (length ys)) (sym (drop-append i xs more ∙ ap (λ z. z ++ drop (i - length xs) more) (drop_of_length-le xs {i = i} le))),
+     λ lt. a.1 (omega only (lt, le, length-append xs more)))

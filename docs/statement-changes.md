@@ -127,3 +127,20 @@ To let the view root walk items of any `Kind`, the first impl block of `List` an
 | `Vector::len`, `Vector::as_bytes` | `T: At<'a>` | `T: Kind` |
 
 The signatures and contracts of these five are unchanged word for word. `tools/theorems.py` keys a contract by its impl header, so it lists all five as gone.
+
+## Cached states promise their lists' limits (branch proved-api, base origin/release)
+
+A cached `BeaconState`'s model was its SSZ value, which says nothing of the limits that its lists were made with. So no caller could prove that a decoded state's lists had room for an item, and `clone` and `hash_tree_root` could have changed a limit without breaking their contracts. The same holds for the four forks.
+
+The model is now `Cached.State` (specs/Cached.antt): the value (`Cached.plain`) and the list fields' limits in the order of the fields (`Cached.bounds`). Every contract that spoke of `self.now` as a value now says `Cached.plain self.now` and is otherwise in the same words. What is stronger:
+
+- **`ssz_decode`** and `read_at`: on `Ok`, the state's limits are those of the preset that was passed.
+- **`clone`, `hash_tree_root` and `settle`** keep their words, `copy ≡ old` and `self.new ≡ self.old`, which now cover the limits.
+- **`read_list`, `progressive_read_list` and `read_bytes`** (src/cached.rt, private to the crate) promise the limit they were given.
+
+`ssz_decode` has its promises in two clauses, `value` and `limits`, since a tactic loses sight of the limits beside the schema of 28 or more fields.
+
+`tools/theorems.py` against origin/release lists 20 names: the model, `ssz_encode`, `ssz_decode`, `root` and `hash_tree_root` of each fork's cached state.
+
+A state built by hand may still have other limits, as before: no contract asks for more. `src/contract_tests.rt` has a caller for each fork that decodes a state, clones it, takes its root and then proves that a vote fits. `List`, `ProgressiveList` and `Vector` promised their limits and lengths already.
+

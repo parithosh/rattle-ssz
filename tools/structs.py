@@ -354,6 +354,9 @@ def plain_type(name):
     rt.append(f'    #[total]\n    pub fn ssz_encode(&self) -> Vec<u8>\n'
               f'        ensures {{ let w = specs.write_value ({S}) self.now in w.0 × (result ≡ w.1) }}\n    {{\n'
               f'        let mut out = Vec::with_capacity({total});\n        self.write(&mut out);\n        out\n    }}\n')
+    rt.append(f'    /// The same bytes, added to the end of `out`.\n    #[total]\n    pub fn ssz_append(&self, out: &mut Vec<u8>)\n'
+              f'        ensures {{ let w = specs.write_value ({S}) self.now in w.0 × (out.new ≡ out.old ++ w.1) }}\n    {{\n'
+              f'        self.write(out);\n    }}\n')
     rt.append(f'    #[total]\n    pub fn hash_tree_root(&self) -> Root\n'
               f'        ensures {{ result ≡ specs.root (specs.build_tree ({S}) self.now false []) }}\n    {{\n        self.root()\n    }}\n')
     vals = ', '.join(to_value(s, f'self.{f}') for f, s in zip(names, fields))
@@ -1110,6 +1113,10 @@ def checked_type(name, variable_item, fixed_item=False):
               f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
               f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
               f'        let mut out = Vec::with_capacity(n);\n        self.write_at({ma}, &mut out);\n        Ok(out)\n    }}\n')
+    rt.append(f'    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.\n    #[total]\n    pub fn ssz_append(&self{", " + mp if mp else ""}, out: &mut Vec<u8>) -> Result<(), Error>\n'
+              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}\n    {{\n'
+              f'        match self.size_at({ma}) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}\n'
+              f'        self.write_at({ma}, out);\n        Ok(())\n    }}\n')
     rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
               f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
               f'        {name}::read_at(bytes, {ma})\n    }}\n')
@@ -1580,12 +1587,31 @@ def cached_public(name, names, fields, S, direct):
         Ok(out)
     }}
 
+    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.
+    #[total]
+    pub fn ssz_append(&self, minimal: bool, out: &mut Vec<u8>) -> Result<(), Error>
+        ensures {{ let w = specs.write_value ({S}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}
+    {{
+        match self.size_at(minimal) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}
+        self.write_at(minimal, out);
+        Ok(())
+    }}
+
     /// The state whose SSZ bytes these are, if they are one.
     #[total]
     pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<{name}, Error>
         ensures {{ let r = specs.read_value ({S}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}
     {{
         {name}::read_at(bytes, minimal)
+    }}
+
+    /// `ssz_decode` with only its promise about the limits, for src/contract_tests.rt: a tactic loses sight of it beside
+    /// the schema.
+    #[total]
+    pub(crate) fn decoded(bytes: &[u8], minimal: bool) -> Option<{name}>
+        ensures {{ LIMITS }}
+    {{
+        match {name}::ssz_decode(bytes, minimal) {{ Ok(state) => return Some(state), Err(_) => return None }}
     }}
 
     /// Finds and keeps every hash of the lists and of what seldom changes.
@@ -1663,9 +1689,29 @@ def cached_item(name):
     fn copies(items: &[Self]) -> Vec<Self> { items.to_vec() }
 
     #[total]
+    fn same(&self, other: &Self) -> bool {
+        SAME
+    }
+
+    #[total]
     fn valid(&self) { <Self as Fixed>::valid(self) }
 }
 """
+    tests = []
+
+    def compare(t, at):
+        for f, x in zip(FIELDS[t[1]], SCHEMAS[t[1]][1]):
+            if x[0] == 'struct':
+                compare(x, f'{at}.{f}')
+            elif x[0] == 'byte_vector':
+                tests.append(f'super::equal_bytes(&self{at}.{f}, &other{at}.{f})')
+            else:
+                assert x[0] in ('uint', 'bool'), x
+                tests.append(f'self{at}.{f} == other{at}.{f}')
+    compare(ty, '')
+    # The numbers first: they are what changes.
+    tests.sort(key=lambda t: t.startswith('super'))
+    methods = methods.replace('SAME', '\n            && '.join(tests))
     return (f'impl super::Item for {name} {{\n    ghost schema = {{ {SM}{F}_{name} false }};\n    ghost value = {{ λ it. it }};\n'
             f'    ghost width = {{ {fixed_size(ty)} }};\n\n' + methods)
 
@@ -1722,6 +1768,30 @@ def cached_keep_vector(s):
 """
 
 
+def with_bounds(rt, lists):
+    """A cached state's model is its value and its lists' limits: a clone and a root then promise to keep the limits,
+    and a decoded state has those of its preset."""
+    rt = rt.replace('ghost Value = { specs.Value };', 'ghost Value = { Cached.State };', 1)
+    of = ', '.join(f'Cached.limit {an(f)}' for f, _ in lists)
+    rt = re.sub(r'(    ghost BeaconState = \{ λ [^.]*\. )(.*)( \};)', lambda m: f'{m[1]}Cached.state ({m[2]}) [ {of} ]{m[3]}', rt, count=1)
+    limits = ', '.join(num_sp(s[-1], 'minimal') for _, s in lists)
+    out = []
+    for line in rt.split('\n'):
+        if re.match(r'\s*(ensures|requires) ', line):
+            whole = '(self.new ≡ self.old)'
+            line = line.replace(whole, '@@').replace('self.new ≡ self.old', '@')
+            line = re.sub(r'self\.(now|old)\b', r'(Cached.plain self.\1)', line)
+            line = line.replace('@@', whole).replace('@', 'self.new ≡ self.old')
+            bounds = f'(Cached.bounds v ≡ [ {limits} ])'
+            if 'pub fn ssz_decode' in out[-1]:
+                out.append(line.replace('ensures {', 'ensures value {').replace('(v ≡ r.1)', '(Cached.plain v ≡ r.1)'))
+                line = f'        ensures limits {{ elim result [ Ok v ↦ {bounds[1:-1]} | Err e ↦ ⊤ ] }}'
+            line = line.replace('(v ≡ r.1)', f'(Cached.plain v ≡ r.1) × {bounds}')
+            line = line.replace('LIMITS', f'elim result [ Some v ↦ {bounds[1:-1]} | None ↦ ⊤ ]')
+        out.append(line)
+    return '\n'.join(out)
+
+
 def cached_state(fork):
     """src/cached/FORK.rt and proofs/Cached{Fork}.antt: the fork's state, with lists that keep their hashes. Its schema
     lemmas are the plain state's."""
@@ -1730,7 +1800,9 @@ def cached_state(fork):
     fields = SCHEMAS['BeaconState'][1]
     CACHED = True
     rt, _, pf = checked_type('BeaconState', False)
+    lists = [(f, inside(s)) for f, s in zip(FIELDS['BeaconState'], fields) if re.match('(Progressive)?List<', rtype(s))]
     CACHED = False
+    rt = with_bounds(rt, lists)
     items, kept = [], []
     for s in map(inside, fields):
         if s[0] in ('list_of', 'vector_of') and s[1][0] == 'struct' and s[1][1] not in items:
@@ -1755,6 +1827,8 @@ def cached_state(fork):
     names = ', '.join(f'{F}_{t}' for t in types + ['BeaconState'] + ([T] if direct else []))
     proof = PROOF_HEAD.format(Fork=Fork, spec_module='specs' if fork == 'deneb' else 'specs.Forks', imports=names, lemmas=lemmas)
     proof = proof.replace(f'mod Structs{Fork} ', f'mod Cached{Fork} ') + 'use Rattle.ssz.specs.Cached as Cached\n'
+    g = f'cached-{F}-impl-BeaconState-decoded-returns-in-Ok'
+    pf += f'\npub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known = rw (known.in-Ok.is) at known.ssz_decode.ensures.limits\n'
     for v in vectors:
         g = f'cached-{F}-impl-super-Keep-for-Vec-{v[1][1]}-root-returns'
         same = 'known.as_slice.ensures.value' + (', known.pick.ensures.value' if 'pick(' in num_rt(v[2]) else '')
@@ -1998,6 +2072,10 @@ def exotic_type(name, variable_item, fixed_item=False):
               f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
               f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
               f'        let mut out = Vec::with_capacity(n);\n        self.write_at({ma}, &mut out);\n        Ok(out)\n    }}\n')
+    rt.append(f'    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.\n    #[total]\n    pub fn ssz_append(&self{", " + mp if mp else ""}, out: &mut Vec<u8>) -> Result<(), Error>\n'
+              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}\n    {{\n'
+              f'        match self.size_at({ma}) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}\n'
+              f'        self.write_at({ma}, out);\n        Ok(())\n    }}\n')
     rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
               f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
               f'        {name}::read_at(bytes, {ma})\n    }}\n')
