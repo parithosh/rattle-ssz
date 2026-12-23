@@ -1,0 +1,223 @@
+-- JSON documents whose objects name their members, as a parser gives them, read by the field names of `Names`
+-- (specs/Views.antt): `place` puts an object's members in field order, whatever order they come in, and refuses an
+-- object that lacks a field or has a member that no field names.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌
+from package.Rattle.ssz.specs.Expr use same
+from package.Rattle.ssz.specs.Views use Names, leaf, fields_of, items, no_names, named, find_names
+from package.Rattle.ssz.specs.Json use Doc, flag, text, array, object, no_docs, more_docs, selection, docs, docs_then, docs_then_snoc, docs_then_nil
+from native.List use length, get_elem?
+
+-- Runs of elements and of members are chains, as in `Doc`.
+pub data NamedDoc : Type 0 where
+    mark : Bool → NamedDoc
+    words : List ℕ → NamedDoc
+    listed : NamedDoc → NamedDoc
+    record_of : NamedDoc → NamedDoc
+    picked : List ℕ → NamedDoc → NamedDoc
+    nothing : NamedDoc
+    item : NamedDoc → NamedDoc → NamedDoc
+    member : List ℕ → NamedDoc → NamedDoc → NamedDoc
+
+abbrev pub run : List NamedDoc → NamedDoc
+run [] = nothing
+run (d ∷ ds) = item d (run ds)
+
+abbrev pub run_then : List NamedDoc → NamedDoc → NamedDoc
+run_then [] d = d
+run_then (x ∷ xs) d = item x (run_then xs d)
+
+abbrev pub member_run : List (List ℕ × NamedDoc) → NamedDoc
+member_run [] = nothing
+member_run (m ∷ ms) = member m.0 m.1 (member_run ms)
+
+abbrev pub named_size : NamedDoc → ℕ
+named_size (listed d) = suc (named_size d)
+named_size (record_of d) = suc (named_size d)
+named_size (picked _ d) = suc (named_size d)
+named_size (item d ds) = suc (named_size d + named_size ds)
+named_size (member _ d ds) = suc (named_size d + named_size ds)
+named_size _ = 1
+
+abbrev pub cons_doc : Option Doc → Option Doc → Option Doc
+cons_doc (some d) (some ds) = some (more_docs d ds)
+cons_doc _ _ = none
+
+abbrev pub wrap : (Doc → Doc) → Option Doc → Option Doc
+wrap f none = none
+wrap f (some d) = some (f d)
+
+-- The member with this name.
+abbrev pub find_member : List ℕ → NamedDoc → Option NamedDoc
+find_member n (member m d rest) = cond (same m n) (some d) (find_member n rest)
+find_member n _ = none
+
+abbrev pub is_some : Option Names → Bool
+is_some none = false
+is_some (some _) = true
+
+-- Whether a field names each member.
+abbrev pub declared : Names → NamedDoc → Bool
+declared ns (member n _ rest) = is_some (find_names n ns) && declared ns rest
+declared ns _ = true
+
+abbrev pub member_count : NamedDoc → ℕ
+member_count (member _ _ rest) = suc (member_count rest)
+member_count _ = 0
+
+abbrev pub name_count : Names → ℕ
+name_count (named _ _ rest) = suc (name_count rest)
+name_count _ = 0
+
+-- A document that `Names` says nothing of: it may hold no object, since nothing orders its members.
+abbrev pub plain : NamedDoc → Option Doc
+plain (mark b) = some (flag b)
+plain (words t) = some (text t)
+plain (listed ds) = wrap array (plain ds)
+plain (picked t d) = wrap (selection t) (plain d)
+plain nothing = some no_docs
+plain (item d ds) = cons_doc (plain d) (plain ds)
+plain _ = none
+
+abbrev pub each : (NamedDoc → Option Doc) → NamedDoc → Option Doc
+each f nothing = some no_docs
+each f (item d ds) = cons_doc (f d) (each f ds)
+each f _ = none
+
+abbrev pub found : (NamedDoc → Option Doc) → Option NamedDoc → Option Doc
+found f none = none
+found f (some d) = f d
+
+abbrev mutual
+  pub place : Names → NamedDoc → Option Doc
+  place leaf d = plain d
+  place (items n) (listed ds) = wrap array (each (place n) ds)
+  place (fields_of ns) (record_of ms) = cond (eqb (member_count ms) (name_count ns) && declared ns ms) (wrap object (place_all ns ms)) none
+  place _ _ = none
+
+  -- The members, in the order of the fields.
+  pub place_all : Names → NamedDoc → Option Doc
+  place_all no_names ms = some no_docs
+  place_all (named n sub rest) ms = cons_doc (found (place sub) (find_member n ms)) (place_all rest ms)
+  place_all _ ms = none
+
+-- ---- what the refusals say
+
+wrap_none : (b : Bool) (o : Option Doc) → o ≡ none → cond b (wrap object o) none ≡ none
+wrap_none true o e = ap (wrap object) e
+wrap_none false o e = refl
+
+cons_right : (o p : Option Doc) → p ≡ none → cons_doc o p ≡ none
+cons_right none p e = refl
+cons_right (some d) p e = ap (cons_doc (some d)) e
+
+both_true : (x y : Bool) → x && y ≡ true → (x ≡ true) × (y ≡ true)
+both_true true y h = (refl, h)
+both_true false y h = absurd (grind (h))
+
+pub same_eq : (m n : List ℕ) → same m n ≡ true → m ≡ n
+same_eq [] [] h = refl
+same_eq [] (y ∷ ys) h = absurd (grind (h))
+same_eq (x ∷ xs) [] h = absurd (grind (h))
+same_eq (x ∷ xs) (y ∷ ys) h =
+    let parts = both_true (eqb x y) (same xs ys) h in ap₂ (λ a b. a ∷ b) (grind (parts.0)) (same_eq xs ys parts.1)
+
+pub same_self : (n : List ℕ) → same n n ≡ true
+same_self [] = refl
+same_self (x ∷ xs) = grind (same_self xs)
+
+part_at : (b : Bool) (m n : List ℕ) (s sub rest : Names) (ms : NamedDoc) → same m n ≡ b → cond b (some s) (find_names n rest) ≡ some sub →
+    found (place sub) (find_member n ms) ≡ none → (find_names n rest ≡ some sub → place_all rest ms ≡ none) → place_all (named m s rest) ms ≡ none
+part_at true m n s sub rest ms e h bad rec =
+    let one : s ≡ sub = ap (λ o. elim o as (λ _. Names) [ none ↦ s | some x ↦ x ]) h in
+    ap (λ o. cons_doc o (place_all rest ms)) (ap₂ (λ a b. found (place a) (find_member b ms)) one (same_eq m n e) ∙ bad)
+part_at false m n s sub rest ms e h bad rec = cons_right (found (place s) (find_member m ms)) (place_all rest ms) (rec h)
+
+part_refused : (ns : Names) (ms : NamedDoc) (n : List ℕ) (sub : Names) → find_names n ns ≡ some sub →
+    found (place sub) (find_member n ms) ≡ none → place_all ns ms ≡ none
+part_refused (named m s rest) ms n sub hit bad =
+    part_at (same m n) m n s sub rest ms refl hit bad (λ h. part_refused rest ms n sub h bad)
+part_refused ns ms n sub hit bad = absurd (grind (hit))
+
+-- An object that lacks a declared field is refused, whatever else it holds.
+pub missing_refused : (ns : Names) (ms : NamedDoc) (n : List ℕ) (sub : Names) → find_names n ns ≡ some sub → find_member n ms ≡ none →
+    place (fields_of ns) (record_of ms) ≡ none
+missing_refused ns ms n sub hit miss =
+    wrap_none (eqb (member_count ms) (name_count ns) && declared ns ms) (place_all ns ms)
+        (part_refused ns ms n sub hit (ap (found (place sub)) miss))
+
+-- So is one with a member that is refused, so a field missing at any depth refuses the whole document.
+pub inner_refused : (ns : Names) (ms : NamedDoc) (n : List ℕ) (sub : Names) (d : NamedDoc) → find_names n ns ≡ some sub → find_member n ms ≡ some d →
+    place sub d ≡ none → place (fields_of ns) (record_of ms) ≡ none
+inner_refused ns ms n sub d hit there bad =
+    wrap_none (eqb (member_count ms) (name_count ns) && declared ns ms) (place_all ns ms)
+        (part_refused ns ms n sub hit (ap (found (place sub)) there ∙ bad))
+
+pub element_refused : (n : Names) (before : List NamedDoc) (d rest : NamedDoc) → place n d ≡ none → each (place n) (run_then before (item d rest)) ≡ none
+element_refused n [] d rest bad = ap (λ o. cons_doc o (each (place n) rest)) bad
+element_refused n (x ∷ xs) d rest bad = cons_right (place n x) (each (place n) (run_then xs (item d rest))) (element_refused n xs d rest bad)
+
+declared_all : (ns : Names) (ms : NamedDoc) (n : List ℕ) (d : NamedDoc) → declared ns ms ≡ true → find_member n ms ≡ some d → is_some (find_names n ns) ≡ true
+declared_all ns (member m e rest) n d ok hit = at (same m n) refl hit (both_true (is_some (find_names m ns)) (declared ns rest) ok) (declared_all ns rest n d)
+  where
+    at : (b : Bool) → same m n ≡ b → cond b (some e) (find_member n rest) ≡ some d → (is_some (find_names m ns) ≡ true) × (declared ns rest ≡ true) →
+        (declared ns rest ≡ true → find_member n rest ≡ some d → is_some (find_names n ns) ≡ true) → is_some (find_names n ns) ≡ true
+    at true e h parts rec = ap (λ x. is_some (find_names x ns)) (sym (same_eq m n e)) ∙ parts.0
+    at false e h parts rec = rec parts.1 h
+declared_all ns ms n d ok hit = absurd (grind (hit))
+
+-- An object with a member that no field names is refused.
+pub undeclared_refused : (ns : Names) (ms : NamedDoc) (n : List ℕ) (d : NamedDoc) → find_member n ms ≡ some d → find_names n ns ≡ none →
+    place (fields_of ns) (record_of ms) ≡ none
+undeclared_refused ns ms n d there gone = at (declared ns ms) refl
+  where
+    at : (b : Bool) → declared ns ms ≡ b → place (fields_of ns) (record_of ms) ≡ none
+    at true e = absurd (grind only (ap is_some gone, declared_all ns ms n d e there))
+    at false e = ap (λ b. cond (eqb (member_count ms) (name_count ns) && b) (wrap object (place_all ns ms)) none) e ∙ grind
+
+all_declared : (ns : Names) (ms : NamedDoc) → ((n : List ℕ) (d : NamedDoc) → find_member n ms ≡ some d → is_some (find_names n ns) ≡ true) → declared ns ms ≡ true
+all_declared ns (member m e rest) ok =
+    ap₂ (λ a b. a && b) (ok m e (grind (same_self m)))
+        (all_declared ns rest (λ n d there. at n d there (same m n) refl))
+  where
+    at : (n : List ℕ) (d : NamedDoc) → find_member n rest ≡ some d → (b : Bool) → same m n ≡ b → is_some (find_names n ns) ≡ true
+    at n d there true h = ap (λ x. is_some (find_names x ns)) (sym (same_eq m n h)) ∙ ok m e (grind (same_self m))
+    at n d there false h = ok n d (grind (h, there))
+all_declared ns ms ok = grind
+
+place_all_free : (ns : Names) (ms ws : NamedDoc) → ((n : List ℕ) → find_member n ms ≡ find_member n ws) → place_all ns ms ≡ place_all ns ws
+place_all_free no_names ms ws alike = refl
+place_all_free (named n sub rest) ms ws alike = ap₂ cons_doc (ap (found (place sub)) (alike n)) (place_all_free rest ms ws alike)
+place_all_free leaf ms ws alike = refl
+place_all_free (fields_of _) ms ws alike = refl
+place_all_free (items _) ms ws alike = refl
+
+-- The order of an object's members doesn't matter: two that hold the same document under each name read alike.
+pub order_free : (ns : Names) (ms ws : NamedDoc) → ((n : List ℕ) → find_member n ms ≡ find_member n ws) → member_count ms ≡ member_count ws →
+    place (fields_of ns) (record_of ms) ≡ place (fields_of ns) (record_of ws)
+order_free ns ms ws alike count =
+    let to : declared ns ms ≡ true → declared ns ws ≡ true = λ ok. all_declared ns ws (λ n d there. declared_all ns ms n d ok (alike n ∙ there)) in
+    let back : declared ns ws ≡ true → declared ns ms ≡ true = λ ok. all_declared ns ms (λ n d there. declared_all ns ws n d ok (sym (alike n) ∙ there)) in
+    let one : declared ns ms ≡ declared ns ws = grind only (to, back) in
+    λ i. cond (eqb (count i) (name_count ns) && one i) (wrap object (place_all_free ns ms ws alike i)) none
+
+-- ---- the documents read so far, before those still to read
+
+abbrev pub docs_prefix : List Doc → Option Doc → Option Doc
+docs_prefix ds o = wrap (docs_then ds) o
+
+pub prefix_push : (ds : List Doc) (x : Doc) (o : Option Doc) → docs_prefix (ds ++ [ x ]) o ≡ docs_prefix ds (cons_doc (some x) o)
+prefix_push ds x none = refl
+prefix_push ds x (some d) = ap some (docs_then_snoc ds x d)
+
+pub prefix_done : (ds : List Doc) → docs_prefix ds (some no_docs) ≡ some (docs ds)
+prefix_done ds = ap some (docs_then_nil ds)
+
+pub item_smaller : (ds : List NamedDoc) (i : ℕ) (d : NamedDoc) → get_elem? ds i ≡ some d → named_size d < named_size (run ds)
+item_smaller [] i d hit = absurd (grind (hit))
+item_smaller (x ∷ xs) zero d hit = grind (hit)
+item_smaller (x ∷ xs) (suc i) d hit = omega only (item_smaller xs i d hit)
