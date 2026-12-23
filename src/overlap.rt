@@ -1,0 +1,111 @@
+#![dialect(Rust)]
+
+//! Multiproofs whose claims overlap: the root itself, an index asked for twice, or an index above another.
+//! `Node::prove_many` and `MultiProof::verify` refuse these, as EthLib does; dynamic-ssz takes them. Here a claim whose
+//! node the other claims already determine must carry that node's hash, so an accepted claim always has a Merkle
+//! branch to the root (`specs/Overlap.antt`'s `overlapping_sound`). The specification's `calculate_multi_merkle_root`
+//! does not compare the two.
+
+ghost { use Rattle.ssz.specs.MerkleNodes as MN };
+ghost { use Rattle.ssz.specs.Overlap };
+use crate::merkle::{put, take_sibling};
+use crate::{MultiProof, Node, Root, pair};
+use std::lang::rust::native::BTreeMap;
+
+/// Puts a hash at an index, and says whether the index was free or held the same hash.
+#[total]
+fn put_same(pending: &mut BTreeMap<u64, Root>, i: u64, hash: Root) -> bool
+    ensures { (pending.new ≡ specs.put_root i hash pending.old) × ((result ≡ true) ↔ Overlap.Agrees (specs.find_root i pending.old) hash) }
+{
+    match pending.insert(i, hash) {
+        Some(old) => crate::equal_root(&old, &hash),
+        None => true,
+    }
+}
+
+#[total]
+fn reduce_same(mut pending: BTreeMap<u64, Root>, mut helpers: &[Root], expected: Root) -> bool
+    ensures { (result ≡ true) ↔ Overlap.Fold_same pending helpers.now expected }
+{
+    loop {
+        let Some((index, hash)) = pending.pop_last() else { return false; };
+        if index == 1 {
+            return pending.is_empty() && helpers.is_empty() && crate::equal_root(&hash, &expected);
+        }
+        if index == 0 { return false; }
+        let sibling = match take_sibling(&mut pending, index) {
+            Some(h) => h,
+            None => {
+                let Some((&h, rest)) = helpers.split_first() else { return false; };
+                helpers = rest;
+                h
+            }
+        };
+        let parent = if index % 2 == 0 { pair(hash, sibling) } else { pair(sibling, hash) };
+        if !put_same(&mut pending, index / 2, parent) { return false; }
+    }
+}
+
+impl MultiProof {
+    /// `verify` for claims that may overlap. On claims that `verify` takes, the two agree.
+    #[total]
+    pub fn verify_overlapping(&self, mut indices: &[u64], expected: Root) -> bool
+        ensures { (result ≡ true) ↔ Overlap.Collect_same [] indices.now self.now.leaves self.now.helpers expected }
+    {
+        let mut leaves = self.leaves.as_slice();
+        let mut pending = BTreeMap::new();
+        while !indices.is_empty() {
+            let (&i, rest) = indices.split_first().unwrap();
+            let Some((&hash, more)) = leaves.split_first() else { return false; };
+            if i == 0 || !put_same(&mut pending, i, hash) { return false; }
+            indices = rest;
+            leaves = more;
+        }
+        leaves.is_empty() && reduce_same(pending, &self.helpers, expected)
+    }
+}
+
+impl Node {
+    /// `prove_many` for indices that may overlap: a multiproof of the nodes at `indices` in any order, with repeats, the
+    /// root, and nodes above one another. `None` only when there are no indices or the tree has no node at one of them.
+    #[total]
+    pub fn prove_overlapping(&self, mut indices: &[u64]) -> Option<MultiProof>
+        ensures { elim result [ Some p ↦ specs.Located self.now indices.now p.leaves × Overlap.Collect_same [] indices.now p.leaves p.helpers (specs.root self.now) × specs.Located self.now (MN.wanted indices.now) p.helpers | None ↦ (indices.now ≡ []) ⊎ (specs.AllPresent self.now indices.now → ⊥) ] }
+    {
+        if indices.is_empty() { return None; }
+        let mut leaves = Vec::new();
+        let mut pending = BTreeMap::new();
+        while !indices.is_empty() {
+            let (&i, rest) = indices.split_first().unwrap();
+            let Some(leaf) = self.get(i) else { return None; };
+            put(&mut pending, i, leaf);
+            leaves.push(leaf);
+            indices = rest;
+        }
+        let helpers = self.helpers_same(pending);
+        Some(MultiProof { leaves, helpers })
+    }
+
+    #[total]
+    fn helpers_same(&self, mut pending: BTreeMap<u64, Root>) -> Vec<Root>
+        requires { specs.Live self.now pending × MN.Asc pending × (pending ≢ []) }
+        ensures { Overlap.Fold_same pending result (specs.root self.now) × specs.Located self.now (MN.needs pending) result }
+    {
+        self.root(); // for its contract: the tree is well formed
+        let mut helpers = Vec::new();
+        loop {
+            let (index, hash) = pending.pop_last().unwrap();
+            if index == 1 { return helpers; }
+            let sibling = match take_sibling(&mut pending, index) {
+                Some(h) => h,
+                None => {
+                    let h = self.get(if index % 2 == 0 { index + 1 } else { index - 1 }).unwrap();
+                    helpers.push(h);
+                    h
+                }
+            };
+            let parent = if index % 2 == 0 { pair(hash, sibling) } else { pair(sibling, hash) };
+            put(&mut pending, index / 2, parent);
+        }
+    }
+}

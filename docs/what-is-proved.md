@@ -114,6 +114,15 @@ the loops to the mathematical recurrences.
   The returned leaves match the requested order, and `Witness` implies the
   verifier's `Collect` condition for the tree root. `MultiProof::verify` checks
   leaf counts, the descending sibling fold and exact consumption of helpers.
+- [Overlapping multiproofs](../src/overlap.rt): `prove_overlapping` and
+  `verify_overlapping` also take the root, an index twice, and an index above
+  another. A claim that the other claims already determine must equal what they
+  hash to. `prove_overlapping` fails only for an empty request or an index
+  without a node, and its proofs satisfy the verifier. `overlapping_sound` binds
+  the leaves as `multiproof_sound` does, and `collect_same_of` shows that
+  whatever `verify` accepts is accepted here
+  ([specs/Overlap.antt](../specs/Overlap.antt)). EthLib refuses such requests,
+  so nothing relates these two functions to it.
 - `collect_paths` extracts a branch for every accepted multiproof leaf.
   `branch_sound` and `multiproof_sound` bind the leaves to genuine tree
   positions or constructively extract an explicit 64-byte SHA-256 `Collision`

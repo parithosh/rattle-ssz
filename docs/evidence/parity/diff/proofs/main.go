@@ -16,8 +16,8 @@ import (
 	"parity/types"
 )
 
-// loose names what a request has that ours refuses and dynamic-ssz answers: the root itself, one index twice, or an
-// index and one above it. Both are sound there: main.go in ../probe shows that it still refuses a wrong leaf.
+// loose names what a request has that our strict functions refuse, and `prove_overlapping` and dynamic-ssz answer: the
+// root itself, one index twice, or an index and one above it.
 func loose(indices []int) string {
 	seen := map[int]bool{}
 	for _, i := range indices {
@@ -188,6 +188,9 @@ func main() {
 		var many *treeproof.Multiproof
 		err = try("prove many", func() (err error) { many, err = tree.ProveMulti(l.Indices); return })
 		counts["multiproofs"]++
+		if kind := loose(l.Indices); kind != "" {
+			counts["multiproofs of overlapping indices"+kind]++
+		}
 		if (err == nil) != (l.Many != nil) {
 			differ("multi verdict"+loose(l.Indices), fmt.Sprintf("ours %v theirs %v", l.Many != nil, err))
 			if err == nil {
@@ -214,7 +217,7 @@ func main() {
 				ok, err = treeproof.VerifyMultiproof(root, unhex(g.Many[1]), unhex(g.Many[0]), g.Indices)
 				return
 			})
-			counts["multi verdicts"]++
+			counts["multi verdicts"+loose(g.Indices)]++
 			counts[fmt.Sprintf("multi accepted by ours: %v", g.ManyOk)]++
 			if (ok && err == nil) != g.ManyOk {
 				differ("verify many"+loose(g.Indices), fmt.Sprintf("ours %v theirs %v %v", g.ManyOk, ok, err))
