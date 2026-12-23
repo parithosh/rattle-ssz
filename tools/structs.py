@@ -3,14 +3,15 @@
 specs/Lib.antt and specs/Forks.antt, and for any other types from a description in tools/structs/.
 
     python3 tools/structs.py              # every fork and every description
-    python3 tools/structs.py examples     # one of them
+    python3 tools/structs.py examples     # one description
 
 For a fork or a description NAME, writes src/structs/NAME.rt (the types and their codecs), specs/StructsNAME.antt
 (one write, read, reject and root lemma per type, each an instance of the generic lemmas of specs/Structs.antt,
 specs/StructsList.antt and specs/StructsExotic.antt) and proofs/StructsNAME.antt (the answers to the goals Rattle
-leaves); a description also gets specs/NAMETypes.antt, its schemas. A new type costs no hand proof. A description
-(see read_description) lists containers, unions and progressive types; a new one needs `pub mod NAME;` in
-src/structs.rt, its two spec modules in specs/Lib.antt and its proof module in proofs/Lib.antt.
+leaves); a description also gets specs/NAMETypes.antt, its schemas. The code of the forks' types is generic over what has
+the numbers of a preset (`Sizes` in src/structs/widths.rt, which this writes too, with proofs/Widths.antt). A new type
+costs no hand proof. A description (see read_description) lists containers, unions and progressive types; a new one needs
+`pub mod NAME;` in src/structs.rt, its two spec modules in specs/Lib.antt and its proof module in proofs/Lib.antt.
 """
 import re
 import sys
@@ -25,9 +26,104 @@ FIELDS = {}
 
 # ---- schemas, parsed from specs/Lib.antt
 
+class Num(tuple):
+    """A bound: its values in the minimal preset and in mainnet, and `sym`, what specs/Presets.antt writes for it at the
+    preset `m`, or None for a bound that no preset changes."""
+
+    def __new__(cls, pair, sym=None):
+        n = super().__new__(cls, pair)
+        n.sym = sym
+        return n
+
+
+# Whether the types are generated over a `Preset`, as the consensus types are. A description's types, and the states of
+# src/cached/, take `minimal: bool`.
+WITH = False
+
+
+class Width:
+    """A width over a preset: a constant and terms such as `32 * m.slots_per_historical_root`, by their AnTT text."""
+
+    def __init__(self, const=0, terms=()):
+        self.const, self.terms = const, dict(terms)
+
+    def __add__(self, other):
+        terms = dict(self.terms)
+        for k, c in other.terms.items():
+            terms[k] = terms.get(k, 0) + c
+        return Width(self.const + other.const, terms)
+
+    def times(self, n):
+        """This many times over, for a bound `n`."""
+        if n.sym is None:
+            return Width(self.const * n[0], {k: c * n[0] for k, c in self.terms.items()})
+        out = {f'{k} * {n.sym}': c for k, c in self.terms.items()}
+        if self.const:
+            out[n.sym] = self.const
+        return Width(0, out)
+
+    def text(self):
+        """As AnTT, at the preset `m`."""
+        items = [k if c == 1 else f'{c} * ({k})' if ' ' in k and not k.startswith('(') else f'{c} * {k}' for k, c in self.terms.items()]
+        if self.const or not items:
+            items = [str(self.const)] + items
+        return items[0] if len(items) == 1 and items[0].isdigit() else f'({" + ".join(items)})'
+
+
+# The widths that a preset changes, by their text: each is a method of `Sizes`, in src/structs/widths.rt.
+WIDTHS = {}
+
+
+def width_method(w, hint):
+    """The method of `Sizes` that gives a width."""
+    text = w.text()
+    if text not in WIDTHS:
+        name = hint if hint not in WIDTHS.values() else f'{F}_{hint}'
+        assert name not in WIDTHS.values(), name
+        WIDTHS[text] = name
+    return f'preset.{WIDTHS[text]}()'
+
+
+# What the generated text calls the preset: an argument of a method, of a list's function, a parameter, and its value.
+def arg():
+    return 'preset' if WITH else 'minimal'
+
+
+def ref():
+    return 'preset' if WITH else 'minimal'
+
+
+def param():
+    return 'preset: P' if WITH else 'minimal: bool'
+
+
+def over():
+    """The type parameter of a method over a preset: `Preset` itself, or `Known`, whose numbers are constants to the compiler."""
+    return '<P: Sizes>' if WITH else ''
+
+
+# The numbers of a method's preset, as a contract writes them.
+NUMBERS = '(P-Sizes.numbers preset)'
+
+
+def at_known():
+    return 'generics.P-Sizes.numbers known.args.preset' if WITH else 'known.args.minimal'
+
+
+PICK = re.compile(r'\bpick\(|\bpreset\.(\w+)\(\)')
+
+
+def picks_in(code):
+    """The functions that give the preset's numbers in some code, in order."""
+    return [m[1] or 'pick' for m in PICK.finditer(code)]
+
+
 def parse_schemas():
     text = (ROOT / ('specs/Lib.antt' if F == 'deneb' else 'specs/Forks.antt')).read_text()
     out = {name: parse(body) for name, body in re.findall(rf'^{F}_(\w+) minimal = (.*)$', text, re.M)}
+    at = (ROOT / 'specs/Presets.antt').read_text()
+    for name, body in re.findall(rf'^{F}_(\w+)_with p = (.*)$', at, re.M):
+        out[name] = named(out[name], parse(re.sub(r'\bp\b', 'm', body)))
     names = {name: fields.split(', ') for fields, name in re.findall(rf'^-- (.*)\nabbrev pub {F}_(\w+) :', text, re.M)}
     schemas = {}
     for name, t in out.items():
@@ -41,6 +137,17 @@ def parse_schemas():
             t = ('alias', t)
         schemas[name] = t
     return schemas, names
+
+
+def named(s, by):
+    """The schema `s` with the names that `by`, the same schema in specs/Presets.antt, gives its bounds."""
+    if isinstance(s, Num):
+        return Num(s, by.sym)
+    if isinstance(s, (tuple, list)):
+        assert len(s) == len(by), (s, by)
+        return type(s)(named(a, b) for a, b in zip(s, by))
+    assert s == by, (s, by)
+    return s
 
 
 def tokens(s):
@@ -62,12 +169,18 @@ def parse(s):
     def number():
         if peek() == '(':
             take()
-            assert take() == 'cond' and take() == 'minimal'
+            name = take()
+            if name != 'cond':
+                assert take() == 'm' and take() == ')'
+                return Num((0, 0), f'({name} m)')
+            assert take() == 'minimal'
             a, b = int(take()), int(take())
             assert take() == ')'
-            return (a, b)
+            return Num((a, b))
+        if peek().startswith('m.'):
+            return Num((0, 0), take())
         n = int(take())
-        return (n, n)
+        return Num((n, n))
 
     def atom():
         if peek() == '(':
@@ -110,8 +223,8 @@ def parse(s):
             # Without a mask, a progressive list; with one, a progressive container.
             return (t, item, mask) if mask else ('prog', item)
         if t.startswith((F + '_', 'deneb_')):
-            assert take() == 'minimal'
-            return ('struct', t.split('_', 1)[1])
+            assert take() in ('minimal', 'm', 'false')
+            return ('struct', t.split('_', 1)[1].removesuffix('_with'))
         raise ValueError(t)
 
     return expr()
@@ -141,6 +254,8 @@ DEPOSIT_PROOF = ('vector_of', ('byte_vector', (32, 32)), (33, 33))
 
 def num_spec(n):
     a, b = n
+    if WITH:
+        return str(b) if n.sym is None else n.sym.replace('m)', 'minimal)').replace('m.', 'minimal.')
     return str(a) if a == b else f'(cond minimal {a} {b})'
 
 
@@ -156,10 +271,12 @@ def spec(s, minimal='false'):
     if k in ('byte_vector', 'byte_list', 'bit_vector', 'bit_list'):
         return f'{k} {num_spec(s[1])}'.replace('minimal', minimal)
     if k in ('list_of', 'vector_of'):
-        return f'{k} ({spec(s[1], minimal)}) {num_spec(s[2])}'.replace(' minimal ', f' {minimal} ')
+        return f'{k} ({spec(s[1], minimal)}) ' + num_spec(s[2]).replace('minimal', minimal)
     if k == 'prog':
         return f'progressive_of ({spec(s[1], minimal)}) []'
     if k == 'struct':
+        if WITH:
+            return f'{owner(s[1])}_{s[1]}_with {minimal}' if preset(s) else f'{owner(s[1])}_{s[1]} false'
         return f'{owner(s[1])}_{s[1]} {minimal}'
     raise ValueError(s)
 
@@ -511,10 +628,11 @@ def an(f):
 def preset(s):
     """Whether the schema depends on the preset."""
     k = s[0]
+    varies = lambda n: n.sym is not None if WITH else n[0] != n[1]
     if k in ('byte_vector', 'byte_list', 'bit_vector', 'bit_list'):
-        return s[1][0] != s[1][1]
+        return varies(s[1])
     if k in ('list_of', 'vector_of'):
-        return preset(s[1]) or s[2][0] != s[2][1]
+        return preset(s[1]) or varies(s[2])
     if k == 'prog':
         return preset(s[1])
     if k == 'struct':
@@ -523,8 +641,23 @@ def preset(s):
 
 
 def width(s):
-    """The width of a schema of fixed size, as (minimal, mainnet), or None."""
+    """The width of a schema of fixed size, as (minimal, mainnet) or over a preset as a `Width`, or None."""
     k = s[0]
+    if WITH:
+        if k in ('uint', 'bool'):
+            return Width(s[1] if k == 'uint' else 1)
+        if k == 'byte_vector':
+            return Width(1).times(s[1])
+        if k == 'bit_vector':
+            return Width((s[1][0] + 7) // 8) if s[1].sym is None else Width(1, {f'({s[1].sym} - 1) / 8': 1})
+        if k == 'vector_of':
+            w = width(s[1])
+            return None if w is None else w.times(Num(s[2], getattr(s[2], 'sym', None)))
+        if k == 'struct':
+            t = SCHEMAS[s[1]]
+            ws = [width(f) for f in ([t[1]] if t[0] == 'alias' else t[1])]
+            return None if None in ws else sum(ws, Width())
+        return None
     if k == 'uint':
         return (s[1], s[1])
     if k == 'bool':
@@ -607,12 +740,22 @@ def kind(s):
     raise ValueError(s)
 
 
-def num_rt(n):
+def num_rt(n, hint='width'):
+    if isinstance(n, Width):
+        return width_method(n, hint) if n.terms else str(n.const)
+    if WITH:
+        sym = getattr(n, 'sym', None)
+        return str(n[1]) if sym is None else 'preset.' + re.sub(r'[()]| m|m\.', '', sym) + '()'
     a, b = n
     return str(a) if a == b else f'pick(minimal, {a}, {b})'
 
 
 def num_sp(n, m):
+    if isinstance(n, Width):
+        return re.sub(r'\bm\b', m, n.text())
+    if WITH:
+        sym = getattr(n, 'sym', None)
+        return str(n[1]) if sym is None else re.sub(r'\bm\b', m, sym)
     a, b = n
     return str(a) if a == b else f'(cond {m} {a} {b})'
 
@@ -715,12 +858,12 @@ def size_call(s, f, N):
     if k in ('vector_basic', 'vector_fixed'):
         return f'vector_size(&self.{f}, {lim(s[2])})', 'vector_size', True
     if k in ('txs', 'ptxs', 'list_var'):
-        return f'var_list_size(&self.{f}, {lim(s[2])}, minimal)', 'var_list_size', True
+        return f'var_list_size(&self.{f}, {lim(s[2])}, {ref()})', 'var_list_size', True
     if k == 'list_checked':
-        return f'checked_list_size(&self.{f}, {lim(s[2])}, minimal)', 'checked_list_size', True
+        return f'checked_list_size(&self.{f}, {lim(s[2])}, {ref()})', 'checked_list_size', True
     if k == 'vector_checked' and not CACHED:
-        return f'checked_vector_size(&self.{f}, {lim(s[2])}, minimal)', 'checked_vector_size', True
-    return f'self.{f}.size_at(minimal)', 'size_at', False
+        return f'checked_vector_size(&self.{f}, {lim(s[2])}, {ref()})', 'checked_vector_size', True
+    return f'self.{f}.size_at({arg()})', 'size_at', False
 
 
 def write_call(s, f):
@@ -751,12 +894,12 @@ def write_call(s, f):
             fn = 'write_list' if k.startswith('list') else 'write_vector'
         return f'{fn}(&self.{f}, {lim(s[2])}, out)', fn, True, False
     if k in ('txs', 'ptxs', 'list_var'):
-        return f'write_var_list(&self.{f}, {lim(s[2])}, minimal, out)', 'write_var_list', True, False
+        return f'write_var_list(&self.{f}, {lim(s[2])}, {ref()}, out)', 'write_var_list', True, False
     if k == 'list_checked':
-        return f'write_checked_list(&self.{f}, {lim(s[2])}, minimal, out)', 'write_checked_list', True, False
+        return f'write_checked_list(&self.{f}, {lim(s[2])}, {ref()}, out)', 'write_checked_list', True, False
     if k == 'vector_checked' and not CACHED:
-        return f'write_checked_vector(&self.{f}, {lim(s[2])}, minimal, out)', 'write_checked_vector', True, False
-    return f'self.{f}.write_at(minimal, out)', 'write_at', False, False
+        return f'write_checked_vector(&self.{f}, {lim(s[2])}, {ref()}, out)', 'write_checked_vector', True, False
+    return f'self.{f}.write_at({arg()}, out)', 'write_at', False, False
 
 
 def read_call(s, x):
@@ -770,7 +913,7 @@ def read_call(s, x):
         fn = f'read_{cached_name(k)}'
         return f'{fn}({x}, {lim(s[-1])})', fn
     if CACHED and k in ('checked', 'vector_checked'):
-        return f'{rtype(s).replace("Kept<", "Kept::<", 1)}::read_at({x}, minimal)', 'read_at'
+        return f'{rtype(s).replace("Kept<", "Kept::<", 1)}::read_at({x}, {arg()})', 'read_at'
     if k == 'bitvector':
         return f'Bitvector::read({x}, {lim(s[1])})', 'read'
     if k == 'bitlist':
@@ -784,12 +927,12 @@ def read_call(s, x):
             fn = 'read_list_u8'
         return f'{fn}({x}, {lim(s[2])})', fn
     if k in ('txs', 'ptxs', 'list_var'):
-        return f'read_var_list({x}, {lim(s[2])}, minimal)', 'read_var_list'
+        return f'read_var_list({x}, {lim(s[2])}, {ref()})', 'read_var_list'
     if k == 'list_checked':
-        return f'read_checked_list({x}, {lim(s[2])}, minimal)', 'read_checked_list'
+        return f'read_checked_list({x}, {lim(s[2])}, {ref()})', 'read_checked_list'
     if k == 'vector_checked':
-        return f'read_checked_vector({x}, {lim(s[2])}, minimal)', 'read_checked_vector'
-    return f'{s[1]}::read_at({x}, minimal)', 'read_at'
+        return f'read_checked_vector({x}, {lim(s[2])}, {ref()})', 'read_checked_vector'
+    return f'{s[1]}::read_at({x}, {arg()})', 'read_at'
 
 
 def root_call(s, f):
@@ -813,12 +956,12 @@ def root_call(s, f):
     if k == 'vector_fixed':
         return f'vector_root(&self.{f}, {lim(s[2])})', 'vector_root', True, True
     if k in ('txs', 'ptxs', 'list_var'):
-        return f'var_list_root(&self.{f}, {lim(s[2])}, minimal)', 'var_list_root', True, True
+        return f'var_list_root(&self.{f}, {lim(s[2])}, {ref()})', 'var_list_root', True, True
     if k == 'list_checked':
-        return f'checked_list_root(&self.{f}, {lim(s[2])}, minimal)', 'checked_list_root', True, True
+        return f'checked_list_root(&self.{f}, {lim(s[2])}, {ref()})', 'checked_list_root', True, True
     if k == 'vector_checked':
-        return f'checked_vector_root(&self.{f}, {lim(s[2])}, minimal)', 'checked_vector_root', True, True
-    return f'self.{f}.root_at(minimal)', 'root_at', True, False
+        return f'checked_vector_root(&self.{f}, {lim(s[2])}, {ref()})', 'checked_vector_root', True, True
+    return f'self.{f}.root_at({arg()})', 'root_at', True, False
 
 
 def cons_eq(n):
@@ -831,7 +974,9 @@ def cons_eq(n):
 
 def rspec(t):
     """A schema's AnTT text as a Rattle contract writes it."""
-    return re.sub(r'\b(unsigned|byte_vector|byte_list|bit_vector|bit_list|boolean|list_of|vector_of|progressive_of)\b|\bdeneb_', lambda m: 'specs.' + m[0], t).replace(F + '_', F + '_' if F == 'deneb' else SM + F + '_')
+    t = re.sub(r'\b(unsigned|byte_vector|byte_list|bit_vector|bit_list|boolean|list_of|vector_of|progressive_of)\b', r'specs.\1', t)
+    where = lambda m: 'Presets.' if m[2] == '_with' else 'specs.' if m[1].startswith('deneb_') else SM
+    return re.sub(rf'\b((?:deneb|{F})_(?:(?!_with\b)\w)+)(_with\b)?', lambda m: where(m) + m[0], t)
 
 
 
@@ -865,12 +1010,12 @@ def plan_call(s, f):
     if k == 'vector_fixed':
         return f'plan_vector(&self.{f}, {lim(s[2])}, plan)', 'plan_vector'
     if k in ('txs', 'ptxs', 'list_var'):
-        return f'plan_var_list(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_var_list'
+        return f'plan_var_list(&self.{f}, {lim(s[2])}, {ref()}, plan)', 'plan_var_list'
     if k == 'list_checked':
-        return f'plan_checked_list(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_checked_list'
+        return f'plan_checked_list(&self.{f}, {lim(s[2])}, {ref()}, plan)', 'plan_checked_list'
     if k == 'vector_checked' and not CACHED:
-        return f'plan_checked_vector(&self.{f}, {lim(s[2])}, minimal, plan)', 'plan_checked_vector'
-    return f'self.{f}.plan_at(minimal, plan)', 'plan_at'
+        return f'plan_checked_vector(&self.{f}, {lim(s[2])}, {ref()}, plan)', 'plan_checked_vector'
+    return f'self.{f}.plan_at({arg()}, plan)', 'plan_at'
 
 # The fields of a state that hold an item for each validator, and the randao mixes: most of its hashes. `plan_on` hashes
 # these on several threads (src/cached/threads.rt).
@@ -896,18 +1041,330 @@ def plus(terms):
     return ' + '.join(terms)
 
 
-def threaded_root(name, sp, ma, mp):
+def threaded_root(name, sp, ma, mp, body=None, with_=''):
     """A state's root on several threads: the contract of `hash_tree_root`."""
-    return (f'\n    /// `hash_tree_root`, on up to `threads` threads, this one among them. It starts the others anew for each call. With one\n'
-            f'    /// thread it is `hash_tree_root` itself, and where the system refuses a thread, those that there are do its work.\n'
-            f'    #[partial]\n    #[never_panics]\n    pub fn hash_tree_root_threads(&self, {mp}, threads: usize) -> Result<Root, Error>\n'
+    body = body or (f'        if threads <= 1 {{ return self.hash_tree_root{with_}({ma}); }}\n'
+                    f'        if let Err(e) = self.size_at({ma}) {{ return Err(e); }}\n'
+                    f'        let pool = threads::pool(threads);\n'
+                    f'        let mut plan = part();\n'
+                    f'        let r = self.plan_on({ma}, &pool, &mut plan);\n'
+                    f'        Ok(finish(plan, r, crate::lanes::WIDE))\n')
+    return (f'\n    /// `hash_tree_root{with_}`, on up to `threads` threads, this one among them. It starts the others anew for each call. With one\n'
+            f'    /// thread it is `hash_tree_root{with_}` itself, and where the system refuses a thread, those that there are do its work.\n'
+            f'    #[partial]\n    #[never_panics]\n    pub fn hash_tree_root_threads{with_}(&self, {mp}, threads: usize) -> Result<Root, Error>\n'
             f'        ensures {{ let writes = (specs.write_value ({sp}) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree ({sp}) self.now false [])) | Err e ↦ (writes → ⊥) ] }}\n    {{\n'
-            f'        if threads <= 1 {{ return self.hash_tree_root({ma}); }}\n'
-            f'        if let Err(e) = self.size_at({ma}) {{ return Err(e); }}\n'
-            f'        let pool = threads::pool(threads);\n'
-            f'        let mut plan = part();\n'
-            f'        let r = self.plan_on({ma}, &pool, &mut plan);\n'
-            f'        Ok(finish(plan, r, crate::lanes::WIDE))\n    }}\n')
+            f'{body}    }}\n')
+
+
+def snake(name):
+    return re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower().replace('b_l_s', 'bls')
+
+
+def schema_at(name, pre, numbers=NUMBERS):
+    """A type's schema as a Rattle contract writes it, at the preset of the function."""
+    if WITH:
+        return f'Presets.{owner(name)}_{name}_with {numbers}' if pre else f'{SM}{owner(name)}_{name} false'
+    return f'{SM}{F}_{name} minimal'
+
+
+def known_preset(text):
+    """A proof's `@M@`: the preset of the function, and over a `Sizes` what every one promises. The proofs of a function
+    with a type parameter also take its `generics`."""
+    text = text.replace('@M@', f'let m = {at_known()} in' + (' let g = known.good.ensures.value in' if WITH else ''))
+    if WITH:
+        generic = r'(?:\w+-(?:size|write|read|root|plan|encode|append|hash|threads)_(?:at|on|fields)|super-(?:Variable|Checked)In-P)'
+        text = re.sub(rf'^(structs-\w+-impl-{generic}-\S+) known =', r'\1 generics known =', text, flags=re.M)
+    return text
+
+
+def promised(fields):
+    """What `grind` needs of `g : Good m` for the widths in some fields, at any depth."""
+    found, todo = [], list(fields)
+    while todo:
+        s = todo.pop()
+        if s[0] == 'bit_vector' and s[1].sym:
+            found.append(s[1].sym)
+        elif s[0] in ('list_of', 'vector_of'):
+            if s[0] == 'vector_of' and getattr(s[2], 'sym', None):
+                found.append(s[2].sym)
+                inner = SCHEMAS[s[1][1]] if s[1][0] == 'struct' else s[1]
+                if inner[0] == 'alias' and inner[1][2].sym:
+                    found.append(f'{s[2].sym} * {inner[1][2].sym}')
+            todo.append(s[1])
+        elif s[0] in ('prog', 'alias'):
+            todo.append(s[1])
+        elif s[0] in ('container', 'pcontainer'):
+            todo.extend(s[1])
+        elif s[0] == 'struct':
+            todo.append(SCHEMAS[s[1]])
+    counts = good_counts()
+    return ', '.join(['tt'] + [f'g.{i}' for i in sorted({counts.index(c) for c in found})])
+
+
+def good_counts():
+    """The lengths that `Good` bounds in specs/Presets.antt, in order."""
+    text = (ROOT / 'specs/Presets.antt').read_text()
+    body = re.search(r'^Good p =\n((?:    .*\n)+)', text, re.M)[1]
+    out = []
+    for line in body.splitlines():
+        c = re.sub(r'\bp\b', 'm', line.strip().removesuffix(' ×').removeprefix('Count '))
+        out.append(c[1:-1] if '*' in c else c)
+    return out
+
+
+def codec_methods(name, S, param_, call, with_=''):
+    """The public methods of a type that may refuse: the contract at schema `S`, and the bodies that `call` gives."""
+    P = f', {param_}' if param_ else ''
+    W = f'let w = specs.write_value ({S}) self.now in'
+    about = ' The preset says how long its vectors and lists may be.' if with_ else ''
+    return f"""    /// The SSZ bytes of the value, if it has them.{about}
+    #[total]
+    pub fn ssz_encode{with_}(&self{P}) -> Result<Vec<u8>, Error>
+        ensures {{ {W} elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}
+    {{
+{call('encode')}    }}
+
+    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.
+    #[total]
+    pub fn ssz_append{with_}(&self{P}, out: &mut Vec<u8>) -> Result<(), Error>
+        ensures {{ {W} elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}
+    {{
+{call('append')}    }}
+
+    /// The value whose SSZ bytes these are, if they are one.
+    #[total]
+    pub fn ssz_decode{with_}(bytes: &[u8]{P}) -> Result<{name}, Error>
+        ensures {{ let r = specs.read_value ({S}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}
+    {{
+{call('decode')}    }}
+
+    /// The hash tree root of the value, if it has one.
+    #[total]
+    pub fn hash_tree_root{with_}(&self{P}) -> Result<Root, Error>
+        ensures {{ let writes = (specs.write_value ({S}) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree ({S}) self.now false [])) | Err e ↦ (writes → ⊥) ] }}
+    {{
+{call('root')}    }}
+"""
+
+
+def public_codec(name, root_, threaded):
+    """A type's public methods and the proofs of those that only pass a known preset on. `root_` gives the body of a
+    root. A type that depends on a preset has each method over a `Preset` too."""
+    def bodies(x):
+        return {'encode': f'        let n = match self.size_at({x}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
+                          f'        let mut out = Vec::with_capacity(n);\n        self.write_at({x}, &mut out);\n        Ok(out)\n',
+                'append': f'        match self.size_at({x}) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}\n'
+                          f'        self.write_at({x}, out);\n        Ok(())\n',
+                'decode': f'        {name}::read_at(bytes, {x})\n', 'root': root_(x)}.get
+    schema = f'{SM}{F}_{name}'
+    varies = preset(('struct', name))
+    pre = known_varies(name)
+    if not WITH:
+        text = codec_methods(name, f'{schema} {"minimal" if pre else "false"}', 'minimal: bool' if pre else '', bodies('minimal' if pre else 'false'))
+        return text + (threaded_root(name, f'{schema} minimal', 'minimal', 'minimal: bool') if threaded else ''), ''
+    if not varies:
+        return codec_methods(name, f'{schema} false', '', bodies('Known(false)')), ''
+    k = 'Known(minimal)' if pre else 'Known(false)'
+    # Each method's body is once, over any `Sizes`: `minimal` takes it at `Known`, and `_with` at a `Preset`.
+    calls = lambda x: {'encode': f'        self.encode_at({x})\n', 'append': f'        self.append_at({x}, out)\n',
+                       'decode': f'        {name}::read_at(bytes, {x})\n', 'root': f'        self.hash_at({x})\n'}.get
+    text = codec_methods(name, f'{schema} {"minimal" if pre else "false"}', 'minimal: bool' if pre else '', calls(k))
+    methods = [('ssz_encode', 'encode_at', 'encode'), ('ssz_append', 'append_at', 'append'), ('ssz_decode', 'read_at', 'decode'), ('hash_tree_root', 'hash_at', 'root')]
+    if threaded:
+        text += threaded_root(name, f'{schema} minimal', 'minimal', 'minimal: bool', f'        self.threads_at({k}, threads)\n')
+        methods.append(('hash_tree_root_threads', 'threads_at', 'root'))
+    text += '\n' + codec_methods(name, schema_at(name, True, 'preset.now'), 'preset: &Preset', calls('preset'), '_with')
+    if threaded:
+        text += threaded_root(name, schema_at(name, True, 'preset.now'), 'preset', 'preset: &Preset', '        self.threads_at(preset, threads)\n', '_with')
+    inner = codec_methods(name, schema_at(name, True), 'preset: P', bodies('preset'))
+    inner = inner[:inner.index('    /// The value whose SSZ bytes')] + inner[inner.index('    /// The hash tree root of'):]
+    if threaded:
+        inner += threaded_root(name, schema_at(name, True), 'preset', 'preset: P').replace('self.hash_tree_root(', 'self.hash_at(')
+    for old, new in (('ssz_encode', 'encode_at'), ('ssz_append', 'append_at'), ('hash_tree_root_threads', 'threads_at'), ('hash_tree_root', 'hash_at')):
+        inner = inner.replace(f'pub fn {old}(', f'pub(crate) fn {new}<P: Sizes>(')
+    text += '\n' + re.sub(r'^ *///.*\n', '', inner, flags=re.M)
+    m = 'known.args.minimal' if pre else 'false'
+    return text, '\n'.join(passed(f'structs-{F}-impl-{name}', name, c, callee, says, m) for c, callee, says in methods)
+
+
+def known_varies(name):
+    """Whether a type differs between the minimal preset and mainnet: its methods then take `minimal`."""
+    global WITH
+    kept, WITH = WITH, False
+    out = preset(('struct', name))
+    WITH = kept
+    return out
+
+
+def variable_impl(name):
+    """A type as an item of variable size: over a `Preset` it is `VariableIn<Preset>`, and `Variable` passes the known
+    presets on."""
+    if not WITH:
+        return trait_impl('Variable', name, 'minimal: bool', 'minimal', f'λ m. {SM}{F}_{name} m', '    fn facts(minimal: bool) {}\n', None)
+    pre = preset(('struct', name))
+    at = f'λ m. Presets.{F}_{name}_with (P-Sizes.numbers m)' if pre else f'λ m. {SM}{F}_{name} false'
+    return (trait_impl('super::VariableIn<P>', name, 'preset: P', 'preset', at, '    fn facts(preset: P) { preset.good(); }\n', None) + '\n' +
+            trait_impl('Variable', name, 'minimal: bool', 'Known(minimal)', f'λ m. {SM}{F}_{name} m',
+                       '    fn facts(minimal: bool) { Known(minimal).good(); }\n', None))
+
+
+def checked_impl(name, w, size, hints=None):
+    """A type as an item of one width whose values may not write."""
+    if not WITH:
+        return trait_impl('Checked', name, 'minimal: bool', 'minimal', f'λ m. {SM}{F}_{name} m',
+                          f'    fn width(minimal: bool) -> usize {{\n        pick(minimal, {w[0]}, {w[1]})\n    }}\n', size, f'λ m. cond m {w[0]} {w[1]}')
+    pre = preset(('struct', name))
+    at = f'λ m. Presets.{F}_{name}_with (P-Sizes.numbers m)' if pre else f'λ m. {SM}{F}_{name} false'
+    a, b = known_width(name)
+    return (trait_impl('super::CheckedIn<P>', name, 'preset: P', 'preset', at,
+                       f'    fn width(preset: P) -> usize {{\n        preset.good();\n        {num_rt(w, hints)}\n    }}\n',
+                       '        preset.good();\n' + size, f'λ m. {num_sp(w, "(P-Sizes.numbers m)")}') + '\n' +
+            trait_impl('Checked', name, 'minimal: bool', 'Known(minimal)', f'λ m. {SM}{F}_{name} m',
+                       f'    fn width(minimal: bool) -> usize {{\n        Known(minimal).good();\n        pick(minimal, {a}, {b})\n    }}\n',
+                       f'        <{name} as super::CheckedIn<Known>>::size(self, Known(minimal))', f'λ m. cond m {a} {b}'))
+
+
+def known_width(name):
+    """A type's width in the minimal preset and in mainnet."""
+    global WITH
+    kept, WITH = WITH, False
+    out = width(('struct', name))
+    WITH = kept
+    return out
+
+
+# What each method's contract says of a schema `s`, in proofs/Contracts.antt's words, by the callee that proves it.
+CONTRACTS = {
+    'encode': 'Encodes s known.args.self.now', 'append': 'Appends s known.args.self.now known.args.out.old known.args.out.new',
+    'decode': 'Decodes s known.args.bytes.now', 'root': 'Roots s known.args.self.now', 'size_at': 'Sizes s known.args.self.now',
+    'read_at': 'Decodes s known.args.bytes.now', 'root_at': 'RootsTo s known.args.self.now',
+    'hash_tree_root': 'Roots s known.args.self.now',
+}
+
+
+def same_schema(name, minimal):
+    """The proof that a type's schema at the known preset, as a method got it, is the schema with `minimal`."""
+    return f'({F}_{name}_is {minimal})'
+
+
+def passed(q, name, method, callee, contract, minimal='known.args.minimal'):
+    """The proof that a method with `minimal` gets its contract from `callee` at the known preset."""
+    e = f'known.{callee}.ensures.value'
+    if callee == 'write_at':
+        says = 'P.Written s known.args.self.now known.args.out.old known.args.out.new'
+    elif callee == 'plan_at':
+        says = 'P.Planned s known.args.self.now known.args.plan.old known.args.plan.new known.plan_at.result'
+    else:
+        says = f'P.{CONTRACTS[contract]} known.{callee}.result'
+    return (f'pub {q}-{method}-returns {{𝓁}} : needs.{q}-{method}-returns-goal {{𝓁}}\n{q}-{method}-returns known =\n'
+            f'    subst (λ s. {says}) {same_schema(name, minimal)} {e}\n')
+
+
+def passed_on(q, name, size, methods=('size', 'write', 'read', 'root', 'plan')):
+    """The proofs of a trait's methods with `minimal` for a type whose own methods are over a `Preset`."""
+    if with_preset(name):
+        out = [passed(q, name, m, c, c) for m, c in (('size', size), ('write', 'write_at'), ('read', 'read_at'), ('root', 'root_at'), ('plan', 'plan_at')) if c and m in methods]
+        for m, c, needs in (('write', 'write_at', 'known.requires'), ('plan', 'plan_at', 'known.requires.1')):
+            if m not in methods:
+                continue
+            g = f'{q}-{m}-{c}-requires'
+            proof = f'subst (λ s. P.Writes s known.args.self.now) (sym {same_schema(name, "known.args.minimal")}) {needs}'
+            if m == 'plan':
+                proof = f'(known.requires.0, {proof})'
+            out.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n    {proof}\n')
+        return out
+    return []
+
+
+def with_preset(name):
+    """Whether a type's schema is over a `Preset`."""
+    global WITH
+    kept, WITH = WITH, True
+    out = preset(('struct', name))
+    WITH = kept
+    return out
+
+
+def variable_proof(name):
+    if not WITH:
+        return ''
+    out = []
+    valid = f'{F}_{name}_with_valid'
+    q = f'structs-{F}-impl-super-VariableIn-P-for-{name}-facts-returns'
+    out.append(f'pub {q} {{𝓁}} : needs.{q}-goal {{𝓁}}\n{q} known =\n    (grind, {valid} (generics.P-Sizes.numbers known.args.preset) known.good.ensures.value, grind, grind)\n')
+    q = f'structs-{F}-impl-Variable-for-{name}'
+    if preset(('struct', name)):
+        out.append(f'pub {q}-facts-returns {{𝓁}} : needs.{q}-facts-returns-goal {{𝓁}}\n{q}-facts-returns known =\n'
+                   f'    let g = known.good.ensures.value in\n'
+                   f'    (grind, subst Valid ({F}_{name}_is known.args.minimal) ({valid} (Presets.known known.args.minimal) g), grind, grind)\n')
+    return '\n'.join(out + passed_on(q, name, 'size_at'))
+
+
+def variable_lemma(name, vtt):
+    """That the schema of an item of variable size is valid at every preset."""
+    pre = preset(('struct', name))
+    return (f'pub {F}_{name}_with_valid : (m : Numbers) (g : Good m) → Valid ({F}_{name}{"_with m" if pre else " false"})\n'
+            f'{F}_{name}_with_valid m g = grind ({vtt})\n')
+
+
+def checked_lemma(name, w):
+    """The width of an item of one width in the known presets, over a `Preset` and as `Checked` has it."""
+    a, b = known_width(name)
+    return (f'abbrev pub {F}_{name}_width_with : Numbers → ℕ\n{F}_{name}_width_with m = {num_sp(w, "m")}\n\n'
+            f'pub {F}_{name}_width : (m : Bool) → {F}_{name}_width_with (known m) ≡ cond m {a} {b}\nunfolding ptc_window proposer_lookahead subcommittee_size pending_payments\n'
+            f'{F}_{name}_width false = refl\n{F}_{name}_width true = refl\n\n'
+            f'pub {F}_{name}_width_good : (m : Numbers) (g : Good m) → (0 < {F}_{name}_width_with m) × ({F}_{name}_width_with m < 2 ^ 32)\n'
+            f'{F}_{name}_width_good m g = (grind ({promised([("struct", name)])}), grind ({promised([("struct", name)])}))\n')
+
+
+def checked_goal(name):
+    return f'structs-{F}-impl-{"super-CheckedIn-P" if WITH else "Checked"}-for-{name}'
+
+
+def checked_proof(name, w, L, MG, size, hints=None):
+    """The proofs of `Checked`, given those of its `size`."""
+    if not WITH:
+        q = f'structs-{F}-impl-Checked-for-{name}'
+        return (f'pub {q}-width-returns {{𝓁}} : needs.{q}-width-returns-goal {{𝓁}}\n{q}-width-returns known =\n'
+                f'    let m = known.args.minimal in let f = {L}_fixed m in let e = known.pick.ensures.value in\n'
+                '    (e, grind (e), grind (e), grind (f.0, e), f.1, f.2)\n\n'
+                + size)
+    q = f'structs-{F}-impl-super-CheckedIn-P-for-{name}'
+    of = picks_in(num_rt(w, hints))
+    e = f'known.{of[0]}.ensures.value' if of else 'refl'
+    g = promised([('struct', name)])
+    out = [f'pub {q}-width-returns {{𝓁}} : needs.{q}-width-returns-goal {{𝓁}}\n{q}-width-returns known =\n'
+           f'    @M@ let f = {L}_fixed m g in let e = {e} in\n'
+           f'    (e, grind (e, {g}), grind (e, {g}), grind (f.0, e), f.1, f.2)\n',
+           size]
+    q = f'structs-{F}-impl-Checked-for-{name}'
+    pre = preset(('struct', name))
+    eq = f'({F}_{name}_width known.args.minimal)'
+    out.append(f'pub {q}-width-returns {{𝓁}} : needs.{q}-width-returns-goal {{𝓁}}\n{q}-width-returns known =\n'
+               f'    let m = known.args.minimal in let g = known.good.ensures.value in\n'
+               f'    let e = known.pick.ensures.value in let w = {F}_{name}_width m in let f = {L}_fixed (Presets.known m) g in\n'
+               f'    let r : known.pick.result ≡ {F}_{name}_width_with (Presets.known m) = e ∙ sym w in\n'
+               f'    let good = {F}_{name}_width_good (Presets.known m) g in\n'
+               f'    subst (λ s. (known.pick.result ≡ cond m {known_width(name)[0]} {known_width(name)[1]}) × (0 < known.pick.result) × (known.pick.result < 2 ^ 32) × (fixed s ≡ some known.pick.result) × Valid s × (basic s ≡ false)) '
+               + (f'({F}_{name}_is m)' if pre else 'refl') + ' (e, subst (λ n. 0 < n) (sym r) good.0, subst (λ n. n < 2 ^ 32) (sym r) good.1, f.0 ∙ ap (λ n. some n) (sym r), f.1, f.2)\n')
+    out.append(f'pub {q}-size-returns {{𝓁}} : needs.{q}-size-returns-goal {{𝓁}}\n{q}-size-returns known =\n'
+               f'    let at = subst (λ n. P.SizesTo n ({F}_{name}{"_with (Presets.known known.args.minimal)" if pre else " false"}) known.args.self.now known.size.result) {eq} known.size.ensures.value in\n'
+               + (f'    subst (λ s. P.SizesTo (cond known.args.minimal {known_width(name)[0]} {known_width(name)[1]}) s known.args.self.now known.size.result) {same_schema(name, "known.args.minimal")} at\n' if pre else '    at\n'))
+    return '\n'.join(out + passed_on(q, name, None))
+
+
+def trait_impl(tr, name, param_, x, schema, facts, size, width_=None):
+    size = size or f'        self.size_at({x})'
+    p = param_.split(':')[0]
+    return (f'impl{"<P: Sizes>" if "<P>" in tr else ""} {tr} for {name} {{\n    ghost schema = {{ {schema} }};\n    ghost value = {{ λ it. it }};\n' +
+            (f'    ghost width = {{ {width_} }};\n' if width_ else '') +
+            f'\n    #[total]\n{facts}\n'
+            f'    #[total]\n    fn size(&self, {param_}) -> Result<usize, Error> {{\n{size}\n    }}\n\n'
+            f'    #[total]\n    fn write(&self, {param_}, out: &mut Vec<u8>) {{\n        self.write_at({x}, out);\n    }}\n\n'
+            f'    #[total]\n    fn read(bytes: &[u8], {param_}) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, {x})\n    }}\n\n'
+            f'    #[total]\n    fn root(&self, {param_}) -> Result<Root, Error> {{\n        self.root_at({x})\n    }}\n\n'
+            f'    #[total]\n    fn plan(&self, {param_}, plan: &mut Plan) -> Ref {{\n        self.plan_at({x}, plan)\n    }}\n\n'
+            f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
 
 
 def checked_type(name, variable_item, fixed_item=False):
@@ -918,10 +1375,17 @@ def checked_type(name, variable_item, fixed_item=False):
     pre = any(preset(f) for f in fields)
     ws = [width(f) for f in fields]
     ptrs = [i for i in range(n) if ws[i] is None]
-    head = (sum(4 if w is None else w[0] for w in ws), sum(4 if w is None else w[1] for w in ws))
+    if WITH:
+        head = sum((Width(4) if w is None else w for w in ws), Width())
+    else:
+        head = (sum(4 if w is None else w[0] for w in ws), sum(4 if w is None else w[1] for w in ws))
+    # Whether the fixed part is a number in the code, and the method names of the widths that aren't.
+    steady = 'preset.' not in num_rt(head, f'{F}_{snake(name)}_head') and 'pick(' not in num_rt(head)
+    hints = [f'{snake(s[1])}_width' if s[0] == 'struct' else f'{f}_width' for f, s in zip(names, fields)]
     # A progressive container's struct: the codec of the container inside it, which exotic_type wraps.
     direct = SCHEMAS[name][0] == 'pcontainer'
-    S = f'{SM}{F}_{name}{"Fields" if direct else ""} minimal'
+    S = schema_at(name + ('Fields' if direct else ''), pre)
+    P, X, KP = param(), arg(), at_known()
     rt, sp, pf = [], [], []
 
     # ---- the type
@@ -948,15 +1412,17 @@ def checked_type(name, variable_item, fixed_item=False):
     zn = Names()
     zfacts = {}    # field index: what its size gives
     zorder = []    # the matches, in order
-    rt.append(f'    #[total]\n    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>\n'
+    rt.append(f'    #[total]\n    pub(crate) fn size_at{over()}(&self, {P}) -> Result<usize, Error>\n'
               f'        ensures {{ let w = specs.write_value ({S}) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{')
+    if WITH:
+        rt.append('        preset.good();')
     for i, (f, s) in enumerate(zip(names, fields)):
         c = size_call(s, f, None)
         if c is None:
             rt.append(f'        self.{f}.valid();')
             zfacts[i] = ('valid', zn.call('valid'))
             continue
-        picks = [zn.call('pick') for _ in range(c[0].count('pick('))]
+        picks = [zn.call(x) for x in picks_in(c[0])]
         derefs = [zn.call('deref')] if c[2] else []
         cn = zn.call(c[1])
         okn, errn = zn.ok(c[1])
@@ -964,10 +1430,11 @@ def checked_type(name, variable_item, fixed_item=False):
         rt.append(f'        let n{i} = match {c[0]} {{ Ok(n) => n, Err(e) => return Err(e) }};')
         chk = None
         if ws[i] is not None:
-            wr_ = num_rt(ws[i])
-            if 'pick(' in wr_:
-                pk = zn.call('pick')
-                chk = (f'if-n{i}-pick', pk)
+            wr_ = num_rt(ws[i], hints[i])
+            if picks_in(wr_):
+                callee = picks_in(wr_)[0]
+                pk = zn.call(callee)
+                chk = (f'if-n{i}-{callee}', pk)
             else:
                 chk = (f'if-n{i}-ne{wr_}', None)
             rt.append(f'        if n{i} != {wr_} {{ return Err(Error::Length); }}')
@@ -976,35 +1443,37 @@ def checked_type(name, variable_item, fixed_item=False):
     hpick = None
     adds = []
     for j, i in enumerate(ptrs):
-        if j == 0 and 'pick(' in prev:
-            hpick = zn.call('pick')
+        if j == 0 and picks_in(prev):
+            hpick = zn.call(picks_in(prev)[0])
         an_ = zn.call('add')
         aok, aerr = zn.ok('add')
         adds.append((an_, aok))
         zorder.append(('add', j, zn.matches, an_, aerr, i))
         rt.append(f'        let t{j} = match crate::add({prev}, n{i}) {{ Ok(t) => t, Err(e) => return Err(e) }};')
         prev = f't{j}'
-    if not ptrs and 'pick(' in prev:
-        hpick = zn.call('pick')
+    if not ptrs and picks_in(prev):
+        hpick = zn.call(picks_in(prev)[0])
     rt.append(f'        Ok({prev})\n    }}\n')
 
     # write
     wn = Names()
-    rt.append(f'    #[total]\n    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)\n'
+    rt.append(f'    #[total]\n    pub(crate) fn write_at{over()}(&self, {P}, out: &mut Vec<u8>)\n'
               f'        requires {{ (specs.write_value ({S}) self.now).0 }}\n'
               f'        ensures {{ out.new ≡ out.old ++ (specs.write_value ({S}) self.now).1 }}\n    {{')
     wfacts = []    # (kind, known name, field index)
     offs = []      # per pointer j: the known facts that give its offset
+    if WITH:
+        rt.append('        preset.good();')
     for i, (f, s) in enumerate(zip(names, fields)):
         if ws[i] is None:
             j = ptrs.index(i)
             if j == 0:
-                if head[0] == head[1]:
-                    rt.append(f'        crate::append_bytes(out, &crate::encode_uint32({head[0]}));')
+                if steady:
+                    rt.append(f'        crate::append_bytes(out, &crate::encode_uint32({num_rt(head)}));')
                     enc = wn.call('encode_uint32')
                     offs.append(('const', enc))
                 else:
-                    pk = 'pick-o0'
+                    pk = f'{picks_in(num_rt(head))[0]}-o0'
                     rt.append(f'        let o0 = {num_rt(head)};')
                     rt.append(f'        crate::append_bytes(out, &crate::encode_uint32(o0 as u32));')
                     enc = wn.call('encode_uint32')
@@ -1013,15 +1482,15 @@ def checked_type(name, variable_item, fixed_item=False):
                 q = ptrs[j - 1]
                 c = size_call(fields[q], names[q], None)
                 spk = []
-                for _ in range(c[0].count('pick(')):
-                    spk.append(wn.call('pick'))
+                for x in picks_in(c[0]):
+                    spk.append(wn.call(x))
                     wfacts.append(('pick', spk[-1], q))
                 sc = wn.call(c[1])
                 sd = wn.call('deref') if c[2] else None
                 okn, errn = wn.ok(c[1])
                 mn = wn.call('match-' + c[1])
                 rt.append(f'        let s{j} = match {c[0]} {{ Ok(n) => n, Err(_) => 0 }};')
-                prevo = 'o0' if j == 1 and head[0] != head[1] else (str(head[0]) if j == 1 else f'o{j - 1}')
+                prevo = 'o0' if j == 1 and not steady else (num_rt(head) if j == 1 else f'o{j - 1}')
                 ad = wn.call('add')
                 aokn, aerrn = wn.ok('add')
                 amn = wn.call('match-add')
@@ -1033,8 +1502,8 @@ def checked_type(name, variable_item, fixed_item=False):
         else:
             c = write_call(s, f)
             ex = []
-            for _ in range(c[0].count('pick(')):
-                ex.append(wn.call('pick'))
+            for x in picks_in(c[0]):
+                ex.append(wn.call(x))
                 wfacts.append(('pick', ex[-1], i))
             if c[2]:
                 ex.append(wn.call('deref'))
@@ -1044,8 +1513,8 @@ def checked_type(name, variable_item, fixed_item=False):
     for i in ptrs:
         c = write_call(fields[i], names[i])
         ex = []
-        for _ in range(c[0].count('pick(')):
-            ex.append(wn.call('pick'))
+        for x in picks_in(c[0]):
+            ex.append(wn.call(x))
             wfacts.append(('pick', ex[-1], i))
         if c[2]:
             ex.append(wn.call('deref'))
@@ -1056,11 +1525,13 @@ def checked_type(name, variable_item, fixed_item=False):
 
     # read
     dn = Names()
-    rt.append(f'    #[total]\n    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<{name}, Error>\n'
+    rt.append(f'    #[total]\n    pub(crate) fn read_at{over()}(bytes: &[u8], {P}) -> Result<{name}, Error>\n'
               f'        ensures {{ let r = specs.read_value ({S}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{')
+    if WITH:
+        rt.append('        preset.good();')
     rt.append('        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }')
     wl = ', '.join('None' if w is None else f'Some({num_rt(w)})' for w in ws)
-    wpicks = [dn.call('pick') for _ in range(wl.count('pick('))]
+    wpicks = [dn.call(x) for x in picks_in(wl)]
     rt.append(f'        let widths = [{wl}];')
     dn.call('parse_fields')
     dn.ok('parse_fields')
@@ -1074,20 +1545,22 @@ def checked_type(name, variable_item, fixed_item=False):
     lims = {}
     for i, (f, s) in enumerate(zip(names, fields)):
         c = read_call(s, f"x{i}")
-        m_ = re.search(r'pick\(minimal, (\d+), (\d+)\)', c[0])
+        m_ = re.search(r'pick\(minimal, (\d+), (\d+)\)|preset\.(\w+)\(\)', c[0])
         if m_:
-            lims[i] = (m_.group(0), f'(cond minimal {m_.group(1)} {m_.group(2)})')
+            n_ = inside(s)[-1]
+            lims[i] = (m_.group(0), num_sp(n_, NUMBERS if WITH else 'minimal'), m_[3] or 'pick')
             rt.append(f'        let lim{i} = {m_.group(0)};')
     def rs_(i):
-        t = rspec(spec(fields[i], 'minimal'))
-        return t.replace(lims[i][1], f'lim{i}') if i in lims else t
+        t = rspec(spec(fields[i], NUMBERS if WITH else 'minimal'))
+        # The bound of the field itself is the last in its text.
+        return f'lim{i}'.join(t.rsplit(lims[i][1], 1)) if i in lims else t
     rt.append(f'        prove! {{ (specs.read_value ({S}) bytes.now).0 → {" × ".join(f"(specs.read_value ({rs_(i)}) x{i}.now.now).0" for i in range(n))} }};')
     dfacts = {}
     for i, (f, s) in enumerate(zip(names, fields)):
         c = read_call(s, f"x{i}")
         if i in lims:
             c = (c[0].replace(lims[i][0], f'lim{i}'),) + tuple(c[1:])
-        picks = [f'pick-lim{i}'] if i in lims else []
+        picks = [f'{lims[i][2]}-lim{i}'] if i in lims else []
         cn = dn.call(c[1])
         okn, errn = dn.ok(c[1])
         dfacts[i] = (cn, okn, picks, errn, dn.matches)
@@ -1098,26 +1571,28 @@ def checked_type(name, variable_item, fixed_item=False):
 
     # root: only what a list, a vector or a union holds needs one; the public root starts its own plan
     if (variable_item or fixed_item or SM not in ('specs.', 'Forks.')) and not direct and not CACHED:
-        rt.append(f'    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
+        rt.append(f'    #[total]\n    pub(crate) fn root_at{over()}(&self, {P}) -> Result<Root, Error>\n'
                   f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ ((specs.write_value ({S}) self.now).0 → ⊥) ] }}\n    {{\n'
-                  '        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };\n'
-                  '        let mut plan = start(n);\n        let r = self.plan_at(minimal, &mut plan);\n'
+                  f'        let n = match self.size_at({X}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
+                  f'        let mut plan = start(n);\n        let r = self.plan_at({X}, &mut plan);\n'
                   '        Ok(finish(plan, r, crate::lanes::WIDE))\n    }\n')
 
     # plan: the fields' nodes in a plan of hashes, reduced to the container's node, or put along a progressive one's spine
-    SP = f'{SM}{F}_{name} minimal'
+    SP = schema_at(name, pre)
     for fn_, call_ in plans(name):
         on = fn_ == 'plan_on'
         about = '/// `plan_at`, with the longest lists hashed on the pool\'s threads.\n    #[partial]\n    #[never_panics]' if on else '/// The value as a node in a plan of hashes, when it writes.\n    #[total]'
-        rt.append(f'    {about}\n    pub(crate) fn {fn_}(&self, minimal: bool, {"pool: &Pool, " if on else ""}plan: &mut Plan) -> Ref\n'
+        rt.append(f'    {about}\n    pub(crate) fn {fn_}{over()}(&self, {P}, {"pool: &Pool, " if on else ""}plan: &mut Plan) -> Ref\n'
                   f'        requires {{ specs.Sound plan.old × (specs.write_value ({SP}) self.now).0 }}\n'
                   f'        ensures {{ specs.Builds plan.old plan.new result (specs.root (specs.build_tree ({SP}) self.now false [])) }}\n    {{')
         pn = Names()
         pfacts = []
+        if WITH:
+            rt.append('        preset.good();')
         for i, (f, s_) in enumerate(zip(names, fields)):
             c = call_(s_, f)
             code_ = c[0]
-            picks = [pn.call('pick') for _ in range(code_.count('pick('))]
+            picks = [pn.call(x) for x in picks_in(code_)]
             derefs = [] if CACHED or code_.startswith('self.') else [pn.call('deref')]
             cn = pn.call(c[1] + f'-r{i}')
             pfacts.append((cn, picks, derefs, c[1]))
@@ -1158,55 +1633,26 @@ def checked_type(name, variable_item, fixed_item=False):
     codec_end = len(rt)
 
     # the public codec
-    mp = 'minimal: bool' if pre else ''
-    ma = 'minimal' if pre else 'false'
-    Sp = S if pre else f'{SM}{F}_{name} false'
-    rt.append(f'    /// The SSZ bytes of the value, if it has them.\n    #[total]\n    pub fn ssz_encode(&self{", " + mp if mp else ""}) -> Result<Vec<u8>, Error>\n'
-              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
-              f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
-              f'        let mut out = Vec::with_capacity(n);\n        self.write_at({ma}, &mut out);\n        Ok(out)\n    }}\n')
-    rt.append(f'    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.\n    #[total]\n    pub fn ssz_append(&self{", " + mp if mp else ""}, out: &mut Vec<u8>) -> Result<(), Error>\n'
-              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}\n    {{\n'
-              f'        match self.size_at({ma}) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}\n'
-              f'        self.write_at({ma}, out);\n        Ok(())\n    }}\n')
-    rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
-              f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
-              f'        {name}::read_at(bytes, {ma})\n    }}\n')
-    # The plan of hashes, from the fields: the wide kernel batches every level of the whole tree.
-    body_ = (f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
-             f'        let mut plan = start(n);\n'
-             f'        let r = self.plan_at({ma}, &mut plan);\n'
-             f'        Ok(finish(plan, r, crate::lanes::WIDE))\n')
-    rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
-              f'        ensures {{ let writes = (specs.write_value ({Sp}) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree ({Sp}) self.now false [])) | Err e ↦ (writes → ⊥) ] }}\n    {{\n'
-              + body_ + '    }\n' + (threaded_root(name, Sp, ma, mp) if len(plans(name)) > 1 else '') + '}\n')
+    root_ = lambda x: (f'        let n = match self.size_at({x}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
+                       f'        let mut plan = start(n);\n'
+                       f'        let r = self.plan_at({x}, &mut plan);\n'
+                       f'        Ok(finish(plan, r, crate::lanes::WIDE))\n')
+    r_, p_ = public_codec(name, root_, len(plans(name)) > 1)
+    rt.append(r_ + '}\n')
     if direct:
         del rt[codec_end:]
     if variable_item:
-        rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n\n'
-                  f'    #[total]\n    fn facts(minimal: bool) {{}}\n\n'
-                  f'    #[total]\n    fn size(&self, minimal: bool) -> Result<usize, Error> {{\n        self.size_at(minimal)\n    }}\n\n'
-                  f'    #[total]\n    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{\n        self.write_at(minimal, out);\n    }}\n\n'
-                  f'    #[total]\n    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, minimal)\n    }}\n\n'
-                  f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
-                  f'    #[total]\n    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {{\n        self.plan_at(minimal, plan)\n    }}\n\n'
-                  f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
+        rt.append(variable_impl(name))
 
     if CACHED:
         del rt[native_start:]
 
     if fixed_item:
-        wrt = num_rt(head)
-        rt.append(f'impl Checked for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n'
-                  f'    ghost width = {{ λ m. cond m {head[0]} {head[1]} }};\n\n'
-                  f'    #[total]\n    fn width(minimal: bool) -> usize {{\n        pick(minimal, {head[0]}, {head[1]})\n    }}\n\n'
-                  f'    #[total]\n    fn size(&self, minimal: bool) -> Result<usize, Error> {{\n        let _ = &self.{names[0]};\n'
-                  f'        match self.size_at(minimal) {{\n            Ok(n) => return Ok(n),\n            Err(e) => return Err(e),\n        }}\n    }}\n\n'
-                  f'    #[total]\n    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{\n        self.write_at(minimal, out);\n    }}\n\n'
-                  f'    #[total]\n    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, minimal)\n    }}\n\n'
-                  f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
-                  f'    #[total]\n    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {{\n        self.plan_at(minimal, plan)\n    }}\n\n'
-                  f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
+        rt.append(checked_impl(name, head, f"""        let _ = &self.{names[0]};
+        match self.size_at({X}) {{
+            Ok(n) => return Ok(n),
+            Err(e) => return Err(e),
+        }}""", hints=f'{F}_{snake(name)}_head'))
 
     # ---- specs
     def body(m):
@@ -1234,30 +1680,41 @@ def checked_type(name, variable_item, fixed_item=False):
             items.append(f'{wr(i)}.1')
     items += [f'{wr(i)}.1' for i in ptrs]
     wire = right_concat(items)
-    T = f'{F}_{name}{"Fields" if direct else ""}'
-    clauses = ['false', 'true'] if pre else ['m']
+    L = f'{F}_{name}{"Fields" if direct else ""}'
+    if WITH:
+        # The schema's text, the lemmas' names, and the parameters that stand for the preset and for its promise.
+        T, L = (f'{L}_with m' if pre else f'{L} false'), f'{L}_with'
+        g_ = promised([('container', fields)])
+        M, MG = '(m : Numbers) (g : Good m)', 'm g'
+    else:
+        T, g_, M, MG = f'{L} m', 'tt', '(m : Bool)', 'm'
+    clauses = [MG] if WITH else ['false', 'true'] if pre else ['m']
 
     def clause(lemma, args, text):
         out = []
         for c in clauses:
-            t = text if c == 'm' else re.sub(r'\bm\b', c, text)
+            t = text if c in ('m', 'm g') else re.sub(r'\bm\b', c, text)
             out.append(f'{lemma} {c} {args} =\n{t}')
         return '\n'.join(out)
 
     ss_txt = '[ ' + ', '.join(sch) + ' ]'
     # The validity of a union or a progressive type is no computation for `grind only`: its lemma says it.
-    vtt = ', '.join(['tt'] + [f'{F}_{e}_valid m' for e in reachable_exotic(fields)])
+    vtt = ', '.join([g_] + [f'{F}_{e}_with_valid m g' if WITH else f'{F}_{e}_valid m' for e in reachable_exotic(fields)])
+    # What `grind` may use of a preset, where numbers alone don't settle a goal.
+    gvs = f' (grind ({vtt}))' if WITH else ' grind'
     oks = [f'o{i}' for i in range(n)]
-    fits = [f'grind (small)' if W[i] is None else f'l{i}' for i in range(n)]
+    # Over a preset, a nested container's width is the sum of its fields' only by arithmetic.
+    summed = [WITH and ws[i] is not None and bool(ws[i].terms) and 'struct' in (fields[i][0], fields[i][1][0]) for i in range(n)]
+    fits = [f'grind (small)' if W[i] is None else f'(grind only (l{i}))' if summed[i] else f'l{i}' for i in range(n)]
     lens = [f'l{i}' for i in range(n) if W[i] is not None]
     hargs = ' '.join(f'o{i}' + (f' l{i}' if W[i] is not None else '') for i in range(n))
     sp.append(f'-- {name}\n')
-    sp.append(f'pub {T}_write : (m : Bool) ({vars_} : Value) →\n    {" ".join(hyps)}\n    {total} < 2 ^ 32 →\n'
-              f'    let w = write_value ({T} m) (sequence (values {vs})) in w.0 × (w.1 ≡ {wire}) × (length w.1 ≡ {total})\n' +
-              clause(f'{T}_write', f'{vars_} {hargs} small',
+    sp.append(f'pub {L}_write : {M} ({vars_} : Value) →\n    {" ".join(hyps)}\n    {total} < 2 ^ 32 →\n'
+              f'    let w = write_value ({T}) (sequence (values {vs})) in w.0 × (w.1 ≡ {wire}) × (length w.1 ≡ {total})\n' +
+              clause(f'{L}_write', f'{vars_} {hargs} small',
                      f'    let ss = {ss_txt} in let vs = {vs} in\n'
                      f'    let wire = write_struct_wire ss vs in\n'
-                     f'    let ok = write_struct_ok ss vs grind refl grind {nest(oks)} {nest(fits)}\n'
+                     f'    let ok = write_struct_ok ss vs{gvs} refl{gvs} {nest(oks)} {nest(fits)}\n'
                      f'        (grind (small, {", ".join(lens + ["length-append", "encoded_length"])})) in\n'
                      f'    (ok, wire ∙ grind (append-nil, append_assoc), grind (wire, {", ".join(["length-append", "encoded_length"] + lens)}))') + '\n')
     concl = []
@@ -1270,46 +1727,51 @@ def checked_type(name, variable_item, fixed_item=False):
     for i in range(n):
         projs.append('p.0' + '.1' * i + '.0')
         if W[i] is not None:
-            projs.append('p.1' + '.1' * i + '.0')
+            at = 'p.1' + '.1' * i + '.0'
+            projs.append(f'grind only ({at})' if summed[i] else at)
     projs.append('grind (p.2, p.1, length-append, encoded_length)')
-    sp.append(f'pub {T}_unwrite : (m : Bool) ({vars_} : Value) →\n    (write_value ({T} m) (sequence (values {vs}))).0 →\n    {" × ".join(concl)}\n' +
-              clause(f'{T}_unwrite', f'{vars_} ok',
+    sp.append(f'pub {L}_unwrite : {M} ({vars_} : Value) →\n    (write_value ({T}) (sequence (values {vs}))).0 →\n    {" × ".join(concl)}\n' +
+              clause(f'{L}_unwrite', f'{vars_} ok',
                      f'    let ss = {ss_txt} in let vs = {vs} in\n    let p = write_struct_parts ss vs ok in\n    ({", ".join(projs)})') + '\n')
     wd = '[ ' + ', '.join('none' if w is None else f'some {w}' for w in W) + ' ]'
     xs = ' '.join(f'x{i}' for i in range(n))
     xl = '[ ' + ', '.join(f'x{i}' for i in range(n)) + ' ]'
     rd = lambda i: f'(read_value ({sch[i]}) x{i})'
     rhyps = ' '.join(f'{rd(i)}.0 → v{i} ≡ {rd(i)}.1 →' for i in range(n))
-    sp.append(f'pub {T}_read : (m : Bool) (b {xs} : List ℕ) ({vars_} : Value) →\n'
+    sp.append(f'pub {L}_read : {M} (b {xs} : List ℕ) ({vars_} : Value) →\n'
               f'    parse_fields (widths {wd}) b ≡ {xl} → AcceptFields (widths {wd}) b → length b < 2 ^ 32 →\n'
-              f'    {rhyps}\n    let r = read_value ({T} m) b in r.0 × (sequence (values {vs}) ≡ r.1)\n' +
-              clause(f'{T}_read', f'b {xs} {vars_} parts accept small {" ".join(f"o{i} y{i}" for i in range(n))}',
+              f'    {rhyps}\n    let r = read_value ({T}) b in r.0 × (sequence (values {vs}) ≡ r.1)\n' +
+              clause(f'{L}_read', f'b {xs} {vars_} parts accept small {" ".join(f"o{i} y{i}" for i in range(n))}',
                      f'    let ss = {ss_txt} in\n    let at = read_struct_at ss b {xl} (grind only (parts)) in\n'
                      f'    let eq : {vs} ≡ [ {", ".join(f"{rd(i)}.1" for i in range(n))} ] = {cons_eq(n)} in\n'
-                     f'    (at.0.1 (small, grind only ({vtt}), grind only (accept), (grind only (accept), grind only ({vtt}), grind only (accept), {nest(oks)})),\n'
+                     f'    (at.0.1 (small, grind only ({vtt}), grind only (accept), (grind only ({f"accept, {g_}" if WITH else "accept"}), grind only ({vtt}), grind only (accept), {nest(oks)})),\n'
                      f'     sym (at.1 ∙ sym (ap (λ l. sequence (values l)) eq)))') + '\n')
-    sp.append(f'pub {T}_reject : (m : Bool) (b : List ℕ) → (read_value ({T} m) b).0 → AcceptFields (widths {wd}) b\n' +
-              clause(f'{T}_reject', 'b ok', f'    let ss = {ss_txt} in grind ((read_struct_ok ss b).0 ok)') + '\n')
+    sp.append(f'pub {L}_reject : {M} (b : List ℕ) → (read_value ({T}) b).0 → AcceptFields (widths {wd}) b\n' +
+              clause(f'{L}_reject', 'b ok', f'    let ss = {ss_txt} in grind ((read_struct_ok ss b).0 ok)') + '\n')
     fconcl = ' × '.join(f'{rd(i)}.0' for i in range(n))
-    sp.append(f'pub {T}_fields : (m : Bool) (b {xs} : List ℕ) → parse_fields (widths {wd}) b ≡ {xl} → (read_value ({T} m) b).0 →\n    {fconcl}\n' +
-              clause(f'{T}_fields', f'b {xs} parts ok',
+    sp.append(f'pub {L}_fields : {M} (b {xs} : List ℕ) → parse_fields (widths {wd}) b ≡ {xl} → (read_value ({T}) b).0 →\n    {fconcl}\n' +
+              clause(f'{L}_fields', f'b {xs} parts ok',
                      f'    let ss = {ss_txt} in\n    let at = read_struct_at ss b {xl} (grind (parts)) in\n'
                      f'    let f = (at.0.0 ok).3.3 in ({", ".join("f" + ".1" * i + ".0" for i in range(n))})') + '\n')
     inl = [i for i in range(n) if W[i] is not None]
     iconcl = ' × '.join(f'(length x{i} ≡ {W[i]})' for i in inl) or 'Unit {0}'
-    sp.append(f'pub {T}_inline : (m : Bool) (b {xs} : List ℕ) → parse_fields (widths {wd}) b ≡ {xl} → AcceptFields (widths {wd}) b → Bytes b →\n    {iconcl}\n' +
-              clause(f'{T}_inline', f'b {xs} parts accept bytes',
+    sp.append(f'pub {L}_inline : {M} (b {xs} : List ℕ) → parse_fields (widths {wd}) b ≡ {xl} → AcceptFields (widths {wd}) b → Bytes b →\n    {iconcl}\n' +
+              clause(f'{L}_inline', f'b {xs} parts accept bytes',
                      f'    let ws = widths {wd} in let a = accepted_fields ws b bytes accept in\n'
                      f'    let fits = subst (λ xs. Fits ws xs (head_size ws)) parts a.0 in ({", ".join("fits" + ".1" * i + ".0" for i in inl) or "tt"})') + '\n')
-    sp.append(f'pub {T}_count : (m : Bool) (b : List ℕ) → AcceptFields (widths {wd}) b → Bytes b → length (parse_fields (widths {wd}) b) ≡ {n}\n' +
-              clause(f'{T}_count', 'b accept bytes',
+    sp.append(f'pub {L}_count : {M} (b : List ℕ) → AcceptFields (widths {wd}) b → Bytes b → length (parse_fields (widths {wd}) b) ≡ {n}\n' +
+              clause(f'{L}_count', 'b accept bytes',
                      f'    let ws = widths {wd} in grind (fits_count ws (parse_fields ws b) (head_size ws) (accepted_fields ws b bytes accept).0)') + '\n')
+    if variable_item and WITH:
+        sp.append(variable_lemma(name, vtt))
+    if fixed_item and WITH:
+        sp.append(checked_lemma(name, head))
     if fixed_item:
-        sp.append(f'pub {T}_fixed : (m : Bool) → (fixed ({T} m) ≡ some (cond m {head[0]} {head[1]})) × Valid ({T} m) × (basic ({T} m) ≡ false)\n' +
-                  clause(f'{T}_fixed', '', '    (grind, grind, grind)').replace(f'{T}_fixed false  =', f'{T}_fixed false =').replace(f'{T}_fixed true  =', f'{T}_fixed true =').replace(f'{T}_fixed m  =', f'{T}_fixed m =') + '\n')
+        sp.append(f'pub {L}_fixed : {M} → (fixed ({T}) ≡ some {num_sp(head, "m") if WITH else f"(cond m {head[0]} {head[1]})"}) × Valid ({T}) × (basic ({T}) ≡ false)\n' +
+                  clause(f'{L}_fixed', '', f'    (grind, grind ({vtt}), grind)' if WITH else '    (grind, grind, grind)').replace('  =', ' =') + '\n')
     if name in PACKED_ROOT and not direct:
-        sp.append(f'pub {T}_native : (m : Bool) → NativeSchema ({T} m) × Packable ({T} m)\n' +
-                  clause(f'{T}_native', '', '    (grind, grind)').replace(f'{T}_native false  =', f'{T}_native false =').replace(f'{T}_native true  =', f'{T}_native true =') + '\n')
+        sp.append(f'pub {L}_native : {M} → NativeSchema ({T}) × Packable ({T})\n' +
+                  clause(f'{L}_native', '', '    (grind, grind)').replace('  =', ' =') + '\n')
     # ---- proofs
     fm = lambda i: '(' + cmodel(fields[i], f's.{an(names[i])}').replace('specs.', '') + ')'
     mv = ' '.join(fm(i) for i in range(n))
@@ -1321,9 +1783,9 @@ def checked_type(name, variable_item, fixed_item=False):
         upos[i] = k
         k += 2 if W[i] is not None else 1
     lines = [f'pub {p}-write_at-returns {{𝓁}} : needs.{p}-write_at-returns-goal {{𝓁}}\n{p}-write_at-returns known =',
-             '    let s = known.fields_of-self in let m = known.args.minimal in',
-             f'    let u = {T}_unwrite m {mv} (rw s.is at known.requires) in',
-             f'    let w = {T}_write m {mv} {" ".join(f"u.{k}" for k in range(nu))} in']
+             '    let s = known.fields_of-self in @M@',
+             f'    let u = {L}_unwrite {MG} {mv} (rw s.is at known.requires) in',
+             f'    let w = {L}_write {MG} {mv} {" ".join(f"u.{k}" for k in range(nu))} in']
     facts = ['w.1', 'append_assoc']
     hp = None
     for o in offs:
@@ -1359,7 +1821,7 @@ def checked_type(name, variable_item, fixed_item=False):
 
     # size_at: the value writes, at the size the adds reach
     lines = [f'pub {p}-size_at-returns {{𝓁}} : needs.{p}-size_at-returns-goal {{𝓁}}\n{p}-size_at-returns known =',
-             '    let s = known.fields_of-self in let m = known.args.minimal in']
+             '    let s = known.fields_of-self in @M@']
     wargs = []
     sfacts = []
     for i in range(n):
@@ -1382,13 +1844,13 @@ def checked_type(name, variable_item, fixed_item=False):
         sfacts.append(f'a{an_.replace("-", "")}')
     afs = ', '.join(sfacts + hf)
     lines.append(f'    let small : {plus([H] + [f"length {wp(i)}.1" for i in ptrs])} < 2 ^ 32 = grind ({afs or "refl"}) in')
-    lines.append(f'    let w = {T}_write m {mv} {" ".join(wargs)} small in')
+    lines.append(f'    let w = {L}_write {MG} {mv} {" ".join(wargs)} small in')
     lines.append(f'    rw (s.is) (w.0, grind (w.2{", " + afs if afs else ""}))')
     pf.append('\n'.join(lines) + '\n')
 
     # size_at: each way it refuses, the value does not write
-    head_l = ['    let s = known.fields_of-self in let m = known.args.minimal in',
-              f'    rw (s.is) (λ ok. let u = {T}_unwrite m {mv} ok in']
+    head_l = ['    let s = known.fields_of-self in @M@',
+              f'    rw (s.is) (λ ok. let u = {L}_unwrite {MG} {mv} ok in']
     elets = {}
     for i in range(n):
         z = zfacts[i]
@@ -1431,24 +1893,24 @@ def checked_type(name, variable_item, fixed_item=False):
             continue
         ex = ''.join(f', known.{x}.ensures.value' for x in rest[0])
         pf.append(f'pub {p}-write_at-{nm}-requires {{𝓁}} : needs.{p}-write_at-{nm}-requires-goal {{𝓁}}\n{p}-write_at-{nm}-requires known =\n'
-                  '    let s = known.fields_of-self in let m = known.args.minimal in\n'
-                  f'    let u = {T}_unwrite m {mv} (rw s.is at known.requires) in grind (u.{upos[i]}{ex})\n')
+                  '    let s = known.fields_of-self in @M@\n'
+                  f'    let u = {L}_unwrite {MG} {mv} (rw s.is at known.requires) in grind (u.{upos[i]}{ex})\n')
 
     if n > 40:
         # Past what the default tactic takes in: bytes without a layout read as nothing.
         pf.append(f'pub {p}-read_at-returns-in-Err {{𝓁}} : needs.{p}-read_at-returns-in-Err-goal {{𝓁}}\n{p}-read_at-returns-in-Err known =\n'
                   '    let bad = rw known.in-Err.is at known.parse_fields.ensures.value in\n'
-                  f'    λ ok. let a = {T}_reject known.args.minimal known.args.bytes.now ok in absurd (bad.0 (grind (a{"".join(f", known.{x}.ensures.value" for x in wpicks)})))\n')
+                  f'    λ ok. let a = {L}_reject {f'({KP})' if WITH else KP}{" known.good.ensures.value" if WITH else ""} known.args.bytes.now ok in absurd (bad.0 (grind (a{"".join(f", known.{x}.ensures.value" for x in wpicks)})))\n')
     # read_at: the parts, their widths, and the fields read from them
     wpf = ''.join(f', known.{x}.ensures.value' for x in wpicks)
-    common = ['    let b = known.args.bytes.now in let m = known.args.minimal in',
+    common = ['    let b = known.args.bytes.now in @M@',
               '    let pf = rw known.in-Ok.is at known.parse_fields.ensures.value in',
               f'    let accept : AcceptFields (widths {wd}) b = grind (pf.0{wpf}) in',
               f'    let pmap : map (λ it. it.now) known.in-Ok.field-0 ≡ parse_fields (widths {wd}) b = grind (pf.1{wpf}) in',
               '    let bytes = bytes_of_items b known.ranges.bytes-items in']
     pf.append(f'pub {p}-read_at-returns-then-len-ne{n} {{𝓁}} : needs.{p}-read_at-returns-then-len-ne{n}-goal {{𝓁}}\n{p}-read_at-returns-then-len-ne{n} known =\n'
               + '\n'.join(common) + '\n'
-              f'    λ ok. absurd (known.if-len-ne{n}.is (grind (known.len-2.ensures.value, pmap, {T}_count m b accept bytes, length-map known.in-Ok.field-0 (λ it. it.now))))\n')
+              f'    λ ok. absurd (known.if-len-ne{n}.is (grind (known.len-2.ensures.value, pmap, {L}_count {MG} b accept bytes, length-map known.in-Ok.field-0 (λ it. it.now))))\n')
     X = [f'known.unwrap-x{i}.result.0.now.now' for i in range(n)]
     chain = []
     for i in range(n):
@@ -1468,7 +1930,7 @@ def checked_type(name, variable_item, fixed_item=False):
         proj = 'inl' if len(inl_i) == 1 else 'inl.' + str(k)
         pf.append(f'pub {p}-read_at-{cn}-requires {{𝓁}} : needs.{p}-read_at-{cn}-requires-goal {{𝓁}}\n{p}-read_at-{cn}-requires known =\n'
                   + '\n'.join(after) + '\n'
-                  f'    let inl = {T}_inline m b {" ".join(X)} all accept bytes in grind ({proj})\n')
+                  f'    let inl = {L}_inline {MG} b {" ".join(X)} all accept bytes in grind ({proj})\n')
     rl = list(after) + [f'    let x{i} = {X[i]} in' for i in range(n)]
     rargs = []
     for i in range(n):
@@ -1479,11 +1941,11 @@ def checked_type(name, variable_item, fixed_item=False):
         rargs.append(f'e{i}.0 e{i}.1')
     rl.append('    let small : length b < 2 ^ 32 = grind (known.if-len-truncating_cast.is, known.len.ensures.value) in')
     vm = ' '.join('(' + cmodel(fields[i], f'known.{dfacts[i][1]}.field-0').replace('specs.', '') + ')' for i in range(n))
-    rl.append(f'    {T}_read m b {" ".join(X)} {vm} all accept small {" ".join(rargs)}')
+    rl.append(f'    {L}_read {MG} b {" ".join(X)} {vm} all accept small {" ".join(rargs)}')
     pf.append(f'pub {p}-read_at-prove-2 {{𝓁}} : needs.{p}-read_at-prove-2-goal {{𝓁}}\n{p}-read_at-prove-2 known =\n' + '\n'.join(rl) + '\n')
     pf.append(f'pub {p}-read_at-prove {{𝓁}} : needs.{p}-read_at-prove-goal {{𝓁}}\n{p}-read_at-prove known =\n' + '\n'.join(after) + '\n'
-              + (f'    rw ({", ".join(f"known.pick-lim{i}.ensures.value" for i in sorted(lims))}) (λ ok. {T}_fields m b {" ".join(X)} all ok)\n'
-                 if lims else f'    λ ok. {T}_fields m b {" ".join(X)} all ok\n'))
+              + (f'    rw ({", ".join(f"known.{lims[i][2]}-lim{i}.ensures.value" for i in sorted(lims))}) (λ ok. {L}_fields {MG} b {" ".join(X)} all ok)\n'
+                 if lims else f'    λ ok. {L}_fields {MG} b {" ".join(X)} all ok\n'))
 
     # read_at: a nested container that refuses its part refuses the whole; prove! states that every field reads.
     for i in range(n):
@@ -1494,16 +1956,15 @@ def checked_type(name, variable_item, fixed_item=False):
         pf.append(f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known =\n'
                   f'    let bad = rw known.{errn}.is at known.{cn}.ensures.value in λ ok. bad (known.prove ok){"" if n == 1 else "." + str(i)}\n')
     if fixed_item:
-        q = f'structs-{F}-impl-Checked-for-{name}'
-        pf.append(f'pub {q}-width-returns {{𝓁}} : needs.{q}-width-returns-goal {{𝓁}}\n{q}-width-returns known =\n'
-                  f'    let m = known.args.minimal in let f = {T}_fixed m in let e = known.pick.ensures.value in\n'
-                  '    (e, grind (e), grind (e), grind (f.0, e), f.1, f.2)\n')
-        wargs = ' '.join(f'u.{k}' for k in range(nu))
-        pf.append(f'pub {q}-size-returns-in-Ok {{𝓁}} : needs.{q}-size-returns-in-Ok-goal {{𝓁}}\n{q}-size-returns-in-Ok known =\n'
-                  '    let s = known.fields_of-self in let m = known.args.minimal in\n'
-                  '    let e = rw (s.is) at (rw known.in-Ok.is at known.size_at.ensures.value) in\n'
-                  f'    let u = {T}_unwrite m {mv} e.0 in let w = {T}_write m {mv} {wargs} in\n'
-                  '    rw (s.is) (e.0, e.1, e.1 ∙ w.2)\n')
+        q = f'{checked_goal(name)}-size-returns-in-Ok'
+        pf.append(checked_proof(name, head, L, MG, f"""pub {q} {{𝓁}} : needs.{q}-goal {{𝓁}}\n{q} known =
+    let s = known.fields_of-self in @M@
+    let e = rw (s.is) at (rw known.in-Ok.is at known.size_at.ensures.value) in
+    let u = {L}_unwrite {MG} {mv} e.0 in let w = {L}_write {MG} {mv} {' '.join(f'u.{k}' for k in range(nu))} in
+    rw (s.is) (e.0, e.1, e.1 ∙ w.2)
+""", hints=f'{F}_{snake(name)}_head'))
+    if variable_item:
+        pf.append(variable_proof(name))
 
     # plan_at: the fields' nodes grow the plan; each field writes, as the container does
     for fn_, call_ in plans(name):
@@ -1511,7 +1972,7 @@ def checked_type(name, variable_item, fixed_item=False):
         pcalls = []   # (result fact, borrow, deref facts, pick facts, callee)
         for i, (f, s_) in enumerate(zip(names, fields)):
             c = call_(s_, f)
-            picks = [bn_.call('pick') for _ in range(c[0].count('pick('))]
+            picks = [bn_.call(x) for x in picks_in(c[0])]
             derefs = [] if CACHED or c[0].startswith('self.') else [bn_.call('deref')]
             bor_ = bn_.call('borrow-' + c[1])
             pcalls.append((f'{c[1]}-r{i}', bor_, derefs, picks, c[1]))
@@ -1519,9 +1980,9 @@ def checked_type(name, variable_item, fixed_item=False):
         before = lambda i: 'known.args.plan.old' if i == 0 else f'known.{pcalls[i - 1][1]}.new'
         ok_ = '(rw s.is at known.requires.1)'
         if direct:
-            ok_ = f'((progressive_write ({F}_{name}Fields m) [ {", ".join(["true"] * n)} ] (sequence (values [ {", ".join(fm(i) for i in range(n))} ]))).1 (rw s.is at known.requires.1))'
-        head_ = ['    let s = known.fields_of-self in let m = known.args.minimal in',
-                 f'    let u = {T}_unwrite m {mv} {ok_} in',
+            ok_ = f'((progressive_write ({T}) [ {", ".join(["true"] * n)} ] (sequence (values [ {", ".join(fm(i) for i in range(n))} ]))).1 (rw s.is at known.requires.1))'
+        head_ = ['    let s = known.fields_of-self in @M@',
+                 f'    let u = {L}_unwrite {MG} {mv} {ok_} in',
                  '    let g0 = grown_start known.args.plan.old known.requires.0 in']
         def chain(k):
             out = []
@@ -1592,11 +2053,11 @@ def checked_type(name, variable_item, fixed_item=False):
                       f' (known.reduce.ensures.value (field_trees (values {vs_}) {ss_}) g{n}.0 g{n}.2))\n')
 
     if direct:
-        p_ = re.escape(p)
-        own = lambda ls: [re.sub(rf'({p_}-(?:size|write|read))_at-', r'\1_fields-', l) for l in ls]
-        rt = [re.sub(r'fn (size|write|read)_at\(', r'fn \1_fields(', l) for l in rt]
-        return '\n'.join(rt), '\n'.join(sp), '\n'.join(own(pf))
-    return '\n'.join(rt), '\n'.join(sp), '\n'.join(pf)
+        at_ = re.escape(p)
+        own = lambda ls: [re.sub(rf'({at_}-(?:size|write|read))_at-', r'\1_fields-', l) for l in ls]
+        rt = [re.sub(r'fn (size|write|read)_at\b', r'fn \1_fields', l) for l in rt]
+        return '\n'.join(rt), '\n'.join(sp), known_preset('\n'.join(own(pf)))
+    return '\n'.join(rt), '\n'.join(sp), known_preset('\n'.join(pf + ([] if CACHED else [p_])))
 
 
 # ---- states whose lists keep their hashes, for src/cached/
@@ -1712,6 +2173,7 @@ ghost {{ use Rattle.ssz.specs.StructsList }};
 
 use crate::{{Error, Root, Schema}};
 use crate::packed::hash::{{Plan, Ref, start, finish}};
+use crate::structs::widths::Known;
 use crate::structs::{{Fixed, Rowed, Bitvector, pick}};
 use crate::structs::{fork}::{{{types}}};
 use super::{{Kept, List, Vector}};
@@ -1780,13 +2242,13 @@ def cached_keep(name):
     ghost value = {{ λ it. it }};
 
     #[total]
-    fn size(&self, minimal: bool) -> Result<usize, Error> {{ self.size_at(minimal) }}
+    fn size(&self, minimal: bool) -> Result<usize, Error> {{ self.size_at(Known(minimal)) }}
 
     #[total]
-    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{ self.write_at(minimal, out); }}
+    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{ self.write_at(Known(minimal), out); }}
 
     #[total]
-    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{ {name}::read_at(bytes, minimal) }}
+    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{ {name}::read_at(bytes, Known(minimal)) }}
 
     #[total]
     fn root(&self, {unused}minimal: bool) -> Result<Root, Error> {{ self.hash_tree_root({m[2:]}) }}
@@ -1850,7 +2312,6 @@ def cached_state(fork):
     """src/cached/FORK.rt and proofs/Cached{Fork}.antt: the fork's state, with lists that keep their hashes. Its schema
     lemmas are the plain state's."""
     global CACHED
-    configure(fork)
     fields = SCHEMAS['BeaconState'][1]
     CACHED = True
     rt, _, pf = checked_type('BeaconState', False)
@@ -1883,6 +2344,12 @@ def cached_state(fork):
     proof = proof.replace(f'mod Structs{Fork} ', f'mod Cached{Fork} ') + 'use Rattle.ssz.specs.Cached as Cached\n'
     g = f'cached-{F}-impl-BeaconState-decoded-returns-in-Ok'
     pf += f'\npub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known = rw (known.in-Ok.is) at known.ssz_decode.ensures.limits\n'
+    for k in kept:
+        if with_preset(k):
+            pf += '\n' + '\n'.join(passed_on(f'cached-{F}-impl-super-Keep-for-{k}', k, 'size_at', ('size', 'write', 'read')))
+            proof += f'from Rattle.ssz.specs.Presets use {F}_{k}_with, {F}_{k}_is\n'
+            if 'crate.proofs.Contracts' not in proof:
+                proof += 'use Rattle.ssz.crate.proofs.Contracts as P\nfrom std.Path use subst\n'
     for v in vectors:
         g = f'cached-{F}-impl-super-Keep-for-Vec-{v[1][1]}-root-returns'
         same = 'known.as_slice.ensures.value' + (', known.pick.ensures.value' if 'pick(' in num_rt(v[2]) else '')
@@ -1894,6 +2361,7 @@ def cached_state(fork):
         proof += ('from Rattle.ssz.specs use progressive_of\nfrom std.Bool use true\nfrom Rattle.ssz.specs.Structs use grown_progressive\n'
                   'from Rattle.ssz.specs.StructsExotic use progressive_write\n')
     (ROOT / f'proofs/Cached{Fork}.antt').write_text(proof + '\n' + pf)
+    return pf
 
 
 # ---- unions and progressive types, from a description
@@ -2007,8 +2475,9 @@ def exotic_type(name, variable_item, fixed_item=False):
     of a checked container, so that a container holding one treats it as any other."""
     t = SCHEMAS[name]
     direct = t[0] == 'pcontainer'
-    S = f'{SM}{F}_{name} minimal'
     pre = preset(('struct', name))
+    S = schema_at(name, pre)
+    P, X = param(), arg()
     rt = []
     W = lambda sch: f'specs.write_value ({sch}) self.now'
     if t[0] == 'union':
@@ -2026,7 +2495,7 @@ def exotic_type(name, variable_item, fixed_item=False):
                   f'    ghost {name} = {{ λ x. {cmodel(t[1], "x")} }};\n}}\n')
     rt.append(f'impl {name} {{')
     # size_at
-    rt.append(f'    /// The size of the value\'s SSZ bytes, if it writes.\n    #[total]\n    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>\n'
+    rt.append(f'    /// The size of the value\'s SSZ bytes, if it writes.\n    #[total]\n    pub(crate) fn size_at{over()}(&self, {P}) -> Result<usize, Error>\n'
               f'        ensures {{ let w = {W(S)} in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{')
     if t[0] == 'union':
         rt.append('        let n = match self {')
@@ -2034,10 +2503,10 @@ def exotic_type(name, variable_item, fixed_item=False):
             rt.append(f'            {name}::{variant(o)}(x) => match {opt_call(ty, "size")} {{ Ok(n) => n, Err(e) => return Err(e) }},')
         rt.append('        };\n        if n >= 4294967295 {\n            return Err(Error::Length);\n        }\n        Ok(n + 1)\n    }\n')
     else:
-        c = ('self.size_fields(minimal)',) if direct else ('self.0.size_at(minimal)',) if t[1][0] == 'struct' else size_call(t[1], '0', None)
+        c = (f'self.size_fields({X})',) if direct else (f'self.0.size_at({X})',) if t[1][0] == 'struct' else size_call(t[1], '0', None)
         rt.append(f'        {c[0]}\n    }}\n')
     # write_at
-    rt.append(f'    /// Appends the value\'s SSZ bytes.\n    #[total]\n    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)\n'
+    rt.append(f'    /// Appends the value\'s SSZ bytes.\n    #[total]\n    pub(crate) fn write_at{over()}(&self, {P}, out: &mut Vec<u8>)\n'
               f'        requires {{ ({W(S)}).0 }}\n        ensures {{ out.new ≡ out.old ++ ({W(S)}).1 }}\n    {{')
     if t[0] == 'union':
         rt.append('        match self {')
@@ -2046,10 +2515,10 @@ def exotic_type(name, variable_item, fixed_item=False):
             rt.append(f'            {name}::{variant(o)}(x) => {{\n                crate::append_bytes(out, &[{tag}]);\n                {call};\n            }}')
         rt.append('        }\n    }\n')
     else:
-        c = 'self.write_fields(minimal, out)' if direct else 'self.0.write_at(minimal, out)' if t[1][0] == 'struct' else write_call(t[1], '0')[0]
+        c = f'self.write_fields({X}, out)' if direct else f'self.0.write_at({X}, out)' if t[1][0] == 'struct' else write_call(t[1], '0')[0]
         rt.append(f'        {c};\n    }}\n')
     # read_at
-    rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<{name}, Error>\n'
+    rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub(crate) fn read_at{over()}(bytes: &[u8], {P}) -> Result<{name}, Error>\n'
               f'        ensures {{ let r = specs.read_value ({S}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{')
     if t[0] == 'union':
         rt.append('        if bytes.len() > 4294967295 {\n            return Err(Error::Length);\n        }')
@@ -2060,13 +2529,13 @@ def exotic_type(name, variable_item, fixed_item=False):
         rt.append('            _ => Err(Error::Type),\n        }\n    }\n')
     else:
         if direct:
-            rt.append(f'        {name}::read_fields(bytes, minimal)\n    }}\n')
+            rt.append(f'        {name}::read_fields(bytes, {X})\n    }}\n')
         elif t[1][0] == 'struct':
-            rt.append(f'        match {t[1][1]}::read_at(bytes, minimal) {{ Ok(v) => Ok({name}(v)), Err(e) => Err(e) }}\n    }}\n')
+            rt.append(f'        match {t[1][1]}::read_at(bytes, {X}) {{ Ok(v) => Ok({name}(v)), Err(e) => Err(e) }}\n    }}\n')
         else:
             rt.append(f'        match {read_call(t[1], "bytes")[0]} {{ Ok(v) => Ok({name}(v)), Err(e) => Err(e) }}\n    }}\n')
     # root_at and plan_at
-    rt.append(f'    /// The hash tree root of the value, if it writes.\n    #[total]\n    pub(crate) fn root_at(&self, minimal: bool) -> Result<Root, Error>\n'
+    rt.append(f'    /// The hash tree root of the value, if it writes.\n    #[total]\n    pub(crate) fn root_at{over()}(&self, {P}) -> Result<Root, Error>\n'
               f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ (({W(S)}).0 → ⊥) ] }}\n    {{')
     if t[0] == 'union':
         rt.append('        match self {')
@@ -2075,8 +2544,8 @@ def exotic_type(name, variable_item, fixed_item=False):
             rt.append(f'            {name}::{variant(o)}(x) => match {call} {{ Ok(r) => Ok(pair(r, uint64_root({tag}))), Err(e) => Err(e) }},')
         rt.append('        }\n    }\n')
     elif direct:
-        rt.append('        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };\n'
-                  '        let mut plan = start(n);\n        let r = self.plan_at(minimal, &mut plan);\n'
+        rt.append(f'        let n = match self.size_at({X}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
+                  f'        let mut plan = start(n);\n        let r = self.plan_at({X}, &mut plan);\n'
                   '        Ok(finish(plan, r, crate::lanes::WIDE))\n    }\n')
     elif t[0] == 'alias':
         rt.append(f'        {root_call(t[1], "0")[0]}\n    }}\n')
@@ -2089,7 +2558,7 @@ def exotic_type(name, variable_item, fixed_item=False):
                   f'        let packed = match schema.unpack(&bytes) {{ Ok(p) => p, Err(e) => return Err(e) }};\n'
                   f'        Ok(packed.hash_tree_root())\n    }}\n')
     if not direct:
-        rt.append(f'    /// The value as a node in a plan of hashes, when it writes.\n    #[total]\n    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref\n'
+        rt.append(f'    /// The value as a node in a plan of hashes, when it writes.\n    #[total]\n    pub(crate) fn plan_at{over()}(&self, {P}, plan: &mut Plan) -> Ref\n'
                   f'        requires {{ specs.Sound plan.old × ({W(S)}).0 }}\n'
                   f'        ensures {{ specs.Builds plan.old plan.new result (specs.root (specs.build_tree ({S}) self.now false [])) }}\n    {{')
         if t[0] == 'union':
@@ -2119,36 +2588,21 @@ def exotic_type(name, variable_item, fixed_item=False):
                                     'list_checked': 'native_checked_items(&self.0);', 'bitlist': 'self.0.native();',
                                     'bitvector': 'self.0.native();', 'checked': 'self.0.native_at();', 'bytes': 'let _ = &self.0;'}[k] + '\n    }\n')
     # the public codec
-    mp = 'minimal: bool' if pre else ''
-    ma = 'minimal' if pre else 'false'
-    Sp = S if pre else f'{SM}{F}_{name} false'
-    rt.append(f'    /// The SSZ bytes of the value, if it has them.\n    #[total]\n    pub fn ssz_encode(&self{", " + mp if mp else ""}) -> Result<Vec<u8>, Error>\n'
-              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }}\n    {{\n'
-              f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n'
-              f'        let mut out = Vec::with_capacity(n);\n        self.write_at({ma}, &mut out);\n        Ok(out)\n    }}\n')
-    rt.append(f'    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.\n    #[total]\n    pub fn ssz_append(&self{", " + mp if mp else ""}, out: &mut Vec<u8>) -> Result<(), Error>\n'
-              f'        ensures {{ let w = specs.write_value ({Sp}) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }}\n    {{\n'
-              f'        match self.size_at({ma}) {{ Ok(n) => out.reserve(n), Err(e) => return Err(e) }}\n'
-              f'        self.write_at({ma}, out);\n        Ok(())\n    }}\n')
-    rt.append(f'    /// The value whose SSZ bytes these are, if they are one.\n    #[total]\n    pub fn ssz_decode(bytes: &[u8]{", " + mp if mp else ""}) -> Result<{name}, Error>\n'
-              f'        ensures {{ let r = specs.read_value ({Sp}) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }}\n    {{\n'
-              f'        {name}::read_at(bytes, {ma})\n    }}\n')
-    rt.append(f'    /// The hash tree root of the value, if it has one.\n    #[total]\n    pub fn hash_tree_root(&self{", " + mp if mp else ""}) -> Result<Root, Error>\n'
-              f'        ensures {{ let writes = (specs.write_value ({Sp}) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree ({Sp}) self.now false [])) | Err e ↦ (writes → ⊥) ] }}\n    {{\n'
-              + (f'        let n = match self.size_at({ma}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n        let mut plan = start(n);\n'
-                 f'        let r = self.plan_at({ma}, &mut plan);\n        Ok(finish(plan, r, crate::lanes::WIDE))\n    }}\n{threaded_root(name, Sp, ma, mp) if len(plans(name)) > 1 else ""}}}\n' if direct else
-                 f'        if let Err(e) = self.size_at({ma}) {{ return Err(e); }}\n        self.root_at({ma})\n    }}\n}}\n'))
+    root_ = lambda x: (f'        let n = match self.size_at({x}) {{ Ok(n) => n, Err(e) => return Err(e) }};\n        let mut plan = start(n);\n'
+                       f'        let r = self.plan_at({x}, &mut plan);\n        Ok(finish(plan, r, crate::lanes::WIDE))\n' if direct else
+                       f'        if let Err(e) = self.size_at({x}) {{ return Err(e); }}\n        self.root_at({x})\n')
+    r_, p_ = public_codec(name, root_, len(plans(name)) > 1)
+    rt.append(r_ + '}\n')
     if variable_item:
-        rt.append(f'impl Variable for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n\n'
-                  f'    #[total]\n    fn facts(minimal: bool) {{}}\n\n'
-                  f'    #[total]\n    fn size(&self, minimal: bool) -> Result<usize, Error> {{\n        self.size_at(minimal)\n    }}\n\n'
-                  f'    #[total]\n    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{\n        self.write_at(minimal, out);\n    }}\n\n'
-                  f'    #[total]\n    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, minimal)\n    }}\n\n'
-                  f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
-                  f'    #[total]\n    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {{\n        self.plan_at(minimal, plan)\n    }}\n\n'
-                  f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
+        rt.append(variable_impl(name))
     T = f'{F}_{name}'
-    sp = f'-- {name}\n\npub {T}_valid : (m : Bool) → Valid ({T} m)\nunfolding replicate\n{T}_valid false = grind\n{T}_valid true = grind\n'
+    if WITH:
+        L, T_, MG = f'{T}_with', f'{T}_with m' if pre else f'{T} false', 'm g'
+        sp = (f'-- {name}\n\npub {L}_valid : (m : Numbers) (g : Good m) → Valid ({T_})\nunfolding replicate\n'
+              f'{L}_valid m g = grind ({promised([("struct", name)])})\n')
+    else:
+        L, T_, MG = T, f'{T} m', 'm'
+        sp = f'-- {name}\n\npub {T}_valid : (m : Bool) → Valid ({T} m)\nunfolding replicate\n{T}_valid false = grind\n{T}_valid true = grind\n'
     p = f'structs-{F}-impl-{name}'
     pf = []
     goal = lambda g, body: pf.append(f'pub {p}-{g} {{𝓁}} : needs.{p}-{g}-goal {{𝓁}}\n{p}-{g} known =\n{body}\n')
@@ -2224,9 +2678,10 @@ def exotic_type(name, variable_item, fixed_item=False):
         # Its items number what the preset asks for, since it writes.
         item, count = t[1][1], num_sp(t[1][2], 'm')
         lam = f'(λ x. {model_antt(item, "x")})'
-        goal('plan_at-plan_basic_vector-requires', '    let s = known.fields_of-self in let m = known.args.minimal in\n'
+        of = picks_in(num_rt(t[1][2]))[0]
+        goal('plan_at-plan_basic_vector-requires', '    let s = known.fields_of-self in ' + f'let m = {at_known()} in\n'
              f'    let c = write_vector_count ({spec(item)}) {count} (map {lam} s.field-0) (rw (s.is) at known.requires.1) in\n'
-             f'    (known.requires.0, refl, grind, grind only (c.0, length-map s.field-0 {lam}, known.deref.ensures.value, known.pick.ensures.value))')
+             f'    (known.requires.0, refl, grind, grind only (c.0, length-map s.field-0 {lam}, known.deref.ensures.value, known.{of}.ensures.value))')
     elif not direct:
         sp += (f'\npub {T}_native : (m : Bool) → NativeSchema ({T} m) × Packable ({T} m)\n'
                f'{T}_native false = (grind, grind)\n{T}_native true = (grind, grind)\n')
@@ -2247,79 +2702,78 @@ def exotic_type(name, variable_item, fixed_item=False):
              f'    let wire : known.in-Ok-unpack.field-0.wire ≡ (write_value ({T} m) v).1 = grind (u.2, b_eq) in\n'
              f'    let h2 : known.hash_tree_root.result ≡ root (build_tree ({T} m) (read_value ({T} m) (write_value ({T} m) v).1).1 false []) = rw (kind, wire) at h.3 in\n'
              f'    h2 ∙ ap (λ x. root (build_tree ({T} m) x false [])) rt.1')
-    if variable_item:
+    if p_:
+        pf.append(p_)
+    if variable_item and WITH:
+        pf.append(variable_proof(name))
+    elif variable_item:
         q = f'structs-{F}-impl-Variable-for-{name}-facts-returns'
         pf.append(f'pub {q} {{𝓁}} : needs.{q}-goal {{𝓁}}\n{q} known =\n    (grind, {T}_valid known.args.minimal, grind, grind)\n')
     if fixed_item:
         # A progressive container of one width, as an item of lists and vectors: its width and size are its container's.
         inner = None if direct else t[1]
         wd = width(('struct', name))
+        hint = f'{F}_{snake(name)}_width'
         mask = '[]' if t[0] == 'alias' or not t[2] else '[ ' + ', '.join('true' if b else 'false' for b in t[2]) + ' ]'
         if direct:
-            size_body = (f'        let _ = &self.{FIELDS[name][0]};\n        match self.size_fields(minimal) {{\n'
+            size_body = (f'        let _ = &self.{FIELDS[name][0]};\n        match self.size_fields({X}) {{\n'
                          '            Ok(n) => return Ok(n),\n            Err(e) => return Err(e),\n        }')
         elif t[0] == 'alias':
             size_body = f'        check_items(&self.0);\n        match {size_call(t[1], "0", None)[0]} {{\n            Ok(n) => return Ok(n),\n            Err(e) => return Err(e),\n        }}'
         elif plain(inner):
-            size_body = f'        let _ = &self.0;\n        self.0.valid();\n        Ok({wd[1]})'
+            size_body = f'        let _ = &self.0;\n        self.0.valid();\n        Ok({num_rt(wd)})'
         else:
             size_body = '        let _ = &self.0;\n        match self.0.size(minimal) {\n            Ok(n) => Ok(n),\n            Err(e) => Err(e),\n        }'
-        rt.append(f'impl Checked for {name} {{\n    ghost schema = {{ λ m. {SM}{F}_{name} m }};\n    ghost value = {{ λ it. it }};\n'
-                  f'    ghost width = {{ λ m. cond m {wd[0]} {wd[1]} }};\n\n'
-                  f'    #[total]\n    fn width(minimal: bool) -> usize {{\n        pick(minimal, {wd[0]}, {wd[1]})\n    }}\n\n'
-                  f'    #[total]\n    fn size(&self, minimal: bool) -> Result<usize, Error> {{\n{size_body}\n    }}\n\n'
-                  f'    #[total]\n    fn write(&self, minimal: bool, out: &mut Vec<u8>) {{\n        self.write_at(minimal, out);\n    }}\n\n'
-                  f'    #[total]\n    fn read(bytes: &[u8], minimal: bool) -> Result<{name}, Error> {{\n        {name}::read_at(bytes, minimal)\n    }}\n\n'
-                  f'    #[total]\n    fn root(&self, minimal: bool) -> Result<Root, Error> {{\n        self.root_at(minimal)\n    }}\n\n'
-                  f'    #[total]\n    fn plan(&self, minimal: bool, plan: &mut Plan) -> Ref {{\n        self.plan_at(minimal, plan)\n    }}\n\n'
-                  f'    #[total]\n    fn native(&self) {{\n        self.native_at();\n    }}\n}}\n')
-        sp += (f'\npub {T}_fixed : (m : Bool) → (fixed ({T} m) ≡ some (cond m {wd[0]} {wd[1]})) × Valid ({T} m) × (basic ({T} m) ≡ false)\n'
-               f'{T}_fixed false = (grind, {T}_valid false, grind)\n{T}_fixed true = (grind, {T}_valid true, grind)\n')
-        q = f'structs-{F}-impl-Checked-for-{name}'
-        pf.append(f'pub {q}-width-returns {{𝓁}} : needs.{q}-width-returns-goal {{𝓁}}\n{q}-width-returns known =\n'
-                  f'    let m = known.args.minimal in let f = {T}_fixed m in let e = known.pick.ensures.value in\n'
-                  '    (e, grind (e), grind (e), grind (f.0, e), f.1, f.2)\n')
+        rt.append(checked_impl(name, wd, size_body, hint))
+        if WITH:
+            sp += ('\n' + checked_lemma(name, wd) + f'\npub {L}_fixed : (m : Numbers) (g : Good m) → (fixed ({T_}) ≡ some {num_sp(wd, "m")}) × Valid ({T_}) × (basic ({T_}) ≡ false)\n'
+                   f'{L}_fixed m g = (grind, {L}_valid m g, grind)\n')
+        else:
+            sp += (f'\npub {T}_fixed : (m : Bool) → (fixed ({T} m) ≡ some (cond m {wd[0]} {wd[1]})) × Valid ({T} m) × (basic ({T} m) ≡ false)\n'
+                   f'{T}_fixed false = (grind, {T}_valid false, grind)\n{T}_fixed true = (grind, {T}_valid true, grind)\n')
+        q, sizes = checked_goal(name), []
         if direct:
             # The container inside gives the size: its fields write at their widths.
             mv = ' '.join('(' + cmodel(f, f's.{an(x)}').replace('specs.', '') + ')' for f, x in zip(t[1], FIELDS[name]))
+            L_ = f'{T}Fields_with' if WITH else f'{T}Fields'
+            inner_ = L_ + ' m' if pre or not WITH else f'{T}Fields false'
             pos, args = 0, []
             for f in t[1]:
                 args += [f'u.{pos}', f'u.{pos + 1}']
                 pos += 2
-            for arm, body in (('Ok', f'    let u = {T}Fields_unwrite m {mv} e.0 in let w = {T}Fields_write m {mv} {" ".join(args)} u.{pos} in\n'
-                                     f'    rw (s.is) (pw.2 ({T}_valid m) e.0, grind (pw.0, e.1), e.1 ∙ w.2)\n'),
+            for arm, body in (('Ok', f'    let u = {L_}_unwrite {MG} {mv} e.0 in let w = {L_}_write {MG} {mv} {" ".join(args)} u.{pos} in\n'
+                                     f'    rw (s.is) (pw.2 ({L}_valid {MG}) e.0, grind (pw.0, e.1), e.1 ∙ w.2)\n'),
                               ('Err', '    rw (s.is) (λ ok. e (pw.1 ok))\n')):
-                pf.append(f'pub {q}-size-returns-in-{arm} {{𝓁}} : needs.{q}-size-returns-in-{arm}-goal {{𝓁}}\n{q}-size-returns-in-{arm} known =\n'
-                          '    let s = known.fields_of-self in let m = known.args.minimal in\n'
+                sizes.append(f'pub {q}-size-returns-in-{arm} {{𝓁}} : needs.{q}-size-returns-in-{arm}-goal {{𝓁}}\n{q}-size-returns-in-{arm} known =\n'
+                          '    let s = known.fields_of-self in @M@\n'
                           f'    let e = rw (s.is) at (rw known.in-{arm}.is at known.size_fields.ensures.value) in\n'
-                          f'    let pw = progressive_write ({F}_{name}Fields m) {mask} (sequence (values [ {", ".join(cmodel(f, f"s.{an(x)}").replace("specs.", "") for f, x in zip(t[1], FIELDS[name]))} ])) in\n' + body)
-            return '\n'.join(rt), sp, '\n'.join(pf)
-        if t[0] == 'alias':
-            item, count = t[1][1], num_sp(t[1][2], 'm')
+                          f'    let pw = progressive_write ({inner_}) {mask} (sequence (values [ {", ".join(cmodel(f, f"s.{an(x)}").replace("specs.", "") for f, x in zip(t[1], FIELDS[name]))} ])) in\n' + body)
+        elif t[0] == 'alias':
+            item, count, of = t[1][1], num_sp(t[1][2], 'm'), picks_in(num_rt(t[1][2]))[0]
             vs = f'(map (λ x. {model_antt(item, "x")}) s.field-0)'
-            pf.append(f'pub {q}-size-returns-in-Ok {{𝓁}} : needs.{q}-size-returns-in-Ok-goal {{𝓁}}\n{q}-size-returns-in-Ok known =\n'
-                      '    let s = known.fields_of-self in let m = known.args.minimal in\n'
-                      '    let e = rw (known.deref-2.ensures.value, known.pick.ensures.value) at (rw known.in-Ok.is at known.vector_size.ensures.value) in\n'
+            sizes.append(f'pub {q}-size-returns-in-Ok {{𝓁}} : needs.{q}-size-returns-in-Ok-goal {{𝓁}}\n{q}-size-returns-in-Ok known =\n'
+                      '    let s = known.fields_of-self in @M@\n'
+                      f'    let e = rw (known.deref-2.ensures.value, known.{of}.ensures.value) at (rw known.in-Ok.is at known.vector_size.ensures.value) in\n'
                       '    let c = rw (known.deref.ensures.value) at known.check_items.ensures.value in\n'
-                      f'    let wide = vector_wide ({spec(item)}) {count} {width(item)[0]} {vs} refl c.1 e.0 in\n'
+                      f'    let wide = vector_wide ({spec(item)}) {count} {fixed_size(item)} {vs} refl c.1 e.0 in\n'
                       '    rw (s.is) (e.0, e.1, e.1 ∙ grind (wide))\n')
-            return '\n'.join(rt), sp, '\n'.join(pf)
-        cs = spec(inner, 'm')
-        pw = f'progressive_write ({cs}) {mask} x'
-        if plain(inner):
-            pf.append(f'pub {q}-size-returns {{𝓁}} : needs.{q}-size-returns-goal {{𝓁}}\n{q}-size-returns known =\n'
-                      '    let m = known.args.minimal in let s = known.fields_of-self in let x = s.field-0 in\n'
+        elif plain(inner):
+            pw = f'progressive_write ({spec(inner, "m")}) {mask} x'
+            sizes.append(f'pub {q}-size-returns {{𝓁}} : needs.{q}-size-returns-goal {{𝓁}}\n{q}-size-returns known =\n'
+                      '    @M@ let s = known.fields_of-self in let x = s.field-0 in\n'
                       f'    let v = known.valid.ensures.value in let pw = {pw} in\n'
-                      f'    rw (s.is) (pw.2 ({T}_valid m) v.0, grind (pw.0, v.1), grind)\n')
+                      f'    rw (s.is) (pw.2 ({L}_valid {MG}) v.0, grind (pw.0, v.1), grind)\n')
         else:
-            pf.append(f'pub {q}-size-returns {{𝓁}} : needs.{q}-size-returns-goal {{𝓁}}\n{q}-size-returns known =\n'
-                      '    let m = known.args.minimal in let s = known.fields_of-self in let x = s.field-0 in let pw = ' + pw + ' in\n'
+            pw = f'progressive_write ({spec(inner, "m")}) {mask} x'
+            sizes.append(f'pub {q}-size-returns {{𝓁}} : needs.{q}-size-returns-goal {{𝓁}}\n{q}-size-returns known =\n'
+                      '    @M@ let s = known.fields_of-self in let x = s.field-0 in let pw = ' + pw + ' in\n'
                       '    elim known.match-size.branch [\n'
                       '      inl way ↦ let e = rw way.in-Ok.is at known.size.ensures.value in\n'
-                      f'        rw (s.is, way.value-is) (pw.2 ({T}_valid m) e.0, grind (pw.0, e.1), e.2)\n'
+                      f'        rw (s.is, way.value-is) (pw.2 ({L}_valid {MG}) e.0, grind (pw.0, e.1), e.2)\n'
                       '    | inr way ↦ let bad = rw way.in-Err.is at known.size.ensures.value in\n'
                       '        rw (s.is, way.value-is) (λ ok. bad (pw.1 ok)) ]\n')
-    return '\n'.join(rt), sp, '\n'.join(pf)
+        pf.append(checked_proof(name, wd, L, MG, '\n'.join(sizes), hint))
+    return '\n'.join(rt), sp, known_preset('\n'.join(pf))
 
 
 RT_HEAD = '''#![dialect(Rust)]
@@ -2550,8 +3004,22 @@ def packed_root(name):
     return f'crate::forks::{F}_' + {'SignedBeaconBlock': 'signed_beacon_block', 'BeaconBlock': 'beacon_block', 'BeaconState': 'beacon_state'}[name]
 
 
+PASSING = '''use Rattle.ssz.crate.proofs.Contracts as P
+from std.Path use subst
+from Rattle.ssz.specs.Presets use Good
+from Rattle.ssz.specs use fixed, Valid, basic
+'''
+PRESET_RT_HEAD = '''use crate::preset::Preset;
+use super::widths::{Known, Sizes};
+ghost { use Rattle.ssz.specs.Presets };
+'''
+
+
 def generate(fork):
+    """Write a fork's or a description's modules. A fork's types are over a `Preset`."""
+    global WITH
     configure(fork)
+    WITH = SM in ('specs.', 'Forks.')
     order = [t for t in SCHEMAS if t not in SHARED]
     plain_types = [t for t in order if plain(('struct', t))]
     checked = [t for t in order if t not in plain_types and SCHEMAS[t][0] in ('container', 'pcontainer')]
@@ -2614,28 +3082,54 @@ def generate(fork):
         head += PROGRESSIVE_HEAD
     if SHARED:
         head += f'pub use super::deneb::{{{", ".join(SHARED)}}};\n'
+    if WITH:
+        head += PRESET_RT_HEAD
     if fork in STATES:
         head += 'use crate::cached::threads::{self, Pool};\nuse crate::packed::hash::part;\n'
     (ROOT / f'src/structs/{fork}.rt').write_text(head + '\n' + '\n'.join(rts))
     imports = ', '.join(f'{F}_{t}' for t in plain_types + checked + [t for t in exotic if t not in checked] + fields_of)
-    sps = needed('\n'.join(sps), '\n'.join(rts + pfs))
-    (ROOT / f'specs/Structs{Fork}.antt').write_text(SPEC_HEAD.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + shared_use('package.') +
+    kept = ''
+    if fork in STATES:
+        # The states of src/cached/ take `minimal`, so their proofs use the state's lemmas in that form.
+        WITH = False
+        sps.append(checked_type('BeaconState', False)[1])
+        sps[:0] = [exotic_type(t, t in items, t in fixed_items)[1] for t in exotic]
+        kept = cached_state(fork)
+        WITH = True
+    sps = needed('\n'.join(sps), '\n'.join(rts + pfs) + kept)
+    spec_head = SPEC_HEAD
+    if WITH:
+        with_ = {t for t in SCHEMAS if t not in SHARED and preset(('struct', t))}
+        with_ |= {f'{t}Fields' for t in with_ if SCHEMAS[t][0] == 'pcontainer'}
+        at = sorted([f'{F}_{t}_with' for t in with_] + [f'{owner(t)}_{t}_with' for t in SHARED if preset(('struct', t))])
+        spec_head += f'from package.Rattle.ssz.specs.Presets use Numbers, Good, known, {", ".join([*FORMULAS, *at])}\nfrom Prim.Native.Nat use ◌*◌, ◌/◌, ◌-◌\n'
+        laws = [f'{F}_{t}_is' for t in sorted(with_) if f'{F}_{t}_is' in '\n'.join(pfs)]
+        preset_uses = (PASSING + f'use Rattle.ssz.specs.Presets as Presets\nfrom Rattle.ssz.specs.Presets use {", ".join([*FORMULAS, *at, *laws])}\n'
+                       'from Prim.Native.Nat use ◌*◌, ◌/◌, ◌-◌\n')
+    (ROOT / f'specs/Structs{Fork}.antt').write_text(spec_head.format(Fork=Fork, schema_file=schema_file, spec_module=spec_module, imports=imports) + shared_use('package.') +
         ('from package.Rattle.ssz.specs use progressive_of\n' if fields_of else '') + '\n' + sps)
     proofs = set(re.findall(r'[\w-]+', '\n'.join(pfs)))
+    w_ = '_with' if WITH else ''
     lemmas = ', '.join(l for l in [f'{F}_{t}_{k}' for t in plain_types for k in ('write', 'wire', 'read', 'reject', 'root')] +
-                       [f'{F}_{t}_{k}' for t in checked + fields_of for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count')] +
+                       ([f'{F}_{t}_with_fixed' for t in checked if t in fixed_items] + [f'{F}_{t}_width{x}' for t in order if t in fixed_items for x in ('', '_with', '_good')] +
+                        [f'{F}_{t}_with_valid' for t in checked if SCHEMAS[t][0] == 'container'] if WITH else []) +
+                       [f'{F}_{t}{w_}_{k}' for t in checked + fields_of for k in ('write', 'unwrite', 'read', 'reject', 'fields', 'inline', 'count')] +
                        [f'{F}_{t}_native' for t in checked if t in PACKED_ROOT and SCHEMAS[t][0] == 'container'] +
                        [f'{F}_{t}_fixed' for t in checked if t in fixed_items] if l in proofs)
-    proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas) + shared_use('')
+    proof_head = PROOF_HEAD.format(Fork=Fork, spec_module=spec_module, imports=imports, lemmas=lemmas) + shared_use('') + (preset_uses if WITH else '')
     if fields_of:
         proof_head += 'from Rattle.ssz.specs use progressive_of\nfrom Rattle.ssz.specs.Structs use grown_progressive\nfrom Rattle.ssz.specs.StructsList use vector_wide\n'
     if exotic:
-        proof_head += (f'from Rattle.ssz.specs.Structs{Fork} use ' + ', '.join(f'{F}_{t}_valid' for t in exotic if t not in checked or f'{F}_{t}_valid' in proofs) +
-                       ''.join(f', {F}_{t}_fixed' for t in exotic if t in fixed_items) +
+        proof_head += (f'from Rattle.ssz.specs.Structs{Fork} use ' + ', '.join(f'{F}_{t}{w_}_valid' for t in exotic if t not in checked or f'{F}_{t}{w_}_valid' in proofs) +
+                       ''.join(f', {F}_{t}{w_}_fixed' for t in exotic if t in fixed_items) +
                        ''.join(f', {F}_{t}_native' for t in exotic if SCHEMAS[t][0] == 'progressive') + '\n'
                        'from Rattle.ssz.specs.StructsExotic use union_write, compat_write, union_read, compat_read, union_read_none, progressive_write\n'
                        'from Rattle.ssz.specs use choices, none_option\nfrom std.Bool use true\n')
     (ROOT / f'proofs/Structs{Fork}.antt').write_text(proof_head + '\n' + '\n'.join(pfs))
+
+
+# The bounds of specs/Presets.antt that are more than one name.
+FORMULAS = re.findall(r'^unfoldable pub (\w+) :', (ROOT / 'specs/Presets.antt').read_text(), re.M)
 
 
 def shared_use(package):
@@ -2685,13 +3179,120 @@ STATES = ('deneb', 'electra', 'fulu', 'gloas')
 OLD = ('phase0', 'altair', 'bellatrix', 'capella')
 
 
+def write_widths():
+    """src/structs/widths.rt and proofs/Widths.antt: every number and width of a preset, for `Preset` and for `Known`."""
+    specs = (ROOT / 'specs/Presets.antt').read_text()
+    given = {k: dict(re.findall(r'(\w+) = (\d+)', re.search(rf'^{k}_numbers = record \{{(.*)\}}$', specs, re.M)[1])) for k in ('minimal', 'mainnet')}
+    formula = dict(re.findall(r'^unfoldable pub \w+ : Numbers → ℕ\n(\w+) p = (.*)$', specs, re.M))
+
+    def value(text, numbers):
+        code = re.sub(r'\((\w+) m\)', lambda f: '(' + re.sub(r'\bp\.', 'm.', formula[f[1]]) + ')', text)
+        return eval(re.sub(r'\bm\.(\w+)', lambda n: numbers[n[1]], code).replace('/', '//'))
+    # Each method: its value at the preset `m`, and its code for a `Preset`.
+    methods = {f: (f'm.{f}', f'Preset::{f}(self)') for f in given['mainnet']} | {f: (f'({f} m)', f'Preset::{f}(self)') for f in formula}
+    for text, name in WIDTHS.items():
+        code = re.sub(r'\((\w+) m\)', r'Preset::\1(self)', re.sub(r'\bm\.(\w+)', r'Preset::\1(self)', text))
+        methods[name] = (text, code[1:-1] if code.startswith('(') and code.endswith(')') else code)
+    says = lambda text, at: re.sub(r'\bm\b', at, re.sub(r'\((\w+) m\)', r'(Presets.\1 m)', text))
+    out, of_preset, of_known, pf = [WIDTHS_HEAD], [], [], [WIDTHS_PROOFS]
+    for name, (text, code) in methods.items():
+        a, b = (value(text, given[k]) for k in ('minimal', 'mainnet'))
+        out.append(f'    fn {name}(&self) -> usize\n        ensures {{ result ≡ {says(text, "(numbers self.now)")} }}\n    ;\n')
+        good = 'Preset::good(self); ' if name in WIDTHS.values() else ''
+        of_preset.append(f'    #[inline]\n    #[total]\n    fn {name}(&self) -> usize {{ {good}{code} }}\n')
+        of_known.append(f'    #[inline]\n    #[total]\n    fn {name}(&self) -> usize {{ {a if a == b else f"super::pick(self.0, {a}, {b})"} }}\n')
+        g = f'structs-widths-impl-Sizes-for-Known-{name}-returns'
+        pf.append(f'{name}_known : (m : Bool) → cond m {a} {b} ≡ {says(text, "(Presets.known m)")}\nunfolding {" ".join(formula)}\n{name}_known false = refl\n{name}_known true = refl\n\n'
+                  f'pub {g} {{𝓁}} : needs.{g}-goal {{𝓁}}\n{g} known = ' +
+                  (f'cond_same known.args.self.now {a} ∙ {name}_known known.args.self.now\n' if a == b else f'rw (known.fields_of-self.is) (known.pick.ensures.value ∙ {name}_known known.fields_of-self.field-0)\n'))
+    (ROOT / 'src/structs/widths.rt').write_text('\n'.join(out).rstrip() + '\n}\n\n' + OF_PRESET + '\n'.join(of_preset) + '}\n\n' + OF_KNOWN + '\n'.join(of_known) + '}\n')
+    (ROOT / 'proofs/Widths.antt').write_text('\n'.join(pf))
+
+
+WIDTHS_HEAD = '''#![dialect(Rust)]
+
+//! The numbers of a preset, and the widths and fixed parts that follow from them, for the code of the native structs.
+//! Generated by tools/structs.py. Do not edit.
+
+ghost { use Rattle.ssz.specs.Presets };
+ghost { from std.Bool use Bool };
+
+use crate::preset::Preset;
+
+/// What has the numbers of a preset. The structs' code is over any: with `Known` the compiler sees constants, and with a
+/// `&Preset` it reads the numbers at run time. Passed by value, as `minimal` was.
+pub trait Sizes: Copy {
+    ghost numbers: { Self → Presets.Numbers };
+
+    /// Nothing at run time: what every preset promises.
+    fn good(&self)
+        ensures { Presets.Good (numbers self.now) }
+    ;
+'''
+
+OF_PRESET = '''impl<'a> Sizes for &'a Preset {
+    ghost numbers = { λ p. p.now };
+
+    #[inline]
+    #[total]
+    fn good(&self) { Preset::good(self) }
+
+'''
+
+OF_KNOWN = '''/// The minimal preset, or mainnet.
+#[derive(Clone, Copy)]
+pub struct Known(pub bool);
+
+impl core::marker::Model for Known {
+    ghost Value = { Bool };
+    ghost Known = { λ minimal. minimal };
+}
+
+impl Sizes for Known {
+    ghost numbers = { λ minimal. Presets.known minimal };
+
+    #[inline]
+    #[total]
+    fn good(&self) { let _minimal = self.0; }
+
+'''
+
+WIDTHS_PROOFS = '''-- The numbers of the known presets, and what follows from them. Generated by tools/structs.py. Do not edit.
+from RattleGenerated.Prelude use ThisTarget
+mod Widths ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.ssz.crate.needs as needs
+use Rattle.ssz.specs.Presets as Presets
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌-◌
+from std.Bool use Bool, false, true, cond
+from std.Path use ◌≡◌, ◌∙◌, refl
+from Rattle.ssz.specs.Presets use FORMULAS
+
+cond_same : (m : Bool) (n : ℕ) → n ≡ cond m n n
+cond_same false n = refl
+cond_same true n = refl
+
+good_known : (m : Bool) → Presets.Good (Presets.known m)
+unfolding NAMES
+good_known false = grind
+good_known true = grind
+
+pub structs-widths-impl-Sizes-for-Known-good-returns {𝓁} : needs.structs-widths-impl-Sizes-for-Known-good-returns-goal {𝓁}
+structs-widths-impl-Sizes-for-Known-good-returns known = good_known known.args.self.now
+'''.replace('FORMULAS', ', '.join(FORMULAS)).replace('NAMES', ' '.join(FORMULAS))
+
+
 def main():
     byte_widths()
     described = sorted(f.stem for f in (ROOT / 'tools/structs').glob('*.ssz'))
-    for fork in sys.argv[1:] or [*OLD, *STATES] + described:
+    wanted = sys.argv[1:] or [*OLD, *STATES] + described
+    if any(f not in described for f in wanted):
+        # The forks share the methods of src/structs/widths.rt, so one is never written alone.
+        wanted = [*OLD, *STATES] + [f for f in wanted if f in described]
+    for fork in wanted:
         generate(fork)
-        if fork in STATES:
-            cached_state(fork)
+    if wanted[0] in OLD:
+        write_widths()
 
 
 if __name__ == '__main__':

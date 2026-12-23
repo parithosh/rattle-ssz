@@ -168,3 +168,17 @@ Every contract here says more than before; none says less. They close two gaps t
 | `Prog::inner` | `result ≡ self.now.inner` |
 
 Every public function in src/borrowed.rt and the generated views now has an `ensures`. `tools/theorems.py` lists the changed contracts, and does not list the three new ones, which had no theorem before.
+
+## Native structs at any preset (branch presets, base cand at 816893e)
+
+Additions only: `tools/theorems.py` against the base lists nothing changed or gone. What is new:
+
+- **`Preset`** (src/preset.rt), its getters, `known`, `from_constants`, `constants` and `load`, and `NoPreset`.
+- **The methods named `_with`** of each struct that a preset changes. Their contracts have the words of the methods with `minimal`, with the schema `X_with preset.now` in place of `X minimal`.
+- **specs/Presets.antt**: `Numbers`, `Good`, `Named`, `Pinned` and `Fit`, the schemas `X_with`, and `X_is`, which says that `X_with (known minimal)` is `X minimal`.
+- **refine/Presets.antt**: `*_covered_with`, that every such schema at every `Good` preset is in the domain of the theorems about EthLib.
+- **`VariableIn<C>` and `CheckedIn<C>`** (src/structs.rt): `Variable` and `Checked` over any argument that a schema depends on. Each `Variable` is a `VariableIn<bool>`, and the consensus types are `VariableIn<Preset>` too.
+
+- **`Sizes`** (src/structs/widths.rt, private to the crate): what has the numbers of a preset. The structs' code is generic over it. `Known(minimal)` gives constants, and a `Preset` its fields.
+
+The bodies of the methods with `minimal` changed: they call that code at `Known(minimal)`, and those named `_with` call it at the preset.
