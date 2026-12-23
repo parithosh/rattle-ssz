@@ -78,6 +78,16 @@ fn main() {
         println!("a state one block later: {} more bytes in {} blocks", LIVE.load(Relaxed) - m, CALLS.load(Relaxed) - k);
     }
     println!("one block: writes {:.2} ms, root {:.2} ms", median(w), median(h));
+    // 75,000 validators at scattered places, as `scattered` in ../src/main.rs writes them.
+    let (mut w, mut h, mut b2, mut root) = (vec![], vec![], vec![], Hash256::ZERO);
+    for _ in 0..15 {
+        let mut c = a.clone();
+        let t = Instant::now();
+        for i in 0..75_000usize { c.validators_mut().get_mut(i * 2_654_435_761 % n).unwrap().effective_balance += 1_000_000_000; }
+        w.push(ms(t));
+        let u = Instant::now(); root = c.update_tree_hash_cache().unwrap(); h.push(ms(u)); b2.push(ms(t));
+    }
+    println!("75,000 validators: writes {:.2} ms, root {:.2} ms, both {:.2} ms, root {root:?}", median(w), median(h), median(b2));
     let mut e = a.clone();
     let t = Instant::now(); for i in 0..n { *e.balances_mut().get_mut(i).unwrap() += 1; } let w = ms(t);
     let t = Instant::now(); e.update_tree_hash_cache().unwrap(); println!("every balance: write {:.1} ms, root {:.1} ms", w, ms(t));

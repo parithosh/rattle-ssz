@@ -163,6 +163,28 @@ fn apply_vector<T: Item + Clone>(t: &mut Vector<T>, d: &Vec<(usize, T)>) {
     for (i, x) in d.iter() { *t.get_mut(*i).unwrap() = x.clone(); }
 }
 
+/// 75,000 validators at scattered places, each a write of the effective balance, and the root. The lists' other hashes
+/// are kept. peers/lighthouse.rs writes the same.
+fn scattered(state: &ssz::cached::fulu::BeaconState) {
+    let n = state.validators.len();
+    let (mut writes, mut roots, mut both) = (Vec::new(), Vec::new(), Vec::new());
+    let mut root = [0; 32];
+    for _ in 0..15 {
+        let mut d = state.clone();
+        let t = Instant::now();
+        for i in 0..75_000usize { d.validators.get_mut(i * 2_654_435_761 % n).unwrap().effective_balance += 1_000_000_000; }
+        writes.push(ms(t));
+        let u = Instant::now();
+        root = d.hash_tree_root(false).unwrap();
+        roots.push(ms(u));
+        both.push(ms(t));
+    }
+    show("75,000 validators' writes", writes);
+    show("the root after them", roots);
+    show("both", both);
+    println!("  root {}", hex(&root));
+}
+
 fn block(dir: &str, hot: bool) {
     use ssz::cached::fulu::BeaconState as Cached;
     let pre = std::fs::read(format!("{}/state.ssz", dir)).unwrap();
@@ -274,6 +296,7 @@ fn block(dir: &str, hot: bool) {
             show("both, with the clone", std::mem::take(&mut both));
         }
     }
+    scattered(&c);
     if !hot { return; }
     println!("again, with warm caches:");
     show("the block's writes", writes);
