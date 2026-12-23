@@ -373,6 +373,10 @@ In detail:
   the same module states at each of the 28 descriptions that every path we
   index has EthLib's index, by EthLib's field names (`Indexes`).
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
+- `Schema::value_root` roots a value without serializing it, so it takes values
+  too long for the 4 GiB that offsets reach. `value_roots`
+  ([refine/Fits.antt](../refine/Fits.antt)) shows that EthLib's
+  `hashTreeRoot` gives each value that fits its type that root.
 - Roots: `roots_all` proves that our tree root equals EthLib's
   `hash_tree_root` of the embedded value for every `Shared` schema that is
   also `NativeSchema` and has SSZ's integer widths (`Widths`), given

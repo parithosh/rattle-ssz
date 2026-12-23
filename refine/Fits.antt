@@ -27,6 +27,12 @@ from Refine.Codec use pow256, Shape, Shared, beq_self, ble_true, bytes_size, emb
 from Refine.Decode use ml_bools_length
 from Refine.Inherit use WellFormedAt
 from Refine.Coverage use Fits, default_fits
+use Refine.Merkle as M
+from Refine.Bind use pair_is_sha
+from Rattle.ssz.specs use NativeSchema, build_tree, root, ByteRoot
+from Rattle.ssz.specs.Progressive use norm_native_schema
+from Rattle.ssz.specs.Roots use free_norm
+from ml.EthLib.Serialization.Ssz.Codec.Root' use hash_tree_root
 from Rattle.ssz.specs.Progressive use norm_schema, norm_value, normed, normed_count, normed_prog, child_or, option_or, is_pbl, byte_numbers, byte_numbers_count,
     norm_valid, norm_default, norm_native, Chained
 from Rattle.ssz.specs use child, member_at, select
@@ -451,3 +457,39 @@ pub default_fits_covered : (ν : Naming) (s : Schema) (v : Value) → Covered s 
     Fits (desc_at ν s) (embed_at s v)
 default_fits_covered ν s v covered valid hit =
     default_fits ν (norm_schema s) covered (norm_valid s valid) (norm_value s v) (norm_default s valid (chained_one s covered) v hit)
+
+-- ---- the root of every value that fits (EthLib's `hashTreeRoot_total`)
+
+counted_numbers : (bs : List ℕ) → M.Counted (byte_numbers bs)
+counted_numbers [] = tt
+counted_numbers (b ∷ bs) = (tt, counted_numbers bs)
+
+normed_counted : (c : Bool) (s : Schema) (i : ℕ) (v : Value) → M.Counted v → M.Counted (normed c s i v)
+normed_counted false (progressive_of (byte_list n) m) i (octets bs) h =
+    (subst (λ n. n < 2 ^ 64) (sym (byte_numbers_count bs)) h, counted_numbers bs)
+normed_counted false (union_of ss) i v h = h
+normed_counted false (compatible_union ss) i (compat_selected tag v) h = normed_counted false (option_or ss tag) 0 v h
+normed_counted false s i (sequence vs) h = grind only (h, normed_counted true s 0 vs h.1, normed_count s 0 vs)
+normed_counted true p i (more_values v vs) h = (normed_counted false (child_or p i) 0 v h.0, normed_counted true p (suc i) vs h.1)
+normed_counted c s i v h = grind only (h)
+
+-- For every schema that `Covered` takes, which all shipped types meet: a value that `Schema::fits` accepts has a root
+-- in EthLib, of 32 bytes, and it is the root of its tree at the type as EthLib has it, whether or not the value is short
+-- enough to serialize.
+pub value_roots : (ν : Naming) (s : Schema) (v : Value) → Covered s → NativeSchema s → Valid s → widths_ok s ≡ true →
+    NativeValue v → ValueBytes v → M.Counted v → fits s v ≡ true →
+    (hash_tree_root (desc_at ν s) (embed_at s v) ≡ P.Except-ok-con (bytes (root (build_tree s v false []))))
+    × ByteRoot (root (build_tree s v false []))
+value_roots ν s v covered native valid widths nv vb counted ok =
+    let n = norm_native false s 0 v nv vb in
+    let t = norm_schema s in let w = norm_value s v in
+    let fit : fits t w ≡ true = fits_norm s v valid ∙ ok in
+    let tree = free_norm s v vb valid ok false [] in
+    let few = normed_counted false s 0 v counted in
+    let there = M.free_roots pair_is_sha ν t w covered (norm_native_schema s native) (norm_valid s valid) (widths_norm s widths) n.0 n.1 few fit in
+    let wide = M.free_root_32 pair_is_sha t w covered (norm_native_schema s native) (norm_valid s valid) (widths_norm s widths) n.0 n.1 few fit in
+    (there ∙ ap (λ t. P.Except-ok-con (M.bytes (root t))) tree ∙ ap (λ b. P.Except-ok-con b) (M.bytes_embed (root (build_tree s v false []))),
+     subst (λ t. ByteRoot (root t)) tree wide)
+
+-- `Schema::value_root` answers with this root on each of them, and `Schema::hash_tree_root` with the same one where the
+-- value is short enough to serialize: both contracts name `build_tree`.

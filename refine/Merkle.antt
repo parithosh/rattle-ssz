@@ -1,6 +1,12 @@
 -- Our Merkle model (Rattle.ssz.specs) against EthLib's, through a map from byte lists to ByteArray.
 -- Every theorem that mentions the hash takes `PairIsSha` as a parameter, so each is conditional on it.
 use ml.Init.Prelude as P
+from Rattle.ssz.specs.Defaults use fits, fits_fields, fits_option, every, option_fits
+from Rattle.ssz.specs.Roots use wires, parts_next, parts_wires, list_wire, vector_wire
+from native.List use length-append
+from native.Nat use suc-mul
+from native.Bool use leb
+from std.Bool use ◌&&◌
 from ml.Init.Prelude use ByteArray, UInt8, UInt8-of_nat, UInt8-coded
 from ml.Init.Data.ByteArray.Bootstrap use ByteArray-append
 from ml.Init.Data.UInt.BasicAux use UInt8-to_nat
@@ -2798,3 +2804,491 @@ smoke_items_good = grind
 pub roots_smoke_progressive : PairIsSha → (ν : E.Naming) → RootAgrees ν smoke_progressive smoke_items
 roots_smoke_progressive sha ν =
     roots_all sha ν smoke_progressive (tt, tt) smoke_progressive_native refl (tt, tt) smoke_items smoke_items_native smoke_items_bytes smoke_items_good
+
+-- ---- roots without a serialization
+--
+-- EthLib's `hashTreeRoot` reads no offset, so a value that is too long to serialize has a root all the same
+-- (`hashTreeRoot_total`). `free_roots` is `roots_all` for every value that fits its type (specs/Defaults.antt), however
+-- long its encoding: the premise on `write_value` is gone. `Counted` holds of each value in a 64-bit memory.
+abbrev pub Counted : S.Value → Type 0
+Counted (S.bits_value bs) = length bs < 2 ^ 64
+Counted (S.octets bs) = length bs < 2 ^ 64
+Counted (S.sequence vs) = (S.value_count vs < 2 ^ 64) × Counted vs
+Counted (S.selected _ v) = Counted v
+Counted (S.compat_selected _ v) = Counted v
+Counted (S.more_values v vs) = Counted v × Counted vs
+Counted _ = Unit {0}
+
+abbrev Free : E.Naming → S.Schema → S.Value → Type 0
+Free ν s v = RootAgrees ν s v × S.Root32Tree (tree_of s v)
+
+abbrev Plain : S.Value → Type 0
+Plain v = S.NativeValue v × S.ValueBytes v × Counted v
+
+abbrev FreeRoots : E.Naming → S.Schema → Type 0
+FreeRoots ν s = C.Shared s → S.Valid s → Widths s → (v : S.Value) → Plain v → fits s v ≡ true → Free ν s v
+
+abbrev FieldFree : E.Naming → S.Schema → Type 0
+FieldFree ν (S.field _ s rest) = FreeRoots ν s × FieldFree ν rest
+FieldFree ν _ = Unit {0}
+
+both_true : (x y : Bool) → x && y ≡ true → (x ≡ true) × (y ≡ true)
+both_true true y h = (refl, h)
+both_true false y h = absurd (C.true_ne_false (sym h))
+
+-- The elements of a sequence of composite elements.
+abbrev Rowed : P.Except {0, 0} Err (P.List {0} ByteArray) → P.List {0} ByteArray → List Tree → ℕ → Type 0
+Rowed got acc nodes n = (got ≡ collected acc nodes) × S.AllRoot32 nodes × (length nodes ≡ n)
+
+each_free : (ν : E.Naming) (p e : S.Schema) → S.schema_size e < S.schema_size p → FreeRoots ν e → C.Shared e → S.Valid e → Widths e →
+    (i : ℕ) (vs : S.Value) → ((j : ℕ) → j < i + S.value_count vs → S.child p j ≡ some e) → Plain vs → every (fits e) vs ≡ true →
+    (acc : P.List {0} ByteArray) →
+    Rowed (each_loop (hash_tree_root (E.desc ν e)) (E.embeds vs) acc) acc (S.child_nodes (S.smaller_trees p) p i vs) (S.value_count vs)
+each_free ν p e lt one sh va wd i S.empty_values all pl fit acc = (refl, refl, refl)
+each_free ν p e lt one sh va wd i (S.more_values v rest) all (nv, vb, ct) fit acc =
+    let b = S.smaller_trees p in
+    let parts = both_true (fits e v) (every (fits e) rest) fit in
+    let hc : S.child p i ≡ some e = all i omega in
+    let built : b e ≡ S.build_tree e = S.tree_child p e lt in
+    let here = one sh va wd v (nv.0, vb.0, ct.0) parts.0 in
+    let head : hash_tree_root (E.desc ν e) (E.embed v) ≡ rooted (root (b e v false [])) = here.0 ∙ ap (λ f. rooted (root (f v false []))) (sym built) in
+    let tail = each_free ν p e lt one sh va wd (suc i) rest (λ j below. all j (omega only below)) (nv.1, vb.1, ct.1) parts.1
+        (P.List-cons-con (bytes (root (b e v false []))) acc) in
+    let nodes = nodes_head b p e i v rest hc in
+    (ap (λ r. each_step (hash_tree_root (E.desc ν e)) r (E.embeds rest) acc) head ∙ tail.0 ∙ ap (collected acc) (sym nodes),
+     subst (λ ts. S.AllRoot32 ts) (sym nodes) (subst (λ f. S.Root32Tree (f v false [])) (sym built) here.1, tail.1),
+     ap length nodes ∙ ap suc tail.2)
+each_free ν p e lt one sh va wd i vs all pl fit acc = absurd (grind (fit))
+
+-- The fields of a container.
+fields_free : (ν : E.Naming) (p ss : S.Schema) → FieldFree ν ss → C.Shape true ss → S.Valid ss → Widths ss →
+    (i : ℕ) (vs : S.Value) → ((j : ℕ) → S.child p (i + j) ≡ S.member_at ss j) → Plain vs → fits_fields ss vs ≡ true →
+    (acc : P.List {0} ByteArray) →
+    Rowed (root_loop root_pair (zip_fields (E.descs ν ss) (E.embeds vs)) acc) acc (S.child_nodes (S.smaller_trees p) p i vs) (S.value_count vs)
+    × (S.value_count vs ≡ S.field_count ss)
+fields_free ν p S.no_fields fr sh va wd i S.empty_values link pl fit acc = ((refl, refl, refl), refl)
+fields_free ν p (S.field t s rest) fr sh va wd i (S.more_values v vs) link (nv, vb, ct) fit acc =
+    let b = S.smaller_trees p in
+    let parts = both_true (fits s v) (fits_fields rest vs) fit in
+    let ws = widths_field t s rest wd in
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : S.child p i ≡ some s = ap (S.child p) zero_more ∙ link 0 in
+    let lt : S.schema_size s < S.schema_size p = S.child_smaller p i s hc in
+    let built : b s ≡ S.build_tree s = S.tree_child p s lt in
+    let here = fr.0 sh.0 va.0 ws.0 v (nv.0, vb.0, ct.0) parts.0 in
+    let head : hash_tree_root (E.desc ν s) (E.embed v) ≡ rooted (root (b s v false [])) = here.0 ∙ ap (λ f. rooted (root (f v false []))) (sym built) in
+    let next : (j : ℕ) → S.child p (suc i + j) ≡ S.member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (S.child p) e ∙ link (suc j) in
+    let tail = fields_free ν p rest fr.1 sh.1 va.1 ws.1 (suc i) vs next (nv.1, vb.1, ct.1) parts.1 (P.List-cons-con (bytes (root (b s v false []))) acc) in
+    let nodes = nodes_head b p s i v vs hc in
+    ((loop_cons (E.desc ν s, E.embed v) (zip_fields (E.descs ν rest) (E.embeds vs)) acc (b s v false []) (S.child_nodes b p (suc i) vs) head tail.0.0
+        ∙ ap (collected acc) (sym nodes),
+      subst (λ ts. S.AllRoot32 ts) (sym nodes) (subst (λ f. S.Root32Tree (f v false [])) (sym built) here.1, tail.0.1),
+      ap length nodes ∙ ap suc tail.0.2), ap suc tail.1)
+fields_free ν p ss fr sh va wd i vs link pl fit acc = absurd (grind (sh, fit))
+
+slots_free : (ν : E.Naming) (p : S.Schema) (mask : List Bool) (ss : S.Schema) → FieldFree ν ss → C.Shape true ss → S.Valid ss → Widths ss →
+    (i : ℕ) (vs : S.Value) → ((j : ℕ) → S.child p (i + j) ≡ S.member_at ss j) → Plain vs → fits_fields ss vs ≡ true →
+    S.active mask ≡ S.field_count ss → (acc : P.List {0} ByteArray) →
+    slot_loop (laid mask (zip_fields (E.descs ν ss) (E.embeds vs))) acc ≡ collected acc (S.positions mask (S.child_nodes (S.smaller_trees p) p i vs))
+slots_free ν p [] ss fr sh va wd i vs link pl fit act acc = refl
+slots_free ν p (false ∷ m) ss fr sh va wd i vs link pl fit act acc =
+    let rest = laid m (zip_fields (E.descs ν ss) (E.embeds vs)) in
+    ap (λ z. slot_loop rest (P.List-cons-con z acc)) zero_node
+    ∙ slots_free ν p m ss fr sh va wd i vs link pl fit (omega only act) (P.List-cons-con (bytes (root (padded 0))) acc)
+slots_free ν p (true ∷ m) (S.field t s rest) fr sh va wd i (S.more_values v vs) link (nv, vb, ct) fit act acc =
+    let b = S.smaller_trees p in
+    let parts = both_true (fits s v) (fits_fields rest vs) fit in
+    let ws = widths_field t s rest wd in
+    let zero_more : i ≡ i + 0 = omega in
+    let hc : S.child p i ≡ some s = ap (S.child p) zero_more ∙ link 0 in
+    let lt : S.schema_size s < S.schema_size p = S.child_smaller p i s hc in
+    let built : b s ≡ S.build_tree s = S.tree_child p s lt in
+    let here = fr.0 sh.0 va.0 ws.0 v (nv.0, vb.0, ct.0) parts.0 in
+    let head : hash_tree_root (E.desc ν s) (E.embed v) ≡ rooted (root (b s v false [])) = here.0 ∙ ap (λ f. rooted (root (f v false []))) (sym built) in
+    let next : (j : ℕ) → S.child p (suc i + j) ≡ S.member_at rest j =
+        λ j. let e : suc i + j ≡ i + suc j = omega in ap (S.child p) e ∙ link (suc j) in
+    let tail = slots_free ν p m rest fr.1 sh.1 va.1 ws.1 (suc i) vs next (nv.1, vb.1, ct.1) parts.1 (omega only act)
+        (P.List-cons-con (bytes (root (b s v false []))) acc) in
+    ap (λ r. slot_step r (laid m (zip_fields (E.descs ν rest) (E.embeds vs))) acc) head
+    ∙ tail
+    ∙ ap (λ ns. collected acc (S.positions (true ∷ m) ns)) (sym (nodes_head b p s i v vs hc))
+slots_free ν p (true ∷ m) S.no_fields fr sh va wd i vs link pl fit act acc = absurd (omega only act)
+slots_free ν p (true ∷ m) ss fr sh va wd i vs link pl fit act acc = absurd (grind (sh, fit))
+
+-- The elements of a sequence of basic elements: what our wire holds of them, and that each is written.
+one_written : (ν : E.Naming) (e : S.Schema) (w : ℕ) → BasicAt ν e w → Width w → (v : S.Value) → S.NativeValue v → S.ValueBytes v → fits e v ≡ true →
+    (S.write_value e v).0 × (length (S.write_value e v).1 ≡ w) × Bytes (S.write_value e v).1
+one_written ν S.boolean w at wid (S.truth b) nv vb fit = ((tt, (tt, omega)), grind only (at.1), bit_byte b)
+one_written ν (S.unsigned n) w at wid (S.number k x) nv vb fit =
+    let same : n ≡ w = grind only (at.1) in
+    let few : w < 33 = elim wid [ inl e ↦ omega only (e) | inr r ↦ elim r [ inl e ↦ omega only (e) | inr r ↦ elim r [ inl e ↦ omega only (e) | inr r ↦
+        elim r [ inl e ↦ omega only (e) | inr r ↦ elim r [ inl e ↦ omega only (e) | inr e ↦ omega only (e) ] ] ] ] ] in
+    let size : length (little_endian n x) ≡ n = S.encoded_length n x in
+    ((tt, (grind (fit), omega only (size, same, few))), size ∙ same, S.bytes_little_endian n x)
+one_written ν (S.unsigned n) w at wid (S.wide bs) nv vb fit =
+    let same : n ≡ w = grind only (at.1) in
+    let wide : n ≡ 32 = grind (fit) in
+    ((tt, (wide, omega only (nv))), nv ∙ sym wide ∙ same, vb)
+one_written ν e w at wid v nv vb fit = absurd (grind (at, fit))
+
+abbrev Packs : S.Schema → S.Schema → ℕ → ℕ → S.Value → Type 0
+Packs p e w i vs =
+    (S.write_parts (S.smaller_writes p) p i vs).0 × (length (S.payload (wires e vs)) ≡ S.value_count vs * w) × Bytes (S.payload (wires e vs))
+
+packs : (ν : E.Naming) (p e : S.Schema) (w : ℕ) → S.schema_size e < S.schema_size p → BasicAt ν e w → Width w → (i : ℕ) (vs : S.Value) →
+    ((j : ℕ) → j < i + S.value_count vs → S.child p j ≡ some e) → S.NativeValue vs → S.ValueBytes vs → every (fits e) vs ≡ true → Packs p e w i vs
+packs ν p e w lt at wid i S.empty_values all nv vb fit = (tt, omega, tt)
+packs ν p e w lt at wid i (S.more_values v rest) all nv vb fit =
+    let parts = both_true (fits e v) (every (fits e) rest) fit in
+    let one = one_written ν e w at wid v nv.0 vb.0 parts.0 in
+    let more = packs ν p e w lt at wid (suc i) rest (λ j below. all j (omega only below)) nv.1 vb.1 parts.1 in
+    let x = (S.write_value e v).1 in let xs = S.payload (wires e rest) in
+    (subst (λ A. A.0) (sym (parts_next (S.smaller_writes p) p e i v rest (all i omega)))
+        (subst (λ f. (f v).0) (sym (S.write_child p e lt)) one.0, more.0),
+     length-append x xs ∙ omega only (one.1, more.1, suc-mul (S.value_count rest) w), S.bytes_concat x xs one.2 more.2)
+packs ν p e w lt at wid i vs all nv vb fit = absurd (grind (fit))
+
+-- A sequence of basic elements, packed: EthLib's nodes, and ours.
+packed_free : PairIsSha → (ν : E.Naming) (p e : S.Schema) (w limit : ℕ) → S.schema_size e < S.schema_size p → C.Shared e →
+    BasicAt ν e w → Width w → (vs : S.Value) → ((j : ℕ) → j < S.value_count vs → S.child p j ≡ some e) →
+    S.value_count vs < suc limit → S.NativeValue vs → S.ValueBytes vs → every (fits e) vs ≡ true →
+    (basic_bounded (serialize_each (E.desc ν e) (E.embeds vs)) (chunks_for_bytes (Nat-mul limit (Desc-item_length (E.desc ν e))))
+        ≡ rooted (root (reduce_nodes (S.chunk_roots (S.payload (wires e vs))) ((limit + (32 / w - 1)) / (32 / w)))))
+    × (serialize_each (E.desc ν e) (E.embeds vs) ≡ C.parts_ok (wires e vs))
+    × (length (S.payload (wires e vs)) ≡ S.value_count vs * w) × S.AllRoot32 (S.chunk_roots (S.payload (wires e vs)))
+packed_free sha ν p e w limit lt se at wid vs all within nv vb fit =
+    let xs = wires e vs in
+    let b = S.payload xs in
+    let cap = (limit + (32 / w - 1)) / (32 / w) in
+    let below : (j : ℕ) → j < 0 + S.value_count vs → S.child p j ≡ some e = λ j l. all j (omega only l) in
+    let pk = packs ν p e w lt at wid 0 vs below nv vb fit in
+    let each = C.each_ok ν p e lt (C.writes_all ν e) se 0 vs below nv vb pk.0 ∙ ap C.parts_ok (parts_wires p e lt 0 vs below) in
+    let capeq : chunks_for_bytes (Nat-mul limit (Desc-item_length (E.desc ν e))) ≡ cap =
+        ap (λ i. chunks_for_bytes (Nat-mul limit i)) at.1 ∙ items_cap w limit wid in
+    let fill : S.chunk_count (length b) < suc cap = rw (pk.1) (basic_fill w (S.value_count vs) limit wid within) in
+    ((λ k. basic_bounded (each k) (capeq k))
+        ∙ ap (λ a. merkleize_bounded_unchecked a (P.Option-some-con cap)) (pack_elements_chunks xs)
+        ∙ packed_root sha b cap pk.2 fill,
+     each, pk.1, S.chunks_32 b (S.chunk_count (length b)) pk.2)
+
+reduced_32 : (ts : List Tree) (cap : ℕ) → S.AllRoot32 ts → S.Root32Tree (reduce_nodes ts cap)
+reduced_32 ts cap r32 = tree_root_32 (depth (S.capacity cap ts)) ts r32
+
+free_byte_vector : PairIsSha → (ν : E.Naming) (n : ℕ) (bs : List ℕ) → Bytes bs → length bs ≡ n → Free ν (S.byte_vector n) (S.octets bs)
+free_byte_vector sha ν n bs ok len =
+    (ap (λ d. hash_tree_root (Desc-byte_vector n) (Value-bytes d)) (sym (bytes_embed bs))
+        ∙ hash_tree_root-byte_vector n (bytes bs) (octets_length bs ∙ len)
+        ∙ ap (λ c. merkleize_bounded_unchecked (pack_bytes (bytes bs)) (P.Option-some-con c)) (bytes_cap n)
+        ∙ packed_root sha bs (S.chunk_count n) ok (omega only (ap S.chunk_count len)),
+     reduced_32 (S.chunk_roots bs) (S.chunk_count n) (S.chunks_32 bs (S.chunk_count (length bs)) ok))
+
+free_byte_list : PairIsSha → (ν : E.Naming) (n : ℕ) (bs : List ℕ) → Bytes bs → length bs < suc n → length bs < 2 ^ 64 → Free ν (S.byte_list n) (S.octets bs)
+free_byte_list sha ν n bs ok few small =
+    let t = reduce_nodes (S.chunk_roots bs) (S.chunk_count n) in
+    let word = ap length_word (octets_length bs) ∙ length_word_chunk (length bs) small in
+    let top = ap (λ c. merkleize_bounded_unchecked (pack_bytes (bytes bs)) (P.Option-some-con c)) (bytes_cap n)
+        ∙ packed_root sha bs (S.chunk_count n) ok (omega only few) in
+    let t32 = reduced_32 (S.chunk_roots bs) (S.chunk_count n) (S.chunks_32 bs (S.chunk_count (length bs)) ok) in
+    (ap (λ d. hash_tree_root (Desc-byte_list n) (Value-bytes d)) (sym (bytes_embed bs))
+        ∙ hash_tree_root-byte_list n (bytes bs) (le_in (rw (octets_length bs) (let e : length bs ≤ n = omega only few in e)))
+        ∙ mixed sha _ _ (S.length_chunk (length bs)) (root t) word top (root_byte_root t t32) (S.length_chunk_byte_root (length bs)),
+     (t32, S.length_chunk_byte_root (length bs)))
+
+bits_32 : (bs : List Bool) → S.AllRoot32 (S.chunk_roots (S.pack_bits bs false))
+bits_32 bs = let wire = S.pack_bits bs false in S.chunks_32 wire (S.chunk_count (length wire)) (S.bytes_pack_bits bs false)
+
+free_bit_vector : PairIsSha → (ν : E.Naming) (n : ℕ) (bs : List Bool) → length bs ≡ n → Free ν (S.bit_vector n) (S.bits_value bs)
+free_bit_vector sha ν n bs len =
+    (hash_tree_root-bit_vector n (E.bit_array bs) (bools_length bs ∙ len) ∙ bits_root sha bs n (omega only len),
+     reduced_32 (S.chunk_roots (S.pack_bits bs false)) ((n + 255) / 256) (bits_32 bs))
+
+free_bit_list : PairIsSha → (ν : E.Naming) (n : ℕ) (bs : List Bool) → length bs < suc n → length bs < 2 ^ 64 → Free ν (S.bit_list n) (S.bits_value bs)
+free_bit_list sha ν n bs few small =
+    let nodes = S.chunk_roots (S.pack_bits bs false) in
+    let t = reduce_nodes nodes ((n + 255) / 256) in
+    let word = ap length_word (bools_length bs) ∙ length_word_chunk (length bs) small in
+    let t32 = reduced_32 nodes ((n + 255) / 256) (bits_32 bs) in
+    (hash_tree_root-bit_list n (E.bit_array bs) (le_in (rw (bools_length bs) (let e : length bs ≤ n = omega only few in e)))
+        ∙ mixed sha _ _ (S.length_chunk (length bs)) (root t) word (bits_root sha bs n few) (root_byte_root t t32) (S.length_chunk_byte_root (length bs)),
+     (t32, S.length_chunk_byte_root (length bs)))
+
+free_progressive_bits : PairIsSha → (ν : E.Naming) (n : ℕ) (mask : List Bool) (bs : List Bool) → length bs < suc n → length bs < 2 ^ 64 →
+    Free ν (S.progressive_of (S.bit_list n) mask) (S.bits_value bs)
+free_progressive_bits sha ν n mask bs few small =
+    let wire = S.pack_bits bs false in
+    let nodes = S.chunk_roots wire in
+    let t = S.progressive 0 nodes in
+    let count : length nodes < 2 ^ 64 = omega only (small, S.vector_wire_length bs, S.chunks_len wire (S.chunk_count (length wire))) in
+    let word = ap length_word (bools_length bs) ∙ length_word_chunk (length bs) small in
+    let top : merkleize_progressive_unchecked (packed_bits (E.bit_array bs)).to_list 0 ≡ bytes (root t) =
+        ap (λ a. merkleize_progressive_unchecked a.to_list 0) (packed_bits_chunks bs ∙ pack_bytes_chunks wire)
+        ∙ progressive_root sha nodes (bits_32 bs) count in
+    let t32 = spine_32 33 0 nodes (bits_32 bs) in
+    let built = progressive_inner (S.bit_list n) mask (S.bits_value bs) in
+    (hash_tree_root-progressive_bit_list (P.Option-some-con n) (E.bit_array bs)
+        (C.ble_true _ n (rw (bools_length bs) (let e : length bs ≤ n = omega only few in e)))
+        ∙ mixed_pure sha _ _ (S.length_chunk (length bs)) (root t) word top (root_byte_root t t32) (S.length_chunk_byte_root (length bs))
+        ∙ ap (λ tr. rooted (root tr)) (sym built),
+     subst (λ tr. S.Root32Tree tr) (sym built) (t32, S.length_chunk_byte_root (length bs)))
+
+free_boolean : PairIsSha → (ν : E.Naming) (b : Bool) → Free ν S.boolean (S.truth b)
+free_boolean sha ν b = (root_boolean sha ν b, S.build_tree_32 S.boolean (S.truth b) false [] tt (tt, (tt, omega)))
+
+free_unsigned : PairIsSha → (ν : E.Naming) (n : ℕ) (v : S.Value) → Widths (S.unsigned n) → S.NativeValue v → S.ValueBytes v → fits (S.unsigned n) v ≡ true →
+    Free ν (S.unsigned n) v
+free_unsigned sha ν n v wd nv vb fit =
+    let wrote = (one_written ν (S.unsigned n) n (refl, refl, refl, refl) (width_cases n wd) v nv vb fit).0 in
+    (step_unsigned sha ν n v nv vb wrote, S.build_tree_32 (S.unsigned n) v false [] vb wrote)
+
+free_vector : PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → FreeRoots ν e → C.Shared e → S.Valid e → Widths e → (vs : S.Value) → Plain vs →
+    S.value_count vs ≡ n → every (fits e) vs ≡ true → Free ν (S.vector_of e n) (S.sequence vs)
+free_vector sha ν e n one se va wd vs pl count fit =
+    let p = S.vector_of e n in
+    let all : (j : ℕ) → j < 0 + S.value_count vs → S.child p j ≡ some e = λ j below. grind only (below, count) in
+    let sized : P.List-length {0} {α = Value} (E.embeds vs) ≡ n = C.embeds_length vs ∙ count in
+    elim (bool_cases (S.basic e))
+      [ inl basic ↦
+          let found = basic_at ν e basic wd in let w = found.0 in let at = found.1 in
+          let pk = packed_free sha ν p e w n omega se at found.2 vs (λ j l. all j (omega only l)) (omega only count) pl.0 pl.1 fit in
+          let tree = basic_vector_tree e n w vs basic at.2
+              ∙ ap (λ b. reduce_nodes (S.chunk_roots b) ((n + (32 / w - 1)) / (32 / w))) (vector_wire e n w vs at.2 count) in
+          (hash_tree_root-vector_basic (E.desc ν e) at.0 n (E.embeds vs) sized ∙ pk.0 ∙ ap (λ t. rooted (root t)) (sym tree),
+           subst (λ t. S.Root32Tree t) (sym tree) (reduced_32 (S.chunk_roots (S.payload (wires e vs))) ((n + (32 / w - 1)) / (32 / w)) pk.3))
+      | inr composite ↦
+          let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+          let row = each_free ν p e omega one se va wd 0 vs all pl fit P.List-nil-con in
+          let tree = vector_tree e n vs composite in
+          (hash_tree_root-vector_composite (E.desc ν e) (composite_desc ν e se va composite) n (E.embeds vs) sized
+              ∙ ap (λ got. each_bounded got n) row.0
+              ∙ bounded_tree sha nodes n row.1 (omega only (row.2, count))
+              ∙ ap (λ t. rooted (root t)) (sym tree),
+           subst (λ t. S.Root32Tree t) (sym tree) (reduced_32 nodes n row.1)) ]
+
+free_list : PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → FreeRoots ν e → C.Shared e → S.Valid e → Widths e → (vs : S.Value) → Plain vs →
+    S.value_count vs < suc n → S.value_count vs < 2 ^ 64 → every (fits e) vs ≡ true → Free ν (S.list_of e n) (S.sequence vs)
+free_list sha ν e n one se va wd vs pl few small fit =
+    let p = S.list_of e n in
+    let all : (j : ℕ) → j < 0 + S.value_count vs → S.child p j ≡ some e = λ j below. grind only (below, few) in
+    let count = C.embeds_length vs in
+    let within = le_in (rw (count) (let le : S.value_count vs ≤ n = omega only few in le)) in
+    let word = ap length_word count ∙ length_word_chunk (S.value_count vs) small in
+    let mixed_in = S.length_chunk_byte_root (S.value_count vs) in
+    elim (bool_cases (S.basic e))
+      [ inl basic ↦
+          let found = basic_at ν e basic wd in let w = found.0 in let at = found.1 in
+          let pk = packed_free sha ν p e w n omega se at found.2 vs (λ j l. all j (omega only l)) few pl.0 pl.1 fit in
+          let cap = (n + (32 / w - 1)) / (32 / w) in
+          let nodes = S.chunk_roots (S.payload (wires e vs)) in
+          let t = reduce_nodes nodes cap in
+          let t32 = reduced_32 nodes cap pk.3 in
+          let items = chunks_for_bytes (Nat-mul n (Desc-item_length (E.desc ν e))) in
+          let tree = basic_list_tree e n w vs basic at.2
+              ∙ ap (λ b. S.mix_node (reduce_nodes (S.chunk_roots b) cap) (S.value_count vs)) (list_wire e n w vs at.2 few) in
+          (hash_tree_root-list_basic (E.desc ν e) at.0 n (E.embeds vs) within
+              ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (length_word (P.List-length {0} {α = Value} (E.embeds vs)))
+                  (λ word'. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (pk.1 k)
+                      (λ parts. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray}
+                          (merkleize_bounded_unchecked (pack_elements parts) (P.Option-some-con items))
+                          (λ top'. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in top' word')))))
+              ∙ mixed sha _ _ (S.length_chunk (S.value_count vs)) (root t) word
+                  (sym (ap (λ got. basic_bounded got items) pk.1) ∙ pk.0) (root_byte_root t t32) mixed_in
+              ∙ ap (λ tr. rooted (root tr)) (sym tree),
+           subst (λ tr. S.Root32Tree tr) (sym tree) (t32, mixed_in))
+      | inr composite ↦
+          let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+          let row = each_free ν p e omega one se va wd 0 vs all pl fit P.List-nil-con in
+          let t = reduce_nodes nodes n in
+          let t32 = reduced_32 nodes n row.1 in
+          let top = bounded_tree sha nodes n row.1 (omega only (row.2, few)) in
+          let tree = list_tree e n vs composite in
+          (hash_tree_root-list_composite (E.desc ν e) (composite_desc ν e se va composite) n (E.embeds vs) within
+              ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (length_word (P.List-length {0} {α = Value} (E.embeds vs)))
+                  (λ word'. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (row.0 k)
+                      (λ found. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray}
+                          (merkleize_bounded_unchecked (P.List-to_array {0} {α = ByteArray} found) (P.Option-some-con n))
+                          (λ top'. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in top' word')))))
+              ∙ mixed sha _ _ (S.length_chunk (S.value_count vs)) (root t) word top (root_byte_root t t32) mixed_in
+              ∙ ap (λ tr. rooted (root tr)) (sym tree),
+           subst (λ tr. S.Root32Tree tr) (sym tree) (t32, mixed_in)) ]
+
+-- The nodes that `count` elements of a basic width fill are numbered in 64 bits when the elements are.
+nodes_few : (w count : ℕ) → Width w → count < 2 ^ 64 → S.chunk_count (count * w) < 2 ^ 64
+nodes_few w count (inl e) small = rw (e) omega
+nodes_few w count (inr (inl e)) small = rw (e) omega
+nodes_few w count (inr (inr (inl e))) small = rw (e) omega
+nodes_few w count (inr (inr (inr (inl e)))) small = rw (e) omega
+nodes_few w count (inr (inr (inr (inr (inl e))))) small = rw (e) omega
+nodes_few w count (inr (inr (inr (inr (inr e))))) small = rw (e) omega
+
+free_progressive_list : PairIsSha → (ν : E.Naming) (e : S.Schema) (n : ℕ) → FreeRoots ν e → C.Shared e → S.Valid e → Widths e → (vs : S.Value) → Plain vs →
+    S.value_count vs < suc n → S.value_count vs < 2 ^ 64 → every (fits e) vs ≡ true → Free ν (S.progressive_of (S.list_of e n) []) (S.sequence vs)
+free_progressive_list sha ν e n one se va wd vs pl few small fit =
+    let p = S.list_of e n in
+    let all : (j : ℕ) → j < 0 + S.value_count vs → S.child p j ≡ some e = λ j below. grind only (below, few) in
+    let count = C.embeds_length vs in
+    let within = C.ble_true _ n (rw (count) (let le : S.value_count vs ≤ n = omega only few in le)) in
+    let word = ap length_word count ∙ length_word_chunk (S.value_count vs) small in
+    let mixed_in = S.length_chunk_byte_root (S.value_count vs) in
+    elim (bool_cases (S.basic e))
+      [ inl basic ↦
+          let found = basic_at ν e basic wd in let w = found.0 in let at = found.1 in
+          let pk = packed_free sha ν p e w n omega se at found.2 vs (λ j l. all j (omega only l)) few pl.0 pl.1 fit in
+          let b = S.payload (wires e vs) in
+          let nodes = S.chunk_roots b in
+          let t = S.progressive 0 nodes in
+          let t32 = spine_32 33 0 nodes pk.3 in
+          let few_nodes : length nodes < 2 ^ 64 = omega only (S.chunks_len b (S.chunk_count (length b)), ap S.chunk_count pk.2, nodes_few w (S.value_count vs) found.2 small) in
+          let top : merkleize_progressive_unchecked (pack_elements (C.ml_parts (wires e vs))).to_list 0 ≡ bytes (root t) =
+              ap (λ a. merkleize_progressive_unchecked a.to_list 0) (pack_elements_chunks (wires e vs) ∙ pack_bytes_chunks b)
+              ∙ progressive_root sha nodes pk.3 few_nodes in
+          let tree = progressive_inner p [] (S.sequence vs) ∙ progressive_basic_tree e n w vs basic at.2
+              ∙ ap (λ b. S.mix_node (S.progressive 0 (S.chunk_roots b)) (S.value_count vs)) (list_wire e n w vs at.2 few) in
+          (hash_tree_root-progressive_list_basic (E.desc ν e) at.0 (P.Option-some-con n) (E.embeds vs) within
+              ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (length_word (P.List-length {0} {α = Value} (E.embeds vs)))
+                  (λ word'. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (pk.1 k)
+                      (λ parts. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in (merkleize_progressive_unchecked (pack_elements parts).to_list 0) word'))))
+              ∙ mixed_pure sha _ _ (S.length_chunk (S.value_count vs)) (root t) word top (root_byte_root t t32) mixed_in
+              ∙ ap (λ tr. rooted (root tr)) (sym tree),
+           subst (λ tr. S.Root32Tree tr) (sym tree) (t32, mixed_in))
+      | inr composite ↦
+          let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+          let row = each_free ν p e omega one se va wd 0 vs all pl fit P.List-nil-con in
+          let t = S.progressive 0 nodes in
+          let t32 = spine_32 33 0 nodes row.1 in
+          let top = progressive_root sha nodes row.1 (omega only (row.2, small)) in
+          let tree = progressive_inner p [] (S.sequence vs) ∙ progressive_list_tree e n vs composite in
+          (hash_tree_root-progressive_list_composite (E.desc ν e) (composite_desc ν e se va composite) (P.Option-some-con n) (E.embeds vs) within
+              ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (length_word (P.List-length {0} {α = Value} (E.embeds vs)))
+                  (λ word'. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (row.0 k)
+                      (λ found. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in (merkleize_progressive_unchecked found 0) word'))))
+              ∙ mixed_pure sha _ _ (S.length_chunk (S.value_count vs)) (root t) word top (root_byte_root t t32) mixed_in
+              ∙ ap (λ tr. rooted (root tr)) (sym tree),
+           subst (λ tr. S.Root32Tree tr) (sym tree) (t32, mixed_in)) ]
+
+free_container : PairIsSha → (ν : E.Naming) (ss : S.Schema) → FieldFree ν ss → C.Shape true ss → S.Valid ss → Widths ss → (vs : S.Value) → Plain vs →
+    fits_fields ss vs ≡ true → Free ν (S.container ss) (S.sequence vs)
+free_container sha ν ss fr sh va wd vs pl fit =
+    let p = S.container ss in
+    let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+    let link : (j : ℕ) → S.child p (0 + j) ≡ S.member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (S.child p) e in
+    let row = fields_free ν p ss fr sh va wd 0 vs link pl fit P.List-nil-con in
+    let paired : P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} (E.descs ν ss) ≡ P.List-length {0} {α = Value} (E.embeds vs) =
+        descs_length ν ss sh ∙ sym row.1 ∙ sym (C.embeds_length vs) in
+    let cap : P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} (E.descs ν ss) ≡ S.value_count vs = descs_length ν ss sh ∙ sym row.1 in
+    (hash_tree_root-container (ν (S.field_count ss)) (E.descs ν ss) (E.embeds vs) paired
+        ∙ (λ k. then_bounded (row.0.0 k) (cap k))
+        ∙ bounded_tree sha nodes (S.value_count vs) row.0.1 (omega only (row.0.2)),
+     reduced_32 nodes (S.value_count vs) row.0.1)
+
+free_progressive_container : PairIsSha → (ν : E.Naming) (ss : S.Schema) (mask : List Bool) → FieldFree ν ss → C.Shape true ss → S.Valid ss → Widths ss →
+    S.Mask mask (S.field_count ss) → (vs : S.Value) → Plain vs → fits_fields ss vs ≡ true → Free ν (S.progressive_of (S.container ss) mask) (S.sequence vs)
+free_progressive_container sha ν ss mask fr sh va wd legal vs pl fit =
+    let p = S.container ss in
+    let nodes = S.child_nodes (S.smaller_trees p) p 0 vs in
+    let ps = S.positions mask nodes in
+    let t = S.progressive 0 ps in
+    let w = S.chunk_at (S.pack_bits mask false) 0 in
+    let link : (j : ℕ) → S.child p (0 + j) ≡ S.member_at ss j = λ j. let e : 0 + j ≡ j = omega in ap (S.child p) e in
+    let row = fields_free ν p ss fr sh va wd 0 vs link pl fit P.List-nil-con in
+    let paired : P.List-length {0} {α = EthLib-Serialization-Ssz-Desc} (E.descs ν ss) ≡ P.List-length {0} {α = Value} (E.embeds vs) =
+        descs_length ν ss sh ∙ sym row.1 ∙ sym (C.embeds_length vs) in
+    let slots = layout_ok mask (E.descs ν ss) (E.embeds vs) paired (legal.3 ∙ sym (descs_length ν ss sh)) in
+    let found = slots_free ν p mask ss fr sh va wd 0 vs link pl fit legal.3 P.List-nil-con in
+    let r32 = S.positions_32 mask nodes row.0.1 in
+    let top = progressive_root sha ps r32 (omega only (positions_len mask nodes, legal.1)) in
+    let t32 = spine_32 33 0 ps r32 in
+    let bw = S.chunk_at_byte_root (S.pack_bits mask false) 0 (S.bytes_pack_bits mask false) in
+    let tree = progressive_inner p mask (S.sequence vs) ∙ masked_container_tree ss vs mask (some_bits mask legal.0) in
+    (hash_tree_root-progressive_container (E.ml_bools mask) (E.placed_names mask (ν (length mask))) (E.descs ν ss) (E.embeds vs)
+        ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} Place} {β = ByteArray} (slots k)
+            (λ placed'. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (active_fields_word (E.ml_bools mask))
+                (λ word. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (slot_loop placed' P.List-nil-con)
+                    (λ got. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in (merkleize_progressive_unchecked got 0) word)))))
+        ∙ (λ k. X.Except-bind {0, 0, 0} {ε = Err} {α = ByteArray} {β = ByteArray} (active_fields_word (E.ml_bools mask))
+                (λ word. X.Except-bind {0, 0, 0} {ε = Err} {α = P.List {0} ByteArray} {β = ByteArray} (found k)
+                    (λ got. X.Except-pure {0, 0} {ε = Err} {α = ByteArray} (mix_in (merkleize_progressive_unchecked got 0) word))))
+        ∙ mixed_pure sha _ _ w (root t) (active_word mask legal.1) top (root_byte_root t t32) bw
+        ∙ ap (λ tr. rooted (root tr)) (sym tree),
+     subst (λ tr. S.Root32Tree tr) (sym tree) (t32, bw))
+
+-- The option that a selector picks, and what the chain says of it.
+picked_free : (ν : E.Naming) (ss : S.Schema) (tag : ℕ) (s : S.Schema) → FieldFree ν ss → S.select ss tag ≡ some s → FreeRoots ν s
+picked_free ν (S.field t u rest) tag s fr hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split
+      [ inl same ↦ subst (λ x. FreeRoots ν x) (schema_some_inj u s (grind only (hit, same))) fr.0
+      | inr other ↦ picked_free ν rest tag s fr.1 (grind only (hit, other)) ]
+picked_free ν ss tag s fr hit = absurd (grind (hit))
+
+picked_valid : (ss : S.Schema) (tag : ℕ) (s : S.Schema) → S.Valid ss → S.select ss tag ≡ some s → S.Valid s
+picked_valid (S.field t u rest) tag s va hit =
+    let split : (t ≡ tag) ⊎ (t ≢ tag) = omega in
+    elim split
+      [ inl same ↦ subst (λ x. S.Valid x) (schema_some_inj u s (grind only (hit, same))) va.0
+      | inr other ↦ picked_valid rest tag s va.1 (grind only (hit, other)) ]
+picked_valid ss tag s va hit = absurd (grind (hit))
+
+free_union : PairIsSha → (ν : E.Naming) (ss : S.Schema) → FieldFree ν ss → S.NativeSchema ss → C.Shape true ss → S.Valid (S.compatible_union ss) → Widths ss →
+    (tag : ℕ) (v : S.Value) → Plain v → fits_option ss tag v ≡ true → Free ν (S.compatible_union ss) (S.compat_selected tag v)
+free_union sha ν ss fr native sh va wd tag v pl fit = at (S.select ss tag) refl
+  where
+    at : (o : Option S.Schema) → S.select ss tag ≡ o → Free ν (S.compatible_union ss) (S.compat_selected tag v)
+    at none miss = absurd (C.true_ne_false (sym fit ∙ option_fits ss tag v ∙ ap (λ o. elim o as (λ _. Bool) [ none ↦ false | some s ↦ fits s v ]) miss))
+    at (some s) hit =
+        let p = S.compatible_union ss in
+        let fit' : fits s v ≡ true = sym (option_fits ss tag v ∙ ap (λ o. elim o as (λ _. Bool) [ none ↦ false | some s ↦ fits s v ]) hit) ∙ fit in
+        let facts = select_facts ss tag s (replicate 128 false) sh native wd va.2 va.3 hit in
+        let one = picked_free ν ss tag s fr hit facts.0 (picked_valid ss tag s va.1 hit) facts.2 v pl fit' in
+        let br = root_byte_root (S.build_tree s v false []) one.1 in
+        let lt : S.schema_size s < S.schema_size p = omega only (S.selected_smaller ss tag s hit) in
+        let tree : tree_of p (S.compat_selected tag v) ≡ S.mix_node (S.build_tree s v false []) tag =
+            ap (λ o. elim o as (λ _. Tree) [ none ↦ S.padded 0 | some x ↦ S.mix_node (S.smaller_trees p x v false []) tag ]) hit
+            ∙ ap (λ f. S.mix_node (f v false []) tag) (S.tree_child p s lt) in
+        (ap (λ d. hash_tree_root d (Value-union tag (E.embed v))) (E.compat_desc_chain ν ss)
+            ∙ root_compatible_at sha (E.desc ν) ss tag s v hit facts.3 facts.4 one.0 br,
+         subst (λ tr. S.Root32Tree tr) (sym tree) (one.1, S.length_chunk_byte_root tag))
+
+mutual
+  free : PairIsSha → (ν : E.Naming) (s : S.Schema) → S.NativeSchema s → FreeRoots ν s
+  free sha ν S.boolean native sh va wd (S.truth b) pl fit = free_boolean sha ν b
+  free sha ν (S.unsigned n) native sh va wd v pl fit = free_unsigned sha ν n v wd pl.0 pl.1 fit
+  free sha ν (S.byte_vector n) native sh va wd (S.octets bs) pl fit = free_byte_vector sha ν n bs pl.1 (grind (fit))
+  free sha ν (S.byte_list n) native sh va wd (S.octets bs) pl fit = free_byte_list sha ν n bs pl.1 (grind (fit)) pl.2
+  free sha ν (S.bit_vector n) native sh va wd (S.bits_value bs) pl fit = free_bit_vector sha ν n bs (grind (fit))
+  free sha ν (S.bit_list n) native sh va wd (S.bits_value bs) pl fit = free_bit_list sha ν n bs (grind (fit)) pl.2
+  free sha ν (S.vector_of e n) native sh va wd (S.sequence vs) pl fit =
+      let parts = both_true (eqb (S.value_count vs) n) (every (fits e) vs) fit in
+      free_vector sha ν e n (free sha ν e native.1) sh va.1 wd vs (pl.0, pl.1, pl.2.1) (grind (parts.0)) parts.1
+  free sha ν (S.list_of e n) native sh va wd (S.sequence vs) pl fit =
+      let parts = both_true (leb (S.value_count vs) n) (every (fits e) vs) fit in
+      free_list sha ν e n (free sha ν e native.1) sh va.0 wd vs (pl.0, pl.1, pl.2.1) (grind (parts.0)) pl.2.0 parts.1
+  free sha ν (S.container ss) native sh va wd (S.sequence vs) pl fit =
+      free_container sha ν ss (free_fields sha ν ss native.1) sh va.1 wd vs (pl.0, pl.1, pl.2.1) fit
+  free sha ν (S.progressive_of (S.byte_list _) mask) native sh va wd v pl fit = absurd sh
+  free sha ν (S.progressive_of (S.bit_list n) mask) native sh va wd (S.bits_value bs) pl fit = free_progressive_bits sha ν n mask bs (grind (fit)) pl.2
+  free sha ν (S.progressive_of (S.list_of e n) mask) native sh va wd (S.sequence vs) pl fit =
+      let parts = both_true (leb (S.value_count vs) n) (every (fits e) vs) fit in
+      subst (λ m. Free ν (S.progressive_of (S.list_of e n) m) (S.sequence vs)) (sym va.0)
+          (free_progressive_list sha ν e n (free sha ν e native.1) sh va.1.0 wd vs (pl.0, pl.1, pl.2.1) (grind (parts.0)) pl.2.0 parts.1)
+  free sha ν (S.progressive_of (S.container ss) mask) native sh va wd (S.sequence vs) pl fit =
+      free_progressive_container sha ν ss mask (free_fields sha ν ss native.1) sh va.1.1 wd va.0 vs (pl.0, pl.1, pl.2.1) fit
+  free sha ν (S.compatible_union ss) native sh va wd (S.compat_selected tag v) pl fit =
+      free_union sha ν ss (free_fields sha ν ss native) native sh va wd tag v pl fit
+  free sha ν s native sh va wd v pl fit = absurd (grind (sh, va, fit))
+
+  free_fields : PairIsSha → (ν : E.Naming) (ss : S.Schema) → S.NativeSchema ss → FieldFree ν ss
+  free_fields sha ν (S.field t s rest) native = (free sha ν s native.1, free_fields sha ν rest native.2)
+  free_fields sha ν ss native = grind
+
+-- Item 1 again, for every value that fits its type: EthLib's `hashTreeRoot` answers with the root of our tree, whether
+-- or not the value is short enough to serialize.
+pub free_roots : PairIsSha → (ν : E.Naming) (s : S.Schema) (v : S.Value) → C.Shared s → S.NativeSchema s → S.Valid s → Widths s →
+    S.NativeValue v → S.ValueBytes v → Counted v → fits s v ≡ true → RootAgrees ν s v
+free_roots sha ν s v sh native va wd nv vb ct fit = (free sha ν s native sh va wd v (nv, vb, ct) fit).0
+
+-- And it is 32 bytes (EthLib's `hashTreeRoot_total`).
+pub free_root_32 : PairIsSha → (s : S.Schema) (v : S.Value) → C.Shared s → S.NativeSchema s → S.Valid s → Widths s →
+    S.NativeValue v → S.ValueBytes v → Counted v → fits s v ≡ true → ByteRoot (root (tree_of s v))
+free_root_32 sha s v sh native va wd nv vb ct fit =
+    root_byte_root (tree_of s v) (free sha (λ n. P.List-nil-con) s native sh va wd v (nv, vb, ct) fit).1
