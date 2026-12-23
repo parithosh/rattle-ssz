@@ -208,20 +208,20 @@ the loops to the mathematical recurrences.
   [specs/CompatLaws.antt](../specs/CompatLaws.antt)). A legacy union is
   compatible only with itself, option for option. Compatible unions have no
   default.
-- [The forks' constructors](../src/forks.rt) produce, from Deneb to Gloas and for
-  both presets, every container of
+- [The forks' constructors](../src/forks.rt) produce, from phase0 to Gloas and
+  for both presets, every container of
   [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0)
   that has `ssz_static` fixtures: blocks and states, what validators sign, what
   the network carries (sidecars, columns, aggregates), and the light client's
   types. They also produce the blinded blocks and the builder API's types of
   [builder-specs](https://github.com/ethereum/builder-specs) at 441cb56.
-  Phase0, Altair, Bellatrix and Capella have blocks and states only. Of the 91
-  types these hold, 21 differ from Deneb's; the others are Deneb's own, under
-  their fork's name.
+  Of the 152 containers of phase0, Altair, Bellatrix and Capella, 41 differ from
+  Deneb's; the others are Deneb's own, under their fork's name. The builder
+  types are Deneb's to Gloas's only.
   [The extractor](../tools/forks.py) reads both; its translation is trusted. A
   progressive list without a limit takes `usize::MAX`.
-  `tools/check-forks.sh` runs 41,900 fixtures over both presets, byte for byte
-  and with their expected roots: 326 containers, and 19 bare lists that Gloas
+  `tools/check-forks.sh` runs 49,708 fixtures over both presets, byte for byte
+  and with their expected roots: 387 containers, and 19 bare lists that Gloas
   adds. They go through the native structs, the borrowed views, and the packed
   and recursive paths. 86 of them, lists one item past their limit, must be
   refused. No fixture holds a builder type. A blinded block has the full

@@ -15,7 +15,103 @@ use super::{list_size, write_list, read_list, list_root, basic_list_root, vector
 use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
 use super::{checked_list_size, write_checked_list, read_checked_list, checked_list_root, native_checked_items};
 use super::{native_items, native_var_items};
-pub use super::deneb::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, SyncAggregate, Fork, Validator, SyncCommittee};
+pub use super::deneb::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, SyncAggregate, Fork, Validator, SyncCommittee, ForkData, SigningData, DepositMessage, Eth1Block, AggregateAndProof, SignedAggregateAndProof, SyncCommitteeMessage, SyncCommitteeContribution, ContributionAndProof, SignedContributionAndProof, SyncAggregatorSelectionData};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightClientHeader {
+    pub beacon: BeaconBlockHeader,
+}
+
+impl core::marker::Model for LightClientHeader {
+    ghost Value = { specs.Value };
+    ghost LightClientHeader = { λ beacon. specs.sequence (specs.values [ beacon ]) };
+}
+
+impl Fixed for LightClientHeader {
+    ghost schema = { Forks.altair_LightClientHeader false };
+    ghost value = { λ it. it };
+    ghost width = { 112 };
+
+    #[total]
+    fn width() -> usize { 112 }
+
+    #[total]
+    fn read(bytes: &[u8]) -> Result<LightClientHeader, Error> {
+        LightClientHeader::ssz_decode(bytes)
+    }
+
+    #[total]
+    fn write(&self, out: &mut Vec<u8>) {
+        self.valid();
+        let mut buf = [0u8; 112];
+        self.put(&mut buf);
+        crate::append_bytes(out, &buf);
+    }
+
+    #[total]
+    fn plan(&self, plan: &mut Plan) -> Ref {
+        let r0 = self.beacon.plan(plan);
+        plan.reduce(&[r0], 1)
+    }
+
+    #[total]
+    fn put(&self, out: &mut [u8]) {
+        self.beacon.put(out);
+    }
+
+    #[total]
+    fn root(&self) -> Root {
+        merkle(&[self.beacon.root()], 0)
+    }
+
+    #[total]
+    fn valid(&self) {
+        self.beacon.valid();
+    }
+}
+
+impl LightClientHeader {
+    #[total]
+    pub fn ssz_decode(bytes: &[u8]) -> Result<LightClientHeader, Error>
+        ensures { let r = specs.read_value (Forks.altair_LightClientHeader false) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() != 112 { return Err(Error::Length); }
+        let x0 = bytes;
+        let beacon = match <BeaconBlockHeader as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        Ok(LightClientHeader { beacon })
+    }
+
+    #[total]
+    pub fn ssz_encode(&self) -> Vec<u8>
+        ensures { let w = specs.write_value (Forks.altair_LightClientHeader false) self.now in w.0 × (result ≡ w.1) }
+    {
+        let mut out = Vec::with_capacity(112);
+        self.write(&mut out);
+        out
+    }
+
+    /// The same bytes, added to the end of `out`.
+    #[total]
+    pub fn ssz_append(&self, out: &mut Vec<u8>)
+        ensures { let w = specs.write_value (Forks.altair_LightClientHeader false) self.now in w.0 × (out.new ≡ out.old ++ w.1) }
+    {
+        self.write(out);
+    }
+
+    #[total]
+    pub fn hash_tree_root(&self) -> Root
+        ensures { result ≡ specs.root (specs.build_tree (Forks.altair_LightClientHeader false) self.now false []) }
+    {
+        self.root()
+    }
+
+    #[total]
+    pub fn to_value(&self) -> Value
+        ensures { result ≡ self.now }
+    {
+        Value::Sequence(vec![self.beacon.to_value()])
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BeaconBlockBody {
@@ -726,6 +822,629 @@ impl BeaconState {
     #[total]
     pub fn hash_tree_root(&self, minimal: bool) -> Result<Root, Error>
         ensures { let writes = (specs.write_value (Forks.altair_BeaconState minimal) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Forks.altair_BeaconState minimal) self.now false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut plan = start(n);
+        let r = self.plan_at(minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightClientBootstrap {
+    pub header: LightClientHeader,
+    pub current_sync_committee: SyncCommittee,
+    pub current_sync_committee_branch: Vec<[u8; 32]>,
+}
+
+impl core::marker::Model for LightClientBootstrap {
+    ghost Value = { specs.Value };
+    ghost LightClientBootstrap = { λ header current_sync_committee current_sync_committee_branch. specs.sequence (specs.values [ header, current_sync_committee, specs.sequence (specs.values (map (λ x. specs.octets x) current_sync_committee_branch)) ]) };
+}
+
+impl LightClientBootstrap {
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientBootstrap minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        self.header.valid();
+        let n1 = match self.current_sync_committee.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        if n1 != pick(minimal, 1584, 24624) { return Err(Error::Length); }
+        let n2 = match vector_size(&self.current_sync_committee_branch, 5) { Ok(n) => n, Err(e) => return Err(e) };
+        if n2 != 160 { return Err(Error::Length); }
+        Ok(pick(minimal, 1856, 24896))
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (Forks.altair_LightClientBootstrap minimal) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (Forks.altair_LightClientBootstrap minimal) self.now).1 }
+    {
+        self.header.write(out);
+        self.current_sync_committee.write_at(minimal, out);
+        write_vector_bytes(&self.current_sync_committee_branch, 5, out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<LightClientBootstrap, Error>
+        ensures { let r = specs.read_value (Forks.altair_LightClientBootstrap minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        let widths = [Some(112), Some(pick(minimal, 1584, 24624)), Some(160)];
+        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
+        if parts.len() != 3 { return Err(Error::Length); }
+        let (x0, rest) = parts.split_first().unwrap();
+        let (x1, rest) = rest.split_first().unwrap();
+        let (x2, _) = rest.split_first().unwrap();
+        prove! { (specs.read_value (Forks.altair_LightClientBootstrap minimal) bytes.now).0 → (specs.read_value (Forks.altair_LightClientHeader minimal) x0.now.now).0 × (specs.read_value (specs.deneb_SyncCommittee minimal) x1.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) 5) x2.now.now).0 };
+        let header = match <LightClientHeader as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let current_sync_committee = match SyncCommittee::read_at(x1, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let current_sync_committee_branch = match read_vector_bytes(x2, 5) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { let r = specs.read_value (Forks.altair_LightClientBootstrap minimal) bytes.now in r.0 × (specs.sequence (specs.values [ header, current_sync_committee, specs.sequence (specs.values (map (λ x. specs.octets x) current_sync_committee_branch)) ]) ≡ r.1) };
+        Ok(LightClientBootstrap { header, current_sync_committee, current_sync_committee_branch })
+    }
+
+    /// The value as a node in a plan of hashes, when it writes.
+    #[total]
+    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (Forks.altair_LightClientBootstrap minimal) self.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (Forks.altair_LightClientBootstrap minimal) self.now false [])) }
+    {
+        let r0 = self.header.plan(plan);
+        let r1 = self.current_sync_committee.plan_at(minimal, plan);
+        let r2 = plan_vector(&self.current_sync_committee_branch, 5, plan);
+        plan.reduce(&[r0, r1, r2], 3)
+    }
+
+    /// Nothing at run time: the value reads back as itself.
+    #[total]
+    pub(crate) fn native_at(&self)
+        ensures { specs.NativeValue self.now }
+    {
+        self.header.valid();
+        self.current_sync_committee.native_at();
+        native_items(&self.current_sync_committee_branch);
+    }
+
+    /// The SSZ bytes of the value, if it has them.
+    #[total]
+    pub fn ssz_encode(&self, minimal: bool) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientBootstrap minimal) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(n);
+        self.write_at(minimal, &mut out);
+        Ok(out)
+    }
+
+    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.
+    #[total]
+    pub fn ssz_append(&self, minimal: bool, out: &mut Vec<u8>) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientBootstrap minimal) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }
+    {
+        match self.size_at(minimal) { Ok(n) => out.reserve(n), Err(e) => return Err(e) }
+        self.write_at(minimal, out);
+        Ok(())
+    }
+
+    /// The value whose SSZ bytes these are, if they are one.
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<LightClientBootstrap, Error>
+        ensures { let r = specs.read_value (Forks.altair_LightClientBootstrap minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        LightClientBootstrap::read_at(bytes, minimal)
+    }
+
+    /// The hash tree root of the value, if it has one.
+    #[total]
+    pub fn hash_tree_root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (Forks.altair_LightClientBootstrap minimal) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Forks.altair_LightClientBootstrap minimal) self.now false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut plan = start(n);
+        let r = self.plan_at(minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightClientUpdate {
+    pub attested_header: LightClientHeader,
+    pub next_sync_committee: SyncCommittee,
+    pub next_sync_committee_branch: Vec<[u8; 32]>,
+    pub finalized_header: LightClientHeader,
+    pub finality_branch: Vec<[u8; 32]>,
+    pub sync_aggregate: SyncAggregate,
+    pub signature_slot: u64,
+}
+
+impl core::marker::Model for LightClientUpdate {
+    ghost Value = { specs.Value };
+    ghost LightClientUpdate = { λ attested_header next_sync_committee next_sync_committee_branch finalized_header finality_branch sync_aggregate signature_slot. specs.sequence (specs.values [ attested_header, next_sync_committee, specs.sequence (specs.values (map (λ x. specs.octets x) next_sync_committee_branch)), finalized_header, specs.sequence (specs.values (map (λ x. specs.octets x) finality_branch)), sync_aggregate, specs.number 8 signature_slot ]) };
+}
+
+impl LightClientUpdate {
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientUpdate minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        self.attested_header.valid();
+        let n1 = match self.next_sync_committee.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        if n1 != pick(minimal, 1584, 24624) { return Err(Error::Length); }
+        let n2 = match vector_size(&self.next_sync_committee_branch, 5) { Ok(n) => n, Err(e) => return Err(e) };
+        if n2 != 160 { return Err(Error::Length); }
+        self.finalized_header.valid();
+        let n4 = match vector_size(&self.finality_branch, 6) { Ok(n) => n, Err(e) => return Err(e) };
+        if n4 != 192 { return Err(Error::Length); }
+        let n5 = match self.sync_aggregate.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        if n5 != pick(minimal, 100, 160) { return Err(Error::Length); }
+        self.signature_slot.valid();
+        Ok(pick(minimal, 2268, 25368))
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (Forks.altair_LightClientUpdate minimal) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (Forks.altair_LightClientUpdate minimal) self.now).1 }
+    {
+        self.attested_header.write(out);
+        self.next_sync_committee.write_at(minimal, out);
+        write_vector_bytes(&self.next_sync_committee_branch, 5, out);
+        self.finalized_header.write(out);
+        write_vector_bytes(&self.finality_branch, 6, out);
+        self.sync_aggregate.write_at(minimal, out);
+        self.signature_slot.write(out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<LightClientUpdate, Error>
+        ensures { let r = specs.read_value (Forks.altair_LightClientUpdate minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        let widths = [Some(112), Some(pick(minimal, 1584, 24624)), Some(160), Some(112), Some(192), Some(pick(minimal, 100, 160)), Some(8)];
+        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
+        if parts.len() != 7 { return Err(Error::Length); }
+        let (x0, rest) = parts.split_first().unwrap();
+        let (x1, rest) = rest.split_first().unwrap();
+        let (x2, rest) = rest.split_first().unwrap();
+        let (x3, rest) = rest.split_first().unwrap();
+        let (x4, rest) = rest.split_first().unwrap();
+        let (x5, rest) = rest.split_first().unwrap();
+        let (x6, _) = rest.split_first().unwrap();
+        prove! { (specs.read_value (Forks.altair_LightClientUpdate minimal) bytes.now).0 → (specs.read_value (Forks.altair_LightClientHeader minimal) x0.now.now).0 × (specs.read_value (specs.deneb_SyncCommittee minimal) x1.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) 5) x2.now.now).0 × (specs.read_value (Forks.altair_LightClientHeader minimal) x3.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) 6) x4.now.now).0 × (specs.read_value (specs.deneb_SyncAggregate minimal) x5.now.now).0 × (specs.read_value (specs.unsigned 8) x6.now.now).0 };
+        let attested_header = match <LightClientHeader as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let next_sync_committee = match SyncCommittee::read_at(x1, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let next_sync_committee_branch = match read_vector_bytes(x2, 5) { Ok(v) => v, Err(e) => return Err(e) };
+        let finalized_header = match <LightClientHeader as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
+        let finality_branch = match read_vector_bytes(x4, 6) { Ok(v) => v, Err(e) => return Err(e) };
+        let sync_aggregate = match SyncAggregate::read_at(x5, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let signature_slot = match <u64 as Fixed>::read(x6) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { let r = specs.read_value (Forks.altair_LightClientUpdate minimal) bytes.now in r.0 × (specs.sequence (specs.values [ attested_header, next_sync_committee, specs.sequence (specs.values (map (λ x. specs.octets x) next_sync_committee_branch)), finalized_header, specs.sequence (specs.values (map (λ x. specs.octets x) finality_branch)), sync_aggregate, specs.number 8 signature_slot ]) ≡ r.1) };
+        Ok(LightClientUpdate { attested_header, next_sync_committee, next_sync_committee_branch, finalized_header, finality_branch, sync_aggregate, signature_slot })
+    }
+
+    /// The value as a node in a plan of hashes, when it writes.
+    #[total]
+    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (Forks.altair_LightClientUpdate minimal) self.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (Forks.altair_LightClientUpdate minimal) self.now false [])) }
+    {
+        let r0 = self.attested_header.plan(plan);
+        let r1 = self.next_sync_committee.plan_at(minimal, plan);
+        let r2 = plan_vector(&self.next_sync_committee_branch, 5, plan);
+        let r3 = self.finalized_header.plan(plan);
+        let r4 = plan_vector(&self.finality_branch, 6, plan);
+        let r5 = self.sync_aggregate.plan_at(minimal, plan);
+        let r6 = self.signature_slot.plan(plan);
+        plan.reduce(&[r0, r1, r2, r3, r4, r5, r6], 7)
+    }
+
+    /// Nothing at run time: the value reads back as itself.
+    #[total]
+    pub(crate) fn native_at(&self)
+        ensures { specs.NativeValue self.now }
+    {
+        self.attested_header.valid();
+        self.next_sync_committee.native_at();
+        native_items(&self.next_sync_committee_branch);
+        self.finalized_header.valid();
+        native_items(&self.finality_branch);
+        self.sync_aggregate.native_at();
+        self.signature_slot.valid();
+    }
+
+    /// The SSZ bytes of the value, if it has them.
+    #[total]
+    pub fn ssz_encode(&self, minimal: bool) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientUpdate minimal) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(n);
+        self.write_at(minimal, &mut out);
+        Ok(out)
+    }
+
+    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.
+    #[total]
+    pub fn ssz_append(&self, minimal: bool, out: &mut Vec<u8>) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientUpdate minimal) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }
+    {
+        match self.size_at(minimal) { Ok(n) => out.reserve(n), Err(e) => return Err(e) }
+        self.write_at(minimal, out);
+        Ok(())
+    }
+
+    /// The value whose SSZ bytes these are, if they are one.
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<LightClientUpdate, Error>
+        ensures { let r = specs.read_value (Forks.altair_LightClientUpdate minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        LightClientUpdate::read_at(bytes, minimal)
+    }
+
+    /// The hash tree root of the value, if it has one.
+    #[total]
+    pub fn hash_tree_root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (Forks.altair_LightClientUpdate minimal) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Forks.altair_LightClientUpdate minimal) self.now false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut plan = start(n);
+        let r = self.plan_at(minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightClientFinalityUpdate {
+    pub attested_header: LightClientHeader,
+    pub finalized_header: LightClientHeader,
+    pub finality_branch: Vec<[u8; 32]>,
+    pub sync_aggregate: SyncAggregate,
+    pub signature_slot: u64,
+}
+
+impl core::marker::Model for LightClientFinalityUpdate {
+    ghost Value = { specs.Value };
+    ghost LightClientFinalityUpdate = { λ attested_header finalized_header finality_branch sync_aggregate signature_slot. specs.sequence (specs.values [ attested_header, finalized_header, specs.sequence (specs.values (map (λ x. specs.octets x) finality_branch)), sync_aggregate, specs.number 8 signature_slot ]) };
+}
+
+impl LightClientFinalityUpdate {
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientFinalityUpdate minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        self.attested_header.valid();
+        self.finalized_header.valid();
+        let n2 = match vector_size(&self.finality_branch, 6) { Ok(n) => n, Err(e) => return Err(e) };
+        if n2 != 192 { return Err(Error::Length); }
+        let n3 = match self.sync_aggregate.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        if n3 != pick(minimal, 100, 160) { return Err(Error::Length); }
+        self.signature_slot.valid();
+        Ok(pick(minimal, 524, 584))
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (Forks.altair_LightClientFinalityUpdate minimal) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (Forks.altair_LightClientFinalityUpdate minimal) self.now).1 }
+    {
+        self.attested_header.write(out);
+        self.finalized_header.write(out);
+        write_vector_bytes(&self.finality_branch, 6, out);
+        self.sync_aggregate.write_at(minimal, out);
+        self.signature_slot.write(out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<LightClientFinalityUpdate, Error>
+        ensures { let r = specs.read_value (Forks.altair_LightClientFinalityUpdate minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        let widths = [Some(112), Some(112), Some(192), Some(pick(minimal, 100, 160)), Some(8)];
+        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
+        if parts.len() != 5 { return Err(Error::Length); }
+        let (x0, rest) = parts.split_first().unwrap();
+        let (x1, rest) = rest.split_first().unwrap();
+        let (x2, rest) = rest.split_first().unwrap();
+        let (x3, rest) = rest.split_first().unwrap();
+        let (x4, _) = rest.split_first().unwrap();
+        prove! { (specs.read_value (Forks.altair_LightClientFinalityUpdate minimal) bytes.now).0 → (specs.read_value (Forks.altair_LightClientHeader minimal) x0.now.now).0 × (specs.read_value (Forks.altair_LightClientHeader minimal) x1.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) 6) x2.now.now).0 × (specs.read_value (specs.deneb_SyncAggregate minimal) x3.now.now).0 × (specs.read_value (specs.unsigned 8) x4.now.now).0 };
+        let attested_header = match <LightClientHeader as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let finalized_header = match <LightClientHeader as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let finality_branch = match read_vector_bytes(x2, 6) { Ok(v) => v, Err(e) => return Err(e) };
+        let sync_aggregate = match SyncAggregate::read_at(x3, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let signature_slot = match <u64 as Fixed>::read(x4) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { let r = specs.read_value (Forks.altair_LightClientFinalityUpdate minimal) bytes.now in r.0 × (specs.sequence (specs.values [ attested_header, finalized_header, specs.sequence (specs.values (map (λ x. specs.octets x) finality_branch)), sync_aggregate, specs.number 8 signature_slot ]) ≡ r.1) };
+        Ok(LightClientFinalityUpdate { attested_header, finalized_header, finality_branch, sync_aggregate, signature_slot })
+    }
+
+    /// The value as a node in a plan of hashes, when it writes.
+    #[total]
+    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (Forks.altair_LightClientFinalityUpdate minimal) self.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (Forks.altair_LightClientFinalityUpdate minimal) self.now false [])) }
+    {
+        let r0 = self.attested_header.plan(plan);
+        let r1 = self.finalized_header.plan(plan);
+        let r2 = plan_vector(&self.finality_branch, 6, plan);
+        let r3 = self.sync_aggregate.plan_at(minimal, plan);
+        let r4 = self.signature_slot.plan(plan);
+        plan.reduce(&[r0, r1, r2, r3, r4], 5)
+    }
+
+    /// Nothing at run time: the value reads back as itself.
+    #[total]
+    pub(crate) fn native_at(&self)
+        ensures { specs.NativeValue self.now }
+    {
+        self.attested_header.valid();
+        self.finalized_header.valid();
+        native_items(&self.finality_branch);
+        self.sync_aggregate.native_at();
+        self.signature_slot.valid();
+    }
+
+    /// The SSZ bytes of the value, if it has them.
+    #[total]
+    pub fn ssz_encode(&self, minimal: bool) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientFinalityUpdate minimal) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(n);
+        self.write_at(minimal, &mut out);
+        Ok(out)
+    }
+
+    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.
+    #[total]
+    pub fn ssz_append(&self, minimal: bool, out: &mut Vec<u8>) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientFinalityUpdate minimal) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }
+    {
+        match self.size_at(minimal) { Ok(n) => out.reserve(n), Err(e) => return Err(e) }
+        self.write_at(minimal, out);
+        Ok(())
+    }
+
+    /// The value whose SSZ bytes these are, if they are one.
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<LightClientFinalityUpdate, Error>
+        ensures { let r = specs.read_value (Forks.altair_LightClientFinalityUpdate minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        LightClientFinalityUpdate::read_at(bytes, minimal)
+    }
+
+    /// The hash tree root of the value, if it has one.
+    #[total]
+    pub fn hash_tree_root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (Forks.altair_LightClientFinalityUpdate minimal) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Forks.altair_LightClientFinalityUpdate minimal) self.now false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut plan = start(n);
+        let r = self.plan_at(minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightClientOptimisticUpdate {
+    pub attested_header: LightClientHeader,
+    pub sync_aggregate: SyncAggregate,
+    pub signature_slot: u64,
+}
+
+impl core::marker::Model for LightClientOptimisticUpdate {
+    ghost Value = { specs.Value };
+    ghost LightClientOptimisticUpdate = { λ attested_header sync_aggregate signature_slot. specs.sequence (specs.values [ attested_header, sync_aggregate, specs.number 8 signature_slot ]) };
+}
+
+impl LightClientOptimisticUpdate {
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientOptimisticUpdate minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        self.attested_header.valid();
+        let n1 = match self.sync_aggregate.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        if n1 != pick(minimal, 100, 160) { return Err(Error::Length); }
+        self.signature_slot.valid();
+        Ok(pick(minimal, 220, 280))
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (Forks.altair_LightClientOptimisticUpdate minimal) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (Forks.altair_LightClientOptimisticUpdate minimal) self.now).1 }
+    {
+        self.attested_header.write(out);
+        self.sync_aggregate.write_at(minimal, out);
+        self.signature_slot.write(out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<LightClientOptimisticUpdate, Error>
+        ensures { let r = specs.read_value (Forks.altair_LightClientOptimisticUpdate minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        let widths = [Some(112), Some(pick(minimal, 100, 160)), Some(8)];
+        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
+        if parts.len() != 3 { return Err(Error::Length); }
+        let (x0, rest) = parts.split_first().unwrap();
+        let (x1, rest) = rest.split_first().unwrap();
+        let (x2, _) = rest.split_first().unwrap();
+        prove! { (specs.read_value (Forks.altair_LightClientOptimisticUpdate minimal) bytes.now).0 → (specs.read_value (Forks.altair_LightClientHeader minimal) x0.now.now).0 × (specs.read_value (specs.deneb_SyncAggregate minimal) x1.now.now).0 × (specs.read_value (specs.unsigned 8) x2.now.now).0 };
+        let attested_header = match <LightClientHeader as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let sync_aggregate = match SyncAggregate::read_at(x1, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let signature_slot = match <u64 as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { let r = specs.read_value (Forks.altair_LightClientOptimisticUpdate minimal) bytes.now in r.0 × (specs.sequence (specs.values [ attested_header, sync_aggregate, specs.number 8 signature_slot ]) ≡ r.1) };
+        Ok(LightClientOptimisticUpdate { attested_header, sync_aggregate, signature_slot })
+    }
+
+    /// The value as a node in a plan of hashes, when it writes.
+    #[total]
+    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (Forks.altair_LightClientOptimisticUpdate minimal) self.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (Forks.altair_LightClientOptimisticUpdate minimal) self.now false [])) }
+    {
+        let r0 = self.attested_header.plan(plan);
+        let r1 = self.sync_aggregate.plan_at(minimal, plan);
+        let r2 = self.signature_slot.plan(plan);
+        plan.reduce(&[r0, r1, r2], 3)
+    }
+
+    /// Nothing at run time: the value reads back as itself.
+    #[total]
+    pub(crate) fn native_at(&self)
+        ensures { specs.NativeValue self.now }
+    {
+        self.attested_header.valid();
+        self.sync_aggregate.native_at();
+        self.signature_slot.valid();
+    }
+
+    /// The SSZ bytes of the value, if it has them.
+    #[total]
+    pub fn ssz_encode(&self, minimal: bool) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientOptimisticUpdate minimal) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(n);
+        self.write_at(minimal, &mut out);
+        Ok(out)
+    }
+
+    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.
+    #[total]
+    pub fn ssz_append(&self, minimal: bool, out: &mut Vec<u8>) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.altair_LightClientOptimisticUpdate minimal) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }
+    {
+        match self.size_at(minimal) { Ok(n) => out.reserve(n), Err(e) => return Err(e) }
+        self.write_at(minimal, out);
+        Ok(())
+    }
+
+    /// The value whose SSZ bytes these are, if they are one.
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<LightClientOptimisticUpdate, Error>
+        ensures { let r = specs.read_value (Forks.altair_LightClientOptimisticUpdate minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        LightClientOptimisticUpdate::read_at(bytes, minimal)
+    }
+
+    /// The hash tree root of the value, if it has one.
+    #[total]
+    pub fn hash_tree_root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (Forks.altair_LightClientOptimisticUpdate minimal) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Forks.altair_LightClientOptimisticUpdate minimal) self.now false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut plan = start(n);
+        let r = self.plan_at(minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoricalBatch {
+    pub block_roots: Vec<[u8; 32]>,
+    pub state_roots: Vec<[u8; 32]>,
+}
+
+impl core::marker::Model for HistoricalBatch {
+    ghost Value = { specs.Value };
+    ghost HistoricalBatch = { λ block_roots state_roots. specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)) ]) };
+}
+
+impl HistoricalBatch {
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (Forks.altair_HistoricalBatch minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n0 = match vector_size(&self.block_roots, pick(minimal, 64, 8192)) { Ok(n) => n, Err(e) => return Err(e) };
+        if n0 != pick(minimal, 2048, 262144) { return Err(Error::Length); }
+        let n1 = match vector_size(&self.state_roots, pick(minimal, 64, 8192)) { Ok(n) => n, Err(e) => return Err(e) };
+        if n1 != pick(minimal, 2048, 262144) { return Err(Error::Length); }
+        Ok(pick(minimal, 4096, 524288))
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (Forks.altair_HistoricalBatch minimal) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (Forks.altair_HistoricalBatch minimal) self.now).1 }
+    {
+        write_vector_bytes(&self.block_roots, pick(minimal, 64, 8192), out);
+        write_vector_bytes(&self.state_roots, pick(minimal, 64, 8192), out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<HistoricalBatch, Error>
+        ensures { let r = specs.read_value (Forks.altair_HistoricalBatch minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        let widths = [Some(pick(minimal, 2048, 262144)), Some(pick(minimal, 2048, 262144))];
+        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
+        if parts.len() != 2 { return Err(Error::Length); }
+        let (x0, rest) = parts.split_first().unwrap();
+        let (x1, _) = rest.split_first().unwrap();
+        let lim0 = pick(minimal, 64, 8192);
+        let lim1 = pick(minimal, 64, 8192);
+        prove! { (specs.read_value (Forks.altair_HistoricalBatch minimal) bytes.now).0 → (specs.read_value (specs.vector_of (specs.byte_vector 32) lim0) x0.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) lim1) x1.now.now).0 };
+        let block_roots = match read_vector_bytes(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
+        let state_roots = match read_vector_bytes(x1, lim1) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { let r = specs.read_value (Forks.altair_HistoricalBatch minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)) ]) ≡ r.1) };
+        Ok(HistoricalBatch { block_roots, state_roots })
+    }
+
+    /// The value as a node in a plan of hashes, when it writes.
+    #[total]
+    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (Forks.altair_HistoricalBatch minimal) self.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (Forks.altair_HistoricalBatch minimal) self.now false [])) }
+    {
+        let r0 = plan_vector(&self.block_roots, pick(minimal, 64, 8192), plan);
+        let r1 = plan_vector(&self.state_roots, pick(minimal, 64, 8192), plan);
+        plan.reduce(&[r0, r1], 2)
+    }
+
+    /// Nothing at run time: the value reads back as itself.
+    #[total]
+    pub(crate) fn native_at(&self)
+        ensures { specs.NativeValue self.now }
+    {
+        native_items(&self.block_roots);
+        native_items(&self.state_roots);
+    }
+
+    /// The SSZ bytes of the value, if it has them.
+    #[total]
+    pub fn ssz_encode(&self, minimal: bool) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (Forks.altair_HistoricalBatch minimal) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(n);
+        self.write_at(minimal, &mut out);
+        Ok(out)
+    }
+
+    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.
+    #[total]
+    pub fn ssz_append(&self, minimal: bool, out: &mut Vec<u8>) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.altair_HistoricalBatch minimal) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }
+    {
+        match self.size_at(minimal) { Ok(n) => out.reserve(n), Err(e) => return Err(e) }
+        self.write_at(minimal, out);
+        Ok(())
+    }
+
+    /// The value whose SSZ bytes these are, if they are one.
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<HistoricalBatch, Error>
+        ensures { let r = specs.read_value (Forks.altair_HistoricalBatch minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        HistoricalBatch::read_at(bytes, minimal)
+    }
+
+    /// The hash tree root of the value, if it has one.
+    #[total]
+    pub fn hash_tree_root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (Forks.altair_HistoricalBatch minimal) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Forks.altair_HistoricalBatch minimal) self.now false [])) | Err e ↦ (writes → ⊥) ] }
     {
         let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
         let mut plan = start(n);

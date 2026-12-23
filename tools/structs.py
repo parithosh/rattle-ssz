@@ -129,19 +129,11 @@ def owner(name):
 
 
 def share(fork):
-    """Add Deneb's types to those of an older fork, as far as its own reach them."""
-    own = dict(SCHEMAS)
+    """Deneb's types that are also an older fork's, as specs/Forks.antt lists them."""
     configure('deneb')
-    deneb, names = dict(SCHEMAS), dict(FIELDS)
-    todo, found = [f for t in own.values() for f in t[1]], set()
-    while todo:
-        s = todo.pop()
-        if s[0] in ('list_of', 'vector_of'):
-            todo.append(s[1])
-        elif s[0] == 'struct' and s[1] not in own and s[1] not in found:
-            found.add(s[1])
-            todo += deneb[s[1]][1]
-    return {n: deneb[n] for n in deneb if n in found}, {n: names[n] for n in deneb if n in found}
+    line = re.search(rf'^-- {fork} takes from Deneb: (.*)$', (ROOT / 'specs/Forks.antt').read_text(), re.M)
+    found = line[1].split(', ')
+    return {n: SCHEMAS[n] for n in SCHEMAS if n in found}, {n: FIELDS[n] for n in SCHEMAS if n in found}
 
 # A deposit's Merkle proof: 33 roots, as `DepositProof`, a type of one width whose every value writes.
 DEPOSIT_PROOF = ('vector_of', ('byte_vector', (32, 32)), (33, 33))

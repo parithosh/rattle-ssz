@@ -15,7 +15,7 @@ use super::{list_size, write_list, read_list, list_root, basic_list_root, vector
 use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
 use super::{checked_list_size, write_checked_list, read_checked_list, checked_list_root, native_checked_items};
 use super::{native_items, native_var_items};
-pub use super::deneb::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, Fork, Validator};
+pub use super::deneb::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, Fork, Validator, ForkData, SigningData, DepositMessage, Eth1Block, AggregateAndProof, SignedAggregateAndProof};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BeaconBlockBody {
@@ -866,6 +866,118 @@ impl BeaconState {
     #[total]
     pub fn hash_tree_root(&self, minimal: bool) -> Result<Root, Error>
         ensures { let writes = (specs.write_value (Forks.phase0_BeaconState minimal) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Forks.phase0_BeaconState minimal) self.now false [])) | Err e ↦ (writes → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut plan = start(n);
+        let r = self.plan_at(minimal, &mut plan);
+        Ok(finish(plan, r, crate::lanes::WIDE))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoricalBatch {
+    pub block_roots: Vec<[u8; 32]>,
+    pub state_roots: Vec<[u8; 32]>,
+}
+
+impl core::marker::Model for HistoricalBatch {
+    ghost Value = { specs.Value };
+    ghost HistoricalBatch = { λ block_roots state_roots. specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)) ]) };
+}
+
+impl HistoricalBatch {
+    #[total]
+    pub(crate) fn size_at(&self, minimal: bool) -> Result<usize, Error>
+        ensures { let w = specs.write_value (Forks.phase0_HistoricalBatch minimal) self.now in elim result [ Ok n ↦ w.0 × (n ≡ length w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n0 = match vector_size(&self.block_roots, pick(minimal, 64, 8192)) { Ok(n) => n, Err(e) => return Err(e) };
+        if n0 != pick(minimal, 2048, 262144) { return Err(Error::Length); }
+        let n1 = match vector_size(&self.state_roots, pick(minimal, 64, 8192)) { Ok(n) => n, Err(e) => return Err(e) };
+        if n1 != pick(minimal, 2048, 262144) { return Err(Error::Length); }
+        Ok(pick(minimal, 4096, 524288))
+    }
+
+    #[total]
+    pub(crate) fn write_at(&self, minimal: bool, out: &mut Vec<u8>)
+        requires { (specs.write_value (Forks.phase0_HistoricalBatch minimal) self.now).0 }
+        ensures { out.new ≡ out.old ++ (specs.write_value (Forks.phase0_HistoricalBatch minimal) self.now).1 }
+    {
+        write_vector_bytes(&self.block_roots, pick(minimal, 64, 8192), out);
+        write_vector_bytes(&self.state_roots, pick(minimal, 64, 8192), out);
+    }
+
+    #[total]
+    pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<HistoricalBatch, Error>
+        ensures { let r = specs.read_value (Forks.phase0_HistoricalBatch minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        if bytes.len() > u32::MAX as usize { return Err(Error::Overflow); }
+        let widths = [Some(pick(minimal, 2048, 262144)), Some(pick(minimal, 2048, 262144))];
+        let parts = match crate::parse_fields(&widths, bytes) { Ok(p) => p, Err(e) => return Err(e) };
+        if parts.len() != 2 { return Err(Error::Length); }
+        let (x0, rest) = parts.split_first().unwrap();
+        let (x1, _) = rest.split_first().unwrap();
+        let lim0 = pick(minimal, 64, 8192);
+        let lim1 = pick(minimal, 64, 8192);
+        prove! { (specs.read_value (Forks.phase0_HistoricalBatch minimal) bytes.now).0 → (specs.read_value (specs.vector_of (specs.byte_vector 32) lim0) x0.now.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) lim1) x1.now.now).0 };
+        let block_roots = match read_vector_bytes(x0, lim0) { Ok(v) => v, Err(e) => return Err(e) };
+        let state_roots = match read_vector_bytes(x1, lim1) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { let r = specs.read_value (Forks.phase0_HistoricalBatch minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)) ]) ≡ r.1) };
+        Ok(HistoricalBatch { block_roots, state_roots })
+    }
+
+    /// The value as a node in a plan of hashes, when it writes.
+    #[total]
+    pub(crate) fn plan_at(&self, minimal: bool, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old × (specs.write_value (Forks.phase0_HistoricalBatch minimal) self.now).0 }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (Forks.phase0_HistoricalBatch minimal) self.now false [])) }
+    {
+        let r0 = plan_vector(&self.block_roots, pick(minimal, 64, 8192), plan);
+        let r1 = plan_vector(&self.state_roots, pick(minimal, 64, 8192), plan);
+        plan.reduce(&[r0, r1], 2)
+    }
+
+    /// Nothing at run time: the value reads back as itself.
+    #[total]
+    pub(crate) fn native_at(&self)
+        ensures { specs.NativeValue self.now }
+    {
+        native_items(&self.block_roots);
+        native_items(&self.state_roots);
+    }
+
+    /// The SSZ bytes of the value, if it has them.
+    #[total]
+    pub fn ssz_encode(&self, minimal: bool) -> Result<Vec<u8>, Error>
+        ensures { let w = specs.write_value (Forks.phase0_HistoricalBatch minimal) self.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(n);
+        self.write_at(minimal, &mut out);
+        Ok(out)
+    }
+
+    /// The same bytes, added to the end of `out`. An error leaves `out` as it was.
+    #[total]
+    pub fn ssz_append(&self, minimal: bool, out: &mut Vec<u8>) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.phase0_HistoricalBatch minimal) self.now in elim result [ Ok _ ↦ w.0 × (out.new ≡ out.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (out.new ≡ out.old) ] }
+    {
+        match self.size_at(minimal) { Ok(n) => out.reserve(n), Err(e) => return Err(e) }
+        self.write_at(minimal, out);
+        Ok(())
+    }
+
+    /// The value whose SSZ bytes these are, if they are one.
+    #[total]
+    pub fn ssz_decode(bytes: &[u8], minimal: bool) -> Result<HistoricalBatch, Error>
+        ensures { let r = specs.read_value (Forks.phase0_HistoricalBatch minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        HistoricalBatch::read_at(bytes, minimal)
+    }
+
+    /// The hash tree root of the value, if it has one.
+    #[total]
+    pub fn hash_tree_root(&self, minimal: bool) -> Result<Root, Error>
+        ensures { let writes = (specs.write_value (Forks.phase0_HistoricalBatch minimal) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Forks.phase0_HistoricalBatch minimal) self.now false [])) | Err e ↦ (writes → ⊥) ] }
     {
         let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
         let mut plan = start(n);
