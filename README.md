@@ -4,7 +4,7 @@ Ethereum's [Simple Serialize](https://github.com/ethereum/consensus-specs/blob/m
 
 It is written in [Rattle](https://github.com/anthropics/rattle), a dialect of Rust whose compiler checks proofs about the code. The specification is [EthLib](https://github.com/ethereum/EthLib), Ethereum's own SSZ in Lean, translated and checked again here. EthLib decides what encoding, decoding and hashing mean.
 
-It is an experiment, and no client ships it yet. Lighthouse with rattle-ssz follows a live testnet beside an unmodified node, and their roots agree.
+It is an experiment, and no client ships it yet. Lighthouse with rattle-ssz follows mainnet beside an unmodified node, and their roots agree.
 
 ## Use it
 

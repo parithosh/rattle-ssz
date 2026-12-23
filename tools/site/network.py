@@ -125,7 +125,7 @@ def network(net):
     eps = ''
     if ep:
         ea, eb = med([x for _, x, _ in ep]), med([y for _, _, y in ep])
-        eps = f'<h3>Epoch by epoch</h3><p>Every 32 slots the client goes through all validators. The chart shows the last 16. That takes {eb / 1000:.2f} s with ours and {ea / 1000:.2f} s without, over {len(ep)} epochs.</p><div class="fig">{LEG}{dumbbell([(f"Epoch {int(k[1]):,}", x / 1000, y / 1000) for k, x, y in ep][-16:], " s")}</div>'
+        eps = f'<h3>Epoch by epoch</h3><p>Every 32 slots the client goes through all validators. {'The chart shows the last 16.' if len(ep) > 16 else ''} That takes {eb / 1000:.2f} s with ours and {ea / 1000:.2f} s without, over {len(ep)} epochs.</p><div class="fig">{LEG}{dumbbell([(f"Epoch {int(k[1]):,}", x / 1000, y / 1000) for k, x, y in ep][-16:], " s")}</div>'
     return f"""<h2 id="{net}">{NAME[net]}: {b:.0f} ms to import a block, {a:.0f} ms without us</h2>
 <p>{len(imp):,} blocks, each timed on both nodes. Ours was faster on {100 * win:.0f}% of them.</p>
 <div class="fig">{LEG}{scatter(imp, top, top / 4, f'Import time of every block on {NAME[net]}')}<div class="cap">Import time of every block as it arrived. The lines are the medians. Dots above {top} ms sit on the edge.</div></div>

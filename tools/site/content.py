@@ -275,7 +275,7 @@ def index_page(t, libs, s):
 <p class="lede">rattle-ssz encodes, decodes and hashes Ethereum’s data. It is written in Rattle, a dialect of Rust whose compiler checks proofs, and is proved to do what EthLib says. EthLib is Ethereum’s SSZ specification in Lean. Lighthouse follows a live chain on it, faster than on its own code.</p>
 <div class="keys">
  <div class="key"><div class="v num">{ndecl:,}</div><div class="d">declarations checked by machine, {nnot} rejected</div></div>
- <div class="key"><div class="v num">−{100 * (1 - ours / plain):.0f}%</div><div class="d">time to import a block in Lighthouse on {net}, over {seen:,} live blocks with no root different</div></div>
+ <div class="key"><div class="v num">−{100 * (1 - ours / plain):.0f}%</div><div class="d">time to import a block in Lighthouse on {net.lower() if net == "Mainnet" else net}. No root differed over {seen:,} live blocks, testnet included</div></div>
  <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level, {slow} slower</div></div>
  <div class="key"><div class="v num">49,708</div><div class="d">official test cases passed, on every fork from phase0 to Gloas</div></div>
 </div>
@@ -290,7 +290,7 @@ def index_page(t, libs, s):
 </div>
 
 <h2>On a live network</h2>
-<p>Two Lighthouse nodes follow Hoodi, a public testnet, on one machine. Each dot is a block. rustc built our library here, so this isn’t the proved machine code. <a href="network.html">More about the run</a></p>
+<p>Two Lighthouse nodes follow {'mainnet' if net == 'Mainnet' else net + ', a public testnet'}, on one machine. Each dot is a block. rustc built our library here, so this isn’t the proved machine code. <a href="network.html">More about the run</a></p>
 <div class="fig">{network.teaser()}</div>
 
 <h2>Against libssz, the fastest rival</h2>
