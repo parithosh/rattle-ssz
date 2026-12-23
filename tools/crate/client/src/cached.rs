@@ -85,15 +85,6 @@ macro_rules! list {
             pub fn get_mut(&mut self, i: usize) -> Option<&mut T> { self.0.get_mut(i) }
             /// Writes one item, if it is there. A write of an equal item forgets no hash.
             pub fn set(&mut self, i: usize, x: T) -> Result<(), Error> { self.0.set(i, x) }
-            /// The items in order.
-            pub fn iter(&self) -> impl Iterator<Item = &T> {
-                let mut at = 0;
-                std::iter::from_fn(move || {
-                    let run = self.0.run(at);
-                    at += run.len();
-                    (!run.is_empty()).then_some(run)
-                }).flatten()
-            }
             /// Replaces every item. What didn't change stays shared, with its hashes.
             pub fn assign(&mut self, items: &[T]) -> Result<(), Error> { self.0.assign(items) }
             /// The root, after which every hash is kept: the next root costs only what changed.
