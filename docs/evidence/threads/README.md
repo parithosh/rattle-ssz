@@ -29,33 +29,43 @@ python3 -c 'import os, resource; resource.setrlimit(resource.RLIMIT_NPROC, (1, 1
 
 ## One core gains from runs too
 
-`hash_tree_root` itself now hashes a list of more than 16,384 records, such as validators, in runs of 4,096. [one-core.csv](one-core.csv) compares it with the version before (f715e1d), on one core of the same idle machine. Both are the Cargo crate, built with stable Rust in one program that takes turns between them. The last column is the median of the paired differences.
+`hash_tree_root` itself now hashes a list of more than 16,384 records, such as validators, in runs of 4,096. The change is in the native structs only. The packed records, which `//bench:deneb` times by default, keep their path.
 
-| Case | Before, ms | Runs, ms | Change |
+[one-core-proved.csv](one-core-proved.csv) has the proved binaries before (f715e1d) and after (efa9af7), on one core of the same idle machine. They took turns for 12 rounds, and 40 for the block. "Change" compares the medians.
+
+| Case, proved binary | Before, ms | After, ms | Change |
 |---|---|---|---|
-| Deneb block-mainnet | 0.678 | 0.675 | -0.1% |
-| Deneb block-minimal | 0.666 | 0.669 | +0.2% |
-| Fulu state of 64 validators | 5.2 | 5.2 | -0.2% |
+| Deneb block-mainnet | 0.636 | 0.637 | +0.2% |
+| Deneb state-mainnet | 52.2 | 51.0 | -2.4% |
+| Deneb state-minimal | 46.6 | 43.5 | -6.7% |
+| Fulu state of 1000 validators | 5.4 | 5.3 | -1.4% |
+| Gloas state of 1000 validators | 5.5 | 5.5 | -0.2% |
+| Fulu state of 16384 validators | 13.2 | 12.9 | -2.8% |
+| Gloas state of 16384 validators | 13.2 | 13.3 | +0.2% |
+| Fulu state of 100000 validators | 51.4 | 49.1 | -4.4% |
+| Gloas state of 100000 validators | 52.2 | 50.1 | -3.9% |
+| Fulu state of 1000000 validators | 570.6 | 463.8 | -18.7% |
+| Gloas state of 1000000 validators | 591.7 | 484.3 | -18.1% |
+
+The Deneb cases are the SSZ benchmark suite's, with `SSZ_STRUCTS=1`. Its states have 100,000 validators.
+
+[one-core.csv](one-core.csv) has the same comparison for the Cargo crate with stable Rust, 14 or 30 samples of each, the two versions in one program. The crate gains more at 100,000 validators. Its version before the change was slower than the proved binary there.
+
+| Case, Cargo crate | Before, ms | After, ms | Change |
+|---|---|---|---|
+| Deneb block-mainnet | 0.678 | 0.675 | -0.5% |
+| Deneb block-minimal | 0.666 | 0.669 | +0.5% |
+| Deneb state-mainnet | 67.9 | 56.2 | -17.2% |
+| Deneb state-minimal | 59.6 | 49.2 | -17.5% |
+| Fulu state of 64 validators | 5.2 | 5.2 | +1.1% |
 | Gloas state of 64 validators | 5.4 | 5.3 | -0.6% |
-| Fulu state of 1000 validators | 5.6 | 5.7 | +0.9% |
-| Gloas state of 1000 validators | 5.7 | 5.7 | +0.2% |
-| Fulu state of 16384 validators | 13.6 | 13.8 | +0.4% |
-| Gloas state of 16384 validators | 14.3 | 14.3 | +0.7% |
-| Fulu state of 20000 validators | 15.2 | 15.0 | -1.9% |
-| Gloas state of 20000 validators | 15.5 | 15.3 | -1.2% |
-| Fulu state of 100000 validators | 63.1 | 55.8 | -9.2% |
-| Gloas state of 100000 validators | 63.9 | 57.6 | -7.7% |
-| Fulu state of 1000000 validators | 610.7 | 496.4 | -18.1% |
-| Gloas state of 1000000 validators | 630.3 | 522.2 | -17.2% |
-| Deneb state-mainnet | 67.9 | 56.2 | -16.1% |
-| Deneb state-minimal | 59.6 | 49.2 | -17.7% |
-
-The Deneb states and blocks are the SSZ benchmark suite's; both states have 100,000 validators. Blocks and states of up to 16,384 validators take the same path as before, and their differences are noise.
-
-[one-core-proved.csv](one-core-proved.csv) has the same comparison for the proved binary `//bench:deneb`, 20 samples of each on one core, with the two binaries taking turns: f715e1d before, efa9af7 after.
-
-| Benchmark suite case | Before, ms | After, ms | Change |
-|---|---|---|---|
-| block-mainnet | 0.652 | 0.657 | +1.3% |
-| state-mainnet | 49.9 | 50.1 | +1.4% |
-| state-minimal | 43.7 | 43.7 | +0.2% |
+| Fulu state of 1000 validators | 5.6 | 5.7 | +0.4% |
+| Gloas state of 1000 validators | 5.7 | 5.7 | +0.7% |
+| Fulu state of 16384 validators | 13.6 | 13.8 | +1.0% |
+| Gloas state of 16384 validators | 14.3 | 14.3 | +0.0% |
+| Fulu state of 20000 validators | 15.2 | 15.0 | -1.4% |
+| Gloas state of 20000 validators | 15.5 | 15.3 | -1.0% |
+| Fulu state of 100000 validators | 63.1 | 55.8 | -11.5% |
+| Gloas state of 100000 validators | 63.9 | 57.6 | -9.8% |
+| Fulu state of 1000000 validators | 610.7 | 496.4 | -18.7% |
+| Gloas state of 1000000 validators | 630.3 | 522.2 | -17.1% |
