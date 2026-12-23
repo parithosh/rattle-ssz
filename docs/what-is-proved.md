@@ -247,6 +247,10 @@ the loops to the mathematical recurrences.
   either kind is `{"selector": string, "data": …}`. A legacy union's `None`
   option is refused in both directions, because the specification does not say
   what its data is.
+  `from_named_json` reads a document whose objects name their members, in any
+  order, with the names of `views::Names`. It refuses an object that lacks a
+  declared field (`missing_refused`, `inner_refused`), or that has a member
+  no field names (`undeclared_refused`). Parsing JSON text is the caller's.
 - [Extended types](../src/ext.rt), opt-in as in dynamic-ssz's
   `WithExtendedTypes`: `ExtSchema` adds `int8` to `int64`, `float32`,
   `float64`, big integers and optional values beside `Schema`, which is
