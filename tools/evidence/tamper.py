@@ -98,6 +98,8 @@ EXPECT = {'S1': r'NoProofFound: in `rejects`', 'S2': r'in `parent`: expected typ
           'C8': r'`borrowed-impl-At-a-for-View-a-F-at` has goals',
           'C9': r'cached-read_list-returns-in-Ok-goal', 'C10': r'cached-deneb-impl-Clone-for-BeaconState-clone-returns-goal',
           'C11': r'whether `known\.pair\.result` is `crown known\.args\.low known\.args\.depth',
+          'C14': r'absurd \(grind \(\(r table\)\.0, at, way\.if-next-at\.is\)\)',
+          'C15': r'let first : get_or os 0 0 ≡ known\.args\.head = grind', 'C16': r'expected\) and the other has `known\.[\w.]*front_offset-o3\.result\.0` \(found',
           'G1': r'THEOREM gone: specs/Lib\.antt: round_trip',
           'G2': r'THEOREM changed: src/lib\.rt: .*\$decode'}
 
