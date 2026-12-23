@@ -9,9 +9,9 @@ FEATURES = [
         ('Progressive lists and containers', 'proved', '', 'yes', ''),
         ('Legacy and compatible unions', 'proved', 'refuses incompatible options, except by field name', 'yes', 'compatibility is yours to check'),
         ('Signed integers, floats, big integers, optionals', 'proved', 'opt-in, not inside progressive types or unions', 'yes', 'opt-in'),
-        ('Types that contain themselves', 'no', '', 'yes', ''),
+        ('Types that contain themselves', 'proved', 'you give the depth limit', 'yes', ''),
         ('Your own native types', 'tested', 'derive macros over proved functions', 'yes', 'any Go struct, or generated code'),
-        ('Blocks and states ready to use', 'proved', 'Deneb to Gloas', 'part', 'you bring the structs'),
+        ('Blocks and states ready to use', 'proved', 'phase0 to Gloas', 'part', 'you bring the structs'),
     ]),
     ('Presets', [
         ('One type, sizes chosen at run time', 'proved', '', 'yes', ''),
@@ -25,10 +25,10 @@ FEATURES = [
     ]),
     ('Merkle trees', [
         ('Proofs and multiproofs', 'proved', '', 'yes', ''),
-        ('Multiproofs with the root, or an index twice or above another', 'no', 'refused', 'yes', ''),
+        ('Multiproofs with the root, or an index twice or above another', 'proved', '', 'yes', ''),
         ('Choose the hash function', 'proved', 'on run-time values', 'yes', 'per call on main; v1.4.0 needs your own hasher'),
         ('Cached states that rehash what changed', 'proved', '', 'part', 'a type can supply its own cached root'),
-        ('Hash on several cores', 'no', '', 'yes', 'async hashing'),
+        ('Hash on several cores', 'proved', 'you choose how many', 'yes', 'async hashing'),
     ]),
     ('Around it', [
         ('Call it from Go', 'no', '', 'yes', ''),
@@ -72,7 +72,7 @@ def page(t):
     den = [(f'{ONAME[o]}: {CNAME[c].lower()}', '', hbars([(US, t[(US, c, o)]), ('generated code', t[('dynamicssz-codegen', c, o)]), ('reflection', t[('dynamicssz-reflection', c, o)])])) for c in ('block-mainnet', 'state-mainnet') for o in OPS]
     n, nt, missing = counts()
     band = lambda o: f'{min(by[o]):.2f} to {max(by[o]):.2f}'
-    return f"""{CSS}<h1>We do most of what dynamic-ssz does</h1>
+    return f"""{CSS}<h1>We do what dynamic-ssz does, except from Go</h1>
 <p class="lede">dynamic-ssz takes any type and any preset at run time, and is the most complete SSZ library we know. We used it as the list of what to build. Of the {nt} features below that it has, we have {nt - len(missing)}.</p>
 <div class="fig">{matrix()}<div class="cap">“Proved” means that a theorem ties the code to our model. The library features that EthLib doesn’t define, such as views and streaming, are proved against our own definitions. “Tested” code isn’t proved, but calls code that is.</div></div>
 
@@ -84,5 +84,4 @@ def page(t):
 
 <h2 id="proofs">Both have proofs, and they reach different places</h2>
 <p>dynamic-ssz’s author has a <a href="https://github.com/pk910/dynamic-ssz/pull/272">draft pull request</a> that proves Lean models of its codecs and its hasher right, against the same EthLib. Go has no verifier that could read the code, so tests hold the code to the models. Ours is written in a language with a proof checker, so the code itself is what is proved.</p>
-<div class="fig">{chain()}</div>
-<p>That work also covers more: phase0 to Gloas, where our ready-made types start at Deneb.</p>"""
+<div class="fig">{chain()}</div>"""
