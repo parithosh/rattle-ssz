@@ -1,7 +1,8 @@
 from Prim.Native.Nat use ℕ, zero, suc
 from native.List use replicate
-from native.Bool use eqb
-from std.Bool use false, cond
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, some, none
 from std.Path use ◌≡◌, refl, ap
@@ -9,6 +10,7 @@ from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_l
 from package.Rattle.ssz.specs use list_of, vector_of, container, field, no_fields, progressive_of, union_of, compatible_union
 from package.Rattle.ssz.specs use Value, truth, number, wide, octets, bits_value, sequence, selected, values, empty_values, more_values
 from package.Rattle.ssz.specs use write_value, Valid, none_option, none_value
+from package.Rattle.ssz.specs use compat_selected, value_count, select
 
 abbrev pub cons_default : Option Value → Option Value → Option Value
 cons_default (some v) (some vs) = some (more_values v vs)
@@ -66,3 +68,45 @@ pub copy_more : (n : ℕ) (v : Value) → replicate n v ++ [ v ] ≡ replicate (
 unfolding replicate
 copy_more zero v = refl
 copy_more (suc n) v = ap (◌∷◌ v) (copy_more n v)
+
+-- ---- Whether a value is one of a type
+
+-- As EthLib's `Value.fits`: an integer of the type's width, a byte or bit array and a list within its bound, a value
+-- for each field, a union's payload under a selector that the union has, and the same for every part. A number's own
+-- width bounds it.
+abbrev pub every : (Value → Bool) → Value → Bool
+every ok empty_values = true
+every ok (more_values v vs) = ok v && every ok vs
+every ok _ = false
+
+abbrev mutual
+  pub fits : Schema → Value → Bool
+  fits boolean (truth _) = true
+  fits (unsigned n) (number m _) = eqb n m
+  fits (unsigned n) (wide _) = eqb n 32
+  fits (byte_vector n) (octets b) = eqb (length b) n
+  fits (byte_list n) (octets b) = leb (length b) n
+  fits (bit_vector n) (bits_value b) = eqb (length b) n
+  fits (bit_list n) (bits_value b) = leb (length b) n
+  fits (vector_of s n) (sequence vs) = eqb (value_count vs) n && every (fits s) vs
+  fits (list_of s n) (sequence vs) = leb (value_count vs) n && every (fits s) vs
+  fits (container ss) (sequence vs) = fits_fields ss vs
+  fits (progressive_of s _) v = fits s v
+  fits (union_of ss) (selected tag v) = fits_option ss tag v
+  fits (compatible_union ss) (compat_selected tag v) = fits_option ss tag v
+  fits none_option none_value = true
+  fits _ _ = false
+
+  pub fits_fields : Schema → Value → Bool
+  fits_fields no_fields empty_values = true
+  fits_fields (field _ s ss) (more_values v vs) = fits s v && fits_fields ss vs
+  fits_fields _ _ = false
+
+  pub fits_option : Schema → ℕ → Value → Bool
+  fits_option (field tag s ss) id v = cond (eqb tag id) (fits s v) (fits_option ss id v)
+  fits_option _ id v = false
+
+pub option_fits : (ss : Schema) (id : ℕ) (v : Value) →
+    fits_option ss id v ≡ elim (select ss id) [ none ↦ false | some s ↦ fits s v ]
+option_fits (field tag s ss) id v = grind (option_fits ss id v)
+option_fits _ id v = refl

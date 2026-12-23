@@ -71,7 +71,7 @@ Three more methods have right defaults and exist for speed in cached lists. The 
 
 ## rattle-ssz's own types as fields
 
-A client can also hold rattle-ssz's proved types. Their encoding, decoding and root are then proved, with no copy.
+A client can also hold rattle-ssz's proved types. They run rattle-ssz's proved functions, with no copy.
 
 ```rust
 #[derive(Clone, Encode, Decode, TreeHash)]

@@ -1,22 +1,22 @@
-# Audit of the statements, 22 December 2026
+# Audit of the statements, 22 and 23 December 2026
 
-**No proof is wrong, and I found no wrong output from the released code. But three groups of public contracts are too weak: Rattle also proves wrong code against them.** They concern borrowed views and cached states (findings 2 to 4), and they are open on `release` at `1d480ee`. The largest gap that I found, that no refinement theorem spoke of EthLib's own beacon types, is closed for encoding, decoding and roots.
+**No proof is wrong, and I found no wrong output from the released code.** Three groups of public contracts were too weak, so that Rattle also proved wrong code against them (findings 2 to 4). They are fixed, and Rattle now refuses that wrong code. What is left are limits that the docs state, and two small wordings.
 
-This is an audit of what the theorems say. I read `f6444af`, and then the changes up to `1d480ee`. The commit after it, `d05d868`, changes only the site. Line numbers in src/ are the same in both. "The site" is `tools/site/content.py`, which writes `site/`.
+This is an audit of what the theorems say. I read `f6444af` first, then the changes after it, up to `bdcdb70` on `integ`. `integ` has since become `main`. Line numbers are those of `f6444af`. "The site" is `tools/site/content.py`, which writes `site/`.
 
-**Who did it.** An AI agent, in the same project as the agents that wrote the proofs, and with no part in writing them. That isn't an independent audit, and the site shouldn't call it one.
+**Who did it.** An AI agent, in the same project as the agents that wrote the proofs, and with no part in writing them. That isn't an independent audit. I read the statements that users and EthLib's readers rely on: public contracts, models and the theorems of refine/. I didn't read every lemma.
 
-| | Finding | On `1d480ee` |
+| | Finding | State |
 |---|---|---|
 | 1 | No refinement theorem reached EthLib's own beacon types | Fixed for encoding, decoding and roots |
-| 2 | A borrowed view may change the preset | Open |
-| 3 | Some borrowed views promise nothing about their bytes | Open |
-| 4 | A decoded or cloned cached state doesn't promise its limits | Open |
-| 5 | README and the site say more than is proved | Open |
-| 6 | The statement guard missed parts of the statements | Fixed, but for ghost members inside macros |
-| 7 | "Summaries" isn't covered in full | Fixed |
+| 2 | A borrowed view may change the preset | Fixed |
+| 3 | Some borrowed views promise nothing about their bytes | Fixed |
+| 4 | A decoded or cloned cached state doesn't promise its limits | Fixed |
+| 5 | README and the site said more than is proved | Fixed |
+| 6 | The statement guard missed parts of the statements | Fixed |
+| 7 | The coverage table counted too much | Fixed |
 | 8 | The list of what is trusted was too short | Fixed |
-| 9 | Smaller claims | Mostly fixed |
+| 9 | Smaller claims | Two open |
 
 ## Serious
 
@@ -40,7 +40,7 @@ pub no_naming : (ν : Naming) → desc ν (deneb_BeaconState false) ≡ E.deneb_
 
 **Fixed by `ed1e897`.** `described_matches` (refine/Described.antt:1265) proves that EthLib's `serialize`, `deserialize` and `hashTreeRoot` ignore names, and that a limit no value reaches changes nothing. refine/Shipped.antt states six facts for each of the 28 descriptions, at both presets. I read these statements as I read the rest, and they say what they should: the left side is EthLib's constant, and the only premises are on the value or the bytes.
 
-**What is still open.** The theorems on per-node roots, `buildProof`, `buildMultiproof`, type paths, JSON, defaults and summaries still take a naming, so they don't reach EthLib's beacon types. Names matter for JSON and paths. The theorems on verifying proofs and on root binding don't take one. **Smallest fix:** say this in docs/what-is-proved.md.
+**What is still open.** The theorems on per-node roots, `buildProof`, `buildMultiproof`, JSON, defaults and summaries still take a naming, so they don't reach EthLib's beacon types. For paths, refine/Shipped.antt now states at all 28 descriptions that each path we index has EthLib's index, by EthLib's own field names. The converse, and which node a path selects, still use names that we make up. The theorems on verifying proofs and on root binding don't take one. docs/what-is-proved.md says so.
 
 ### 2. A borrowed view's accessor may change the preset
 
@@ -67,6 +67,8 @@ pub other_root : root_of true ≡ root_of false → ⊥
 
 **Smallest fix.** Add `result.minimal ≡ self.now.minimal` to `At::at` and to each accessor that returns a view, and the same for the item that `get` returns.
 
+**Fixed.** All 349 accessors that return a view now have the old contract, word for word, and the preset beside it. `List::get` and `Vector::get` promise it through `holds`, a new ghost member of `At` that each kind of view defines as "its preset is the one it was read under". The accessors of the containers added since promise it too. I made `At::at` of a container's view always answer with the minimal preset, and **Rattle refuses it.**
+
 ### 3. Some borrowed views promise nothing about their bytes
 
 **Statement.** src/borrowed.rt:247 (`U256::as_bytes`), 303 (`as_bytes` of byte vectors, byte lists, bit vectors and bit lists) and 984 (`Prog::inner`) have no `ensures`.
@@ -78,6 +80,8 @@ pub other_root : root_of true ≡ root_of false → ⊥
 **For a user.** A payload's extra data and base fee, an attestation's bits and a signature, read through a view, are right in this code but not by theorem.
 
 **Smallest fix.** `ensures { result.now ≡ self.now.bytes.now }` for `as_bytes`, and `ensures { result ≡ self.now.inner }` for `inner`.
+
+**Fixed,** with these contracts. Every public function of the views now has one. Rattle refuses the empty slice for all four leaf views.
 
 ### 4. A decoded or cloned cached state doesn't promise its lists' limits
 
@@ -104,25 +108,27 @@ match List::ssz_decode(bytes, limit) {
 
 **Smallest fix.** `ssz_decode` promises each list field's limit for the preset it was given. `clone` and `hash_tree_root` promise that the limits are unchanged. An invariant that allows either preset's limit isn't enough: a mainnet state with 32 votes could then be refused the next one, since the minimal preset's limit is 32.
 
+**Fixed.** A cached state's model is now its value and its lists' limits. `ssz_decode` promises the limits of the preset that it was given, and I compared them with each fork's schema, for every list field. `clone` and `hash_tree_root` keep their words, which now cover the limits. The other changed contracts are the old ones about the value alone. Rattle refuses the `read_list` above, and a `clone` that gives the Deneb state's votes their own length as the limit. A state that a caller builds by hand may still have other limits, and docs/statement-changes.md says so.
+
 ## Claims that say more than the theorems
 
 ### 5. README and the site
 
-- **README line 43: "Two values with one root are equal, or you hold a SHA-256 collision."** This is false without "of one type". The number 1 as a `uint8` and as a `uint64` has one root, and AnTT accepts the proof by computation. `hash_tree_root_binding` says "of one schema". **Smallest fix:** "Two values of one type with one root are equal, or …".
-- **README line 44: "Cached states, borrowed views … keep the same promises."** Findings 2 to 4 are where they don't. **Smallest fix:** fix those, or name the gaps here.
-- **README, "refuse what it refuses".** This holds, but ours refuses more: a value whose encoding reaches 4 GiB has a root in EthLib and none here. Decoding is compared for inputs under 4 GiB. **Smallest fix:** add "for data under 4 GiB".
-- **The site's first page: "It covers the code that runs, down to the SHA-256 instructions."** That is true of a Rattle build. The Lighthouse node on the same page runs the Cargo crate, which `rustc` compiles, partly with SHA-256 kernels that are tested and not proved. The page says so further down. **Smallest fix:** "It covers the code that Rattle builds".
-- **The site's first page: "An independent audit read our statements as a skeptic, and we fixed what it found."** It wasn't independent, as said above, and findings 2 to 4 are open. **Smallest fix:** "An AI agent that didn't write the proofs read our statements as a skeptic", with a link here.
+Five sentences said more than the theorems. **All five are corrected.** README said that two values with one root are equal, which is false without "of one type": the number 1 as a `uint8` and as a `uint64` has one root. It said that cached states and borrowed views keep every promise, and left out the 4 GiB limit. The site said that the proof covers the code that runs, where a live node ran the Cargo crate, and called this audit independent.
 
 ### 6. The statement guard
 
 `tools/theorems.py` printed "0 differ" for seven changes to what is proved: an empty contract on `PairHash::pair` or `Item::root`, another container's schema for a cached record or a borrowed view, a dropped invariant of `Packed`, one more axiom in check-spec.sh, and another EthLib commit. **It now catches all seven.**
 
-It still misses a ghost member that a macro writes, because it looks for one indentation only. Changing the schema at src/structs.rt:176, which every unsigned integer gets, prints "0 differ". Whether such a tree would still prove, I didn't try. **Smallest fix:** accept any indentation.
+It now also catches a ghost member that a macro writes, such as the schema of every unsigned integer in src/structs.rt.
 
-### 7. "Summaries"
+### 7. The coverage table
 
-EthLib lets any value with the same root stand in for a container's field or a union's payload (`hashTreeRoot_container_congr`, `hashTreeRoot_union_congr`). `field_summary` and `union_summary` allow only the 32-byte root itself. **The table now marks the row partial, and the count is 18 of 27.** I compared the other 18 rows with the statements in EthLib's files. They hold within the limits that their notes give, and those of finding 1.
+"Summaries" was counted in full, although EthLib lets any value with the same root stand in for a field or a union's payload, and our theorems allowed only the 32-byte root itself. The count went from 19 of 27 to 18.
+
+The general form is now proved (`container_congruence`, `progressive_container_congruence` and `union_congruence` in specs/Summaries.antt). Other rows were completed too: `Schema::generalized_index` computes the index that two of them speak of, `Schema::fits` is the executable check that "Defaults" lacked, and refine/Addresses.antt derives shared addresses from compatibility. I read the new statements, and they say what the rows claim. **The count on `integ` is 23 of 27.**
+
+Two things to know about that number. "Compatibility" is rightly partial: EthLib's `compatibleAt` calls two plain containers incompatible when their field names differ, and our schemas have no names, so we accept them. And several full rows hold under names that we make up, as finding 1 says; the note of "Type paths" gives the details.
 
 ### 8. What is trusted
 
@@ -143,6 +149,7 @@ README and docs/what-is-proved.md now list, beside the three axioms, Rattle's ow
 
 - All 280 schemas (each container at each preset) equal the types of the Python specification generated from consensus-specs v1.7.0: limits, lengths, order and progressive layouts.
 - The field names and order of 282 structs, cached states and views agree with it too, as does the position that each accessor reads.
+- With the containers added since, all 478 schemas of consensus types agree in the same way, and so do the field names and positions of 480 structs, cached states and views. The specification has no Python for the builder API's types, so I compared those with builder-specs at `441cb56` by reading. `*_messages_covered` puts every new type in the domain of the theorems about EthLib. Those theorems aren't stated at EthLib's own descriptions of the new types, as they are for the 28 of finding 1.
 - Offsets, bit lists, padding, the balanced and progressive trees, the length, layout and selector mix-ins, and the proof and multiproof definitions in specs/Lib.antt match ssz-specs, EIP-7916, EIP-7495 and EIP-8016. SHA-256 matches FIPS 180-4.
 
 **Statements.**
@@ -150,6 +157,7 @@ README and docs/what-is-proved.md now list, beside the three axioms, Rattle's ow
 - `typed_round_trip` and `typed_canonical` cover every schema, with premises that hold for every value of the Rust types.
 - `hash_tree_root_binding` returns two different 64-byte messages, not only the word "collision". Its instances for the four beacon states have no premise left. `hash_tree_root_binding_native` doesn't use EthLib's types at all.
 - Single proofs and multiproofs: `verify` accepts exactly when EthLib's verifier does. `prove` and `prove_many` return the nodes at EthLib's indices, in EthLib's order. `branch_sound` states openly that the caller must know that the index exists.
+- Schema paths: `generalized_index` and `named_index` return the model's index, `Error::Type` exactly where the model has none, and `Error::Overflow` exactly where it needs more than 64 bits.
 - Generalized indices: each function equals EthLib's at every input, and the code reports overflow exactly when the result doesn't fit 64 bits.
 - `Packed` and `Prepared`: `unpack` accepts exactly what `decode` does, names the error's kind for every schema, and keeps the bytes. `encode`, `expand` and `hash_tree_root` are tied to those bytes.
 - Native structs: each model lists every field in order. Each contract names its own container and preset, and both branches of the result say something.
@@ -159,14 +167,15 @@ README and docs/what-is-proved.md now list, beside the three axioms, Rattle's ow
 
 **Premises.** `Shared`, `Valid`, `NativeSchema` and `Widths` hold for every shipped block and state at both presets, by theorem. The main theorems have worked instances that show that their premises can be met.
 
-**Panics and loops.** 73 of the 5,400 functions aren't marked total: 21 in the hash planner, all private to the crate, and 52 trait methods that have no body and leave the mark to each implementation. The planner's functions may panic only outside conditions that their callers prove.
+**Panics and loops.** Of all the functions in src/, 73 aren't marked total, as before the new containers: 21 in the hash planner, all private to the crate, and 52 trait methods that have no body and leave the mark to each implementation. The planner's functions may panic only outside conditions that their callers prove.
 
 **Trust.** src/, specs/, proofs/ and refine/ contain no axiom, `#[trusted]`, `extern` or admitted goal. The 16-lane SHA-256 instructions are proved against Rattle's x86 model. rustc-crate.md states plainly what tools/crate trusts.
 
-**Tests.** `tools/check-spec.sh` admits every declaration and reports the three axioms, on `f6444af` (30,901) and with the new refinement theorems (31,126). On `f6444af`, whose src/ `1d480ee` doesn't change, `tools/check-host.sh` passes, and so does `tools/check-forks.sh` on the 17,826 official fixtures of all four forks.
+**Tests.** On `bdcdb70`, `tools/check-spec.sh` admits all 32,168 declarations and reports the three axioms, `tools/check-host.sh` passes, and `tools/check-forks.sh` passes on the 30,252 official fixtures of all four forks. I didn't run the whole proof build of that commit. I ran it only on trees with wrong bodies in them.
 
 ## What I didn't check
 
+- The derive macros and traits for a client's own types (tools/crate/client and tools/crate/derive). Nothing in them is proved, and client-api.md says so and lists what is trusted.
 - Rattle itself, its x86 model, and the translator's code beyond our patches' description.
 - EthLib against the prose specification.
 - That the assembly in the Cargo crate is the proved machine code. rustc-crate.md calls that translation trusted.

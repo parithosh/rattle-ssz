@@ -105,3 +105,45 @@ fn only_the_default_is_zero() {
     assert!(!Schema::Uint8.is_zero(&Value::Uint16(0)));
     assert!(!Schema::Bool.is_zero(&Value::Bool(true)));
 }
+
+// Each row: a type, a value at its bound, and a value past it. simple-serialize.md gives the bounds.
+#[test]
+fn a_value_fits_its_type_up_to_the_bound() {
+    let bytes = |n: usize| Value::Bytes(vec![7; n]);
+    let bits = |n: usize| Value::Bits(vec![true; n]);
+    let numbers = |n: usize| Value::Sequence((0..n).map(|i| Value::Uint16(i as u16)).collect());
+    let pair = || Schema::Container(vec![Schema::Uint8, Schema::List(boxed(Schema::Uint16), 2)]);
+    let paired = |vs: Vec<Value>| Value::Sequence(vs);
+    let tagged = || Schema::CompatibleUnion(vec![(1, Schema::Uint16), (3, Schema::Uint16)]);
+    let cases = [
+        (Schema::Uint16, Value::Uint16(65535), Value::Uint8(1)),
+        (Schema::Uint128, Value::Uint128(1), Value::Uint256([0; 32])),
+        (Schema::Uint256, Value::Uint256([255; 32]), Value::Uint128(0)),
+        (Schema::ByteVector(3), bytes(3), bytes(2)),
+        (Schema::ByteVector(3), bytes(3), bytes(4)),
+        (Schema::ByteList(3), bytes(3), bytes(4)),
+        (Schema::ByteList(3), bytes(0), bits(3)),
+        (Schema::BitVector(9), bits(9), bits(8)),
+        (Schema::BitVector(9), bits(9), bits(10)),
+        (Schema::BitList(9), bits(9), bits(10)),
+        (Schema::Vector(boxed(Schema::Uint16), 2), numbers(2), numbers(1)),
+        (Schema::Vector(boxed(Schema::Uint16), 2), numbers(2), numbers(3)),
+        (Schema::List(boxed(Schema::Uint16), 2), numbers(2), numbers(3)),
+        // The last element alone is wrong.
+        (Schema::List(boxed(Schema::Uint16), 2), numbers(0), Value::Sequence(vec![Value::Uint16(1), Value::Uint32(1)])),
+        (Schema::Progressive(boxed(Schema::BitList(9)), vec![]), bits(9), bits(10)),
+        (pair(), paired(vec![Value::Uint8(1), numbers(2)]), paired(vec![Value::Uint8(1)])),
+        (pair(), paired(vec![Value::Uint8(1), numbers(2)]), paired(vec![Value::Uint8(1), numbers(3)])),
+        (pair(), paired(vec![Value::Uint8(1), numbers(0)]), paired(vec![Value::Uint8(1), numbers(1), numbers(1)])),
+        (Schema::Progressive(boxed(pair()), vec![true, false, true]), paired(vec![Value::Uint8(1), numbers(2)]), paired(vec![numbers(2), Value::Uint8(1)])),
+        (tagged(), Value::CompatibleSelected(3, Box::new(Value::Uint16(9))), Value::CompatibleSelected(2, Box::new(Value::Uint16(9)))),
+        (tagged(), Value::CompatibleSelected(1, Box::new(Value::Uint16(9))), Value::Selected(1, Box::new(Value::Uint16(9)))),
+        (Schema::Union(vec![(0, Schema::None), (1, Schema::Bool)]), Value::Selected(0, Box::new(Value::None)), Value::Selected(1, Box::new(Value::None))),
+    ];
+    for (schema, good, bad) in cases {
+        assert!(schema.fits(&good), "{good:?}");
+        assert!(schema.encode(&good).is_ok(), "{good:?}");
+        assert!(!schema.fits(&bad), "{bad:?}");
+        assert!(schema.encode(&bad).is_err(), "{bad:?}");
+    }
+}

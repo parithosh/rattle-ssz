@@ -197,7 +197,8 @@ the loops to the mathematical recurrences.
   slot (`Slotted`, which the canonical naming meets); progressive-container
   fields are named by slot, as EIP-8016 compares them. `compatible_back` is
   the converse, so on valid schemas the two rules give one answer
-  (`compatible_exact`). Validity matters: `converse_fails` shows a `Shared`
+  (`compatible_exact`; `compatible_exact_covered` with progressive byte
+  lists). Validity matters: `converse_fails` shows a `Shared`
   union of a bool and a uint16, which is not `Valid`, that EthLib finds
   compatible with itself and our rule does not. Compatibility isn't
   transitive: `compatible_not_transitive` has EthLib's three containers. Our
@@ -237,6 +238,12 @@ the loops to the mathematical recurrences.
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
   has none. A legacy union defaults to its first option's default. `is_zero`
   holds exactly when a value is that default.
+  `Schema::fits` says whether a value is one of the type: integers of the
+  type's width, arrays and lists within their bounds, a value for each field, a
+  selector that the union has. [refine/Fits.antt](../refine/Fits.antt) shows
+  that it answers what EthLib's `Value.fits` answers (`fits_exact_covered`), so
+  it accepts what EthLib's `Fits` admits (`fits_iff_covered`), and that every
+  default passes (`default_passes_covered`).
   `default_refines` proves the default equals EthLib's `Desc.default` of the
   embedded schema on every valid schema of the `Shared` domain, and
   `default_fits` that it fits that type (EthLib's `default_fits`). Fitting is
@@ -246,7 +253,8 @@ the loops to the mathematical recurrences.
   default on either side: where one is reached, `default_value` errs and
   EthLib's `Desc.default` refuses with `no_default` (`default_none_refines`).
 - [JSON](../src/json.rt): `to_json` and `from_json` follow simple-serialize.md's
-  mapping, and `read_write` proves a written document reads back. A union of
+  mapping, except that a `Json` object here carries no field names, since a
+  `Schema` has none: its members are in field order. And `read_write` proves a written document reads back. A union of
   either kind is `{"selector": string, "data": …}`. A legacy union's `None`
   option is refused in both directions, because the specification does not say
   what its data is.
@@ -357,8 +365,10 @@ In detail:
   descriptions such as `E.deneb_mainnet_state`, what we write, read, refuse
   and root, for every Deneb, Electra, Fulu and Gloas block, signed block and
   state and Gloas's payload envelopes, at both presets. The theorems below on
-  per-node roots, `buildProof`, `buildMultiproof`, paths, JSON, defaults and
-  summaries still name fields by our rule, not by EthLib's names.
+  per-node roots, `buildProof`, `buildMultiproof`, JSON, defaults and
+  summaries still name fields by our rule, not by EthLib's names. For paths,
+  the same module states at each of the 28 descriptions that every path we
+  index has EthLib's index, by EthLib's field names (`Indexes`).
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
 - Roots: `roots_all` proves that our tree root equals EthLib's
   `hash_tree_root` of the embedded value for every `Shared` schema that is
@@ -423,7 +433,9 @@ In detail:
   round trip.
 - Type paths: `path_gindex` (refine/Paths.antt) shows that wherever our
   `get_generalized_index` gives a schema path an index, EthLib's
-  `getGeneralizedIndex` gives the same path the same index. It covers
+  `getGeneralizedIndex` gives the same path the same index;
+  `path_gindex_described` says so at any description of the type, by the names
+  in it. It covers
   container fields (named by the naming, by slot in a progressive
   container), packed basic elements (their chunk), vectors and lists of
   composites, byte and bit arrays, the length, layout and selector mix-ins,
@@ -445,7 +457,11 @@ In detail:
   progressive case in EthLib's level arithmetic: the elements of spine level
   `l` sit at depth `3l + 2`. `progressive_field_address` and
   `union_option_address` show fields at one layout slot share an index and
-  every union option hangs at node 2.
+  every union option hangs at node 2. [refine/Addresses.antt](../refine/Addresses.antt)
+  derives it from compatibility: in two progressive containers that EthLib
+  finds compatible, the fields of one name have one generalized index
+  (`compatible_field_address`), and any two options of a valid union are
+  compatible and share their node (`union_options_share`).
 - Summaries: `list_summary` and `container_summary` (EthLib's
   `hash_tree_root-list_summary` and `-container_roots`) show EthLib's root
   of the summary value is our root of the full value, as do

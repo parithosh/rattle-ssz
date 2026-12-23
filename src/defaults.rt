@@ -74,4 +74,72 @@ impl Schema {
             Self::CompatibleUnion(_) => return None,
         })
     }
+
+    /// Whether `value` is one of this type: integers of the type's width, arrays and lists within their bounds, a
+    /// value for each field, a selector that the union has, and the same for every part. It takes the schema as it
+    /// is, valid or not. A valid schema's `encode` still refuses a value that fits when its encoding is too long.
+    #[total]
+    pub fn fits(&self, value: &Value) -> bool
+        ensures { result ≡ Defaults.fits self.now value.now }
+    {
+        match (self, value) {
+            (Self::Bool, Value::Bool(_)) => return true,
+            (Self::Uint8, Value::Uint8(_)) => return true,
+            (Self::Uint16, Value::Uint16(_)) => return true,
+            (Self::Uint32, Value::Uint32(_)) => return true,
+            (Self::Uint64, Value::Uint64(_)) => return true,
+            (Self::Uint128, Value::Uint128(_)) => return true,
+            (Self::Uint256, Value::Uint256(_)) => return true,
+            (Self::ByteVector(n), Value::Bytes(b)) => return b.len() == *n,
+            (Self::ByteList(n), Value::Bytes(b)) => return b.len() <= *n,
+            (Self::BitVector(n), Value::Bits(b)) => return b.len() == *n,
+            (Self::BitList(n), Value::Bits(b)) => return b.len() <= *n,
+            (Self::Vector(item, n), Value::Sequence(items)) => {
+                if items.len() != *n { return false; }
+                return fits_items(item, items);
+            }
+            (Self::List(item, n), Value::Sequence(items)) => {
+                if items.len() > *n { return false; }
+                return fits_items(item, items);
+            }
+            (Self::Container(fields), Value::Sequence(items)) => return fits_fields(fields, items),
+            (Self::Progressive(inner, _), _) => return inner.fits(value),
+            (Self::Union(_), Value::Selected(id, data)) => {
+                let Ok(option) = self.option(*id) else { return false; };
+                return option.fits(data);
+            }
+            (Self::CompatibleUnion(_), Value::CompatibleSelected(id, data)) => {
+                let Ok(option) = self.option(*id) else { return false; };
+                return option.fits(data);
+            }
+            (Self::None, Value::None) => return true,
+            _ => false,
+        }
+    }
+}
+
+#[total]
+fn fits_items(item: &Schema, mut values: &[Value]) -> bool
+    ensures { result ≡ Defaults.every (Defaults.fits item.now) (specs.values values.now) }
+{
+    while !values.is_empty() {
+        let (value, rest) = values.split_first().unwrap();
+        if !item.fits(value) { return false; }
+        values = rest;
+    }
+    true
+}
+
+#[total]
+fn fits_fields(mut fields: &[Schema], mut values: &[Value]) -> bool
+    ensures { result ≡ Defaults.fits_fields (specs.members fields.now) (specs.values values.now) }
+{
+    while !fields.is_empty() {
+        let (field, more) = fields.split_first().unwrap();
+        let Some((value, rest)) = values.split_first() else { return false; };
+        if !field.fits(value) { return false; }
+        fields = more;
+        values = rest;
+    }
+    values.is_empty()
 }

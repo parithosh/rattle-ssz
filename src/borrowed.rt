@@ -707,6 +707,21 @@ impl<'a, T: Kind, const S: usize, const L: usize> List<'a, T, S, L> {
         plan.mix(node, count)
     }
 
+    /// The tree of the progressive list around it, from its bytes as the packed hasher's rows, as `plan_rows`.
+    #[total]
+    fn prog_rows(&self, parts: &[Schema], w: usize, plan: &mut Plan) -> Ref
+        requires { specs.Sound plan.old }
+        requires { specs.basic (T-Kind.schema self.now.minimal) ≡ false }
+        requires { (specs.container (specs.members parts.now) ≡ T-Kind.schema self.now.minimal) × (2 ^ specs.depth (length parts.now) ≡ length parts.now) × specs.NativeSchema (T-Kind.schema self.now.minimal) × specs.Packable (T-Kind.schema self.now.minimal) }
+        requires { specs.fixed (T-Kind.schema self.now.minimal) ≡ Some w }
+        ensures { specs.Builds plan.old plan.new result (specs.root (specs.build_tree (specs.progressive_of (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) []) (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1 false [])) }
+    {
+        let count = self.len();
+        let refs = plan.row_roots(parts, self.bytes, w);
+        let node = plan.spine(&refs, 0);
+        plan.mix(node, count)
+    }
+
     /// The tree of the progressive list around it, from the nodes of its items.
     #[total]
     fn prog_nodes(&self, plan: &mut Plan) -> Ref
@@ -976,7 +991,15 @@ impl<'a, T: Kind, const S: usize, const L: usize> Listy for List<'a, T, S, L> {
     #[total]
     fn plan_prog(bytes: &[u8], minimal: bool, plan: &mut Plan) -> Ref {
         let l = List::<T, S, L> { bytes, minimal, item: PhantomData };
-        if T::basic(minimal) { l.prog_basic(plan) } else { l.prog_nodes(plan) }
+        if T::basic(minimal) { return l.prog_basic(plan); }
+        if l.len() < 8 { return l.prog_nodes(plan); }
+        match T::row_parts(minimal) {
+            None => l.prog_nodes(plan),
+            Some(parts) => match T::width(minimal) {
+                None => l.prog_nodes(plan),
+                Some(w) => l.prog_rows(&parts, w, plan),
+            },
+        }
     }
 }
 
@@ -1418,9 +1441,7 @@ impl<'a, F: Named> View<'a, F> {
 
     /// The hash tree root of the value, hashed from its bytes where they lie: no struct is decoded.
     ///
-    /// For a `BeaconState`, decoding into the native struct and hashing that is faster for now (about 65 ms against
-    /// 125 ms for 100,000 validators): this root plans a long list of containers one item at a time, where the
-    /// struct's root hashes it as rows.
+    /// Long lists of fixed containers hash as rows, as in the native struct's root.
     #[total]
     pub fn hash_tree_root(&self) -> [u8; 32]
         ensures { result ≡ specs.root (specs.build_tree (F-Named.schema self.now.minimal) (specs.read_value (F-Named.schema self.now.minimal) self.now.bytes.now).1 false []) }
