@@ -158,3 +158,43 @@ fn views_reencode_strict() {
     let forward = reencode(&deneb, &deneb_beacon_state(), &bytes, &electra, &electra_beacon_state()).unwrap();
     assert_eq!(reencode_strict(&electra, &electra_beacon_state(), &forward, &deneb, &deneb_beacon_state()), Ok(bytes));
 }
+
+// EIP-8016's rules by name, each with a pair that keeps it and a pair that breaks it.
+#[test]
+fn compatibility_by_name() {
+    let names = |list: &[&str]| Names::Fields(list.iter().map(|n| (n.as_bytes().to_vec(), Names::Leaf)).collect());
+    let two = |a: Schema, b: Schema| Schema::Container(vec![a, b]);
+    let point = || two(Schema::Uint64, Schema::ByteVector(4));
+    let bytes = || two(Schema::Uint64, Schema::Vector(Box::new(Schema::Uint8), 4));
+    let epoch = || names(&["epoch", "root"]);
+    // Containers: the same names in the same order, and compatible types.
+    assert!(point().compatible_by_name(&epoch(), &bytes(), &epoch()));
+    assert!(!point().compatible_by_name(&epoch(), &point(), &names(&["slot", "root"])));
+    assert!(!point().compatible_by_name(&epoch(), &two(Schema::Uint32, Schema::ByteVector(4)), &epoch()));
+    assert!(!point().compatible_by_name(&epoch(), &Schema::Container(vec![Schema::Uint64]), &names(&["epoch"])));
+    // Names count below a list and a vector too.
+    let list = |s: Schema| Schema::List(Box::new(s), 8);
+    let of = |n: Names| Names::Items(Box::new(n));
+    assert!(list(point()).compatible_by_name(&of(epoch()), &list(bytes()), &of(epoch())));
+    assert!(!list(point()).compatible_by_name(&of(epoch()), &list(point()), &of(names(&["epoch", "hash"]))));
+    assert!(!list(point()).compatible_by_name(&of(epoch()), &Schema::List(Box::new(point()), 9), &of(epoch())));
+    // Progressive containers (EIP-7495): `[1, 0, 1]` has fields at slots 0 and 2.
+    let laid = |m: &[bool], fields: Vec<Schema>| Schema::Progressive(Box::new(Schema::Container(fields)), m.to_vec());
+    let square = || laid(&[true, false, true], vec![Schema::Uint16, Schema::Uint8]);
+    let circle = || laid(&[false, true, true], vec![Schema::Uint16, Schema::Uint8]);
+    assert!(square().compatible_by_name(&names(&["side", "color"]), &circle(), &names(&["radius", "color"])));
+    // One slot with two names, one name at two slots, and one slot with two types.
+    assert!(!square().compatible_by_name(&names(&["side", "color"]), &circle(), &names(&["radius", "colour"])));
+    assert!(!square().compatible_by_name(&names(&["side", "color"]), &circle(), &names(&["side", "color"])));
+    assert!(!square().compatible_by_name(&names(&["side", "color"]), &laid(&[false, true, true], vec![Schema::Uint16, Schema::Uint16]), &names(&["radius", "color"])));
+    // A union: every option of one against every option of the other.
+    let union = |a: Schema, b: Schema| Schema::CompatibleUnion(vec![(1, a), (2, b)]);
+    let options = |a: Names, b: Names| Names::Fields(vec![(b"1".to_vec(), a), (b"2".to_vec(), b)]);
+    let shapes = || options(names(&["side", "color"]), names(&["radius", "color"]));
+    assert!(union(square(), circle()).compatible_by_name(&shapes(), &union(circle(), square()), &options(names(&["radius", "color"]), names(&["side", "color"]))));
+    assert!(!union(square(), circle()).compatible_by_name(&shapes(), &union(square(), circle()), &options(names(&["side", "color"]), names(&["radius", "colour"]))));
+    // The beacon states of two forks differ in their fields; each is compatible with itself.
+    let (deneb, electra) = (crate::deneb::state(true), crate::forks::electra_beacon_state(true));
+    assert!(deneb.compatible_by_name(&deneb_beacon_state(), &crate::deneb::state(true), &deneb_beacon_state()));
+    assert!(!deneb.compatible_by_name(&deneb_beacon_state(), &electra, &electra_beacon_state()));
+}

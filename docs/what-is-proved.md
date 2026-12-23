@@ -6,7 +6,8 @@ The codec handles booleans, unsigned integers through 256 bits, byte and bit
 sequences, vectors, lists, containers, progressive layouts and tagged unions.
 `hash_tree_root` uses SHA-256. `prove` and `prove_many` take generalized indices.
 `Schema` carries no field names, so a compatible union's options are checked by
-type and layout alone: the caller checks that fields at one slot share a name.
+type and layout alone: the caller checks that fields at one slot share a name,
+and `Schema::compatible_by_name` answers that for two types.
 This prototype does not implement Go code generation or tag expressions.
 
 For schemas without legacy unions, `schema.unpack(&bytes)`
@@ -207,6 +208,16 @@ the loops to the mathematical recurrences.
   [specs/CompatLaws.antt](../specs/CompatLaws.antt)). A legacy union is
   compatible only with itself, option for option. Compatible unions have no
   default.
+- `Schema::compatible_by_name` compares two types with their field names, which
+  `compatible` can't see. Its answer is that of EthLib's `isCompatible` at the
+  two descriptions (`compatible_named_exact`,
+  [refine/NamedCompat.antt](../refine/NamedCompat.antt)): two containers are
+  compatible only if their fields have the same names, and two progressive
+  containers only if each slot they share has one name and no name is at two
+  slots. The names must meet what EthLib asks of them. The names in EthLib's
+  own descriptions of the 28 beacon types do
+  ([refine/Shipped.antt](../refine/Shipped.antt)). Validation of a compatible
+  union's options still ignores names.
 - [Electra, Fulu and Gloas constructors](../src/forks.rt) produce, for both
   presets, every container of
   [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0)

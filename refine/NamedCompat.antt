@@ -1,0 +1,749 @@
+-- `Schema::compatible_by_name` against EthLib's `isCompatible`: `told s ns` is the description of the schema `s` with the
+-- field names of `ns`, and on every two well-formed ones the two tests give one answer (`compatible_named_exact`).
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌/◌
+from std.Bool use Bool, true, false, cond, ◌&&◌, not
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
+from std.Logic use ◌⊎◌, inl, inr
+from native.Bool use eqb
+from native.List use length
+from Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of,
+    container, progressive_of, union_of, compatible_union, no_fields, none_option, field, field_count, Valid, member_at, slot_index, active, Bytes
+from Rattle.ssz.specs.Expr use same
+from Rattle.ssz.specs.Views use Names, leaf, fields_of, items, no_names, named
+from Rattle.ssz.specs.NamedCompat use agree, agree_fields, agree_options, agree_layouts, each_option, each_slot, called_alike, clash,
+    fields_in, items_in, first_in, rest_in
+from Rattle.ssz.specs.JsonNames use name_count, same_eq, same_self
+from Rattle.ssz.specs.Progressive use norm_schema
+from Refine.Embed use ml_bools, chain_selectors
+from Refine.Codec use Shape, true_ne_false
+from Refine.Beacon use limit
+from Refine.Json use lean_text, chars
+from ml.Init.Prelude use Char, Char-of_nat
+from ml.Init.Data.Char.Basic use Char-to_nat
+from ml.Init.Data.String.Basic use String-of_list_injective
+from Refine.Progressive use Covered
+from Refine.Compatible use vectors_in, vectors_out, lists_in, lists_out, bytes_vector_out, bytes_list_out, progressive_lists_in, progressive_lists_out,
+    progressive_bits_in, containers_in, containers_out, unions_in, unions_out, layouts_in, layouts_out, Paired, Crossed, Beside, AllAgree, Laid_out, Filled,
+    Name_at, Type_at, Pair_ok, kind_d, kinds_equal, uints_out, byte_vectors_out, byte_lists_out, bit_vectors_out, bit_lists_out, uint_alone,
+    bytes_vector_in, bytes_list_in
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, Desc-bool, Desc-uint, Desc-byte_vector, Desc-byte_list,
+    Desc-bit_vector, Desc-bit_list, Desc-progressive_bit_list, Desc-vector, Desc-list, Desc-progressive_list, Desc-container,
+    Desc-progressive_container, Desc-compatible_union
+from ml.EthLib.Serialization.Ssz.Type'.Valid use is_compatible
+from ml.EthLib.Serialization.Proofs.Ssz.Type'.CompatibilitySymmetry use is_compatible_symm
+from ml.EthLib.Serialization.Proofs.Ssz.Type'.Equality use is_compatible_self
+from ml.Init.Prelude use String, List-nil-con, List-cons-con, Option-some-con
+from ml.Base.Classes use Membership-mem
+from ml.Init.Data.List.Basic use List-inst_membership
+from ml.Init.Data.List.Lemmas use List-mem-cons_self, List-mem-cons_of_mem
+use ml.Init.Prelude as P
+use Rattle.ssz.specs.Views as V
+use Refine.Beacon as B
+from Refine.Beacon use Describes, named_pair, item_of, names_of, head_of, tail_of
+from Refine.Described use plain
+from Refine.Merkle use naturals
+from Refine.Compatible use same_name, name_eq, bool_first, bool_second, byte_first
+from ml.EthLib.Serialization.Ssz.Type'.Desc use Desc-container-con, Desc-progressive_container-con
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc-of_list as Desc-of_list, EthLib-Serialization-Ssz-Desc-list_cons as Desc-list_cons
+
+abbrev D : Type 0
+D = EthLib-Serialization-Ssz-Desc
+
+abbrev Mem : P.List {0} D → D → Type 0
+Mem ds d = Membership-mem {0, 0} {α = D} {γ = P.List {0} D} ⦃i = List-inst_membership {0} {α = D}⦄ ds d
+
+abbrev pub texts : Names → P.List {0} String
+texts (named a _ rest) = List-cons-con (lean_text a) (texts rest)
+texts _ = List-nil-con
+
+-- The description of a schema whose fields have these names.
+abbrev mutual
+  pub told : Schema → Names → D
+  told boolean _ = Desc-bool
+  told (unsigned n) _ = Desc-uint n
+  told (byte_vector n) _ = Desc-byte_vector n
+  told (byte_list n) _ = Desc-byte_list n
+  told (bit_vector n) _ = Desc-bit_vector n
+  told (bit_list n) _ = Desc-bit_list n
+  told (vector_of e n) ns = Desc-vector (told e (items_in ns)) n
+  told (list_of e n) ns = Desc-list (told e (items_in ns)) n
+  told (container ss) ns = Desc-container (texts (fields_in ns)) (tolds ss (fields_in ns))
+  told (progressive_of (list_of e n) _) ns = Desc-progressive_list (told e (items_in ns)) (limit n)
+  told (progressive_of (byte_list n) _) _ = Desc-progressive_list (Desc-uint 1) (limit n)
+  told (progressive_of (bit_list n) _) _ = Desc-progressive_bit_list (limit n)
+  told (progressive_of (container ss) m) ns = Desc-progressive_container (ml_bools m) (texts (fields_in ns)) (tolds ss (fields_in ns))
+  told (compatible_union ss) ns = Desc-compatible_union (chain_selectors ss) (tolds ss (fields_in ns))
+  told _ _ = Desc-bool
+
+  pub tolds : Schema → Names → P.List {0} D
+  tolds (field _ s rest) ns = List-cons-con (told s (first_in ns)) (tolds rest (rest_in ns))
+  tolds _ _ = List-nil-con
+
+-- What EthLib's `wellFormed` asks of names, and of a union's options: a name for each field, no two alike in a
+-- progressive container, and options compatible two by two. Names are bytes, as the code's are.
+abbrev pub Byte_names : Names → Type 0
+Byte_names (named a _ rest) = Bytes a × Byte_names rest
+Byte_names _ = Unit {0}
+
+abbrev pub Distinct : P.List {0} String → Type 0
+Distinct names = (i j : ℕ) (x : String) → Name_at names i x → Name_at names j x → i ≡ j
+
+abbrev mutual
+  pub Well_named : Schema → Names → Type 0
+  Well_named (vector_of e _) ns = Well_named e (items_in ns)
+  Well_named (list_of e _) ns = Well_named e (items_in ns)
+  Well_named (container ss) ns = (name_count (fields_in ns) ≡ field_count ss) × Byte_names (fields_in ns) × All_named ss (fields_in ns)
+  Well_named (progressive_of (list_of e _) _) ns = Well_named e (items_in ns)
+  Well_named (progressive_of (container ss) _) ns =
+      (name_count (fields_in ns) ≡ field_count ss) × Byte_names (fields_in ns) × Distinct (texts (fields_in ns)) × All_named ss (fields_in ns)
+  Well_named (compatible_union ss) ns = AllAgree (tolds ss (fields_in ns)) × All_named ss (fields_in ns)
+  Well_named _ _ = Unit {0}
+
+  pub All_named : Schema → Names → Type 0
+  All_named (field _ s rest) ns = Well_named s (first_in ns) × All_named rest (rest_in ns)
+  All_named _ _ = Unit {0}
+
+-- ---- names
+
+both : (x y : Bool) → x && y ≡ true → (x ≡ true) × (y ≡ true)
+both true y h = (refl, h)
+both false y h = absurd (true_ne_false (sym h))
+
+meet : (x y : Bool) → x ≡ true → y ≡ true → x && y ≡ true
+meet x y ex ey = ap₂ (λ a b. a && b) ex ey
+
+no : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+no true f = absurd (f refl)
+no false f = refl
+
+-- The names from the `i`-th field on.
+abbrev drop_names : ℕ → Names → Names
+drop_names zero ns = ns
+drop_names (suc i) ns = drop_names i (rest_in ns)
+
+abbrev Named_here : Names → ℕ → Type 0
+Named_here ns i = (a : List ℕ) × (sub : Names) × (rest : Names) × (drop_names i ns ≡ named a sub rest) × Bytes a × Name_at (texts ns) i (lean_text a)
+
+name_here : (ns : Names) (i : ℕ) → i < name_count ns → Byte_names ns → Named_here ns i
+name_here (named a sub rest) zero lt bn = (a, sub, rest, refl, bn.0, refl)
+name_here (named a sub rest) (suc i) lt bn = name_here rest i (omega only lt) bn.1
+name_here ns i lt bn = absurd (omega only (lt))
+
+type_here : (ss : Schema) (ns : Names) (i : ℕ) (s : Schema) → member_at ss i ≡ some s → Type_at (tolds ss ns) i (told s (first_in (drop_names i ns)))
+type_here (field _ u rest) ns zero s hit = ap (λ x. Option-some-con (told x (first_in ns))) (ap (λ o. elim o as (λ _. Schema) [ none ↦ u | some x ↦ x ]) hit)
+type_here (field _ u rest) ns (suc i) s hit = type_here rest (rest_in ns) i s hit
+type_here ss ns i s hit = absurd (grind (hit))
+
+-- One text for one name: a byte is its own character.
+code : ℕ → ℕ
+code n = Char-to_nat (Char-of_nat n)
+
+abbrev coded : ℕ → Bool
+coded zero = true
+coded (suc n) = eqb (Char-to_nat (Char-of_nat n)) n && coded n
+
+all_coded : coded 256 ≡ true
+all_coded = refl
+
+coded_at : (m n : ℕ) → coded m ≡ true → n < m → Char-to_nat (Char-of_nat n) ≡ n
+coded_at zero n h lt = absurd (omega only lt)
+coded_at (suc m) n h lt =
+    let parts = both (eqb (Char-to_nat (Char-of_nat m)) m) (coded m) h in
+    let split : (n ≡ m) ⊎ (n < m) = omega only lt in
+    elim split [ inl e ↦ subst (λ k. Char-to_nat (Char-of_nat k) ≡ k) (sym e) (grind only (parts.0)) | inr below ↦ coded_at m n parts.1 below ]
+
+byte_char : (a b : ℕ) → a < 256 → b < 256 → Char-of_nat a ≡ Char-of_nat b → a ≡ b
+byte_char a b la lb e = sym (coded_at 256 a all_coded la) ∙ ap Char-to_nat e ∙ coded_at 256 b all_coded lb
+
+chars_back : (a b : List ℕ) → Bytes a → Bytes b → chars a ≡ chars b → a ≡ b
+chars_back [] [] ba bb e = refl
+chars_back [] (y ∷ b) ba bb e = absurd (true_ne_false (ap (λ l. elim l as (λ _. Bool) [ List-nil-con ↦ true | List-cons-con _ _ ↦ false ]) e))
+chars_back (x ∷ a) [] ba bb e = absurd (true_ne_false (sym (ap (λ l. elim l as (λ _. Bool) [ List-nil-con ↦ true | List-cons-con _ _ ↦ false ]) e)))
+chars_back (x ∷ a) (y ∷ b) ba bb e =
+    ap₂ (λ h t. h ∷ t)
+        (byte_char x y ba.0 bb.0 (ap (λ l. elim l as (λ _. Char) [ List-nil-con ↦ Char-of_nat x | List-cons-con h _ ↦ h ]) e))
+        (chars_back a b ba.1 bb.1 (ap (λ l. elim l as (λ _. P.List {0} Char) [ List-nil-con ↦ List-nil-con | List-cons-con _ t ↦ t ]) e))
+
+texts_back : (a b : List ℕ) → Bytes a → Bytes b → lean_text a ≡ lean_text b → a ≡ b
+texts_back a b ba bb e = chars_back a b ba bb (String-of_list_injective (chars a) (chars b) e)
+
+same_text : (a b : List ℕ) → same a b ≡ true → lean_text a ≡ lean_text b
+same_text a b h = ap lean_text (same_eq a b h)
+
+text_same : (a b : List ℕ) → Bytes a → Bytes b → lean_text a ≡ lean_text b → same a b ≡ true
+text_same a b ba bb e = ap (same a) (sym (texts_back a b ba bb e)) ∙ same_self a
+
+-- ---- what the induction carries
+
+abbrev Good : Schema → Names → Type 0
+Good s ns = Shape false (norm_schema s) × Valid s × Well_named s ns
+
+abbrev Goods : Schema → Names → Type 0
+Goods ss ns = Shape true (norm_schema ss) × Valid ss × All_named ss ns
+
+abbrev Both : Schema → Type 0
+Both s = (ns : Names) (t : Schema) (ms : Names) → Good s ns → Good t ms →
+    (agree s ns t ms ≡ true → is_compatible (told s ns) (told t ms) ≡ true) × (is_compatible (told s ns) (told t ms) ≡ true → agree s ns t ms ≡ true)
+
+abbrev Boths : Schema → Type 0
+Boths ss = (i : ℕ) (s : Schema) → member_at ss i ≡ some s → Both s
+
+one_schema : (u s : Schema) → some u ≡ some s → u ≡ s
+one_schema u s e = ap (λ o. elim o as (λ _. Schema) [ none ↦ u | some x ↦ x ]) e
+
+goods_at : (ss : Schema) (ns : Names) (i : ℕ) (s : Schema) → Goods ss ns → member_at ss i ≡ some s → Good s (first_in (drop_names i ns))
+goods_at (field _ u rest) ns zero s (sh, va, wn) hit = subst (λ x. Good x (first_in ns)) (one_schema u s hit) (sh.0, va.0, wn.0)
+goods_at (field _ u rest) ns (suc i) s (sh, va, wn) hit = goods_at rest (rest_in ns) i s (sh.1, va.1, wn.1) hit
+goods_at ss ns i s good hit = absurd (grind (hit))
+
+-- ---- fields side by side
+
+no_text : (ns : Names) → name_count ns ≡ 0 → texts ns ≡ List-nil-con
+no_text (named a sub rest) none_left = absurd (omega only none_left)
+no_text ns none_left = refl
+
+fields_to : (ss ts : Schema) (ns ms : Names) → Boths ss → Goods ss ns → Goods ts ms → name_count ns ≡ field_count ss → name_count ms ≡ field_count ts →
+    agree_fields ss ns ts ms ≡ true → (texts ns ≡ texts ms) × Paired (tolds ss ns) (tolds ts ms)
+fields_to no_fields no_fields ns ms all gs gt cs ct h = (no_text ns cs ∙ sym (no_text ms ct), tt)
+fields_to (field k s ss) (field k' t ts) (named a sa ra) (named b sb rb) all (sh, va, wn) (sh', va', wn') cs ct h =
+    let parts = both (same a b && agree s sa t sb) (agree_fields ss ra ts rb) (grind (h)) in
+    let first = both (same a b) (agree s sa t sb) parts.0 in
+    let more = fields_to ss ts ra rb (λ i u hit. all (suc i) u hit) (sh.1, va.1, wn.1) (sh'.1, va'.1, wn'.1) (omega only cs) (omega only ct) parts.1 in
+    (ap₂ List-cons-con (same_text a b first.0) more.0, ((all 0 s refl sa t sb (sh.0, va.0, wn.0) (sh'.0, va'.0, wn'.0)).0 first.1, more.1))
+fields_to ss ts ns ms all gs gt cs ct h = absurd (grind (h, cs, ct))
+
+fields_from : (ss ts : Schema) (ns ms : Names) → Boths ss → Goods ss ns → Goods ts ms → name_count ns ≡ field_count ss → name_count ms ≡ field_count ts →
+    Byte_names ns → Byte_names ms → texts ns ≡ texts ms → Paired (tolds ss ns) (tolds ts ms) → agree_fields ss ns ts ms ≡ true
+fields_from no_fields no_fields ns ms all gs gt cs ct bn bm names pairs = refl
+fields_from (field k s ss) (field k' t ts) (named a sa ra) (named b sb rb) all (sh, va, wn) (sh', va', wn') cs ct bn bm names pairs =
+    let head : lean_text a ≡ lean_text b = ap (λ l. elim l as (λ _. String) [ List-nil-con ↦ lean_text a | List-cons-con x _ ↦ x ]) names in
+    let tail : texts ra ≡ texts rb = ap (λ l. elim l as (λ _. P.List {0} String) [ List-nil-con ↦ texts ra | List-cons-con _ x ↦ x ]) names in
+    let one = text_same a b bn.0 bm.0 head in
+    let two = (all 0 s refl sa t sb (sh.0, va.0, wn.0) (sh'.0, va'.0, wn'.0)).1 pairs.0 in
+    let more = fields_from ss ts ra rb (λ i u hit. all (suc i) u hit) (sh.1, va.1, wn.1) (sh'.1, va'.1, wn'.1) (omega only cs) (omega only ct) bn.1 bm.1 tail pairs.1 in
+    grind only (one, two, more)
+fields_from no_fields (field k' t ts) ns ms all gs gt cs ct bn bm names pairs = absurd pairs
+fields_from (field k s ss) no_fields ns ms all gs gt cs ct bn bm names pairs = absurd pairs
+fields_from (field k s ss) (field k' t ts) ns ms all gs gt cs ct bn bm names pairs = absurd (grind (cs, ct))
+fields_from ss ts ns ms all gs gt cs ct bn bm names pairs = absurd (grind (gs.0, gt.0))
+
+-- ---- every option beside every option
+
+beside_to : (s : Schema) (sn : Names) → Both s → Good s sn → (ts : Schema) (ms : Names) → Goods ts ms → each_option (agree s sn) ts ms ≡ true → Beside (told s sn) (tolds ts ms)
+beside_to s sn one good no_fields ms gt h = tt
+beside_to s sn one good (field k t ts) ms (sh, va, wn) h =
+    let parts = both (agree s sn t (first_in ms)) (each_option (agree s sn) ts (rest_in ms)) h in
+    ((one sn t (first_in ms) good (sh.0, va.0, wn.0)).0 parts.0, beside_to s sn one good ts (rest_in ms) (sh.1, va.1, wn.1) parts.1)
+beside_to s sn one good ts ms gt h = absurd (grind (h))
+
+beside_from : (s : Schema) (sn : Names) → Both s → Good s sn → (ts : Schema) (ms : Names) → Goods ts ms → Beside (told s sn) (tolds ts ms) → each_option (agree s sn) ts ms ≡ true
+beside_from s sn one good no_fields ms gt h = refl
+beside_from s sn one good (field k t ts) ms (sh, va, wn) h =
+    meet (agree s sn t (first_in ms)) (each_option (agree s sn) ts (rest_in ms))
+        ((one sn t (first_in ms) good (sh.0, va.0, wn.0)).1 h.0) (beside_from s sn one good ts (rest_in ms) (sh.1, va.1, wn.1) h.1)
+beside_from s sn one good ts ms gt h = absurd (grind (gt.0))
+
+options_to : (ss : Schema) (ns : Names) (ts : Schema) (ms : Names) → Boths ss → Goods ss ns → Goods ts ms → agree_options ss ns ts ms ≡ true → Crossed (tolds ss ns) (tolds ts ms)
+options_to no_fields ns ts ms all gs gt h = tt
+options_to (field k s ss) ns ts ms all (sh, va, wn) gt h =
+    let parts = both (each_option (agree s (first_in ns)) ts ms) (agree_options ss (rest_in ns) ts ms) h in
+    (beside_to s (first_in ns) (all 0 s refl) (sh.0, va.0, wn.0) ts ms gt parts.0,
+     options_to ss (rest_in ns) ts ms (λ i u hit. all (suc i) u hit) (sh.1, va.1, wn.1) gt parts.1)
+options_to ss ns ts ms all gs gt h = absurd (grind (h))
+
+options_from : (ss : Schema) (ns : Names) (ts : Schema) (ms : Names) → Boths ss → Goods ss ns → Goods ts ms → Crossed (tolds ss ns) (tolds ts ms) → agree_options ss ns ts ms ≡ true
+options_from no_fields ns ts ms all gs gt h = refl
+options_from (field k s ss) ns ts ms all (sh, va, wn) gt h =
+    meet (each_option (agree s (first_in ns)) ts ms) (agree_options ss (rest_in ns) ts ms)
+        (beside_from s (first_in ns) (all 0 s refl) (sh.0, va.0, wn.0) ts ms gt h.0)
+        (options_from ss (rest_in ns) ts ms (λ i u hit. all (suc i) u hit) (sh.1, va.1, wn.1) gt h.1)
+options_from ss ns ts ms all gs gt h = absurd (grind (gs.0))
+
+-- ---- two layouts, field by field
+
+abbrev Cell : (Schema → Names → Bool) → Names → ℕ → Schema → Names → List Bool → ℕ → Bool
+Cell f ns p t ms m2 j = cond (eqb p (slot_index m2 j)) (called_alike ns ms && f t (first_in ms)) (not (clash ns ms))
+
+cells_to : (f : Schema → Names → Bool) (ns : Names) (p : ℕ) (ts : Schema) (ms : Names) (m2 : List Bool) (j0 : ℕ) → each_slot f ns p ts ms m2 j0 ≡ true →
+    (j : ℕ) (t : Schema) → member_at ts j ≡ some t → Cell f ns p t (drop_names j ms) m2 (j0 + j) ≡ true
+cells_to f ns p (field k u ts) ms m2 j0 h zero t hit =
+    let parts = both (Cell f ns p u ms m2 j0) (each_slot f ns p ts (rest_in ms) m2 (suc j0)) h in
+    ap₂ (λ x j. Cell f ns p x ms m2 j) (sym (one_schema u t hit)) (let e : j0 + 0 ≡ j0 = omega in e) ∙ parts.0
+cells_to f ns p (field k u ts) ms m2 j0 h (suc j) t hit =
+    let parts = both (Cell f ns p u ms m2 j0) (each_slot f ns p ts (rest_in ms) m2 (suc j0)) h in
+    ap (Cell f ns p t (drop_names j (rest_in ms)) m2) (let e : j0 + suc j ≡ suc j0 + j = omega in e) ∙ cells_to f ns p ts (rest_in ms) m2 (suc j0) parts.1 j t hit
+cells_to f ns p ts ms m2 j0 h j t hit = absurd (grind (hit))
+
+cells_from : (f : Schema → Names → Bool) (ns : Names) (p : ℕ) (ts : Schema) (ms : Names) (m2 : List Bool) (j0 : ℕ) → Shape true (norm_schema ts) →
+    ((j : ℕ) (t : Schema) → member_at ts j ≡ some t → Cell f ns p t (drop_names j ms) m2 (j0 + j) ≡ true) → each_slot f ns p ts ms m2 j0 ≡ true
+cells_from f ns p no_fields ms m2 j0 sh at = refl
+cells_from f ns p (field k u ts) ms m2 j0 sh at =
+    meet (Cell f ns p u ms m2 j0) (each_slot f ns p ts (rest_in ms) m2 (suc j0))
+        (ap (Cell f ns p u ms m2) (let e : j0 ≡ j0 + 0 = omega in e) ∙ at 0 u refl)
+        (cells_from f ns p ts (rest_in ms) m2 (suc j0) sh.1
+            (λ j t hit. ap (Cell f ns p t (drop_names j (rest_in ms)) m2) (let e : suc j0 + j ≡ j0 + suc j = omega in e) ∙ at (suc j) t hit))
+cells_from f ns p ts ms m2 j0 sh at = absurd (grind (sh))
+
+rows_to : (ss : Schema) (ns : Names) (m1 : List Bool) (i0 : ℕ) (ts : Schema) (ms : Names) (m2 : List Bool) → agree_layouts ss ns m1 i0 ts ms m2 ≡ true →
+    (i : ℕ) (s : Schema) → member_at ss i ≡ some s → each_slot (agree s (first_in (drop_names i ns))) (drop_names i ns) (slot_index m1 (i0 + i)) ts ms m2 0 ≡ true
+rows_to (field k u ss) ns m1 i0 ts ms m2 h zero s hit =
+    let parts = both (each_slot (agree u (first_in ns)) ns (slot_index m1 i0) ts ms m2 0) (agree_layouts ss (rest_in ns) m1 (suc i0) ts ms m2) h in
+    ap₂ (λ x i. each_slot (agree x (first_in ns)) ns (slot_index m1 i) ts ms m2 0) (sym (one_schema u s hit)) (let e : i0 + 0 ≡ i0 = omega in e) ∙ parts.0
+rows_to (field k u ss) ns m1 i0 ts ms m2 h (suc i) s hit =
+    let parts = both (each_slot (agree u (first_in ns)) ns (slot_index m1 i0) ts ms m2 0) (agree_layouts ss (rest_in ns) m1 (suc i0) ts ms m2) h in
+    let n = drop_names i (rest_in ns) in
+    ap (λ i. each_slot (agree s (first_in n)) n (slot_index m1 i) ts ms m2 0) (let e : i0 + suc i ≡ suc i0 + i = omega in e)
+    ∙ rows_to ss (rest_in ns) m1 (suc i0) ts ms m2 parts.1 i s hit
+rows_to ss ns m1 i0 ts ms m2 h i s hit = absurd (grind (hit))
+
+rows_from : (ss : Schema) (ns : Names) (m1 : List Bool) (i0 : ℕ) (ts : Schema) (ms : Names) (m2 : List Bool) → Shape true (norm_schema ss) →
+    ((i : ℕ) (s : Schema) → member_at ss i ≡ some s → each_slot (agree s (first_in (drop_names i ns))) (drop_names i ns) (slot_index m1 (i0 + i)) ts ms m2 0 ≡ true) →
+    agree_layouts ss ns m1 i0 ts ms m2 ≡ true
+rows_from no_fields ns m1 i0 ts ms m2 sh at = refl
+rows_from (field k u ss) ns m1 i0 ts ms m2 sh at =
+    meet (each_slot (agree u (first_in ns)) ns (slot_index m1 i0) ts ms m2 0) (agree_layouts ss (rest_in ns) m1 (suc i0) ts ms m2)
+        (ap (λ i. each_slot (agree u (first_in ns)) ns (slot_index m1 i) ts ms m2 0) (let e : i0 ≡ i0 + 0 = omega in e) ∙ at 0 u refl)
+        (rows_from ss (rest_in ns) m1 (suc i0) ts ms m2 sh.1
+            (λ i s hit. let n = drop_names i (rest_in ns) in
+                ap (λ i. each_slot (agree s (first_in n)) n (slot_index m1 i) ts ms m2 0) (let e : suc i0 + i ≡ i0 + suc i = omega in e) ∙ at (suc i) s hit))
+rows_from ss ns m1 i0 ts ms m2 sh at = absurd (grind (sh))
+
+one_type : (l r : D) → Option-some-con l ≡ Option-some-con r → l ≡ r
+one_type l r e = ap (λ o. elim o as (λ _. D) [ P.Option-none-con ↦ l | P.Option-some-con x ↦ x ]) e
+
+one_name : (x y : String) → Option-some-con x ≡ Option-some-con y → x ≡ y
+one_name x y e = ap (λ o. elim o as (λ _. String) [ P.Option-none-con ↦ x | P.Option-some-con z ↦ z ]) e
+
+member_of : (ss : Schema) (i : ℕ) → i < field_count ss → (s : Schema) × (member_at ss i ≡ some s)
+member_of (field _ s rest) zero lt = (s, refl)
+member_of (field _ s rest) (suc i) lt = member_of rest i (omega only lt)
+member_of ss i lt = absurd (omega only lt)
+
+type_in : (ss : Schema) (ns : Names) (i : ℕ) (s : Schema) → member_at ss i ≡ some s → Mem (tolds ss ns) (told s (first_in (drop_names i ns)))
+type_in (field _ u rest) ns zero s hit =
+    subst (λ x. Mem (tolds (field zero u rest) ns) (told x (first_in ns))) (one_schema u s hit) (List-mem-cons_self D (told u (first_in ns)) (tolds rest (rest_in ns)))
+type_in (field _ u rest) ns (suc i) s hit =
+    List-mem-cons_of_mem D (told u (first_in ns)) (told s (first_in (drop_names i (rest_in ns)))) (tolds rest (rest_in ns)) (type_in rest (rest_in ns) i s hit)
+type_in ss ns i s hit = absurd (grind (hit))
+
+member_low : (ss : Schema) (i : ℕ) (s : Schema) → member_at ss i ≡ some s → i < field_count ss
+member_low (field _ u rest) zero s hit = omega
+member_low (field _ u rest) (suc i) s hit = omega only (member_low rest i s hit)
+member_low ss i s hit = absurd (grind (hit))
+
+filled : (ss : Schema) (ns : Names) (m : List Bool) → active m ≡ field_count ss → Filled m (tolds ss ns)
+filled ss ns m count i lt =
+    let s = member_of ss i (omega only (lt, count)) in
+    (told s.0 (first_in (drop_names i ns)), type_here ss ns i s.0 s.1, type_in ss ns i s.0 s.1)
+
+-- One cell, read both ways: our test of two fields is what EIP-8016 asks of them.
+cell_to : (p q : ℕ) (s t : Schema) (a b : List ℕ) (sa sb : Names) → Bytes a → Bytes b → Both s → Good s sa → Good t sb →
+    cond (eqb p q) (same a b && agree s sa t sb) (not (same a b)) ≡ true → Pair_ok p q (lean_text a) (lean_text b) (told s sa) (told t sb)
+cell_to p q s t a b sa sb ba bb one gs gt h =
+    ((λ e.
+        let parts = both (same a b) (agree s sa t sb) (grind (h, e)) in (same_text a b parts.0, (one sa t sb gs gt).0 parts.1)),
+     (λ apart alike.
+        let yes = text_same a b ba bb alike in
+        let off : eqb p q ≡ false = no (eqb p q) (λ e. apart (grind (e))) in
+        true_ne_false (sym h ∙ ap₂ (λ x y. cond x (y && agree s sa t sb) (not y)) off yes)))
+
+cell_from : (p q : ℕ) (s t : Schema) (a b : List ℕ) (sa sb : Names) → Bytes a → Bytes b → Both s → Good s sa → Good t sb →
+    Pair_ok p q (lean_text a) (lean_text b) (told s sa) (told t sb) → cond (eqb p q) (same a b && agree s sa t sb) (not (same a b)) ≡ true
+cell_from p q s t a b sa sb ba bb one gs gt ok = at (eqb p q) refl
+  where
+    at : (c : Bool) → eqb p q ≡ c → cond (eqb p q) (same a b && agree s sa t sb) (not (same a b)) ≡ true
+    at true e =
+        let r = ok.0 (grind (e)) in
+        ap (λ c. cond c (same a b && agree s sa t sb) (not (same a b))) e ∙ meet (same a b) (agree s sa t sb) (text_same a b ba bb r.0) ((one sa t sb gs gt).1 r.1)
+    at false e =
+        let off : same a b ≡ false = no (same a b) (λ yes. ok.1 (λ z. true_ne_false (sym (grind (z)) ∙ e)) (same_text a b yes)) in
+        ap₂ (λ c y. cond c (y && agree s sa t sb) (not y)) e off
+
+abbrev Layers : Schema → Names → List Bool → Type 0
+Layers ss ns m = Goods ss ns × (name_count ns ≡ field_count ss) × Byte_names ns × (active m ≡ field_count ss)
+
+rows_ok : (ss ts : Schema) (ns ms : Names) (m1 m2 : List Bool) → Boths ss → Layers ss ns m1 → Layers ts ms m2 → agree_layouts ss ns m1 0 ts ms m2 ≡ true →
+    Laid_out m1 m2 (texts ns) (texts ms) (tolds ss ns) (tolds ts ms)
+rows_ok ss ts ns ms m1 m2 all gs gt h i j x y l r lt lt' named_x named_y tl tr =
+    let s = member_of ss i (omega only (lt, gs.3)) in
+    let t = member_of ts j (omega only (lt', gt.3)) in
+    let n = name_here ns i (omega only (lt, gs.3, gs.1)) gs.2 in
+    let k = name_here ms j (omega only (lt', gt.3, gt.1)) gt.2 in
+    let row = rows_to ss ns m1 0 ts ms m2 h i s.0 s.1 in
+    let cell = cells_to (agree s.0 (first_in (drop_names i ns))) (drop_names i ns) (slot_index m1 (0 + i)) ts ms m2 0 row j t.0 t.1 in
+    let z1 : 0 + i ≡ i = omega in let z2 : 0 + j ≡ j = omega in
+    let seen : cond (eqb (slot_index m1 i) (slot_index m2 j)) (same n.0 k.0 && agree s.0 n.1 t.0 k.1) (not (same n.0 k.0)) ≡ true =
+        sym (λ v. Cell (agree s.0 (first_in (n.3 v))) (n.3 v) (slot_index m1 (z1 v)) t.0 (k.3 v) m2 (z2 v)) ∙ cell in
+    let gs' = subst (λ z. Good s.0 (first_in z)) n.3 (goods_at ss ns i s.0 gs.0 s.1) in
+    let gt' = subst (λ z. Good t.0 (first_in z)) k.3 (goods_at ts ms j t.0 gt.0 t.1) in
+    let ok = cell_to (slot_index m1 i) (slot_index m2 j) s.0 t.0 n.0 k.0 n.1 k.1 n.4 k.4 (all i s.0 s.1) gs' gt' seen in
+    let ex : lean_text n.0 ≡ x = one_name (lean_text n.0) x (sym n.5 ∙ named_x) in
+    let ey : lean_text k.0 ≡ y = one_name (lean_text k.0) y (sym k.5 ∙ named_y) in
+    let el : told s.0 n.1 ≡ l = ap (λ z. told s.0 (first_in z)) (sym n.3) ∙ one_type (told s.0 (first_in (drop_names i ns))) l (sym (type_here ss ns i s.0 s.1) ∙ tl) in
+    let er : told t.0 k.1 ≡ r = ap (λ z. told t.0 (first_in z)) (sym k.3) ∙ one_type (told t.0 (first_in (drop_names j ms))) r (sym (type_here ts ms j t.0 t.1) ∙ tr) in
+    let P1 = slot_index m1 i in let P2 = slot_index m2 j in
+    subst (λ z. Pair_ok P1 P2 x y l z) er (subst (λ z. Pair_ok P1 P2 x y z (told t.0 k.1)) el
+        (subst (λ z. Pair_ok P1 P2 x z (told s.0 n.1) (told t.0 k.1)) ey (subst (λ z. Pair_ok P1 P2 z (lean_text k.0) (told s.0 n.1) (told t.0 k.1)) ex ok)))
+
+rows_back : (ss ts : Schema) (ns ms : Names) (m1 m2 : List Bool) → Boths ss → Layers ss ns m1 → Layers ts ms m2 →
+    Laid_out m1 m2 (texts ns) (texts ms) (tolds ss ns) (tolds ts ms) → agree_layouts ss ns m1 0 ts ms m2 ≡ true
+rows_back ss ts ns ms m1 m2 all gs gt ok =
+    rows_from ss ns m1 0 ts ms m2 gs.0.0 (λ i s hs.
+        cells_from (agree s (first_in (drop_names i ns))) (drop_names i ns) (slot_index m1 (0 + i)) ts ms m2 0 gt.0.0 (λ j t ht.
+            let lt = member_low ss i s hs in let lt' = member_low ts j t ht in
+            let n = name_here ns i (omega only (lt, gs.1)) gs.2 in
+            let k = name_here ms j (omega only (lt', gt.1)) gt.2 in
+            let z1 : 0 + i ≡ i = omega in let z2 : 0 + j ≡ j = omega in
+            let gs' = subst (λ z. Good s (first_in z)) n.3 (goods_at ss ns i s gs.0 hs) in
+            let gt' = subst (λ z. Good t (first_in z)) k.3 (goods_at ts ms j t gt.0 ht) in
+            let tl = type_here ss ns i s hs ∙ ap (λ z. Option-some-con (told s (first_in z))) n.3 in
+            let tr = type_here ts ms j t ht ∙ ap (λ z. Option-some-con (told t (first_in z))) k.3 in
+            let pair = ok i j (lean_text n.0) (lean_text k.0) (told s n.1) (told t k.1) (omega only (lt, gs.3)) (omega only (lt', gt.3)) n.5 k.5 tl tr in
+            (λ v. Cell (agree s (first_in (n.3 v))) (n.3 v) (slot_index m1 (z1 v)) t (k.3 v) m2 (z2 v))
+            ∙ cell_from (slot_index m1 i) (slot_index m2 j) s t n.0 k.0 n.1 k.1 n.4 k.4 (all i s hs) gs' gt' pair))
+
+-- ---- one byte, spelled as a type
+
+told_byte : (e : Schema) (ns : Names) → Shape false (norm_schema e) → Valid e → told e ns ≡ Desc-uint 1 → e ≡ unsigned 1
+told_byte (unsigned n) ns sh va same = ap unsigned (uints_out n 1 (ap (λ d. is_compatible d (Desc-uint 1)) same ∙ is_compatible_self (Desc-uint 1)))
+told_byte e ns sh va same = absurd (grind only (sh, va, ap kind_d same))
+
+two_ways : (x y : Bool) → (x ≡ true → y ≡ true) × (y ≡ true → x ≡ true) → x ≡ y
+two_ways true y w = sym (w.0 refl)
+two_ways false true w = w.1 refl
+two_ways false false w = refl
+
+bytes_as_vector : (e : Schema) (a b : ℕ) (ns ms : Names) → e ≡ unsigned 1 → a ≡ b → agree (vector_of e a) ns (byte_vector b) ms ≡ true
+bytes_as_vector e a b ns ms is same = grind (is, same)
+
+bytes_as_list : (e : Schema) (a b : ℕ) (ns ms : Names) → e ≡ unsigned 1 → a ≡ b → agree (list_of e a) ns (byte_list b) ms ≡ true
+bytes_as_list e a b ns ms is same = grind (is, same)
+
+vector_as_bytes : (e : Schema) (a b : ℕ) (ns ms : Names) → agree (vector_of e a) ns (byte_vector b) ms ≡ true → (e ≡ unsigned 1) × (a ≡ b)
+vector_as_bytes (unsigned w) a b ns ms h = let parts = both (eqb w 1) (eqb a b) h in (ap unsigned (grind (parts.0)), grind (parts.1))
+vector_as_bytes e a b ns ms h = absurd (grind (h))
+
+list_as_bytes : (e : Schema) (a b : ℕ) (ns ms : Names) → agree (list_of e a) ns (byte_list b) ms ≡ true → (e ≡ unsigned 1) × (a ≡ b)
+list_as_bytes (unsigned w) a b ns ms h = let parts = both (eqb w 1) (eqb a b) h in (ap unsigned (grind (parts.0)), grind (parts.1))
+list_as_bytes e a b ns ms h = absurd (grind (h))
+
+flipped_vector : (e : Schema) (a b : ℕ) (ns ms : Names) → agree (byte_vector b) ns (vector_of e a) ms ≡ true → (e ≡ unsigned 1) × (a ≡ b)
+flipped_vector (unsigned w) a b ns ms h = let parts = both (eqb w 1) (eqb b a) h in (ap unsigned (grind (parts.0)), grind (parts.1))
+flipped_vector e a b ns ms h = absurd (grind (h))
+
+flipped_list : (e : Schema) (a b : ℕ) (ns ms : Names) → agree (byte_list b) ns (list_of e a) ms ≡ true → (e ≡ unsigned 1) × (a ≡ b)
+flipped_list (unsigned w) a b ns ms h = let parts = both (eqb w 1) (eqb b a) h in (ap unsigned (grind (parts.0)), grind (parts.1))
+flipped_list e a b ns ms h = absurd (grind (h))
+
+vector_pair : (e f : Schema) (a b : ℕ) (ns ms : Names) → agree (vector_of e a) ns (vector_of f b) ms ≡ (eqb a b && agree e (items_in ns) f (items_in ms))
+vector_pair e f a b ns ms = grind
+
+list_pair : (e f : Schema) (a b : ℕ) (ns ms : Names) → agree (list_of e a) ns (list_of f b) ms ≡ (eqb a b && agree e (items_in ns) f (items_in ms))
+list_pair e f a b ns ms = grind
+
+only_byte : (e : Schema) (a b : ℕ) (m m' : List Bool) (ns ms : Names) →
+    agree (progressive_of (list_of e a) m) ns (progressive_of (byte_list b) m') ms ≡ true → e ≡ unsigned 1
+only_byte (unsigned w) a b m m' ns ms h = ap unsigned (grind (h))
+only_byte e a b m m' ns ms h = absurd (grind (h))
+
+byte_only : (e : Schema) (a b : ℕ) (m m' : List Bool) (ns ms : Names) → e ≡ unsigned 1 →
+    agree (progressive_of (list_of e a) m) ns (progressive_of (byte_list b) m') ms ≡ true
+byte_only e a b m m' ns ms is = grind (is)
+
+progressive_pair : (e f : Schema) (a b : ℕ) (m m' : List Bool) (ns ms : Names) →
+    agree (progressive_of (list_of e a) m) ns (progressive_of (list_of f b) m') ms ≡ agree e (items_in ns) f (items_in ms)
+progressive_pair e f a b m m' ns ms = grind
+
+flip_byte : (e : Schema) (a b : ℕ) (m m' : List Bool) (ns ms : Names) →
+    agree (progressive_of (byte_list b) m) ns (progressive_of (list_of e a) m') ms ≡ true → e ≡ unsigned 1
+flip_byte (unsigned w) a b m m' ns ms h = ap unsigned (grind (h))
+flip_byte e a b m m' ns ms h = absurd (grind (h))
+
+byte_flip : (e : Schema) (a b : ℕ) (m m' : List Bool) (ns ms : Names) → e ≡ unsigned 1 →
+    agree (progressive_of (byte_list b) m) ns (progressive_of (list_of e a) m') ms ≡ true
+byte_flip e a b m m' ns ms is = grind (is)
+
+flip_vector : (e : Schema) (a b : ℕ) (ns ms : Names) → e ≡ unsigned 1 → a ≡ b → agree (byte_vector b) ns (vector_of e a) ms ≡ true
+flip_vector e a b ns ms is same = grind (is, same)
+
+flip_list : (e : Schema) (a b : ℕ) (ns ms : Names) → e ≡ unsigned 1 → a ≡ b → agree (byte_list b) ns (list_of e a) ms ≡ true
+flip_list e a b ns ms is same = grind (is, same)
+
+mutual
+  each : (s : Schema) → Both s
+  each boolean ns boolean ms gs gt = (λ h. is_compatible_self Desc-bool, λ h. refl)
+  each (unsigned a) ns (unsigned b) ms gs gt =
+      (λ h. ap (λ x. is_compatible (Desc-uint a) (Desc-uint x)) (sym (grind (h))) ∙ is_compatible_self (Desc-uint a), λ h. grind (uints_out a b h))
+  each (byte_vector a) ns (byte_vector b) ms gs gt =
+      (λ h. ap (λ x. is_compatible (Desc-byte_vector a) (Desc-byte_vector x)) (sym (grind (h))) ∙ is_compatible_self (Desc-byte_vector a), λ h. grind (byte_vectors_out a b h))
+  each (byte_list a) ns (byte_list b) ms gs gt =
+      (λ h. ap (λ x. is_compatible (Desc-byte_list a) (Desc-byte_list x)) (sym (grind (h))) ∙ is_compatible_self (Desc-byte_list a), λ h. grind (byte_lists_out a b h))
+  each (bit_vector a) ns (bit_vector b) ms gs gt =
+      (λ h. ap (λ x. is_compatible (Desc-bit_vector a) (Desc-bit_vector x)) (sym (grind (h))) ∙ is_compatible_self (Desc-bit_vector a), λ h. grind (bit_vectors_out a b h))
+  each (bit_list a) ns (bit_list b) ms gs gt =
+      (λ h. ap (λ x. is_compatible (Desc-bit_list a) (Desc-bit_list x)) (sym (grind (h))) ∙ is_compatible_self (Desc-bit_list a), λ h. grind (bit_lists_out a b h))
+  each (vector_of e a) ns (byte_vector b) ms gs gt =
+      (λ h. let u = vector_as_bytes e a b ns ms h in
+          ap₂ (λ d k. is_compatible (Desc-vector d a) (Desc-byte_vector k)) (ap (λ x. told x (items_in ns)) u.0) (sym u.1) ∙ bytes_vector_in a,
+       λ h. let r = bytes_vector_out (told e (items_in ns)) a b h in
+          bytes_as_vector e a b ns ms (told_byte e (items_in ns) gs.0 gs.1.1 r.0) r.1)
+  each (byte_vector b) ns (vector_of e a) ms gs gt =
+      (λ h. let u = flipped_vector e a b ns ms h in
+          is_compatible_symm (Desc-byte_vector b) (Desc-vector (told e (items_in ms)) a)
+          ∙ ap₂ (λ d k. is_compatible (Desc-vector d a) (Desc-byte_vector k)) (ap (λ x. told x (items_in ms)) u.0) (sym u.1) ∙ bytes_vector_in a,
+       λ h. let r = bytes_vector_out (told e (items_in ms)) a b (is_compatible_symm (Desc-vector (told e (items_in ms)) a) (Desc-byte_vector b) ∙ h) in
+          flip_vector e a b ns ms (told_byte e (items_in ms) gt.0 gt.1.1 r.0) r.1)
+  each (list_of e a) ns (byte_list b) ms gs gt =
+      (λ h. let u = list_as_bytes e a b ns ms h in
+          ap₂ (λ d k. is_compatible (Desc-list d a) (Desc-byte_list k)) (ap (λ x. told x (items_in ns)) u.0) (sym u.1) ∙ bytes_list_in a,
+       λ h. let r = bytes_list_out (told e (items_in ns)) a b h in
+          bytes_as_list e a b ns ms (told_byte e (items_in ns) gs.0 gs.1.0 r.0) r.1)
+  each (byte_list b) ns (list_of e a) ms gs gt =
+      (λ h. let u = flipped_list e a b ns ms h in
+          is_compatible_symm (Desc-byte_list b) (Desc-list (told e (items_in ms)) a)
+          ∙ ap₂ (λ d k. is_compatible (Desc-list d a) (Desc-byte_list k)) (ap (λ x. told x (items_in ms)) u.0) (sym u.1) ∙ bytes_list_in a,
+       λ h. let r = bytes_list_out (told e (items_in ms)) a b (is_compatible_symm (Desc-list (told e (items_in ms)) a) (Desc-byte_list b) ∙ h) in
+          flip_list e a b ns ms (told_byte e (items_in ms) gt.0 gt.1.0 r.0) r.1)
+  each (vector_of e a) ns (vector_of f b) ms gs gt =
+      let one = each e (items_in ns) f (items_in ms) (gs.0, gs.1.1, gs.2) (gt.0, gt.1.1, gt.2) in
+      (λ h. let parts = both (eqb a b) (agree e (items_in ns) f (items_in ms)) (sym (vector_pair e f a b ns ms) ∙ h) in
+          ap (λ k. is_compatible (Desc-vector (told e (items_in ns)) a) (Desc-vector (told f (items_in ms)) k)) (sym (grind (parts.0)))
+          ∙ vectors_in (told e (items_in ns)) (told f (items_in ms)) a (one.0 parts.1),
+       λ h. let r = vectors_out (told e (items_in ns)) (told f (items_in ms)) a b h in vector_pair e f a b ns ms ∙ meet (eqb a b) (agree e (items_in ns) f (items_in ms)) (grind (r.0)) (one.1 r.1))
+  each (list_of e a) ns (list_of f b) ms gs gt =
+      let one = each e (items_in ns) f (items_in ms) (gs.0, gs.1.0, gs.2) (gt.0, gt.1.0, gt.2) in
+      (λ h. let parts = both (eqb a b) (agree e (items_in ns) f (items_in ms)) (sym (list_pair e f a b ns ms) ∙ h) in
+          ap (λ k. is_compatible (Desc-list (told e (items_in ns)) a) (Desc-list (told f (items_in ms)) k)) (sym (grind (parts.0)))
+          ∙ lists_in (told e (items_in ns)) (told f (items_in ms)) a (one.0 parts.1),
+       λ h. let r = lists_out (told e (items_in ns)) (told f (items_in ms)) a b h in list_pair e f a b ns ms ∙ meet (eqb a b) (agree e (items_in ns) f (items_in ms)) (grind (r.0)) (one.1 r.1))
+  each (container ss) ns (container ts) ms gs gt =
+      let n = fields_in ns in let k = fields_in ms in
+      let good : Goods ss n = (gs.0, gs.1.1, gs.2.2) in let good' : Goods ts k = (gt.0, gt.1.1, gt.2.2) in
+      (λ h. let r = fields_to ss ts n k (alls ss) good good' gs.2.0 gt.2.0 h in containers_in (texts n) (texts k) (tolds ss n) (tolds ts k) r.0 r.1,
+       λ h. let r = containers_out (texts n) (texts k) (tolds ss n) (tolds ts k) h in
+          fields_from ss ts n k (alls ss) good good' gs.2.0 gt.2.0 gs.2.1 gt.2.1 r.0 r.1)
+  each (progressive_of (bit_list a) _) ns (progressive_of (bit_list b) _) ms gs gt = (λ h. progressive_bits_in (limit a) (limit b), λ h. refl)
+  each (progressive_of (byte_list a) _) ns (progressive_of (byte_list b) _) ms gs gt =
+      (λ h. progressive_lists_in (Desc-uint 1) (Desc-uint 1) (limit a) (limit b) (is_compatible_self (Desc-uint 1)), λ h. refl)
+  each (progressive_of (list_of e a) m) ns (progressive_of (byte_list b) m') ms gs gt =
+      (λ h. progressive_lists_in (told e (items_in ns)) (Desc-uint 1) (limit a) (limit b)
+          (ap (λ x. is_compatible (told x (items_in ns)) (Desc-uint 1)) (only_byte e a b m m' ns ms h) ∙ is_compatible_self (Desc-uint 1)),
+       λ h. byte_only e a b m m' ns ms (told_byte e (items_in ns) gs.0 gs.1.1.0 (uint_alone (told e (items_in ns)) 1 (progressive_lists_out (told e (items_in ns)) (Desc-uint 1) (limit a) (limit b) h))))
+  each (progressive_of (byte_list b) m) ns (progressive_of (list_of e a) m') ms gs gt =
+      (λ h. progressive_lists_in (Desc-uint 1) (told e (items_in ms)) (limit b) (limit a)
+          (ap (λ x. is_compatible (Desc-uint 1) (told x (items_in ms))) (flip_byte e a b m m' ns ms h) ∙ is_compatible_self (Desc-uint 1)),
+       λ h. byte_flip e a b m m' ns ms (told_byte e (items_in ms) gt.0 gt.1.1.0 (uint_alone (told e (items_in ms)) 1
+          (is_compatible_symm (told e (items_in ms)) (Desc-uint 1) ∙ progressive_lists_out (Desc-uint 1) (told e (items_in ms)) (limit b) (limit a) h))))
+  each (progressive_of (list_of e a) m) ns (progressive_of (list_of f b) m') ms gs gt =
+      let one = each e (items_in ns) f (items_in ms) (gs.0, gs.1.1.0, gs.2) (gt.0, gt.1.1.0, gt.2) in
+      (λ h. progressive_lists_in (told e (items_in ns)) (told f (items_in ms)) (limit a) (limit b) (one.0 (sym (progressive_pair e f a b m m' ns ms) ∙ h)),
+       λ h. let r = one.1 (progressive_lists_out (told e (items_in ns)) (told f (items_in ms)) (limit a) (limit b) h) in progressive_pair e f a b m m' ns ms ∙ r)
+  each (progressive_of (container ss) m1) ns (progressive_of (container ts) m2) ms gs gt =
+      let n = fields_in ns in let k = fields_in ms in
+      let left : Layers ss n m1 = ((gs.0, gs.1.1.1, gs.2.3), gs.2.0, gs.2.1, gs.1.0.3) in
+      let right : Layers ts k m2 = ((gt.0, gt.1.1.1, gt.2.3), gt.2.0, gt.2.1, gt.1.0.3) in
+      (λ h. layouts_in m1 m2 (texts n) (texts k) (tolds ss n) (tolds ts k) (filled ss n m1 gs.1.0.3) (filled ts k m2 gt.1.0.3)
+          (rows_ok ss ts n k m1 m2 (alls ss) left right h),
+       λ h. rows_back ss ts n k m1 m2 (alls ss) left right
+          (layouts_out m1 m2 (texts n) (texts k) (tolds ss n) (tolds ts k) (filled ss n m1 gs.1.0.3) gs.2.2 h))
+  each (compatible_union ss) ns (compatible_union ts) ms gs gt =
+      let n = fields_in ns in let k = fields_in ms in
+      let good : Goods ss n = (gs.0, gs.1.1, gs.2.1) in let good' : Goods ts k = (gt.0, gt.1.1, gt.2.1) in
+      (λ h. unions_in (chain_selectors ss) (chain_selectors ts) (tolds ss n) (tolds ts k) (options_to ss n ts k (alls ss) good good' h),
+       λ h. options_from ss n ts k (alls ss) good good' (unions_out (chain_selectors ss) (chain_selectors ts) (tolds ss n) (tolds ts k) gs.2.0 h))
+  each s ns t ms gs gt =
+      (λ h. absurd (grind only (h, gs.0, gt.0, gs.1, gt.1)), λ h. absurd (grind only (kinds_equal (told s ns) (told t ms) h, gs.0, gt.0, gs.1, gt.1)))
+
+  alls : (ss : Schema) → Boths ss
+  alls (field k u rest) zero s hit = subst Both (one_schema u s hit) (each u)
+  alls (field k u rest) (suc i) s hit = alls rest i s hit
+  alls ss i s hit = absurd (grind (hit))
+
+-- EthLib's test at the two descriptions is ours at the schemas and their names.
+pub compatible_named_exact : (s : Schema) (ns : Names) (t : Schema) (ms : Names) → Covered s → Covered t → Valid s → Valid t →
+    Well_named s ns → Well_named t ms → agree s ns t ms ≡ is_compatible (told s ns) (told t ms)
+compatible_named_exact s ns t ms cs ct vs vt ws wt =
+    two_ways (agree s ns t ms) (is_compatible (told s ns) (told t ms)) (each s ns t ms (cs, vs, ws) (ct, vt, wt))
+
+-- ---- the names in a description
+--
+-- `spell s d` has the field names of the description `d` as `Names`, for the schema `s`. Where `spelled s d` holds, which
+-- computes, `told` gives them back, so the test above speaks of `d` itself.
+
+abbrev codes : String → List ℕ
+codes x = naturals x.to_byte_array.data'.to_list
+
+abbrev head_name : P.List {0} String → String
+head_name (List-cons-con x _) = x
+head_name List-nil-con = lean_text []
+
+abbrev tail_names : P.List {0} String → P.List {0} String
+tail_names (List-cons-con _ xs) = xs
+tail_names List-nil-con = List-nil-con
+
+abbrev mutual
+  pub spell : Schema → D → Names
+  spell (vector_of e _) d = items (spell e (item_of d))
+  spell (list_of e _) d = items (spell e (item_of d))
+  spell (container ss) d = V.fields_of (spells ss (names_of d) (B.fields_of d))
+  spell (progressive_of (list_of e _) _) d = items (spell e (item_of d))
+  spell (progressive_of (container ss) _) d = V.fields_of (spells ss (names_of d) (B.fields_of d))
+  spell _ d = leaf
+
+  spells : Schema → P.List {0} String → B.Descs → Names
+  spells (field _ s rest) names ds = named (codes (head_name names)) (spell s (head_of ds)) (spells rest (tail_names names) (tail_of ds))
+  spells _ names ds = no_names
+
+abbrev small_bytes : List ℕ → Bool
+small_bytes [] = true
+small_bytes (b ∷ bs) = eqb (b / 256) 0 && small_bytes bs
+
+abbrev occurs : List ℕ → Names → Bool
+occurs a (named b _ rest) = cond (same a b) true (occurs a rest)
+occurs a _ = false
+
+abbrev apart : Names → Bool
+apart (named a _ rest) = not (occurs a rest) && apart rest
+apart _ = true
+
+abbrev right_name : P.List {0} String → Bool
+right_name (List-cons-con x _) = same_name (lean_text (codes x)) x && small_bytes (codes x)
+right_name List-nil-con = false
+
+-- Every name comes back from its bytes, there is one for each field, and none is twice in a progressive container.
+abbrev mutual
+  pub spelled : Schema → D → Bool
+  spelled (vector_of e _) d = spelled e (item_of d)
+  spelled (list_of e _) d = spelled e (item_of d)
+  spelled (container ss) d = spelled_fields ss (names_of d) (B.fields_of d)
+  spelled (progressive_of (list_of e _) _) d = spelled e (item_of d)
+  spelled (progressive_of (container ss) _) d = apart (spells ss (names_of d) (B.fields_of d)) && spelled_fields ss (names_of d) (B.fields_of d)
+  spelled (compatible_union _) d = false
+  spelled _ d = true
+
+  spelled_fields : Schema → P.List {0} String → B.Descs → Bool
+  spelled_fields (field _ s rest) names ds = right_name names && (spelled s (head_of ds) && spelled_fields rest (tail_names names) (tail_of ds))
+  spelled_fields no_fields List-nil-con ds = true
+  spelled_fields _ _ ds = false
+
+small_sound : (bs : List ℕ) → small_bytes bs ≡ true → Bytes bs
+small_sound [] h = tt
+small_sound (b ∷ bs) h = let parts = both (eqb (b / 256) 0) (small_bytes bs) h in let e : b / 256 ≡ 0 = grind only (parts.0) in (omega only (e), small_sound bs parts.1)
+
+right_sound : (names : P.List {0} String) → right_name names ≡ true →
+    (names ≡ List-cons-con (head_name names) (tail_names names)) × (lean_text (codes (head_name names)) ≡ head_name names) × Bytes (codes (head_name names))
+right_sound (List-cons-con x xs) h =
+    let parts = both (same_name (lean_text (codes x)) x) (small_bytes (codes x)) h in (refl, name_eq (lean_text (codes x)) x parts.0, small_sound (codes x) parts.1)
+right_sound List-nil-con h = absurd (true_ne_false (sym h))
+
+no_name : (j : ℕ) (x : String) → Name_at List-nil-con j x → ⊥
+no_name j x at = subst (λ o. elim o as (λ _. Type 0) [ P.Option-none-con ↦ Unit {0} | P.Option-some-con _ ↦ ⊥ ]) at tt
+
+absent_step : (a b : List ℕ) (rest : Names) (j : ℕ) (c : Bool) → Bytes a → Bytes b → same a b ≡ c → cond c true (occurs a rest) ≡ false →
+    Name_at (List-cons-con (lean_text b) (texts rest)) j (lean_text a) →
+    ((k : ℕ) → occurs a rest ≡ false → Name_at (texts rest) k (lean_text a) → ⊥) → ⊥
+absent_step a b rest j true ba bb e h at rec = true_ne_false h
+absent_step a b rest zero false ba bb e h at rec = true_ne_false (sym (text_same a b ba bb (sym (one_name (lean_text b) (lean_text a) at))) ∙ e)
+absent_step a b rest (suc j) false ba bb e h at rec = rec j h at
+
+absent : (a : List ℕ) (ns : Names) (j : ℕ) → Bytes a → Byte_names ns → occurs a ns ≡ false → Name_at (texts ns) j (lean_text a) → ⊥
+absent a (named b _ rest) j ba bn h at = absent_step a b rest j (same a b) ba bn.0 refl h at (λ k rest_h rest_at. absent a rest k ba bn.1 rest_h rest_at)
+absent a leaf j ba bn h at = no_name j (lean_text a) at
+absent a no_names j ba bn h at = no_name j (lean_text a) at
+absent a (items _) j ba bn h at = no_name j (lean_text a) at
+absent a (V.fields_of _) j ba bn h at = no_name j (lean_text a) at
+
+apart_parts : (a : List ℕ) (sub rest : Names) → apart (named a sub rest) ≡ true → (occurs a rest ≡ false) × (apart rest ≡ true)
+apart_parts a sub rest h = let parts = both (not (occurs a rest)) (apart rest) h in (grind only (parts.0), parts.1)
+
+apart_distinct : (ns : Names) → Byte_names ns → apart ns ≡ true → Distinct (texts ns)
+apart_distinct (named a sub rest) bn h zero zero x hi hj = refl
+apart_distinct (named a sub rest) bn h zero (suc j) x hi hj =
+    absurd (absent a rest j bn.0 bn.1 (apart_parts a sub rest h).0 (subst (λ z. Name_at (texts rest) j z) (sym (one_name (lean_text a) x hi)) hj))
+apart_distinct (named a sub rest) bn h (suc i) zero x hi hj =
+    absurd (absent a rest i bn.0 bn.1 (apart_parts a sub rest h).0 (subst (λ z. Name_at (texts rest) i z) (sym (one_name (lean_text a) x hj)) hi))
+apart_distinct (named a sub rest) bn h (suc i) (suc j) x hi hj = ap suc (apart_distinct rest bn.1 (apart_parts a sub rest h).1 i j x hi hj)
+apart_distinct leaf bn h i j x hi hj = absurd (no_name i x hi)
+apart_distinct no_names bn h i j x hi hj = absurd (no_name i x hi)
+apart_distinct (items _) bn h i j x hi hj = absurd (no_name i x hi)
+apart_distinct (V.fields_of _) bn h i j x hi hj = absurd (no_name i x hi)
+
+abbrev Spelled_back : Schema → D → Type 0
+Spelled_back s d = (told s (spell s d) ≡ (named_pair s d B.no_descs).0) × Well_named s (spell s d)
+
+abbrev Fields_back : Schema → D → P.List {0} String → B.Descs → Type 0
+Fields_back ss d names ds = (texts (spells ss names ds) ≡ names) × (Desc-of_list (tolds ss (spells ss names ds)) ≡ (named_pair ss d ds).1)
+    × (name_count (spells ss names ds) ≡ field_count ss) × Byte_names (spells ss names ds) × All_named ss (spells ss names ds)
+
+mutual
+  back : (s : Schema) (d : D) → spelled s d ≡ true → plain false (norm_schema s) ≡ true → Spelled_back s d
+  back boolean d h p = (refl, tt)
+  back (unsigned _) d h p = (refl, tt)
+  back (byte_vector _) d h p = (refl, tt)
+  back (byte_list _) d h p = (refl, tt)
+  back (bit_vector _) d h p = (refl, tt)
+  back (bit_list _) d h p = (refl, tt)
+  back (vector_of e n) d h p = let r = back e (item_of d) h p in (ap (λ x. Desc-vector x n) r.0, r.1)
+  back (list_of e n) d h p = let r = back e (item_of d) h p in (ap (λ x. Desc-list x n) r.0, r.1)
+  back (container ss) d h p =
+      let r = backs ss d (names_of d) (B.fields_of d) h p in (ap₂ Desc-container-con r.0 r.1, (r.2, r.3, r.4))
+  back (progressive_of (list_of e n) _) d h p = let r = back e (item_of d) h p in (ap (λ x. Desc-progressive_list x (limit n)) r.0, r.1)
+  back (progressive_of (byte_list _) _) d h p = (refl, tt)
+  back (progressive_of (bit_list _) _) d h p = (refl, tt)
+  back (progressive_of (container ss) m) d h p =
+      let parts = both (apart (spells ss (names_of d) (B.fields_of d))) (spelled_fields ss (names_of d) (B.fields_of d)) h in
+      let r = backs ss d (names_of d) (B.fields_of d) parts.1 p in
+      (ap₂ (Desc-progressive_container-con (ml_bools m)) r.0 r.1,
+       (r.2, r.3, apart_distinct (spells ss (names_of d) (B.fields_of d)) r.3 parts.0, r.4))
+  back s d h p = absurd (grind (h, p))
+
+  backs : (ss : Schema) (d : D) (names : P.List {0} String) (ds : B.Descs) → spelled_fields ss names ds ≡ true → plain true (norm_schema ss) ≡ true →
+      Fields_back ss d names ds
+  backs (field _ s rest) d names ds h p =
+      let one = both (right_name names) (spelled s (head_of ds) && spelled_fields rest (tail_names names) (tail_of ds)) h in
+      let two = both (spelled s (head_of ds)) (spelled_fields rest (tail_names names) (tail_of ds)) one.1 in
+      let name = right_sound names one.0 in
+      let pp = both (plain false (norm_schema s)) (plain true (norm_schema rest)) (grind (p)) in
+      let here = back s (head_of ds) two.0 pp.0 in
+      let more = backs rest d (tail_names names) (tail_of ds) two.1 pp.1 in
+      (ap₂ List-cons-con name.1 more.0 ∙ sym name.0, ap₂ Desc-list_cons here.0 more.1, ap suc more.2, (name.2, more.3), (here.1, more.4))
+  backs no_fields d List-nil-con ds h p = (refl, refl, refl, tt, tt)
+  backs ss d names ds h p = absurd (grind (h, p))
+
+-- A description, its schema, and names that say all that the schema leaves out.
+abbrev pub Told_as : D → Schema → Names → Type 0
+Told_as d s ns = (told s ns ≡ d) × Covered s × Valid s × Well_named s ns
+
+pub spelled_told : (d : D) (s : Schema) → Describes d s → plain false (norm_schema s) ≡ true → Covered s → Valid s → spelled s d ≡ true →
+    Told_as d s (spell s d)
+spelled_told d s same p cov va h = let r = back s d h p in (r.0 ∙ same, cov, va, r.1)
+
+-- EthLib's test at two descriptions of its own is ours at their schemas and names.
+pub compatible_told : (d : D) (s : Schema) (ns : Names) (e : D) (t : Schema) (ms : Names) → Told_as d s ns → Told_as e t ms →
+    agree s ns t ms ≡ is_compatible d e
+compatible_told d s ns e t ms (ed, cs, vs, ws) (ee, ct, vt, wt) =
+    compatible_named_exact s ns t ms cs ct vs vt ws wt ∙ ap₂ is_compatible ed ee
+
+-- EthLib's laws, for the test by name.
+pub named_symmetric : (s : Schema) (ns : Names) (t : Schema) (ms : Names) → Covered s → Covered t → Valid s → Valid t →
+    Well_named s ns → Well_named t ms → agree s ns t ms ≡ agree t ms s ns
+named_symmetric s ns t ms cs ct vs vt ws wt =
+    compatible_named_exact s ns t ms cs ct vs vt ws wt ∙ is_compatible_symm (told s ns) (told t ms) ∙ sym (compatible_named_exact t ms s ns ct cs vt vs wt ws)
+
+pub named_reflexive : (s : Schema) (ns : Names) → Covered s → Valid s → Well_named s ns → agree s ns s ns ≡ true
+named_reflexive s ns cs vs ws = compatible_named_exact s ns s ns cs cs vs vs ws ws ∙ is_compatible_self (told s ns)
+
+-- EthLib's three containers again: `a : bool` at slot 0, `b : bool` at slot 1, `a : uint8` at slot 0.
+abbrev one_field : ℕ → Names
+one_field letter = V.fields_of (named (letter ∷ []) leaf no_names)
+
+pub named_not_transitive : (agree bool_first (one_field 97) bool_second (one_field 98) ≡ true) × (agree bool_second (one_field 98) byte_first (one_field 97) ≡ true)
+    × (agree bool_first (one_field 97) byte_first (one_field 97) ≡ false)
+named_not_transitive = (refl, refl, refl)
+
+-- What names add: two containers of one shape are compatible under one name for their field, and not under two.
+pub names_decide : (agree (container (field 0 boolean no_fields)) (one_field 97) (container (field 0 boolean no_fields)) (one_field 97) ≡ true)
+    × (agree (container (field 0 boolean no_fields)) (one_field 97) (container (field 0 boolean no_fields)) (one_field 98) ≡ false)
+names_decide = (refl, refl)

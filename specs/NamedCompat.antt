@@ -1,0 +1,98 @@
+-- EIP-8016's compatibility of two types with field names, which a `Schema` does not carry: as EthLib's `isCompatible`
+-- compares two descriptions (refine/NamedCompat.antt). `Names` has the names, as in specs/Views.antt; for a union,
+-- `fields_of` has the names of its options, in their order, and what those entries are called does not matter.
+from Prim.Native.Nat use ℕ, zero, suc
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌, not
+from std.List use List, [], ◌∷◌
+from package.Rattle.ssz.specs use Schema, boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, vector_of, list_of, container, progressive_of,
+    union_of, compatible_union, no_fields, field, none_option, slot_index, same_type
+from package.Rattle.ssz.specs.Expr use same
+from package.Rattle.ssz.specs.Views use Names, leaf, fields_of, items, no_names, named
+
+-- The names of a type's fields, and of its elements.
+abbrev pub fields_in : Names → Names
+fields_in (fields_of ns) = ns
+fields_in _ = no_names
+
+abbrev pub items_in : Names → Names
+items_in (items n) = n
+items_in _ = leaf
+
+-- The names below the first field, and the fields after it.
+abbrev pub first_in : Names → Names
+first_in (named _ sub _) = sub
+first_in _ = leaf
+
+abbrev pub rest_in : Names → Names
+rest_in (named _ _ rest) = rest
+rest_in _ = no_names
+
+-- Two fields with one name, and two that both have a name and the same one.
+abbrev pub called_alike : Names → Names → Bool
+called_alike (named a _ _) (named b _ _) = same a b
+called_alike (named _ _ _) _ = false
+called_alike _ (named _ _ _) = false
+called_alike _ _ = true
+
+abbrev pub clash : Names → Names → Bool
+clash (named a _ _) (named b _ _) = same a b
+clash _ _ = false
+
+-- One option against each of a union's.
+abbrev pub each_option : (Schema → Names → Bool) → Schema → Names → Bool
+each_option f no_fields ms = true
+each_option f (field _ t ts) ms = f t (first_in ms) && each_option f ts (rest_in ms)
+each_option f _ ms = false
+
+-- A field at slot `p` against the fields of the other layout, from the `j`-th on: at one slot, one name and compatible
+-- types; at two slots, two names.
+abbrev pub each_slot : (Schema → Names → Bool) → Names → ℕ → Schema → Names → List Bool → ℕ → Bool
+each_slot f ns p no_fields ms m2 j = true
+each_slot f ns p (field _ t ts) ms m2 j =
+    cond (eqb p (slot_index m2 j)) (called_alike ns ms && f t (first_in ms)) (not (clash ns ms)) && each_slot f ns p ts (rest_in ms) m2 (suc j)
+each_slot f ns p _ ms m2 j = false
+
+abbrev mutual
+  pub agree : Schema → Names → Schema → Names → Bool
+  agree boolean _ boolean _ = true
+  agree (unsigned a) _ (unsigned b) _ = eqb a b
+  agree (byte_vector a) _ (byte_vector b) _ = eqb a b
+  agree (byte_vector a) _ (vector_of (unsigned w) b) _ = eqb w 1 && eqb a b
+  agree (vector_of (unsigned w) a) _ (byte_vector b) _ = eqb w 1 && eqb a b
+  agree (byte_list a) _ (byte_list b) _ = eqb a b
+  agree (byte_list a) _ (list_of (unsigned w) b) _ = eqb w 1 && eqb a b
+  agree (list_of (unsigned w) a) _ (byte_list b) _ = eqb w 1 && eqb a b
+  agree (bit_vector a) _ (bit_vector b) _ = eqb a b
+  agree (bit_list a) _ (bit_list b) _ = eqb a b
+  agree (vector_of e a) ns (vector_of f b) ms = eqb a b && agree e (items_in ns) f (items_in ms)
+  agree (list_of e a) ns (list_of f b) ms = eqb a b && agree e (items_in ns) f (items_in ms)
+  agree (container ss) ns (container ts) ms = agree_fields ss (fields_in ns) ts (fields_in ms)
+  agree (progressive_of (bit_list _) _) _ (progressive_of (bit_list _) _) _ = true
+  agree (progressive_of (byte_list _) _) _ (progressive_of (byte_list _) _) _ = true
+  agree (progressive_of (byte_list _) _) _ (progressive_of (list_of (unsigned w) _) _) _ = eqb w 1
+  agree (progressive_of (list_of (unsigned w) _) _) _ (progressive_of (byte_list _) _) _ = eqb w 1
+  agree (progressive_of (list_of e _) _) ns (progressive_of (list_of f _) _) ms = agree e (items_in ns) f (items_in ms)
+  agree (progressive_of (container ss) m1) ns (progressive_of (container ts) m2) ms = agree_layouts ss (fields_in ns) m1 0 ts (fields_in ms) m2
+  agree (compatible_union ss) ns (compatible_union ts) ms = agree_options ss (fields_in ns) ts (fields_in ms)
+  -- A legacy union has no counterpart in EIP-8016: it is compatible only with itself, and its options' names are not compared.
+  agree (union_of ss) _ (union_of ts) _ = same_type (union_of ss) (union_of ts)
+  agree none_option _ none_option _ = true
+  agree _ _ _ _ = false
+
+  pub agree_fields : Schema → Names → Schema → Names → Bool
+  agree_fields no_fields ns no_fields ms = true
+  agree_fields (field _ s ss) ns (field _ t ts) ms =
+      called_alike ns ms && agree s (first_in ns) t (first_in ms) && agree_fields ss (rest_in ns) ts (rest_in ms)
+  agree_fields _ _ _ _ = false
+
+  pub agree_options : Schema → Names → Schema → Names → Bool
+  agree_options no_fields ns ts ms = true
+  agree_options (field _ s ss) ns ts ms = each_option (agree s (first_in ns)) ts ms && agree_options ss (rest_in ns) ts ms
+  agree_options _ _ _ _ = false
+
+  pub agree_layouts : Schema → Names → List Bool → ℕ → Schema → Names → List Bool → Bool
+  agree_layouts no_fields ns m1 i ts ms m2 = true
+  agree_layouts (field _ s ss) ns m1 i ts ms m2 =
+      each_slot (agree s (first_in ns)) ns (slot_index m1 i) ts ms m2 0 && agree_layouts ss (rest_in ns) m1 (suc i) ts ms m2
+  agree_layouts _ _ _ _ _ _ _ = false
