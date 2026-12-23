@@ -192,13 +192,37 @@ block-minimal as a struct; no later version can, so those rows are in
 - `run.log` records any failed run, which produces no row. The final run has none. The two "FAILED validate"
   lines for `live.signed` are a source file without an expected root, not a case.
 
+## The release, 6274fa8
+
+After the final run, the release's proved AVX-512 build ran against libssz again: 30 cases with decode, encode and
+root, 90 comparisons, with the rounds and rules of the paired sets above. Structs only; the packed record and
+Silver were not repeated. The files carry the commit in their names.
+
+| files | machine |
+|---|---|
+| `second-machine/pairs-{deneb,gloas,afterroot}-6274fa8.csv`, `rattle-6274fa8.csv`, `roundtrip-6274fa8.csv` | the orb described above |
+| `second-machine/pairs-{heldout,fulu}-6274fa8.csv`, `settle-small-states-6274fa8.csv` | a second orb of the same type and CPU (family 6 model 106 stepping 6, 2 vCPUs) |
+
+No case ran on both orbs, and every ratio compares runs on one machine. The second orb was noisier, so more of its
+comparisons are ties. `rattle-6274fa8.csv` holds medians of 10 for the Deneb cases beside `go.csv` and `rust.csv`,
+which ran a day earlier.
+
+Checks on close questions, none of which count as wins or losses:
+
+- `settle-small-states-6274fa8.csv`: 33277dc and 6274fa8 decode the small Electra and Fulu states at the same speed
+  (1.008 over 72 rounds in random order). Both lose to libssz's native build there.
+- `settle-gloas.csv`: 0ebda3d and 33277dc are level on the 17 MB Gloas decode and on two block roots.
+- `settle-warmup.csv`: with 2 s more of the timed operation before the clock starts, no verdict changes. libssz's
+  native build stays ahead on the small states; its mixed build, with the same codec, ties with ours. We don't know why.
+
 ## Reproducing
 
 `measure.sh` runs the phases, all on CPU 1. `rust-build.sh` builds the Rust variants, `pair.py` runs the
 paired rounds, `kinds.py` names the work, and `summarize.py` writes `RESULTS.md`. Paths are the orb's.
 
 Go and Rust ran on 2026-12-21 and 22, before the final binary existed. History followed on 12-22, then the
-final run at 33277dc in this order: ab, afterroot, gloas, silver, rattle, heldout, typed, forks. libssz was
+final run at 33277dc in this order: ab, afterroot, gloas, silver, rattle, heldout, typed, forks. The checks and the release
+ran on 12-23 (`interim-scripts/settle.sh`, `release.sh`). libssz was
 timed again beside ours in every paired phase. `run.log` has the times.
 
 ## Caveats a reader should weigh
