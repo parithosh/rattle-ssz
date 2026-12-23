@@ -6,6 +6,8 @@ use std::lang::rust::native::BTreeMap;
 ghost { from std.List use map };
 ghost { use Rattle.ssz.specs.MerkleNodes as MN };
 ghost { use Rattle.ssz.specs.Hashing };
+ghost { use Rattle.ssz.specs.Defaults };
+ghost { use Rattle.ssz.specs.Roots };
 
 pub type Root = [u8; 32];
 
@@ -586,4 +588,118 @@ impl Schema {
         }
         nodes
     }
+
+    /// The hash tree root of a value that need not be short enough to serialize: offsets reach 4 GiB, and a root reads
+    /// none. Where `hash_tree_root` answers, this is its answer, and that one is faster. `Error::Type` means that the
+    /// value doesn't fit the type (`fits`).
+    #[total]
+    pub fn value_root(&self, value: &Value) -> Result<Root, Error>
+        ensures { elim result [ Ok r ↦ specs.Valid self.now × (Defaults.fits self.now value.now ≡ true) × (r ≡ specs.root (specs.build_tree self.now value.now false [])) | Err e ↦ (specs.Valid self.now → Defaults.fits self.now value.now ≡ true → ⊥) ] }
+    {
+        if let Err(e) = self.fixed() { return Err(e); }
+        if !self.fits(value) { return Err(Error::Type); }
+        Ok(self.value_tree(value, false, &[]).root())
+    }
+
+    #[total]
+    fn value_tree(&self, value: &Value, prog: bool, mask: &[bool]) -> Node
+        requires { specs.Valid self.now × (Defaults.fits self.now value.now ≡ true) × (prog ≡ true → specs.Progressive self.now mask.now) }
+        ensures { result ≡ specs.build_tree self.now value.now prog mask.now }
+    {
+        match (self, value) {
+            (Self::Progressive(inner, layout), _) => return inner.value_tree(value, true, layout),
+            (Self::Union(_), Value::Selected(id, data)) => {
+                let option = self.option(*id).unwrap();
+                return option.value_tree(data, false, &[]).mix(*id as usize);
+            }
+            (Self::CompatibleUnion(_), Value::CompatibleSelected(id, data)) => {
+                let option = self.option(*id).unwrap();
+                return option.value_tree(data, false, &[]).mix(*id as usize);
+            }
+            (Self::BitVector(n), Value::Bits(bits)) => {
+                let mut raw = Vec::new();
+                crate::pack_bits(bits, false, &mut raw);
+                return packed(&raw, chunks_for(*n, 256));
+            }
+            (Self::BitList(n), Value::Bits(bits)) => {
+                let mut raw = Vec::new();
+                crate::pack_bits(bits, false, &mut raw);
+                if prog { return progressive(chunks(&raw), 0).mix(bits.len()); }
+                return packed(&raw, chunks_for(*n, 256)).mix(bits.len());
+            }
+            (Self::ByteVector(n), Value::Bytes(bytes)) => return packed(bytes, chunks_for(*n, 32)),
+            (Self::ByteList(n), Value::Bytes(bytes)) => {
+                if prog { return progressive(chunks(bytes), 0).mix(bytes.len()); }
+                return packed(bytes, chunks_for(*n, 32)).mix(bytes.len());
+            }
+            (Self::Vector(_, n), Value::Sequence(items)) => {
+                let Some(width) = self.basic_width() else { return merkleize(self.value_nodes(items), *n); };
+                return packed(&run(items), chunks_for(*n, 32 / width));
+            }
+            (Self::List(_, n), Value::Sequence(items)) => {
+                let Some(width) = self.basic_width() else {
+                    let nodes = self.value_nodes(items);
+                    if prog { return progressive(nodes, 0).mix(items.len()); }
+                    return merkleize(nodes, *n).mix(items.len());
+                };
+                let bytes = run(items);
+                if prog { return progressive(chunks(&bytes), 0).mix(items.len()); }
+                return packed(&bytes, chunks_for(*n, 32 / width)).mix(items.len());
+            }
+            (Self::Container(_), Value::Sequence(items)) => {
+                let nodes = self.value_nodes(items);
+                if prog { return masked_tree(mask, nodes); }
+                return merkleize(nodes, items.len());
+            }
+            _ => return packed(&basic_bytes(value), 1),
+        }
+    }
+
+    /// The trees of a container's, vector's or list's parts.
+    #[total]
+    fn value_nodes(&self, mut items: &[Value]) -> Vec<Node>
+        requires { Roots.Placed self.now 0 (specs.values items.now) }
+        ensures { (result ≡ specs.child_nodes (specs.smaller_trees self.now) self.now 0 (specs.values items.now)) × (length result ≡ length items.now) }
+    {
+        let mut nodes = Vec::new();
+        while !items.is_empty() {
+            let (v, rest) = items.split_first().unwrap();
+            let field = self.child(nodes.len()).unwrap();
+            nodes.push(field.value_tree(v, false, &[]));
+            items = rest;
+        }
+        nodes
+    }
+}
+
+/// The bytes that a boolean or an integer packs as.
+#[total]
+fn basic_bytes(value: &Value) -> Vec<u8>
+    ensures { result ≡ Roots.basic_bytes value.now }
+{
+    let mut out = Vec::new();
+    match value {
+        Value::Bool(b) => out.push(crate::encode_bool(*b)),
+        Value::Uint8(n) => crate::append_bytes(&mut out, &crate::encode_uint8(*n)),
+        Value::Uint16(n) => crate::append_bytes(&mut out, &crate::encode_uint16(*n)),
+        Value::Uint32(n) => crate::append_bytes(&mut out, &crate::encode_uint32(*n)),
+        Value::Uint64(n) => crate::append_bytes(&mut out, &crate::encode_uint64(*n)),
+        Value::Uint128(n) => crate::append_bytes(&mut out, &crate::encode_uint128(*n)),
+        Value::Uint256(bytes) => crate::append_bytes(&mut out, bytes),
+        _ => {}
+    }
+    out
+}
+
+#[total]
+fn run(mut items: &[Value]) -> Vec<u8>
+    ensures { result ≡ Roots.basic_run items.now }
+{
+    let mut out = Vec::new();
+    while !items.is_empty() {
+        let (item, rest) = items.split_first().unwrap();
+        crate::append_bytes(&mut out, &basic_bytes(item));
+        items = rest;
+    }
+    out
 }

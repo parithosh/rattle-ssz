@@ -5,7 +5,9 @@
 //! function equals its twin in `specs/Views.antt`.
 
 ghost { use Rattle.ssz.specs.Views };
+ghost { use Rattle.ssz.specs.NamedCompat };
 ghost { from std.List use map };
+use crate::codec::{same_type, slot_index};
 use crate::expr::{copy_bytes, copy_mask, copy_schema, same};
 use crate::{Error, Schema, Value};
 
@@ -193,7 +195,7 @@ pub fn reencode(from: &Schema, from_names: &Names, bytes: &[u8], to: &Schema, to
 
 /// The names of the source field with this name.
 #[total]
-fn find_names<'a>(name: &[u8], mut names: &'a [(Vec<u8>, Names)]) -> Option<&'a Names>
+pub(crate) fn find_names<'a>(name: &[u8], mut names: &'a [(Vec<u8>, Names)]) -> Option<&'a Names>
     ensures { Views.find_names name.now (Views.name_list (map (λ x. (x.0, x.1)) names.now)) ≡ elim result [ None ↦ None | Some n ↦ Some n.now ] }
 {
     loop {
@@ -300,4 +302,182 @@ pub fn reencode_view(from: &Schema, from_names: &Names, bytes: &[u8], to: &Schem
     };
     let Some(view) = project_view(from_names, &value, to, to_names) else { return Err(Error::Type); };
     to.encode(&view)
+}
+
+// ---- Compatibility by name
+
+impl Schema {
+    /// EIP-8016's compatibility of two types with field names: whether one Merkle proof fits both. `Schema` has no names,
+    /// so its own rule, which checks a compatible union's options, can't refuse two containers whose names differ.
+    /// `names` and `other_names` have the names, as for `project`. For a union, `Names::Fields` has its options' names in
+    /// order, and what the entries are called doesn't matter. Two fields that both lack a name count as alike.
+    #[total]
+    pub fn compatible_by_name(&self, names: &Names, other: &Schema, other_names: &Names) -> bool
+        ensures { result ≡ NamedCompat.agree self.now names.now other.now other_names.now }
+    {
+        agree(self, Some(names), other, Some(other_names))
+    }
+}
+
+type NameSlice<'a> = &'a [(Vec<u8>, Names)];
+
+/// The names of a type's fields.
+#[total]
+fn fields_in<'a>(names: Option<&'a Names>) -> NameSlice<'a>
+    ensures { (Views.name_list (map (λ x. (x.0, x.1)) result.now)) ≡ NamedCompat.fields_in (elim names [ None ↦ Views.leaf | Some n ↦ n.now ]) }
+{
+    match names { Some(Names::Fields(fields)) => return fields, _ => return &[] }
+}
+
+/// The names of a type's elements.
+#[total]
+fn items_in<'a>(names: Option<&'a Names>) -> Option<&'a Names>
+    ensures { (elim result [ None ↦ Views.leaf | Some n ↦ n.now ]) ≡ NamedCompat.items_in (elim names [ None ↦ Views.leaf | Some n ↦ n.now ]) }
+{
+    match names { Some(Names::Items(item)) => return Some(&**item), _ => return None }
+}
+
+/// The names below the first field.
+#[total]
+fn first_in<'a>(names: NameSlice<'a>) -> Option<&'a Names>
+    ensures { (elim result [ None ↦ Views.leaf | Some n ↦ n.now ]) ≡ NamedCompat.first_in (Views.name_list (map (λ x. (x.0, x.1)) names.now)) }
+{
+    let Some((first, _)) = names.split_first() else { return None; };
+    Some(&first.1)
+}
+
+#[total]
+fn rest_in<'a>(names: NameSlice<'a>) -> NameSlice<'a>
+    ensures { (Views.name_list (map (λ x. (x.0, x.1)) result.now)) ≡ NamedCompat.rest_in (Views.name_list (map (λ x. (x.0, x.1)) names.now)) }
+{
+    let Some((_, rest)) = names.split_first() else { return names; };
+    rest
+}
+
+/// Whether the first fields have one name.
+#[total]
+fn called_alike(left: NameSlice<'_>, right: NameSlice<'_>) -> bool
+    ensures { result ≡ NamedCompat.called_alike (Views.name_list (map (λ x. (x.0, x.1)) left.now)) (Views.name_list (map (λ x. (x.0, x.1)) right.now)) }
+{
+    let Some((l, _)) = left.split_first() else { return right.is_empty(); };
+    let Some((r, _)) = right.split_first() else { return false; };
+    same(&l.0, &r.0)
+}
+
+/// Whether both first fields have a name, and the same one.
+#[total]
+fn clash(left: NameSlice<'_>, right: NameSlice<'_>) -> bool
+    ensures { result ≡ NamedCompat.clash (Views.name_list (map (λ x. (x.0, x.1)) left.now)) (Views.name_list (map (λ x. (x.0, x.1)) right.now)) }
+{
+    let Some((l, _)) = left.split_first() else { return false; };
+    let Some((r, _)) = right.split_first() else { return false; };
+    same(&l.0, &r.0)
+}
+
+#[total]
+fn agree(left: &Schema, ln: Option<&Names>, right: &Schema, rn: Option<&Names>) -> bool
+    ensures { result ≡ NamedCompat.agree left.now (elim ln [ None ↦ Views.leaf | Some n ↦ n.now ]) right.now (elim rn [ None ↦ Views.leaf | Some n ↦ n.now ]) }
+{
+    match (left, right) {
+        (Schema::Bool, Schema::Bool) => return true,
+        (Schema::Uint8, Schema::Uint8) => return true,
+        (Schema::Uint16, Schema::Uint16) => return true,
+        (Schema::Uint32, Schema::Uint32) => return true,
+        (Schema::Uint64, Schema::Uint64) => return true,
+        (Schema::Uint128, Schema::Uint128) => return true,
+        (Schema::Uint256, Schema::Uint256) => return true,
+        (Schema::ByteVector(a), Schema::ByteVector(b)) => return a == b,
+        (Schema::ByteVector(a), Schema::Vector(item, b)) => return matches!(item.as_ref(), Schema::Uint8) && a == b,
+        (Schema::Vector(item, a), Schema::ByteVector(b)) => return matches!(item.as_ref(), Schema::Uint8) && a == b,
+        (Schema::ByteList(a), Schema::ByteList(b)) => return a == b,
+        (Schema::ByteList(a), Schema::List(item, b)) => return matches!(item.as_ref(), Schema::Uint8) && a == b,
+        (Schema::List(item, a), Schema::ByteList(b)) => return matches!(item.as_ref(), Schema::Uint8) && a == b,
+        (Schema::BitVector(a), Schema::BitVector(b)) => return a == b,
+        (Schema::BitList(a), Schema::BitList(b)) => return a == b,
+        (Schema::Vector(a, n), Schema::Vector(b, m)) => {
+            if n != m { return false; }
+            return agree(a, items_in(ln), b, items_in(rn));
+        }
+        (Schema::List(a, n), Schema::List(b, m)) => {
+            if n != m { return false; }
+            return agree(a, items_in(ln), b, items_in(rn));
+        }
+        (Schema::Container(a), Schema::Container(b)) => return agree_fields(a, fields_in(ln), b, fields_in(rn)),
+        (Schema::Progressive(a, m), Schema::Progressive(b, n)) => return agree_progressive(a, m, ln, b, n, rn),
+        (Schema::CompatibleUnion(a), Schema::CompatibleUnion(b)) => return agree_options(a, fields_in(ln), b, fields_in(rn)),
+        // EIP-8016 does not list legacy unions, so one is compatible only with itself.
+        (Schema::Union(_), Schema::Union(_)) => return same_type(left, right),
+        (Schema::None, Schema::None) => return true,
+        _ => return false,
+    }
+}
+
+#[total]
+fn agree_progressive(left: &Schema, m1: &[bool], ln: Option<&Names>, right: &Schema, m2: &[bool], rn: Option<&Names>) -> bool
+    ensures { result ≡ NamedCompat.agree (specs.progressive_of left.now m1.now) (elim ln [ None ↦ Views.leaf | Some n ↦ n.now ]) (specs.progressive_of right.now m2.now) (elim rn [ None ↦ Views.leaf | Some n ↦ n.now ]) }
+{
+    match (left, right) {
+        (Schema::BitList(_), Schema::BitList(_)) => return true,
+        (Schema::ByteList(_), Schema::ByteList(_)) => return true,
+        (Schema::ByteList(_), Schema::List(item, _)) => return matches!(item.as_ref(), Schema::Uint8),
+        (Schema::List(item, _), Schema::ByteList(_)) => return matches!(item.as_ref(), Schema::Uint8),
+        (Schema::List(a, _), Schema::List(b, _)) => return agree(a, items_in(ln), b, items_in(rn)),
+        (Schema::Container(a), Schema::Container(b)) => return agree_layouts(a, fields_in(ln), m1, 0, b, fields_in(rn), m2),
+        _ => return false,
+    }
+}
+
+#[total]
+fn agree_fields(left: &[Schema], ln: NameSlice<'_>, right: &[Schema], rn: NameSlice<'_>) -> bool
+    ensures { result ≡ NamedCompat.agree_fields (specs.members left.now) (Views.name_list (map (λ x. (x.0, x.1)) ln.now)) (specs.members right.now) (Views.name_list (map (λ x. (x.0, x.1)) rn.now)) }
+{
+    let Some((s, ss)) = left.split_first() else { return right.is_empty(); };
+    let Some((t, ts)) = right.split_first() else { return false; };
+    if !called_alike(ln, rn) { return false; }
+    if !agree(s, first_in(ln), t, first_in(rn)) { return false; }
+    agree_fields(ss, rest_in(ln), ts, rest_in(rn))
+}
+
+#[total]
+fn each_option(s: &Schema, sn: Option<&Names>, options: &[(u8, Schema)], rn: NameSlice<'_>) -> bool
+    ensures { result ≡ NamedCompat.each_option (NamedCompat.agree s.now (elim sn [ None ↦ Views.leaf | Some n ↦ n.now ])) (specs.choices (map (λ x. (x.0, x.1)) options.now)) (Views.name_list (map (λ x. (x.0, x.1)) rn.now)) }
+{
+    let Some((first, rest)) = options.split_first() else { return true; };
+    if !agree(s, sn, &first.1, first_in(rn)) { return false; }
+    each_option(s, sn, rest, rest_in(rn))
+}
+
+#[total]
+fn agree_options(left: &[(u8, Schema)], ln: NameSlice<'_>, right: &[(u8, Schema)], rn: NameSlice<'_>) -> bool
+    ensures { result ≡ NamedCompat.agree_options (specs.choices (map (λ x. (x.0, x.1)) left.now)) (Views.name_list (map (λ x. (x.0, x.1)) ln.now)) (specs.choices (map (λ x. (x.0, x.1)) right.now)) (Views.name_list (map (λ x. (x.0, x.1)) rn.now)) }
+{
+    let Some((first, rest)) = left.split_first() else { return true; };
+    if !each_option(&first.1, first_in(ln), right, rn) { return false; }
+    agree_options(rest, rest_in(ln), right, rn)
+}
+
+/// The first field that `ln` names, `s` at slot `p`, against each field of the other layout.
+#[total]
+fn each_slot(s: &Schema, ln: NameSlice<'_>, p: u64, right: &[Schema], rn: NameSlice<'_>, m2: &[bool], j: u64) -> bool
+    requires { j + length right.now < 2 ^ 64 }
+    ensures { result ≡ NamedCompat.each_slot (NamedCompat.agree s.now (NamedCompat.first_in (Views.name_list (map (λ x. (x.0, x.1)) ln.now)))) (Views.name_list (map (λ x. (x.0, x.1)) ln.now)) p (specs.members right.now) (Views.name_list (map (λ x. (x.0, x.1)) rn.now)) m2.now j }
+{
+    let Some((t, ts)) = right.split_first() else { return true; };
+    if p == slot_index(m2, j) {
+        if !called_alike(ln, rn) { return false; }
+        if !agree(s, first_in(ln), t, first_in(rn)) { return false; }
+    } else {
+        if clash(ln, rn) { return false; }
+    }
+    each_slot(s, ln, p, ts, rest_in(rn), m2, j + 1)
+}
+
+#[total]
+fn agree_layouts(left: &[Schema], ln: NameSlice<'_>, m1: &[bool], i: u64, right: &[Schema], rn: NameSlice<'_>, m2: &[bool]) -> bool
+    requires { (i + length left.now < 2 ^ 64) × (length right.now < 2 ^ 64) }
+    ensures { result ≡ NamedCompat.agree_layouts (specs.members left.now) (Views.name_list (map (λ x. (x.0, x.1)) ln.now)) m1.now i (specs.members right.now) (Views.name_list (map (λ x. (x.0, x.1)) rn.now)) m2.now }
+{
+    let Some((s, ss)) = left.split_first() else { return true; };
+    if !each_slot(s, ln, slot_index(m1, i), right, rn, m2, 0) { return false; }
+    agree_layouts(ss, rest_in(ln), m1, i + 1, right, rn, m2)
 }

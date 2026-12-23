@@ -1,8 +1,8 @@
 # Audit of the statements, 22 and 23 December 2026
 
-**No proof is wrong, and I found no wrong output from the released code.** Three groups of public contracts were too weak, so that Rattle also proved wrong code against them (findings 2 to 4). They are fixed, and Rattle now refuses that wrong code. What is left are limits that the docs state, and two small wordings.
+**No proof is wrong, and I found no wrong output from the released code.** Three groups of public contracts were too weak, so that Rattle also proved wrong code against them (findings 2 to 4). They are fixed, and Rattle now refuses that wrong code. What is left are limits that the docs state, and the wordings of findings 9 and 10.
 
-This is an audit of what the theorems say. I read `f6444af` first, then the changes after it, up to `bdcdb70` on `integ`. `integ` has since become `main`. Line numbers are those of `f6444af`. "The site" is `tools/site/content.py`, which writes `site/`.
+This is an audit of what the theorems say. I read `f6444af` first, then the changes after it, up to `6c58b65`. Line numbers are those of `f6444af`. "The site" is `tools/site/content.py`, which writes `site/`.
 
 **Who did it.** An AI agent, in the same project as the agents that wrote the proofs, and with no part in writing them. That isn't an independent audit. I read the statements that users and EthLib's readers rely on: public contracts, models and the theorems of refine/. I didn't read every lemma.
 
@@ -16,7 +16,8 @@ This is an audit of what the theorems say. I read `f6444af` first, then the chan
 | 6 | The statement guard missed parts of the statements | Fixed |
 | 7 | The coverage table counted too much | Fixed |
 | 8 | The list of what is trusted was too short | Fixed |
-| 9 | Smaller claims | Two open |
+| 9 | Smaller claims | One open |
+| 10 | Pages and docs that disagree with each other | Open at `6c58b65` |
 
 ## Serious
 
@@ -38,9 +39,9 @@ pub no_naming : (ν : Naming) → desc ν (deneb_BeaconState false) ≡ E.deneb_
 
 **For a user.** The bytes and roots were right: names don't enter either. The claim "for any field naming" was empty for the types that matter.
 
-**Fixed by `ed1e897`.** `described_matches` (refine/Described.antt:1265) proves that EthLib's `serialize`, `deserialize` and `hashTreeRoot` ignore names, and that a limit no value reaches changes nothing. refine/Shipped.antt states six facts for each of the 28 descriptions, at both presets. I read these statements as I read the rest, and they say what they should: the left side is EthLib's constant, and the only premises are on the value or the bytes.
+**Fixed by `ed1e897`.** `described_matches` (refine/Described.antt:1265) proves that EthLib's `serialize`, `deserialize` and `hashTreeRoot` ignore names, and that a limit no value reaches changes nothing. refine/Shipped.antt states six facts for each of 52 descriptions: every block, signed block and state from phase0 to Gloas, and Gloas's payload envelopes, at both presets. I read these statements as I read the rest, and they say what they should: the only premises are on the value or the bytes. For Deneb to Gloas the left side is a constant that the translator made from EthLib. For the older forks it is one written in refine/Beacon.antt, which applies EthLib's own `SszType.desc` to EthLib's own fork and preset.
 
-**What is still open.** The theorems on per-node roots, `buildProof`, `buildMultiproof`, JSON, defaults and summaries still take a naming, so they don't reach EthLib's beacon types. For paths, refine/Shipped.antt now states at all 28 descriptions that each path we index has EthLib's index, by EthLib's own field names. The converse, and which node a path selects, still use names that we make up. The theorems on verifying proofs and on root binding don't take one. docs/what-is-proved.md says so.
+**What is still open.** The theorems on per-node roots, `buildProof`, `buildMultiproof`, JSON, defaults and summaries still take a naming, so they don't reach EthLib's beacon types. For paths, refine/Shipped.antt now states at all 52 descriptions that each path we index has EthLib's index, by EthLib's own field names. The converse, and which node a path selects, still use names that we make up. The theorems on verifying proofs and on root binding don't take one. docs/what-is-proved.md says so.
 
 ### 2. A borrowed view's accessor may change the preset
 
@@ -126,9 +127,15 @@ It now also catches a ghost member that a macro writes, such as the schema of ev
 
 "Summaries" was counted in full, although EthLib lets any value with the same root stand in for a field or a union's payload, and our theorems allowed only the 32-byte root itself. The count went from 19 of 27 to 18.
 
-The general form is now proved (`container_congruence`, `progressive_container_congruence` and `union_congruence` in specs/Summaries.antt). Other rows were completed too: `Schema::generalized_index` computes the index that two of them speak of, `Schema::fits` is the executable check that "Defaults" lacked, and refine/Addresses.antt derives shared addresses from compatibility. I read the new statements, and they say what the rows claim. **The count on `integ` is 23 of 27.**
+The general form is now proved (`container_congruence`, `progressive_container_congruence` and `union_congruence` in specs/Summaries.antt). Other rows were completed too: `Schema::generalized_index` computes the index that two of them speak of, `Schema::fits` is the executable check that "Defaults" lacked, and refine/Addresses.antt derives shared addresses from compatibility. I read the new statements, and they say what the rows claim. **The count on `6c58b65` is 26 of 27,** 18 carried over from EthLib and 8 by our own proofs. The last one, how many hashes a tree takes, holds for our model only, because no contract counts steps.
 
-Two things to know about that number. "Compatibility" is rightly partial: EthLib's `compatibleAt` calls two plain containers incompatible when their field names differ, and our schemas have no names, so we accept them. And several full rows hold under names that we make up, as finding 1 says; the note of "Type paths" gives the details.
+Three more rows are full since the count of 23, and I read the statements behind them:
+
+- **Compatibility.** `Schema::compatible_by_name` takes the field names, and `compatible_named_exact` ties its answer to EthLib's `isCompatible`. Its premise on names is what EthLib's own `wellFormed` asks. The check of a union's options still ignores names, so whoever builds such a union has to ask `compatible_by_name`. The table says so.
+- **Value roots.** `Schema::value_root` gives EthLib's root to every value that fits its type, also past 4 GiB (`value_roots`).
+- **Basic shapes and missing fields.** `Schema::from_named_json` refuses a document that lacks a field. That is our own proof about names that the caller supplies, and nothing ties the refusal to EthLib's `valueOf`. The table says so.
+
+**One thing to know about that number:** several full rows hold under names that we make up, as finding 1 says.
 
 ### 8. What is trusted
 
@@ -140,8 +147,23 @@ README and docs/what-is-proved.md now list, beside the three axioms, Rattle's ow
 - **32-bit targets.** The crate doesn't compile for i686. The docs now say that it needs 64 bits.
 - **Memory safety of the cached lists.** The docs no longer say that nothing below them is `unsafe`.
 - **`Item`'s methods must be `#[total]`** for the lists' own promise to return. The docs now say so.
-- **JSON, open.** docs/what-is-proved.md doesn't say in its JSON entry that a `Json` object here carries no field names.
+- **JSON.** docs/what-is-proved.md now says that a `Json` object here carries no field names, and that parsing the text is the caller's.
 - **`read_is_written`, open** (refine/Inherit.antt:1128). It assumes that the encoder accepts the value that was read. `typed_canonical` in specs/Lib.antt proves that, so nothing is lost, but this theorem alone is weaker than its name.
+
+### 10. Pages and docs that disagree with each other
+
+None of these touches a theorem. All are as of `6c58b65`, and of the site that `f6f16b8` builds from it.
+
+| Where | What it says | What is so | Smallest fix |
+|---|---|---|---|
+| docs/evidence/parity/features.csv | No hashing on several threads; ready types from Deneb on; names in unions are the caller's to check | All three exist now | Update the three rows |
+| docs/client-swap.md | "I did not run a node, the `beacon_chain`, `store` or `network` tests" | README and the site report such runs | Correct the sentence, and say which run gave which times: 5.3 ms for a root here, 10.1 on the site |
+| docs/client-swap.md | Links to rattle.rs, ethereum_ssz.patch and tree_hash.patch | Those files are on the branch `client-swap` only | Link the branch |
+| The site, overview and proofs page | 30,820 declarations in 774 modules, and bugs planted in "the published code" | Both runs are of `33277dc`, before the older forks' theorems. `6c58b65` has 33,099 in 796 | Check the released commit again and build the site from that log, and name the commit of the planted bugs |
+| The site, "Using it" | If a library disagrees with ours, "the bug is yours, or EthLib itself is wrong" | It could also be in what we trust: Rattle, the translator, or rustc and the crate's SHA-256 | Say "most likely yours", and point to that list |
+| docs/client-api.md | All structs have the client traits, and a container added to src/borrowed gets its tested twin | tools/crate does both from Deneb to Gloas only | Say so |
+| The site, dynamic-ssz page | Size expressions follow "the same rules", proved | Our reading of the rules is what the proof is about. We refuse numbers from 2^128 up, which was 42,165 of 5,000,000 random expressions | Say so |
+| The site, proofs page | The proof runs "down to the code that ships" | The Cargo crate ships too, and rustc builds it | "the code that Rattle builds" |
 
 ## What I checked and found sound
 
@@ -149,7 +171,8 @@ README and docs/what-is-proved.md now list, beside the three axioms, Rattle's ow
 
 - All 280 schemas (each container at each preset) equal the types of the Python specification generated from consensus-specs v1.7.0: limits, lengths, order and progressive layouts.
 - The field names and order of 282 structs, cached states and views agree with it too, as does the position that each accessor reads.
-- With the containers added since, all 478 schemas of consensus types agree in the same way, and so do the field names and positions of 480 structs, cached states and views. The specification has no Python for the builder API's types, so I compared those with builder-specs at `441cb56` by reading. `*_messages_covered` puts every new type in the domain of the theorems about EthLib. Those theorems aren't stated at EthLib's own descriptions of the new types, as they are for the 28 of finding 1.
+- With the containers added since, all 478 schemas of consensus types agree in the same way, and so do the field names and positions of 480 structs, cached states and views. The specification has no Python for the builder API's types, so I compared those with builder-specs at `441cb56` by reading. `*_messages_covered` puts every new type in the domain of the theorems about EthLib. Those theorems aren't stated at EthLib's own descriptions of the new types, as they are for the 52 of finding 1.
+- On `6c58b65`, all 560 schemas from phase0 to Gloas that have a type in the Python specification equal it, and 562 structs, cached states and views have its field names and positions.
 - Offsets, bit lists, padding, the balanced and progressive trees, the length, layout and selector mix-ins, and the proof and multiproof definitions in specs/Lib.antt match ssz-specs, EIP-7916, EIP-7495 and EIP-8016. SHA-256 matches FIPS 180-4.
 
 **Statements.**
@@ -164,14 +187,18 @@ README and docs/what-is-proved.md now list, beside the three axioms, Rattle's ow
 - `List`, `Vector` and `ProgressiveList`: every operation says what it does to the items and the limit. That no kept hash is stale is an invariant of the type.
 - The new record leaves (`9f41a7b`): no public contract changed. A kept hash over two records is tied to them by an invariant of the page, and a leaf that isn't full keeps none.
 - Streaming, compressed input, typed access, views by name, defaults, extended types and unions: no vacuous premise and no empty error branch, apart from the error kinds in finding 9.
+- `hash_tree_root_threads`: `hash_tree_root`'s contract, word for word, for every number of threads. It is proved never to panic, and not proved to end. The docs say so. The Cargo crate replaces Rattle's proved thread pool with one that isn't proved.
+- `verify_overlapping` and `prove_overlapping`: `overlapping_sound` gives the same promise as `multiproof_sound`, and everything that `verify` accepts is accepted here. EthLib refuses such requests, so nothing relates the two.
+- Types that contain themselves: `rec_round_trip` holds at every depth, and `deeper` says that a higher limit changes no bytes. That each value has one encoding is tested, not proved, and the docs say so.
+- Chunks of another size: `tree_is` and `root_is` give SSZ's own tree and root at 32 bytes. Tag sizes: the code is proved against our transcription of dynamic-ssz's rules. The rules themselves are only tested against it.
 
 **Premises.** `Shared`, `Valid`, `NativeSchema` and `Widths` hold for every shipped block and state at both presets, by theorem. The main theorems have worked instances that show that their premises can be met.
 
-**Panics and loops.** Of all the functions in src/, 73 aren't marked total, as before the new containers: 21 in the hash planner, all private to the crate, and 52 trait methods that have no body and leave the mark to each implementation. The planner's functions may panic only outside conditions that their callers prove.
+**Panics and loops.** Of all the functions in src/, 91 aren't marked total, leaving out tests: 21 in the hash planner, all private to the crate, 55 trait methods that have no body and leave the mark to each implementation, and 15 for roots on several threads, which are proved never to panic. The planner's functions may panic only outside conditions that their callers prove.
 
 **Trust.** src/, specs/, proofs/ and refine/ contain no axiom, `#[trusted]`, `extern` or admitted goal. The 16-lane SHA-256 instructions are proved against Rattle's x86 model. rustc-crate.md states plainly what tools/crate trusts.
 
-**Tests.** On `bdcdb70`, `tools/check-spec.sh` admits all 32,168 declarations and reports the three axioms, `tools/check-host.sh` passes, and `tools/check-forks.sh` passes on the 30,252 official fixtures of all four forks. I didn't run the whole proof build of that commit. I ran it only on trees with wrong bodies in them.
+**Tests.** On `6c58b65`, `tools/check-spec.sh` admits all 33,099 declarations and reports the three axioms, `tools/check-host.sh` passes, and `tools/check-forks.sh` passes on all 49,708 official fixtures from phase0 to Gloas. `tools/theorems.py` finds none of the 6,794 statements it knew at `bdcdb70` changed. I didn't run the whole proof build of that commit. I ran it only on trees with wrong bodies in them.
 
 ## What I didn't check
 

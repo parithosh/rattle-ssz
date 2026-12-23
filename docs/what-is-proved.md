@@ -6,7 +6,8 @@ The codec handles booleans, unsigned integers through 256 bits, byte and bit
 sequences, vectors, lists, containers, progressive layouts and tagged unions.
 `hash_tree_root` uses SHA-256. `prove` and `prove_many` take generalized indices.
 `Schema` carries no field names, so a compatible union's options are checked by
-type and layout alone: the caller checks that fields at one slot share a name.
+type and layout alone: the caller checks that fields at one slot share a name,
+and `Schema::compatible_by_name` answers that for two types.
 It has no Go code generation. [src/tags.rt](../src/tags.rt) has dynamic-ssz's tag
 expressions.
 
@@ -217,33 +218,67 @@ the loops to the mathematical recurrences.
   [specs/CompatLaws.antt](../specs/CompatLaws.antt)). A legacy union is
   compatible only with itself, option for option. Compatible unions have no
   default.
-- [Electra, Fulu and Gloas constructors](../src/forks.rt) produce, for both
-  presets, every container of
+- `Schema::compatible_by_name` compares two types with their field names, which
+  `compatible` can't see. Its answer is that of EthLib's `isCompatible` at the
+  two descriptions (`compatible_named_exact`,
+  [refine/NamedCompat.antt](../refine/NamedCompat.antt)): two containers are
+  compatible only if their fields have the same names, and two progressive
+  containers only if each slot they share has one name and no name is at two
+  slots. The names must meet what EthLib asks of them. The names in EthLib's
+  own descriptions of the 52 beacon types do
+  ([refine/Shipped.antt](../refine/Shipped.antt)). Validation of a compatible
+  union's options still ignores names.
+- [The forks' constructors](../src/forks.rt) produce, from phase0 to Gloas and
+  for both presets, every container of
   [consensus-specs v1.7.0](https://github.com/ethereum/consensus-specs/tree/v1.7.0)
   that has `ssz_static` fixtures: blocks and states, what validators sign, what
   the network carries (sidecars, columns, aggregates), and the light client's
   types. They also produce the blinded blocks and the builder API's types of
   [builder-specs](https://github.com/ethereum/builder-specs) at 441cb56.
+  Of the 152 containers of phase0, Altair, Bellatrix and Capella, 41 differ from
+  Deneb's; the others are Deneb's own, under their fork's name. The builder
+  types are Deneb's to Gloas's only.
   [The extractor](../tools/forks.py) reads both; its translation is trusted. A
   progressive list without a limit takes `usize::MAX`.
-  `tools/check-forks.sh` runs all 30,252 fixtures of the four forks over both
-  presets, byte for byte and with their expected roots: 235 containers, and 19
-  bare lists that Gloas adds. They go through the native structs, the borrowed
-  views, and the packed and recursive paths of every type with a constructor.
-  86 of them, lists one item past their limit, must be refused. No fixture holds a builder type. A blinded
-  block has the full block's root, so the script blinds every block fixture and
+  `tools/check-forks.sh` runs 49,708 fixtures over both presets, byte for byte
+  and with their expected roots: 387 containers, and 19 bare lists that Gloas
+  adds. They go through the native structs, the borrowed views, and the packed
+  and recursive paths. 86 of them, lists one item past their limit, must be
+  refused. No fixture holds a builder type. A blinded block has the full
+  block's root, so the script blinds every block fixture from Deneb to Fulu and
   expects the official root. The generic codec is the only reference for the
-  other builder types. `*_messages_covered`
-  ([refine/Messages.antt](../refine/Messages.antt)) proves that each of these
+  other builder types. `*_messages_covered` and `*_blocks_covered`
+  ([refine/Messages.antt](../refine/Messages.antt)) prove that each of these
   schemas is valid and in the domain of the theorems about EthLib.
 - [Cached lists](../src/cached.rt): `List`, `Vector` and `ProgressiveList` keep
   their trees' hashes and share them with their clones, so a root after a
   change hashes only what changed. Their contracts are a plain list's, and
   `hash_tree_root` also promises that the value is unchanged. No node can hold
   a hash that isn't its own: that is a type invariant. `cached::fulu` and the
-  other forks have a `BeaconState` made of them. The lists take any type that
+  other forks from Deneb on have a `BeaconState` made of them. The lists take any type that
   implements `Item`. [docs/cached-lists.md](cached-lists.md) says what
   that asks of it.
+- Roots on several threads. A large state's root can use several cores, with the
+  same contract: `state.hash_tree_root_threads(false, 8)?`.
+  `BeaconState::hash_tree_root_threads(minimal, threads)`
+  of the native structs, in all four forks, has `hash_tree_root`'s contract
+  word for word. It returns the root of `build_tree` for that value, and refuses
+  exactly the values that don't write. The contract holds for every thread
+  count and every schedule. `threads` counts the calling thread, 256 is the most
+  that it uses, and with 0 or 1 it calls `hash_tree_root`. In a proved build the
+  pool also starts two spare threads, which sleep while the others work. If the system
+  refuses a thread, the others do its work, down to the calling thread alone.
+  [src/cached/threads.rt](../src/cached/threads.rt) cuts the validators,
+  balances, inactivity scores, participation flags and randao mixes into runs of
+  4,096 chunks or records. `crown_tree` and `spined_step`
+  ([specs/Threads.antt](../specs/Threads.antt)) prove that the runs' roots make
+  the list's root. The threads are those of `Pool`, from Rattle's own compiler
+  (`compiler/pool`), whose `map` Rattle proves to have a sequential loop's
+  contract. **It is proved never to panic, but not to end.** `hash_tree_root` is
+  proved to do both. Rattle's scoped threads promise no end, so a
+  `#[total]` function can't call this one. The fallback when the system refuses a
+  thread is tested, not proved: a contract says what a call returns, whatever
+  threads there were. [docs/evidence/threads](evidence/threads/README.md) has that test and the timings.
 - [Defaults](../src/defaults.rt): `default_value` returns the schema's default
   value, whose encoding is `zero_encoding`, and errs exactly when the schema
   has none. A legacy union defaults to its first option's default. `is_zero`
@@ -268,6 +303,10 @@ the loops to the mathematical recurrences.
   either kind is `{"selector": string, "data": …}`. A legacy union's `None`
   option is refused in both directions, because the specification does not say
   what its data is.
+  `from_named_json` reads a document whose objects name their members, in any
+  order, with the names of `views::Names`. It refuses an object that lacks a
+  declared field (`missing_refused`, `inner_refused`), or that has a member
+  no field names (`undeclared_refused`). Parsing JSON text is the caller's.
 - [Extended types](../src/ext.rt), opt-in as in dynamic-ssz's
   `WithExtendedTypes`: `ExtSchema` adds `int8` to `int64`, `float32`,
   `float64`, big integers and optional values beside `Schema`, which is
@@ -403,13 +442,18 @@ In detail:
   a limit no value reaches changes nothing. So
   [refine/Shipped.antt](../refine/Shipped.antt) states, at EthLib's own
   descriptions such as `E.deneb_mainnet_state`, what we write, read, refuse
-  and root, for every Deneb, Electra, Fulu and Gloas block, signed block and
-  state and Gloas's payload envelopes, at both presets. The theorems below on
+  and root, for every block, signed block and state from phase0 to Gloas and
+  Gloas's payload envelopes, at both presets: 52 types. The descriptions of the
+  forks before Deneb are constants in [refine/Beacon.antt](../refine/Beacon.antt). The theorems below on
   per-node roots, `buildProof`, `buildMultiproof`, JSON, defaults and
   summaries still name fields by our rule, not by EthLib's names. For paths,
-  the same module states at each of the 28 descriptions that every path we
+  the same module states at each of the 52 descriptions that every path we
   index has EthLib's index, by EthLib's field names (`Indexes`).
 - `to_le_list`: EthLib's little-endian bytes are ours at every width.
+- `Schema::value_root` roots a value without serializing it, so it takes values
+  too long for the 4 GiB that offsets reach. `value_roots`
+  ([refine/Fits.antt](../refine/Fits.antt)) shows that EthLib's
+  `hashTreeRoot` gives each value that fits its type that root.
 - Roots: `roots_all` proves that our tree root equals EthLib's
   `hash_tree_root` of the embedded value for every `Shared` schema that is
   also `NativeSchema` and has SSZ's integer widths (`Widths`), given
@@ -587,6 +631,10 @@ tools/gen-ethlib.sh "$HOME/rattle" /tmp/ethlib   # about 10 minutes; needs elan
 tools/check-spec.sh "$HOME/rattle/rattle" /tmp/ethlib/tree
 bazel test --override_module=rattle="$HOME/rattle/rattle" //:ssz_test //bench:deneb
 ```
+
+A Rattle crate that depends on this one needs `logic = "@rattle//compiler:front_logic"`
+in its rule, as [bench/BUILD.bazel](../bench/BUILD.bazel) has. That is the logic that the
+thread pool is proved in, and a crate shares it with those above it.
 
 ## Platforms
 

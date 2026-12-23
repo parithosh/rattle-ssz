@@ -25,7 +25,7 @@ pub mod progressive_list {
 }
 
 use ::serde::{Deserialize, Deserializer, Serialize, Serializer};
-use bytemuck::TransparentWrapper;
+use bytemuck::allocation::TransparentWrapperAlloc;
 use rattle_ssz::cached::{self, Item};
 use ssz::cached::Held;
 use ssz::{Decode, DecodeError, Encode, TryFromIter};
@@ -68,10 +68,12 @@ macro_rules! each {
 
 // ---- Iterators and `Cow`
 
-/// Our lists have no iterator, so each step walks down the tree again.
+/// Walks the runs of items that lie together in memory.
 pub struct Iter<'a, T: Value, U = MaxMap<VecMap<T>>> {
     list: Read<'a, T>,
-    index: usize,
+    /// What is left of the run at hand, and where the next one starts.
+    run: std::slice::Iter<'a, Held<T>>,
+    next: usize,
     len: usize,
     _u: PhantomData<fn() -> U>,
 }
@@ -80,18 +82,25 @@ impl<'a, T: Value, U> Iterator for Iter<'a, T, U> {
     type Item = &'a T;
 
     fn next(&mut self) -> Option<&'a T> {
-        let i = self.index;
-        self.index += 1;
-        each!(Read, &self.list, l => l.get(i)).map(|x| &x.0)
+        if self.run.len() == 0 {
+            let run: &'a [Held<T>] = each!(Read, &self.list, l => l.run(self.next));
+            self.next += run.len();
+            self.run = run.iter();
+        }
+        self.run.next().map(|x| &x.0)
     }
 
     fn nth(&mut self, n: usize) -> Option<&'a T> {
-        self.index = self.index.saturating_add(n);
-        self.next()
+        if n >= self.run.len() {
+            self.next = self.next.saturating_add(n - self.run.len());
+            self.run = [].iter();
+            return self.next();
+        }
+        self.run.nth(n).map(|x| &x.0)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = self.len.saturating_sub(self.index);
+        let left = self.run.len() + self.len.saturating_sub(self.next);
         (left, Some(left))
     }
 }
@@ -100,7 +109,7 @@ impl<T: Value, U> ExactSizeIterator for Iter<'_, T, U> {}
 
 impl<T: Value, U> Debug for Iter<'_, T, U> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Iter at {} of {}", self.index, self.len)
+        write!(f, "Iter with {} of {} left", self.size_hint().0, self.len)
     }
 }
 
@@ -245,7 +254,7 @@ macro_rules! common {
             }
 
             pub fn new(vec: Vec<T>) -> Result<Self, Error> {
-                Self::from_held(&Held::wrap_slice(&vec))
+                Self::from_held(Held::wrap_vec(vec))
             }
 
             pub fn try_from_iter(iter: impl IntoIterator<Item = T>) -> Result<Self, Error> {
@@ -273,7 +282,7 @@ macro_rules! common {
             }
 
             pub fn to_vec(&self) -> Vec<T> {
-                self.ours.to_vec().into_iter().map(|x| x.0).collect()
+                Held::peel_vec(self.ours.to_vec())
             }
 
             pub fn iter(&self) -> Iter<'_, T, U> {
@@ -281,7 +290,7 @@ macro_rules! common {
             }
 
             fn iter_at(&self, index: usize) -> Iter<'_, T, U> {
-                Iter { list: Read::$variant(&self.ours), index, len: self.len(), _u: PhantomData }
+                Iter { list: Read::$variant(&self.ours), run: [].iter(), next: index, len: self.len(), _u: PhantomData }
             }
 
             pub fn iter_from(&self, index: usize) -> Result<Iter<'_, T, U>, Error> {
@@ -313,11 +322,10 @@ macro_rules! common {
                 Ok(())
             }
 
-            /// Shares with `base` what is equal. `assign` does it, but only between lists of one length.
+            /// Shares with `base` what is equal at the front, where most of a longer or shorter list is too.
             pub fn rebase_on(&mut self, base: &Self) -> Result<(), Error> {
-                if self.len() == base.len() {
-                    let mut ours = base.ours.clone();
-                    ours.assign(&self.ours.to_vec()).expect("the lengths are equal");
+                let mut ours = base.ours.clone();
+                if ours.assign(&self.ours.to_vec()).is_ok() {
                     ours.hash_tree_root();
                     self.ours = ours;
                 }
@@ -399,8 +407,8 @@ common!([T: Value, N: Unsigned, U: UpdateMap<T>] Vector<T, N, U>, Vector);
 common!([T: Value, U: UpdateMap<T>] ProgressiveList<T, U>, ProgressiveList);
 
 impl<T: Value, N: Unsigned, U: UpdateMap<T>> List<T, N, U> {
-    fn from_held(items: &[Held<T>]) -> Result<Self, Error> {
-        cached::List::from_slice(items, N::to_usize()).map(Self::wrap).map_err(|_| Error::BuilderFull)
+    fn from_held(items: Vec<Held<T>>) -> Result<Self, Error> {
+        cached::List::from_vec(items, N::to_usize()).map(Self::wrap).map_err(|_| Error::BuilderFull)
     }
 
     pub fn empty() -> Self {
@@ -415,23 +423,23 @@ impl<T: Value, N: Unsigned, U: UpdateMap<T>> List<T, N, U> {
         self.ours.push(Held(value)).map_err(|_| Error::ListFull { len: self.len() })
     }
 
-    /// Our lists have no such operation: this builds the list again.
     pub fn pop_front(&mut self, n: usize) -> Result<(), Error> {
         self.check(n)?;
+        // Ours builds the tree again, even for nothing.
         if n > 0 {
-            *self = Self::from_held(&self.ours.to_vec()[n..])?;
+            self.ours.pop_front(n).expect("the length was checked");
         }
         Ok(())
     }
 }
 
 impl<T: Value, N: Unsigned, U: UpdateMap<T>> Vector<T, N, U> {
-    fn from_held(items: &[Held<T>]) -> Result<Self, Error> {
+    fn from_held(items: Vec<Held<T>>) -> Result<Self, Error> {
         let wrong = Error::WrongVectorLength { len: items.len(), expected: N::to_usize() };
         if items.len() != N::to_usize() {
             return Err(wrong);
         }
-        cached::Vector::from_slice(items).map(Self::wrap).map_err(|_| wrong)
+        cached::Vector::from_slice(&items).map(Self::wrap).map_err(|_| wrong)
     }
 
     pub fn from_elem(elem: T) -> Result<Self, Error> {
@@ -440,8 +448,8 @@ impl<T: Value, N: Unsigned, U: UpdateMap<T>> Vector<T, N, U> {
 }
 
 impl<T: Value, U: UpdateMap<T>> ProgressiveList<T, U> {
-    fn from_held(items: &[Held<T>]) -> Result<Self, Error> {
-        cached::ProgressiveList::from_slice(items, usize::MAX).map(Self::wrap).map_err(|_| Error::BuilderFull)
+    fn from_held(items: Vec<Held<T>>) -> Result<Self, Error> {
+        cached::ProgressiveList::from_vec(items, usize::MAX).map(Self::wrap).map_err(|_| Error::BuilderFull)
     }
 
     pub fn empty() -> Self {
@@ -454,8 +462,9 @@ impl<T: Value, U: UpdateMap<T>> ProgressiveList<T, U> {
 
     pub fn pop_front(&mut self, n: usize) -> Result<(), Error> {
         self.check(n)?;
+        // Ours builds the tree again, even for nothing.
         if n > 0 {
-            *self = Self::from_held(&self.ours.to_vec()[n..])?;
+            self.ours.pop_front(n).expect("the length was checked");
         }
         Ok(())
     }
@@ -483,13 +492,13 @@ impl<T: Value, N: Unsigned, U: UpdateMap<T>> TryFrom<List<T, N, U>> for Vector<T
     type Error = Error;
 
     fn try_from(list: List<T, N, U>) -> Result<Self, Error> {
-        Self::from_held(&list.ours.to_vec())
+        Self::from_held(list.ours.to_vec())
     }
 }
 
 impl<T: Value, N: Unsigned, U: UpdateMap<T>> From<Vector<T, N, U>> for List<T, N, U> {
     fn from(vector: Vector<T, N, U>) -> Self {
-        Self::from_held(&vector.ours.to_vec()).expect("the limit is the vector's length")
+        Self::from_held(vector.ours.to_vec()).expect("the limit is the vector's length")
     }
 }
 

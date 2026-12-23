@@ -1,0 +1,285 @@
+-- The wire of a sequence of basic elements, whatever its length: its elements' wires, one after another. A root packs
+-- these bytes, so it needs no serialization of the whole (`Schema::value_root`).
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌*◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
+from std.Bool use Bool, true, false
+from native.List use length
+from package.Rattle.ssz.specs use Schema, Value, more_values, empty_values, vector_of, list_of, sequence, values, write_value, write_child, smaller_writes, write_parts,
+    write_sequence, Writer, schema_size, child, fixed, value_count, payload, serialize_fields, header, head_size, widths, field_widths,
+    fixed_slots, fixed_empty, homogeneous, repeated, basic
+from native.Bool use ltb, eqb, leb
+from std.Bool use cond, ◌&&◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from package.Rattle.ssz.specs use truth, number, wide, boolean, unsigned, container, progressive_of, no_fields, field, member_at, field_count, Valid
+from package.Rattle.ssz.specs.Defaults use fits, fits_fields, fits_option, every, option_fits
+from package.Rattle.ssz.specs.Progressive use norm_schema, norm_value, normed, normed_count, normed_prog, norm_child, norm_basic_width, is_pbl, child_or, option_or,
+    byte_numbers, byte_numbers_count, norm_count, norm_select, compat_at
+from Prim.Native.Nat use ◌%◌
+from package.Rattle.ssz.specs use ValueBytes, Bytes
+from package.Rattle.ssz.specs use build_tree, smaller_trees, child_nodes, tree_child, child_smaller, none_option, compatible_union, union_of, compat_selected, selected,
+    byte_list, bit_list, octets, bits_value, select, basic_width
+
+abbrev pub wires : Schema → Value → List (List ℕ)
+wires e (more_values v vs) = (write_value e v).1 ∷ wires e vs
+wires e _ = []
+
+pub wires_count : (e : Schema) (vs : Value) → length (wires e vs) ≡ value_count vs
+wires_count e (more_values v vs) = ap suc (wires_count e vs)
+wires_count e vs = grind
+
+pub parts_next : (w : Writer) (p e : Schema) (i : ℕ) (v rest : Value) → child p i ≡ some e →
+    write_parts w p i (more_values v rest) ≡ ((w e v).0 × (write_parts w p (suc i) rest).0, (w e v).1 ∷ (write_parts w p (suc i) rest).1)
+parts_next w p e i v rest hc =
+    ap (λ c. elim c as (λ _. Type 0 × List (List ℕ)) [ none ↦ (⊥, []) | some s ↦
+        ((w s v).0 × (write_parts w p (suc i) rest).0, (w s v).1 ∷ (write_parts w p (suc i) rest).1) ]) hc
+
+pub parts_wires : (p e : Schema) → schema_size e < schema_size p → (i : ℕ) (vs : Value) →
+    ((j : ℕ) → j < i + value_count vs → child p j ≡ some e) → (write_parts (smaller_writes p) p i vs).1 ≡ wires e vs
+parts_wires p e lt i (more_values v rest) all =
+    ap (λ r. r.1) (parts_next (smaller_writes p) p e i v rest (all i omega))
+    ∙ ap₂ (λ a b. a ∷ b) (ap (λ f. (f v).1) (write_child p e lt)) (parts_wires p e lt (suc i) rest (λ j below. all j (omega only below)))
+parts_wires p e lt i vs all = grind
+
+nil_after : (a : List ℕ) → a ++ [] ≡ a
+nil_after [] = refl
+nil_after (x ∷ a) = ap (λ t. x ∷ t) (nil_after a)
+
+inline_header : (w : ℕ) (xs : List (List ℕ)) (p : ℕ) → header (fixed_slots w (length xs)) xs p ≡ payload xs
+inline_header w [] p = refl
+inline_header w (x ∷ xs) p = ap (λ t. x ++ t) (inline_header w xs p)
+
+inline_wire : (w : ℕ) (xs : List (List ℕ)) → serialize_fields (fixed_slots w (length xs)) xs ≡ payload xs
+inline_wire w xs =
+    ap (λ t. header (fixed_slots w (length xs)) xs (head_size (fixed_slots w (length xs))) ++ payload t) (fixed_empty w xs)
+    ∙ nil_after (header (fixed_slots w (length xs)) xs (head_size (fixed_slots w (length xs))))
+    ∙ inline_header w xs (head_size (fixed_slots w (length xs)))
+
+pub packed_wire : (p e : Schema) (w : ℕ) (vs : Value) → schema_size e < schema_size p → fixed e ≡ some w →
+    ((j : ℕ) → j < value_count vs → child p j ≡ some e) → (write_sequence (smaller_writes p) p vs).1 ≡ payload (wires e vs)
+packed_wire p e w vs lt fx all =
+    let xs = wires e vs in
+    let n = value_count vs in
+    let slots : widths (field_widths p n) ≡ fixed_slots w (length xs) =
+        homogeneous p e n all ∙ ap (λ o. repeated o n) fx ∙ ap (fixed_slots w) (sym (wires_count e vs)) in
+    ap₂ serialize_fields slots (parts_wires p e lt 0 vs (λ j below. all j (omega only below))) ∙ inline_wire w xs
+
+-- The two kinds of sequence that pack.
+pub list_wire : (e : Schema) (n w : ℕ) (vs : Value) → fixed e ≡ some w → value_count vs < suc n →
+    (write_value (list_of e n) (sequence vs)).1 ≡ payload (wires e vs)
+list_wire e n w vs fx few = packed_wire (list_of e n) e w vs omega fx (λ j lt. grind only (lt, few))
+
+pub vector_wire : (e : Schema) (n w : ℕ) (vs : Value) → fixed e ≡ some w → value_count vs ≡ n →
+    (write_value (vector_of e n) (sequence vs)).1 ≡ payload (wires e vs)
+vector_wire e n w vs fx same = packed_wire (vector_of e n) e w vs omega fx (λ j lt. grind only (lt, same))
+
+-- What a basic value packs as: its own little-endian bytes.
+abbrev pub basic_bytes : Value → List ℕ
+basic_bytes (truth b) = [ cond b 1 0 ]
+basic_bytes (number k x) = little_endian k x
+basic_bytes (wide bs) = bs
+basic_bytes _ = []
+
+pub basic_wire : (e : Schema) (v : Value) → basic e ≡ true → fits e v ≡ true → (write_value e v).1 ≡ basic_bytes v
+basic_wire boolean (truth b) is fit = refl
+basic_wire (unsigned n) (number k x) is fit = grind (fit)
+basic_wire (unsigned n) (wide bs) is fit = refl
+basic_wire e v is fit = absurd (grind (is, fit))
+
+abbrev pub basic_run : List Value → List ℕ
+basic_run [] = []
+basic_run (v ∷ vs) = basic_bytes v ++ basic_run vs
+
+both_true : (x y : Bool) → x && y ≡ true → (x ≡ true) × (y ≡ true)
+both_true true y h = (refl, h)
+both_true false y h = absurd (grind (h))
+
+pub run_wires : (e : Schema) (vs : List Value) → basic e ≡ true → every (fits e) (values vs) ≡ true → payload (wires e (values vs)) ≡ basic_run vs
+run_wires e [] is fit = refl
+run_wires e (v ∷ vs) is fit =
+    let parts = both_true (fits e v) (every (fits e) (values vs)) fit in
+    ap₂ (λ a b. a ++ b) (basic_wire e v is parts.0) (run_wires e vs is parts.1)
+
+abbrev pub is_progressive : Schema → Bool
+is_progressive (progressive_of _ _) = true
+is_progressive _ = false
+
+-- Each value from the i-th place on fits the valid type that `p` has there.
+abbrev pub Placed : Schema → ℕ → Value → Type 0
+Placed _ _ empty_values = Unit {0}
+Placed p i (more_values v vs) = (elim (child p i) as (λ _. Type 0) [ none ↦ ⊥ | some s ↦ Valid s × (fits s v ≡ true) ]) × Placed p (suc i) vs
+Placed _ _ _ = ⊥
+
+pub placed_each : (p e : Schema) → Valid e → (i : ℕ) (vs : Value) → ((j : ℕ) → j < i + value_count vs → child p j ≡ some e) → every (fits e) vs ≡ true → Placed p i vs
+placed_each p e va i empty_values all fit = tt
+placed_each p e va i (more_values v vs) all fit =
+    let parts = both_true (fits e v) (every (fits e) vs) fit in
+    (subst (λ o. elim o as (λ _. Type 0) [ none ↦ ⊥ | some s ↦ Valid s × (fits s v ≡ true) ]) (sym (all i omega)) (va, parts.0),
+     placed_each p e va (suc i) vs (λ j lt. all j (omega only lt)) parts.1)
+placed_each p e va i vs all fit = absurd (grind (fit))
+
+pub placed_fields : (p ss : Schema) → Valid ss → (i : ℕ) (vs : Value) → ((j : ℕ) → child p (i + j) ≡ member_at ss j) → fits_fields ss vs ≡ true →
+    Placed p i vs × (value_count vs ≡ field_count ss)
+placed_fields p no_fields va i empty_values link fit = (tt, refl)
+placed_fields p (field t s rest) va i (more_values v vs) link fit =
+    let parts = both_true (fits s v) (fits_fields rest vs) fit in
+    let here : child p i ≡ some s = (let e : i ≡ i + 0 = omega in ap (child p) e) ∙ link 0 in
+    let more = placed_fields p rest va.1 (suc i) vs (λ j. (let e : suc i + j ≡ i + suc j = omega in ap (child p) e) ∙ link (suc j)) parts.1 in
+    ((subst (λ o. elim o as (λ _. Type 0) [ none ↦ ⊥ | some s ↦ Valid s × (fits s v ≡ true) ]) (sym here) (va.0, parts.0), more.0), ap suc more.1)
+placed_fields p ss va i vs link fit = absurd (grind (fit))
+
+-- What a value that fits says of the parts of a sequence type.
+pub sequence_placed : (p : Schema) (vs : Value) → Valid p → fits p (sequence vs) ≡ true → is_progressive p ≡ false → Placed p 0 vs
+sequence_placed (vector_of e n) vs va fit bare =
+    let parts = both_true (eqb (value_count vs) n) (every (fits e) vs) fit in
+    placed_each (vector_of e n) e va.1 0 vs (λ j lt. grind (lt, parts.0)) parts.1
+sequence_placed (list_of e n) vs va fit bare =
+    let parts = both_true (leb (value_count vs) n) (every (fits e) vs) fit in
+    placed_each (list_of e n) e va.0 0 vs (λ j lt. grind (lt, parts.0)) parts.1
+sequence_placed (container ss) vs va fit bare =
+    (placed_fields (container ss) ss va.1 0 vs (λ j. let e : 0 + j ≡ j = omega in ap (member_at ss) e) fit).0
+sequence_placed p vs va fit bare = absurd (grind (fit, bare))
+
+-- ---- progressive byte lists as progressive lists of uint8: one tree, for every value that fits (`norm_tree` without
+-- the premise that the value is written)
+
+basic_kept : (e : Schema) → basic e ≡ true → norm_schema e ≡ e
+basic_kept boolean is = refl
+basic_kept (unsigned _) is = refl
+basic_kept e is = absurd (grind (is))
+
+value_kept : (e : Schema) (v : Value) → basic e ≡ true → fits e v ≡ true → normed false e 0 v ≡ v
+value_kept boolean (truth b) is fit = refl
+value_kept (unsigned n) (number k x) is fit = refl
+value_kept (unsigned n) (wide bs) is fit = refl
+value_kept e v is fit = absurd (grind (is, fit))
+
+values_kept : (p e : Schema) → basic e ≡ true → (i : ℕ) (vs : Value) → ((j : ℕ) → j < i + value_count vs → child p j ≡ some e) → every (fits e) vs ≡ true →
+    normed true p i vs ≡ vs
+values_kept p e is i empty_values all fit = refl
+values_kept p e is i (more_values v vs) all fit =
+    let parts = both_true (fits e v) (every (fits e) vs) fit in
+    ap₂ more_values
+        (ap (λ o. normed false (elim o as (λ _. Schema) [ none ↦ none_option | some t ↦ t ]) 0 v) (all i omega) ∙ value_kept e v is parts.0)
+        (values_kept p e is (suc i) vs (λ j lt. all j (omega only lt)) parts.1)
+values_kept p e is i vs all fit = absurd (grind (fit))
+
+abbrev pub FreeNorm : Schema → Type 0
+FreeNorm s = (v : Value) → ValueBytes v → Valid s → fits s v ≡ true → (prog : Bool) (mask : List Bool) →
+    build_tree (norm_schema s) (norm_value s v) prog mask ≡ build_tree s v prog mask
+
+free_nodes : (p : Schema) → is_pbl p ≡ false → Valid p → ((s : Schema) → schema_size s < schema_size p → FreeNorm s) →
+    (i : ℕ) (vs : Value) → ValueBytes vs → Placed p i vs →
+    child_nodes (smaller_trees (norm_schema p)) (norm_schema p) i (normed true p i vs) ≡ child_nodes (smaller_trees p) p i vs
+free_nodes p np valid ih i (more_values v vs) vb placed =
+    let at : (t : Schema) × (child p i ≡ some t) = grind in
+    let t = at.0 in
+    let lt = child_smaller p i t at.1 in
+    let mine = subst (λ o. elim o as (λ _. Type 0) [ none ↦ ⊥ | some s ↦ Valid s × (fits s v ≡ true) ]) at.1 placed.0 in
+    let nhit : child (norm_schema p) i ≡ some (norm_schema t) = grind (norm_child p i np valid) in
+    let nlt = child_smaller (norm_schema p) i (norm_schema t) nhit in
+    let tr = tree_child p t lt in let ntr = tree_child (norm_schema p) (norm_schema t) nlt in
+    let head = ih t lt v vb.0 mine.0 mine.1 false [] in
+    let tail = free_nodes p np valid ih (suc i) vs vb.1 placed.1 in
+    grind
+free_nodes p np valid ih i vs vb placed = grind
+
+byte_payload : (bs : List ℕ) → Bytes bs → payload (wires (unsigned 1) (byte_numbers bs)) ≡ bs
+byte_payload [] small = refl
+byte_payload (b ∷ bs) small = ap₂ (λ x xs. x ∷ xs) (let e : b % 256 ≡ b = omega only (small.0) in e) (byte_payload bs small.1)
+
+byte_list_free : (n : ℕ) (m : List Bool) (bs : List ℕ) → m ≡ [] → Bytes bs → length bs < suc n → (prog : Bool) (mask : List Bool) →
+    build_tree (progressive_of (list_of (unsigned 1) n) m) (sequence (byte_numbers bs)) prog mask ≡
+    build_tree (progressive_of (byte_list n) m) (octets bs) prog mask
+byte_list_free n m bs bare small few prog mask =
+    let q = progressive_of (byte_list n) m in let pq = progressive_of (list_of (unsigned 1) n) m in
+    let p = list_of (unsigned 1) n in
+    let c = byte_numbers_count bs in
+    let tq = tree_child q (byte_list n) omega in let tp = tree_child pq p omega in
+    let wire : (write_value p (sequence (byte_numbers bs))).1 ≡ bs = list_wire (unsigned 1) n 1 (byte_numbers bs) refl (omega only (few, c)) ∙ byte_payload bs small in
+    grind (bare)
+
+pub picked_valid : (ss : Schema) (tag : ℕ) (s : Schema) → Valid ss → select ss tag ≡ some s → Valid s
+picked_valid (field t u rest) tag s va hit = picked (eqb t tag) hit (picked_valid rest tag s va.1)
+  where
+    picked : (b : Bool) → cond b (some u) (select rest tag) ≡ some s → (select rest tag ≡ some s → Valid s) → Valid s
+    picked true e later = subst Valid (ap (λ o. elim o as (λ _. Schema) [ none ↦ u | some x ↦ x ]) e) va.0
+    picked false e later = later e
+picked_valid ss tag s va hit = absurd (grind (hit))
+
+free_norm_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → FreeNorm s) → FreeNorm p
+free_norm_step (progressive_of (byte_list n) m) ih (octets bs) vb va fit prog mask = byte_list_free n m bs va.0 vb (grind (fit)) prog mask
+free_norm_step (progressive_of (byte_list n) m) ih v vb va fit prog mask = absurd (grind (fit))
+free_norm_step (progressive_of s m) ih v vb va fit prog mask =
+    ap (λ f. f (norm_value (progressive_of s m) v) true m) (tree_child (norm_schema (progressive_of s m)) (norm_schema s) omega)
+    ∙ ap (λ w. build_tree (norm_schema s) w true m) (normed_prog s m v refl va.0)
+    ∙ ih s omega v vb va.1 fit true m
+    ∙ ap (λ f. f v true m) (sym (tree_child (progressive_of s m) s omega))
+free_norm_step (list_of e k) ih (sequence vs) vb va fit prog mask = at (basic e) refl
+  where
+    at : (b : Bool) → basic e ≡ b → build_tree (norm_schema (list_of e k)) (norm_value (list_of e k) (sequence vs)) prog mask ≡ build_tree (list_of e k) (sequence vs) prog mask
+    at true is =
+        let parts = both_true (leb (value_count vs) k) (every (fits e) vs) fit in
+        ap₂ (λ x u. build_tree (list_of x k) (sequence u) prog mask) (basic_kept e is) (values_kept (list_of e k) e is 0 vs (λ j lt. grind (lt, parts.0)) parts.1)
+    at false composite =
+        let p = list_of e k in
+        let nodes = free_nodes p refl va ih 0 vs vb (sequence_placed p vs va fit refl) in
+        grind (normed_count p 0 vs, norm_basic_width p, composite)
+free_norm_step (vector_of e k) ih (sequence vs) vb va fit prog mask = at (basic e) refl
+  where
+    at : (b : Bool) → basic e ≡ b → build_tree (norm_schema (vector_of e k)) (norm_value (vector_of e k) (sequence vs)) prog mask ≡ build_tree (vector_of e k) (sequence vs) prog mask
+    at true is =
+        let parts = both_true (eqb (value_count vs) k) (every (fits e) vs) fit in
+        ap₂ (λ x u. build_tree (vector_of x k) (sequence u) prog mask) (basic_kept e is) (values_kept (vector_of e k) e is 0 vs (λ j lt. grind (lt, parts.0)) parts.1)
+    at false composite =
+        let p = vector_of e k in
+        let nodes = free_nodes p refl va ih 0 vs vb (sequence_placed p vs va fit refl) in
+        grind (normed_count p 0 vs, norm_basic_width p, composite)
+free_norm_step (container ss) ih (sequence vs) vb va fit prog mask =
+    let p = container ss in
+    let nodes = free_nodes p refl va ih 0 vs vb (sequence_placed p vs va fit refl) in
+    grind (normed_count p 0 vs)
+free_norm_step (union_of ss) ih v vb va fit prog mask = refl
+free_norm_step (compatible_union ss) ih (compat_selected tag v) vb va fit prog mask =
+    let p = compatible_union ss in
+    let found : (s : Schema) × (select ss tag ≡ some s) = grind (option_fits ss tag v, fit) in
+    let c = compat_at ss tag found.0 found.1 in
+    let tr = tree_child p found.0 c.0 in let ntr = tree_child (norm_schema p) (norm_schema found.0) c.2 in
+    let good : fits found.0 v ≡ true = grind (option_fits ss tag v, fit) in
+    grind (ih found.0 c.0 v vb (picked_valid ss tag found.0 va.1 found.1) good false [])
+free_norm_step p ih v vb va fit prog mask = grind (fit)
+
+free_norm_below : (n : ℕ) (s : Schema) → schema_size s < n → FreeNorm s
+free_norm_below zero s bad = absurd (omega only bad)
+free_norm_below (suc n) s lt = free_norm_step s (λ t smaller. free_norm_below n t (omega only (lt, smaller)))
+
+pub free_norm : (s : Schema) → FreeNorm s
+free_norm s = free_norm_below (suc (schema_size s)) s omega
+
+-- ---- for the code: what it packs, and what a union's payload is
+
+pub packs_run : (p : Schema) (items : List Value) (w : ℕ) → basic_width p ≡ some w → fits p (sequence (values items)) ≡ true →
+    (write_value p (sequence (values items))).1 ≡ basic_run items
+packs_run (vector_of e n) items w is fit =
+    let parts = both_true (eqb (value_count (values items)) n) (every (fits e) (values items)) fit in
+    let kind : (basic e ≡ true) × (fixed e ≡ some w) = grind (is) in
+    vector_wire e n w (values items) kind.1 (grind (parts.0)) ∙ run_wires e items kind.0 parts.1
+packs_run (list_of e n) items w is fit =
+    let parts = both_true (leb (value_count (values items)) n) (every (fits e) (values items)) fit in
+    let kind : (basic e ≡ true) × (fixed e ≡ some w) = grind (is) in
+    list_wire e n w (values items) kind.1 (grind (parts.0)) ∙ run_wires e items kind.0 parts.1
+packs_run p items w is fit = absurd (grind (is))
+
+pub option_picks : (ss : Schema) (id : ℕ) (v : Value) → Valid ss → fits_option ss id v ≡ true →
+    (t : Schema) × (select ss id ≡ some t) × Valid t × (fits t v ≡ true)
+option_picks ss id v va fit = at (select ss id) refl
+  where
+    at : (o : Option Schema) → select ss id ≡ o → (t : Schema) × (select ss id ≡ some t) × Valid t × (fits t v ≡ true)
+    at none miss = absurd (grind (option_fits ss id v, miss, fit))
+    at (some t) hit = (t, hit, picked_valid ss id t va hit, grind (option_fits ss id v, hit, fit))
+
+pub fields_counted : (ss : Schema) (vs : Value) → fits_fields ss vs ≡ true → value_count vs ≡ field_count ss
+fields_counted no_fields empty_values fit = refl
+fields_counted (field t s rest) (more_values v vs) fit = ap suc (fields_counted rest vs (both_true (fits s v) (fits_fields rest vs) fit).1)
+fields_counted ss vs fit = absurd (grind (fit))

@@ -3,6 +3,7 @@
 //!
 //!   compare verdicts VECTORS ROUNDS SEED   what this build makes of the vectors and of changed copies; diff the two builds'
 //!   compare time TYPE FILE                 decode, encode and root of one input
+//!   compare again FILE                     a state's root from no hashes, and again with nothing changed
 //!
 //! Only here:
 //!   compare hash                           nanoseconds per hash of two nodes, theirs and ours
@@ -65,6 +66,20 @@ fn time<T: Decode + Encode + TreeHash>(bytes: &[u8]) {
         start.elapsed()
     });
     println!("{} bytes: decode {decode:.1} us, encode {encode:.1} us, root {root:.1} us", bytes.len());
+}
+
+/// A mainnet Fulu state's root as Lighthouse takes it, from no hashes, and again with nothing changed.
+fn again(bytes: &[u8]) {
+    let mut state = BeaconState::<MainnetEthSpec>::Fulu(BeaconStateFulu::from_ssz_bytes(bytes).expect("decodes"));
+    let start = Instant::now();
+    let root = state.update_tree_hash_cache().unwrap();
+    let first = start.elapsed();
+    let second = median(|| {
+        let start = Instant::now();
+        assert_eq!(black_box(state.update_tree_hash_cache().unwrap()), root);
+        start.elapsed()
+    });
+    println!("{} bytes: first root {:.1} us, second root {second:.1} us", bytes.len(), first.as_secs_f64() * 1e6);
 }
 
 type Run = fn(&[u8]) -> Option<u64>;
@@ -312,6 +327,7 @@ fn main() {
         ["native", "block", file] => native!(rattle_ssz::structs::fulu::SignedBeaconBlock, &read(Path::new(file))),
         #[cfg(feature = "ours")]
         ["native", _, file] => native!(rattle_ssz::structs::fulu::BeaconState, &read(Path::new(file))),
+        ["again", file] => again(&read(Path::new(file))),
         ["time", ty, file] => {
             let mut parts = ty.split('/');
             let mut next = || parts.next().expect("preset/fork/Type");

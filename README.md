@@ -1,10 +1,10 @@
 # rattle-ssz
 
-Ethereum's [Simple Serialize](https://github.com/ethereum/consensus-specs/blob/master/ssz/simple-serialize.md), with a machine-checked proof that the code is right.
+Ethereum's [Simple Serialize](https://github.com/ethereum/consensus-specs/blob/master/ssz/simple-serialize.md), with a machine-checked proof that the code does what the specification says.
 
-It is written in [Rattle](https://github.com/anthropics/rattle), a dialect of Rust whose compiler checks proofs about the code. The specification is [EthLib](https://github.com/ethereum/EthLib), Ethereum's own SSZ in Lean, translated and checked again here. What encoding, decoding and hashing mean is EthLib's word, not ours.
+It is written in [Rattle](https://github.com/anthropics/rattle), a dialect of Rust whose compiler checks proofs about the code. The specification is [EthLib](https://github.com/ethereum/EthLib), Ethereum's own SSZ in Lean, translated and checked again here. EthLib decides what encoding, decoding and hashing mean.
 
-It is an experiment, not yet a production library. No client ships it. It does run inside one: Lighthouse with rattle-ssz follows live networks beside an unmodified node, and their roots agree.
+It is an experiment, and no client ships it yet. Lighthouse with rattle-ssz follows mainnet beside an unmodified node, and their roots agree.
 
 ## Use it
 
@@ -44,13 +44,13 @@ struct Attestation<E: EthSpec> {
 
 What the derives write is tested against the proved structs, not proved. [docs/client-api.md](docs/client-api.md) says how to use them and what is trusted, and [docs/client-swap.md](docs/client-swap.md) what Lighthouse needed.
 
-Other ways in: [cached lists and states](docs/cached-lists.md) that rehash only what changed, schemas built at run time (`Schema`, `Packed`), streaming, proofs and multiproofs, JSON, views across forks, and preset files.
+Other ways in: [cached lists and states](docs/cached-lists.md) that rehash only what changed, hashing on several threads, schemas built at run time (`Schema`, `Packed`), streaming, proofs and multiproofs, JSON, views across forks, and preset files.
 
 rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at run time from code that is tested, not proved. [docs/rustc-crate.md](docs/rustc-crate.md) says exactly what you trust there. The proved build uses Rattle's own compiler and runs on x86-64 Linux.
 
 ## What is proved
 
-- For every beacon block and state from Deneb to Gloas, encoding, decoding and hashing give what EthLib gives on its own type of that name, and refuse what it refuses, for data under 4 GiB. [refine/Shipped.antt](refine/Shipped.antt) states it for all 28, one line each.
+- For every beacon block and state from phase0 to Gloas, encoding, decoding and hashing give what EthLib gives on its own type of that name, and refuse what it refuses, for data under 4 GiB. [refine/Shipped.antt](refine/Shipped.antt) states it for all 52, one line each.
 - Encoding undoes decoding and decoding undoes encoding. Each value has one encoding.
 - SHA-256 is SHA-256, down to the AVX-512 machine code.
 - Two values of one type with one root are equal, or you hold a SHA-256 collision.
@@ -65,9 +65,9 @@ rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at 
 You need a built [Rattle at 3237c14](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56) (its bootstrap takes a few hours), and EthLib translated by `tools/gen-ethlib.sh`.
 
 ```sh
-tools/check-spec.sh RATTLE ETHLIB_TREE       # the mathematics: must say 0 not admitted, and name the same three axioms
+tools/check-spec.sh RATTLE ETHLIB_TREE       # the mathematics: must say "0 not" (none rejected), and name the same three axioms
 bazel test --jobs=2 --override_module=rattle=RATTLE --define=processor=avx512 //:ssz_test //bench:deneb
-                                             # the code: Rattle proves every contract. About 26 minutes and 32 GB
+                                             # the code: Rattle proves every contract. About 42 minutes and 39 GB; --jobs=1 needs less memory
 tools/check-forks.sh VECTORS                 # Ethereum's official test vectors, v1.7.0
 python3 tools/theorems.py OLD_TREE NEW_TREE  # whether a change altered any public promise
 python3 tools/evidence/tamper.py HEAD OUT    # plants bugs and shows that the checks catch them

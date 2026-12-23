@@ -718,3 +718,48 @@ fn packed_goes_to_another_thread() {
     assert_eq!(packed.hash_tree_root(), schema.unpack(&bytes).unwrap().hash_tree_root());
     assert_eq!(packed.encode(), bytes);
 }
+
+// `value_root` against `hash_tree_root` on every kind of type, at the edges of a chunk.
+#[test]
+fn a_value_has_its_root_without_being_encoded() {
+    let boxed = |s: Schema| Box::new(s);
+    let shorts = |n: u16| Value::Sequence((0..n).map(|i| Value::Uint16(i * 257)).collect());
+    let bytes = |n: usize| Value::Bytes((0..n).map(|i| i as u8).collect());
+    let bits = |n: usize| Value::Bits((0..n).map(|i| i % 3 == 0).collect());
+    let pair = || Schema::Container(vec![Schema::Uint64, Schema::ByteList(70)]);
+    let paired = |n: u64| Value::Sequence(vec![Value::Uint64(n), bytes(n as usize)]);
+    let rows = |n: u64| Value::Sequence((0..n).map(|i| paired(i * 17)).collect());
+    let mut cases = vec![
+        (Schema::Bool, Value::Bool(true)),
+        (Schema::Uint8, Value::Uint8(200)),
+        (Schema::Uint128, Value::Uint128(u128::MAX - 5)),
+        (Schema::Uint256, Value::Uint256([9; 32])),
+        (Schema::ByteVector(48), bytes(48)),
+        (Schema::BitVector(300), bits(300)),
+        (Schema::Vector(boxed(Schema::Uint16), 17), shorts(17)),
+        (Schema::Vector(boxed(pair()), 3), rows(3)),
+        (pair(), paired(33)),
+        (Schema::Progressive(boxed(pair()), vec![false, true, false, true]), paired(33)),
+        (Schema::CompatibleUnion(vec![(1, Schema::Uint16), (3, Schema::Uint16)]), Value::CompatibleSelected(3, Box::new(Value::Uint16(9)))),
+        (Schema::Union(vec![(0, Schema::None), (1, pair())]), Value::Selected(1, Box::new(paired(4)))),
+        (Schema::Union(vec![(0, Schema::None), (1, pair())]), Value::Selected(0, Box::new(Value::None))),
+    ];
+    for n in [0, 1, 32, 33, 64, 200] {
+        cases.push((Schema::ByteList(200), bytes(n)));
+        cases.push((Schema::BitList(2000), bits(n * 8 + 1)));
+        cases.push((Schema::Progressive(boxed(Schema::ByteList(200)), vec![]), bytes(n)));
+        cases.push((Schema::Progressive(boxed(Schema::BitList(2000)), vec![]), bits(n * 8 + 1)));
+        cases.push((Schema::List(boxed(Schema::Uint16), 200), shorts(n as u16)));
+        cases.push((Schema::Progressive(boxed(Schema::List(boxed(Schema::Uint16), 200)), vec![]), shorts(n as u16)));
+    }
+    for n in [0, 1, 4] {
+        cases.push((Schema::List(boxed(pair()), 5), rows(n)));
+        cases.push((Schema::Progressive(boxed(Schema::List(boxed(pair()), 5)), vec![]), rows(n)));
+    }
+    for (schema, value) in cases {
+        assert_eq!(schema.value_root(&value), schema.hash_tree_root(&value), "{value:?}");
+        assert!(schema.value_root(&value).is_ok(), "{value:?}");
+    }
+    assert_eq!(Schema::ByteList(3).value_root(&bytes(4)), Err(Error::Type));
+    assert_eq!(Schema::ByteVector(0).value_root(&bytes(0)), Err(Error::Schema));
+}
