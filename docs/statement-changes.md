@@ -144,3 +144,27 @@ The model is now `Cached.State` (specs/Cached.antt): the value (`Cached.plain`) 
 
 A state built by hand may still have other limits, as before: no contract asks for more. `src/contract_tests.rt` has a caller for each fork that decodes a state, clones it, takes its root and then proves that a vote fits. `List`, `ProgressiveList` and `Vector` promised their limits and lengths already.
 
+## Views: stronger contracts (audit-2)
+
+Every contract here says more than before; none says less. They close two gaps the audit found in the borrowed views.
+
+**A view now keeps the preset it was read under.** Before, an accessor or `get` promised the field's value under `result.minimal` but never that `result.minimal` was the view's own preset. A nested view under the other preset met the contract and had another root: for Fulu's withdrawals, limits 4 and 16, the empty list is the same value under both, and the two roots differ.
+
+`At<'a>` gains a ghost, `holds : Self → Bool → Type 0`: that a view holds preset `m`. It is `x.minimal ≡ m` for `List`, `Vector`, `View`, `Bytes`, `ByteList`, `BitVector` and `BitList`, `⊤` for `u64`, `u8`, `bool`, `[u8; N]` and `U256`, whose value no preset sets, and the inner list's for `Prog`.
+
+| Contract | Added to its ensures |
+| --- | --- |
+| `At::at` (trait, src/borrowed.rt) | `× holds result minimal` |
+| `View::field` (crate-private) | `× A-At.holds result self.now.minimal` |
+| `List::get`, `Vector::get` | in `Some x`: `× T-At.holds x self.now.minimal`, which for a list, vector, view or byte or bit view is `x.minimal ≡ self.now.minimal` |
+| Each generated accessor (src/borrowed/{deneb,electra,fulu,gloas}.rt) whose field the preset can set | `× (result.minimal ≡ self.now.minimal)`, or `result.inner.minimal` for a Gloas `Prog` |
+
+**Three public functions had no contract.** Each now has one.
+
+| Function (src/borrowed.rt) | New ensures |
+| --- | --- |
+| `U256::as_bytes` | `result.now ≡ self.now.bytes.now` |
+| `as_bytes` of `Bytes`, `ByteList`, `BitVector`, `BitList` (the `leaf_view!` macro) | `result.now ≡ self.now.bytes.now` |
+| `Prog::inner` | `result ≡ self.now.inner` |
+
+Every public function in src/borrowed.rt and the generated views now has an `ensures`. `tools/theorems.py` lists the changed contracts, and does not list the three new ones, which had no theorem before.
