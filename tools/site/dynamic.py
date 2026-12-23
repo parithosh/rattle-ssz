@@ -56,7 +56,7 @@ def chain():
     P, T, N = LOOK['proved'][1], LOOK['tested'][1], LOOK['no'][1]
     c = lambda st, t, n='': f'<div style="{st}">{t}{f"<small>{n}</small>" if n else ""}</div>'
     return ('<div class="ch"><div></div><div class="r">Model is EthLib’s</div><div class="r">Code is the model</div><div class="r">Machine code is the code</div>'
-            '<div class="r us">rattle-ssz</div>' + c(P, 'Proved', 'every schema but legacy unions') + c(P, 'Proved', 'every function') + c(P, 'Proved', 'by Rattle’s compiler; rustc is trusted instead in the crate') +
+            '<div class="r us">rattle-ssz</div>' + c(P, 'Proved', 'every SSZ schema but legacy unions') + c(P, 'Proved', 'every function') + c(P, 'Proved', 'by Rattle’s compiler. In the crate, rustc and some hashing code are trusted instead') +
             '<div class="r">dynamic-ssz <small style="font-weight:400">draft PR #272</small></div>' + c(P, 'Proved', 'per type, and the hasher') + c(T, 'Tested', 'millions of comparisons, and planted bugs') + c(N, 'Trusted', 'the Go compiler') + '</div>')
 
 def counts():
@@ -77,18 +77,18 @@ def page(t):
     n, nt, missing = counts()
     band = lambda o: f'{min(by[o]):.2f} to {max(by[o]):.2f}'
     return f"""{CSS}<h1>We do most of what dynamic-ssz does, and prove it</h1>
-<p class="lede">dynamic-ssz takes any type and any preset at run time, and is the most complete SSZ library we know. We used it as the list of what to build. Of the {nt} features below that it has, we have {nt - len(missing)}.</p>
+<p class="lede">dynamic-ssz takes any type and any preset at run time, and is the most complete SSZ library we know. We used it as the list of what to build. It has {nt} of the {n} features below, some in part. We have {nt - len(missing)} of those {nt}, and {n - nt} more.</p>
 <div class="fig">{matrix()}<div class="cap">“Proved” means that a theorem ties the code to our model. The library features that EthLib doesn’t define, such as views and streaming, are proved against our own definitions. “Tested” code isn’t proved, but calls code that is.</div></div>
 
 <h2 id="agree">On 14.3 million inputs, the two libraries never disagreed</h2>
-<p>We drew 27,300 random schemas and gave both libraries the same values and damaged bytes, through both of its engines and both of its stream readers. Verdict, value, bytes and root were the same each time. Neither crashed. <a href="{GH}/docs/evidence/parity/README.md">How it was run</a>, and <a href="{GH}/docs/evidence/parity/notes-for-dynamic-ssz.md">three notes for its author</a>.</p>
+<p>We drew 27,300 random schemas and gave both libraries the same values and damaged bytes, through its generated code, its reflection and both of its stream readers. Verdict, value, bytes and root were the same each time. Neither crashed. <a href="{GH}/docs/evidence/parity/README.md">How it was run</a>, and <a href="{GH}/docs/evidence/parity/notes-for-dynamic-ssz.md">three notes for its author</a>.</p>
 
 <h2 id="speed">On one core we take {min(rs):.2f} to {max(rs):.2f} of its time on Gloas</h2>
-<p>Decoding takes {band('Unmarshal')} of its time, encoding {band('Marshal')} and roots {band('HashTreeRoot')}. Its generated code is the rival here, its faster path. Go collects garbage and Rust doesn’t, so part of this is the language.</p>
+<p>Decoding takes {band('Unmarshal')} of its time, encoding {band('Marshal')} and roots {band('HashTreeRoot')}. These are the ranges over all {len(rs)} comparisons, against its generated code, the faster of its two paths. Go collects garbage and Rust doesn’t, so part of this is the language.</p>
 <div class="fig">{panels(items, 280)}</div>
 <h3>Its own benchmark, on Deneb</h3>
 <div class="fig">{panels(den, 280)}<div class="cap">Its reflection path needs no generated code and takes any struct.</div></div>
 
-<h2 id="proofs">Both have proofs, and they reach different places</h2>
+<h2 id="proofs">It proves models of its code, and we prove the code</h2>
 <p>dynamic-ssz’s author has a <a href="https://github.com/pk910/dynamic-ssz/pull/272">draft pull request</a> that proves Lean models of its codecs and its hasher right, against the same EthLib. Go has no verifier that could read the code, so tests hold the code to the models. Ours is written in a language with a proof checker, so the code itself is what is proved.</p>
 <div class="fig">{chain()}</div>"""

@@ -1,10 +1,10 @@
 # rattle-ssz
 
-Ethereum's [Simple Serialize](https://github.com/ethereum/consensus-specs/blob/master/ssz/simple-serialize.md), with a machine-checked proof that the code is right.
+Ethereum's [Simple Serialize](https://github.com/ethereum/consensus-specs/blob/master/ssz/simple-serialize.md), with a machine-checked proof that the code does what the specification says.
 
-It is written in [Rattle](https://github.com/anthropics/rattle), a dialect of Rust whose compiler checks proofs about the code. The specification is [EthLib](https://github.com/ethereum/EthLib), Ethereum's own SSZ in Lean, translated and checked again here. What encoding, decoding and hashing mean is EthLib's word, not ours.
+It is written in [Rattle](https://github.com/anthropics/rattle), a dialect of Rust whose compiler checks proofs about the code. The specification is [EthLib](https://github.com/ethereum/EthLib), Ethereum's own SSZ in Lean, translated and checked again here. EthLib decides what encoding, decoding and hashing mean.
 
-It is an experiment, not yet a production library. No client ships it. It does run inside one: Lighthouse with rattle-ssz follows live networks beside an unmodified node, and their roots agree.
+It is an experiment, and no client ships it yet. Lighthouse with rattle-ssz follows mainnet beside an unmodified node, and their roots agree.
 
 ## Use it
 
@@ -65,7 +65,7 @@ rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at 
 You need a built [Rattle at 3237c14](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56) (its bootstrap takes a few hours), and EthLib translated by `tools/gen-ethlib.sh`.
 
 ```sh
-tools/check-spec.sh RATTLE ETHLIB_TREE       # the mathematics: must say 0 not admitted, and name the same three axioms
+tools/check-spec.sh RATTLE ETHLIB_TREE       # the mathematics: must say "0 not" (none rejected), and name the same three axioms
 bazel test --jobs=2 --override_module=rattle=RATTLE --define=processor=avx512 //:ssz_test //bench:deneb
                                              # the code: Rattle proves every contract. About 26 minutes and 32 GB
 tools/check-forks.sh VECTORS                 # Ethereum's official test vectors, v1.7.0
