@@ -1,0 +1,238 @@
+#![dialect(Rust)]
+
+//! Types that contain themselves, such as `Node { value: uint64, children: List[Node, 4] }`. They are not SSZ, which has
+//! only finite types, but dynamic-ssz takes them. A `Recursive` is a schema in which `This` stands for the type itself,
+//! and each function takes the depth that the caller allows: how many values may lie inside one another, the outermost
+//! counted. Each level goes through `Schema`'s functions, with the values inside it as bytes or as roots
+//! (`specs/Recursive.antt`), so reading and writing copy a value's bytes once for each level above it.
+
+ghost { use Rattle.ssz.specs.Recursive };
+ghost { from std.List use map };
+use crate::expr::{copy_bytes, copy_mask, copy_schema};
+use crate::views::copy_value;
+use crate::{Error, Root, Schema, Value};
+
+/// A type that may contain itself. `Standard` holds any part that doesn't. `This` has a finite value only behind a list, a
+/// union or a progressive list: a container that holds itself as a field writes at no depth. Types that contain one
+/// another become one by writing out all but one of them.
+pub enum Recursive {
+    This,
+    Standard(Schema),
+    Vector(Box<Recursive>, usize),
+    List(Box<Recursive>, usize),
+    Container(Vec<Recursive>),
+    Progressive(Box<Recursive>, Vec<bool>),
+    Union(Vec<(u8, Recursive)>),
+    CompatibleUnion(Vec<(u8, Recursive)>),
+}
+
+impl Drop for Recursive {
+    #[total]
+    fn drop(&mut self);
+}
+
+impl core::marker::Model for Recursive {
+    ghost Value = { Recursive.Rec };
+    ghost This = { Recursive.this };
+    ghost Standard = { Recursive.standard };
+    ghost Vector = { Recursive.rec_vector };
+    ghost List = { Recursive.rec_list };
+    ghost Container = { λ fields. Recursive.rec_container (Recursive.parts fields) };
+    ghost Progressive = { Recursive.rec_progressive };
+    ghost Union = { λ options. Recursive.rec_union (Recursive.options (map (λ x. (x.0, x.1)) options)) };
+    ghost CompatibleUnion = { λ options. Recursive.rec_compatible (Recursive.options (map (λ x. (x.0, x.1)) options)) };
+}
+
+// The three walks over one level: `$swap` gives the level's value with `$leaf` done to each value of the type itself,
+// which `part` stands somewhere inside. `$done` and `$May` are the model's names for what the leaf gives, and when.
+macro_rules! walk {
+    ($swap:ident, $items:ident, $fields:ident, $option:ident, $leaf:ident, $done:path, $May:path, $root:literal) => {
+        #[total]
+        fn $swap(part: &Recursive, whole: &Recursive, level: &Schema, value: &Value, depth: usize) -> Result<Value, Error>
+            requires { level.now ≡ Recursive.opened (Recursive.hole $root) whole.now }
+            ensures { elim result [ Ok v ↦ Recursive.Each ($May depth whole.now) part.now value.now × (v ≡ Recursive.swap ($done depth whole.now) part.now value.now) | Err e ↦ (Recursive.Each ($May depth whole.now) part.now value.now → ⊥) ] }
+        {
+            match (part, value) {
+                (Recursive::This, _) => $leaf(whole, level, value, depth),
+                (Recursive::Vector(item, _), Value::Sequence(vs)) => match $items(item, whole, level, vs, depth) { Ok(ws) => Ok(Value::Sequence(ws)), Err(e) => Err(e) },
+                (Recursive::List(item, _), Value::Sequence(vs)) => match $items(item, whole, level, vs, depth) { Ok(ws) => Ok(Value::Sequence(ws)), Err(e) => Err(e) },
+                (Recursive::Container(parts), Value::Sequence(vs)) => match $fields(parts, whole, level, vs, depth) { Ok(ws) => Ok(Value::Sequence(ws)), Err(e) => Err(e) },
+                (Recursive::Progressive(inner, _), _) => $swap(inner, whole, level, value, depth),
+                (Recursive::Union(options), Value::Selected(tag, v)) => match $option(options, whole, level, *tag, v, depth) { Ok(w) => Ok(Value::Selected(*tag, Box::new(w))), Err(e) => Err(e) },
+                (Recursive::CompatibleUnion(options), Value::CompatibleSelected(tag, v)) => match $option(options, whole, level, *tag, v, depth) { Ok(w) => Ok(Value::CompatibleSelected(*tag, Box::new(w))), Err(e) => Err(e) },
+                _ => Ok(copy_value(value)),
+            }
+        }
+
+        #[total]
+        fn $items(item: &Recursive, whole: &Recursive, level: &Schema, mut values: &[Value], depth: usize) -> Result<Vec<Value>, Error>
+            requires { level.now ≡ Recursive.opened (Recursive.hole $root) whole.now }
+            ensures { let vs = specs.values values.now in elim result [ Ok ws ↦ Recursive.All_values (Recursive.Each ($May depth whole.now) item.now) vs × (specs.values ws ≡ Recursive.all_values (Recursive.swap ($done depth whole.now) item.now) vs) | Err e ↦ (Recursive.All_values (Recursive.Each ($May depth whole.now) item.now) vs → ⊥) ] }
+        {
+            let mut out = Vec::new();
+            while !values.is_empty() {
+                let (value, rest) = values.split_first().unwrap();
+                match $swap(item, whole, level, value, depth) { Ok(w) => out.push(w), Err(e) => return Err(e) }
+                values = rest;
+            }
+            Ok(out)
+        }
+
+        /// Values past the parts, or parts past the values, stay as they are: the level's schema refuses them.
+        #[total]
+        fn $fields(mut parts: &[Recursive], whole: &Recursive, level: &Schema, mut values: &[Value], depth: usize) -> Result<Vec<Value>, Error>
+            requires { level.now ≡ Recursive.opened (Recursive.hole $root) whole.now }
+            ensures { let ts = Recursive.parts parts.now in let vs = specs.values values.now in elim result [ Ok ws ↦ Recursive.Each_part ($May depth whole.now) ts vs × (specs.values ws ≡ Recursive.swap_parts ($done depth whole.now) ts vs) | Err e ↦ (Recursive.Each_part ($May depth whole.now) ts vs → ⊥) ] }
+        {
+            let mut out = Vec::new();
+            while !values.is_empty() {
+                let (value, rest) = values.split_first().unwrap();
+                match parts.split_first() {
+                    Some((part, more)) => {
+                        match $swap(part, whole, level, value, depth) { Ok(w) => out.push(w), Err(e) => return Err(e) }
+                        parts = more;
+                    }
+                    None => out.push(copy_value(value)),
+                }
+                values = rest;
+            }
+            Ok(out)
+        }
+
+        #[total]
+        fn $option(options: &[(u8, Recursive)], whole: &Recursive, level: &Schema, tag: u8, value: &Value, depth: usize) -> Result<Value, Error>
+            requires { level.now ≡ Recursive.opened (Recursive.hole $root) whole.now }
+            ensures { let os = Recursive.options (map (λ x. (x.0, x.1)) options.now) in elim result [ Ok v ↦ Recursive.Each_option ($May depth whole.now) os tag value.now × (v ≡ Recursive.swap_option ($done depth whole.now) os tag value.now) | Err e ↦ (Recursive.Each_option ($May depth whole.now) os tag value.now → ⊥) ] }
+        {
+            let Some((first, rest)) = options.split_first() else { return Ok(copy_value(value)); };
+            if first.0 == tag { $swap(&first.1, whole, level, value, depth) } else { $option(rest, whole, level, tag, value, depth) }
+        }
+    };
+}
+
+walk!(write_swap, write_items, write_fields, write_option, write_leaf, specs::Recursive::written, specs::Recursive::Writes, false);
+walk!(read_swap, read_items, read_fields, read_option, read_leaf, specs::Recursive::taken, specs::Recursive::Takes, false);
+walk!(root_swap, root_items, root_fields, root_option, root_leaf, specs::Recursive::rooted, specs::Recursive::Roots, true);
+
+#[total]
+fn write_leaf(whole: &Recursive, level: &Schema, value: &Value, depth: usize) -> Result<Value, Error>
+    requires { level.now ≡ Recursive.opened (Recursive.hole false) whole.now }
+    ensures { elim result [ Ok v ↦ Recursive.Writes depth whole.now value.now × (v ≡ Recursive.written depth whole.now value.now) | Err e ↦ (Recursive.Writes depth whole.now value.now → ⊥) ] }
+{
+    match write(whole, level, value, depth) { Ok(b) => Ok(Value::Bytes(b)), Err(e) => Err(e) }
+}
+
+#[total]
+fn write(whole: &Recursive, level: &Schema, value: &Value, depth: usize) -> Result<Vec<u8>, Error>
+    requires { level.now ≡ Recursive.opened (Recursive.hole false) whole.now }
+    ensures { let w = Recursive.write_rec depth whole.now value.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if depth == 0 { return Err(Error::Overflow); }
+    match write_swap(whole, whole, level, value, depth - 1) { Ok(inner) => level.encode(&inner), Err(e) => Err(e) }
+}
+
+#[total]
+fn read_leaf(whole: &Recursive, level: &Schema, value: &Value, depth: usize) -> Result<Value, Error>
+    requires { level.now ≡ Recursive.opened (Recursive.hole false) whole.now }
+    ensures { elim result [ Ok v ↦ Recursive.Takes depth whole.now value.now × (v ≡ Recursive.taken depth whole.now value.now) | Err e ↦ (Recursive.Takes depth whole.now value.now → ⊥) ] }
+{
+    match value { Value::Bytes(b) => read(whole, level, b, depth), _ => Err(Error::Type) }
+}
+
+#[total]
+fn read(whole: &Recursive, level: &Schema, bytes: &[u8], depth: usize) -> Result<Value, Error>
+    requires { level.now ≡ Recursive.opened (Recursive.hole false) whole.now }
+    ensures { let r = Recursive.read_rec depth whole.now bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+{
+    if depth == 0 { return Err(Error::Overflow); }
+    match level.decode(bytes) { Ok(outer) => read_swap(whole, whole, level, &outer, depth - 1), Err(e) => Err(e) }
+}
+
+#[total]
+fn root_leaf(whole: &Recursive, level: &Schema, value: &Value, depth: usize) -> Result<Value, Error>
+    requires { level.now ≡ Recursive.opened (Recursive.hole true) whole.now }
+    ensures { elim result [ Ok v ↦ Recursive.Roots depth whole.now value.now × (v ≡ Recursive.rooted depth whole.now value.now) | Err e ↦ (Recursive.Roots depth whole.now value.now → ⊥) ] }
+{
+    match root(whole, level, value, depth) { Ok(r) => Ok(Value::Bytes(copy_bytes(&r))), Err(e) => Err(e) }
+}
+
+#[total]
+fn root(whole: &Recursive, level: &Schema, value: &Value, depth: usize) -> Result<Root, Error>
+    requires { level.now ≡ Recursive.opened (Recursive.hole true) whole.now }
+    ensures { let w = Recursive.root_rec depth whole.now value.now in elim result [ Ok r ↦ w.0 × (r ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+{
+    if depth == 0 { return Err(Error::Overflow); }
+    match root_swap(whole, whole, level, value, depth - 1) { Ok(inner) => level.hash_tree_root(&inner), Err(e) => Err(e) }
+}
+
+#[total]
+fn opened_parts(mut parts: &[Recursive], root: bool) -> Vec<Schema>
+    ensures { result ≡ Recursive.opened_list (Recursive.hole root) parts.now }
+{
+    let mut out = Vec::new();
+    while !parts.is_empty() {
+        let (part, rest) = parts.split_first().unwrap();
+        out.push(part.opened(root));
+        parts = rest;
+    }
+    out
+}
+
+#[total]
+fn opened_options(mut options: &[(u8, Recursive)], root: bool) -> Vec<(u8, Schema)>
+    ensures { map (λ x. (x.0, x.1)) result ≡ Recursive.opened_options (Recursive.hole root) (map (λ x. (x.0, x.1)) options.now) }
+{
+    let mut out = Vec::new();
+    while !options.is_empty() {
+        let (option, rest) = options.split_first().unwrap();
+        out.push((option.0, option.1.opened(root)));
+        options = rest;
+    }
+    out
+}
+
+impl Recursive {
+    /// The standard schema of one level: the type with a byte list in place of itself, or with `root`, a Bytes32.
+    #[total]
+    fn opened(&self, root: bool) -> Schema
+        ensures { result ≡ Recursive.opened (Recursive.hole root) self.now }
+    {
+        match self {
+            Recursive::This => if root { Schema::ByteVector(32) } else { Schema::ByteList(u32::MAX as usize) },
+            Recursive::Standard(s) => copy_schema(s),
+            Recursive::Vector(item, n) => Schema::Vector(Box::new(item.opened(root)), *n),
+            Recursive::List(item, n) => Schema::List(Box::new(item.opened(root)), *n),
+            Recursive::Container(parts) => Schema::Container(opened_parts(parts, root)),
+            Recursive::Progressive(inner, mask) => Schema::Progressive(Box::new(inner.opened(root)), copy_mask(mask)),
+            Recursive::Union(options) => Schema::Union(opened_options(options, root)),
+            Recursive::CompatibleUnion(options) => Schema::CompatibleUnion(opened_options(options, root)),
+        }
+    }
+
+    /// The bytes of a value with at most `depth` values of this type inside one another, the outermost counted. A value
+    /// that goes deeper is refused.
+    #[total]
+    pub fn encode(&self, value: &Value, depth: usize) -> Result<Vec<u8>, Error>
+        ensures { let w = Recursive.write_rec depth self.now value.now in elim result [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ] }
+    {
+        write(self, &self.opened(false), value, depth)
+    }
+
+    /// The value that bytes hold, under the same limit. Call it with a `depth` that the stack has room for: each level
+    /// takes some frames.
+    #[total]
+    pub fn decode(&self, bytes: &[u8], depth: usize) -> Result<Value, Error>
+        ensures { let r = Recursive.read_rec depth self.now bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
+    {
+        read(self, &self.opened(false), bytes, depth)
+    }
+
+    /// The hash tree root of a value that `encode` accepts, with each value inside it standing for its own root.
+    #[total]
+    pub fn hash_tree_root(&self, value: &Value, depth: usize) -> Result<Root, Error>
+        ensures { let ok = (Recursive.write_rec depth self.now value.now).0 in let w = Recursive.root_rec depth self.now value.now in elim result [ Ok r ↦ ok × w.0 × (r ≡ w.1) | Err e ↦ (ok → w.0 → ⊥) ] }
+    {
+        if let Err(e) = self.encode(value, depth) { return Err(e); }
+        root(self, &self.opened(true), value, depth)
+    }
+}

@@ -1,0 +1,378 @@
+-- Types that contain themselves, such as dynamic-ssz takes: `Node { value: uint64, children: List[Node, 4] }`. SSZ has
+-- none, and `Schema` is a finite tree, so a `Rec` is a schema with a hole, `this`, where the type itself stands. The
+-- caller gives the depth: how many values may lie inside one another, the outermost counted.
+--
+-- Each level is read, written and hashed by the standard functions, at the schema with a leaf in the hole (`opened`):
+--   on the wire, a byte list that holds the encoding of the value there;
+--   for the root, a Bytes32 that holds its root.
+-- A value of variable size stands behind an offset, and both leaves are what its place holds: `write_rec` gives the bytes
+-- and `root_rec` the root that the infinite schema would. `rec_round_trip` carries the standard round trip over to every
+-- depth, and `deeper` shows that the limit only refuses: it never changes what is written.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from native.Bool use eqb
+from native.List use length
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, subst, ◌∙◌
+from std.Bool use Bool, true, false, cond
+from std.Option use Option, some, none
+from package.Rattle.ssz.specs use Schema, byte_list, byte_vector, vector_of, list_of, container, progressive_of, union_of, compatible_union, field, no_fields, members, choices
+from package.Rattle.ssz.specs use Value, octets, sequence, selected, compat_selected, empty_values, more_values, values
+from package.Rattle.ssz.specs use read_value, write_value, NativeSchema, NativeValue, Bytes, typed_round_trip, typed_canonical, write_value_bytes, ValueBytes
+from package.Rattle.ssz.specs use root, build_tree
+from package.Rattle.ssz.specs.Defaults use prefix, cons_default
+
+-- Fields and options chain, as in `Schema`.
+pub data Rec : Type 0 where
+    this : Rec
+    standard : Schema → Rec
+    rec_vector : Rec → ℕ → Rec
+    rec_list : Rec → ℕ → Rec
+    rec_container : Rec → Rec
+    rec_progressive : Rec → List Bool → Rec
+    rec_union : Rec → Rec
+    rec_compatible : Rec → Rec
+    rec_end : Rec
+    rec_part : ℕ → Rec → Rec → Rec
+
+abbrev pub parts : List Rec → Rec
+parts [] = rec_end
+parts (t ∷ ts) = rec_part 0 t (parts ts)
+
+abbrev pub options : List (ℕ × Rec) → Rec
+options [] = rec_end
+options (o ∷ os) = rec_part o.0 o.1 (options os)
+
+abbrev pub rec_size : Rec → ℕ
+rec_size (rec_vector t _) = suc (rec_size t)
+rec_size (rec_list t _) = suc (rec_size t)
+rec_size (rec_container t) = suc (rec_size t)
+rec_size (rec_progressive t _) = suc (rec_size t)
+rec_size (rec_union t) = suc (rec_size t)
+rec_size (rec_compatible t) = suc (rec_size t)
+rec_size (rec_part _ t ts) = suc (rec_size t + rec_size ts)
+rec_size _ = 1
+
+-- The standard schema of one level, with `hole` where the type itself stands.
+abbrev pub opened : Schema → Rec → Schema
+opened hole this = hole
+opened hole (standard s) = s
+opened hole (rec_vector t n) = vector_of (opened hole t) n
+opened hole (rec_list t n) = list_of (opened hole t) n
+opened hole (rec_container ts) = container (opened hole ts)
+opened hole (rec_progressive t mask) = progressive_of (opened hole t) mask
+opened hole (rec_union os) = union_of (opened hole os)
+opened hole (rec_compatible os) = compatible_union (opened hole os)
+opened hole rec_end = no_fields
+opened hole (rec_part i t ts) = field i (opened hole t) (opened hole ts)
+
+abbrev pub hole : Bool → Schema
+hole root = cond root (byte_vector 32) (byte_list 4294967295)
+
+abbrev pub option_at : Rec → ℕ → Option Rec
+option_at (rec_part i t rest) tag = cond (eqb i tag) (some t) (option_at rest tag)
+option_at _ _ = none
+
+abbrev pub all_values : (Value → Value) → Value → Value
+all_values f (more_values v vs) = more_values (f v) (all_values f vs)
+all_values f v = v
+
+abbrev pub All_values : (Value → Type 0) → Value → Type 0
+All_values P (more_values v vs) = P v × All_values P vs
+All_values P v = Unit {0}
+
+-- The value with f done to each value of the type itself on this level. Where the value hasn't the type's shape it stays as
+-- it is, and the standard functions refuse it.
+abbrev mutual
+  pub swap : (Value → Value) → Rec → Value → Value
+  swap f this v = f v
+  swap f (rec_vector t _) (sequence vs) = sequence (all_values (swap f t) vs)
+  swap f (rec_list t _) (sequence vs) = sequence (all_values (swap f t) vs)
+  swap f (rec_container ts) (sequence vs) = sequence (swap_parts f ts vs)
+  swap f (rec_progressive t _) v = swap f t v
+  swap f (rec_union os) (selected tag v) = selected tag (swap_option f os tag v)
+  swap f (rec_compatible os) (compat_selected tag v) = compat_selected tag (swap_option f os tag v)
+  swap f _ v = v
+
+  pub swap_parts : (Value → Value) → Rec → Value → Value
+  swap_parts f (rec_part _ t ts) (more_values v vs) = more_values (swap f t v) (swap_parts f ts vs)
+  swap_parts f _ v = v
+
+  pub swap_option : (Value → Value) → Rec → ℕ → Value → Value
+  swap_option f (rec_part i t rest) tag v = cond (eqb i tag) (swap f t v) (swap_option f rest tag v)
+  swap_option f _ tag v = v
+
+-- P of each value of the type itself on this level.
+abbrev mutual
+  pub Each : (Value → Type 0) → Rec → Value → Type 0
+  Each P this v = P v
+  Each P (rec_vector t _) (sequence vs) = All_values (Each P t) vs
+  Each P (rec_list t _) (sequence vs) = All_values (Each P t) vs
+  Each P (rec_container ts) (sequence vs) = Each_part P ts vs
+  Each P (rec_progressive t _) v = Each P t v
+  Each P (rec_union os) (selected tag v) = Each_option P os tag v
+  Each P (rec_compatible os) (compat_selected tag v) = Each_option P os tag v
+  Each P _ v = Unit {0}
+
+  pub Each_part : (Value → Type 0) → Rec → Value → Type 0
+  Each_part P (rec_part _ t ts) (more_values v vs) = Each P t v × Each_part P ts vs
+  Each_part P _ v = Unit {0}
+
+  pub Each_option : (Value → Type 0) → Rec → ℕ → Value → Type 0
+  Each_option P (rec_part i t rest) tag v = cond (eqb i tag) (Each P t v) (Each_option P rest tag v)
+  Each_option P _ tag v = Unit {0}
+
+abbrev pub raw : Value → List ℕ
+raw (octets b) = b
+raw _ = []
+
+-- Whether a value writes with at most n values inside one another, and its bytes. No depth is left at 0.
+abbrev pub write_rec : ℕ → Rec → Value → Type 0 × List ℕ
+write_rec zero s v = (⊥, [])
+write_rec (suc n) s v =
+    let w = write_value (opened (hole false) s) (swap (λ x. octets (write_rec n s x).1) s v) in
+    (Each (λ x. (write_rec n s x).0) s v × w.0, w.1)
+
+-- Whether bytes read with at most n values inside one another, and their value.
+abbrev pub read_rec : ℕ → Rec → List ℕ → Type 0 × Value
+read_rec zero s b = (⊥, empty_values)
+read_rec (suc n) s b =
+    let r = read_value (opened (hole false) s) b in
+    (r.0 × Each (λ x. (x ≡ octets (raw x)) × (read_rec n s (raw x)).0) s r.1, swap (λ x. (read_rec n s (raw x)).1) s r.1)
+
+-- The root, and whether each level has one: a level with its roots in place is no larger than 2 ^ 32 bytes.
+abbrev pub root_rec : ℕ → Rec → Value → Type 0 × List ℕ
+root_rec zero s v = (⊥, [])
+root_rec (suc n) s v =
+    let t = opened (hole true) s in let w = swap (λ x. octets (root_rec n s x).1) s v in
+    (Each (λ x. (root_rec n s x).0) s v × (write_value t w).0, root (build_tree t w false []))
+
+-- What stands in a level's holes, and when it may.
+abbrev pub written : ℕ → Rec → Value → Value
+written n s x = octets (write_rec n s x).1
+
+abbrev pub Writes : ℕ → Rec → Value → Type 0
+Writes n s x = (write_rec n s x).0
+
+abbrev pub taken : ℕ → Rec → Value → Value
+taken n s x = (read_rec n s (raw x)).1
+
+abbrev pub Takes : ℕ → Rec → Value → Type 0
+Takes n s x = (x ≡ octets (raw x)) × (read_rec n s (raw x)).0
+
+abbrev pub rooted : ℕ → Rec → Value → Value
+rooted n s x = octets (root_rec n s x).1
+
+abbrev pub Roots : ℕ → Rec → Value → Type 0
+Roots n s x = (root_rec n s x).0
+
+-- ---- What the loops build
+
+-- Values already done, in front of the rest.
+abbrev pub join : List Value → Value → Value
+join [] rest = rest
+join (v ∷ vs) rest = more_values v (join vs rest)
+
+pub join_snoc : (vs : List Value) (v rest : Value) → join (vs ++ [ v ]) rest ≡ join vs (more_values v rest)
+join_snoc [] v rest = refl
+join_snoc (x ∷ xs) v rest = ap (more_values x) (join_snoc xs v rest)
+
+pub join_values : (xs ys : List Value) → join xs (values ys) ≡ values (xs ++ ys)
+join_values [] ys = refl
+join_values (x ∷ xs) ys = ap (more_values x) (join_values xs ys)
+
+abbrev pub opened_list : Schema → List Rec → List Schema
+opened_list h [] = []
+opened_list h (t ∷ ts) = opened h t ∷ opened_list h ts
+
+pub opened_members : (h : Schema) (ts : List Rec) → members (opened_list h ts) ≡ opened h (parts ts)
+opened_members h [] = refl
+opened_members h (t ∷ ts) = ap (field 0 (opened h t)) (opened_members h ts)
+
+abbrev pub opened_options : Schema → List (ℕ × Rec) → List (ℕ × Schema)
+opened_options h [] = []
+opened_options h (o ∷ os) = (o.0, opened h o.1) ∷ opened_options h os
+
+pub opened_choices : (h : Schema) (os : List (ℕ × Rec)) → choices (opened_options h os) ≡ opened h (options os)
+opened_choices h [] = refl
+opened_choices h (o ∷ os) = ap (field o.0 (opened h o.1)) (opened_choices h os)
+
+-- ---- Round trips at every depth
+
+-- Doing g after f, when g undoes f on each value of the type itself.
+abbrev pub Undoes : (Value → Value) → (Value → Value) → Value → Type 0
+Undoes g f x = g (f x) ≡ x
+
+pub undo_items : (P : Value → Type 0) (g f : Value → Value) → ((v : Value) → P v → g (f v) ≡ v) → (vs : Value) → All_values P vs →
+    all_values g (all_values f vs) ≡ vs
+undo_items P g f go (more_values v vs) ok = ap₂ more_values (go v ok.0) (undo_items P g f go vs ok.1)
+undo_items P g f go _ ok = refl
+
+mutual
+  pub undo : (g f : Value → Value) (s : Rec) (v : Value) → Each (Undoes g f) s v → swap g s (swap f s v) ≡ v
+  undo g f this v ok = ok
+  undo g f (rec_vector t _) (sequence vs) ok = ap sequence (undo_items (Each (Undoes g f) t) (swap g t) (swap f t) (undo g f t) vs ok)
+  undo g f (rec_list t _) (sequence vs) ok = ap sequence (undo_items (Each (Undoes g f) t) (swap g t) (swap f t) (undo g f t) vs ok)
+  undo g f (rec_container ts) (sequence vs) ok = ap sequence (undo_parts g f ts vs ok)
+  undo g f (rec_progressive t _) v ok = undo g f t v ok
+  undo g f (rec_union os) (selected tag v) ok = ap (selected tag) (undo_option g f os tag v ok)
+  undo g f (rec_compatible os) (compat_selected tag v) ok = ap (compat_selected tag) (undo_option g f os tag v ok)
+  undo g f _ v ok = grind
+
+  pub undo_parts : (g f : Value → Value) (ts : Rec) (vs : Value) → Each_part (Undoes g f) ts vs → swap_parts g ts (swap_parts f ts vs) ≡ vs
+  undo_parts g f (rec_part _ t ts) (more_values v vs) ok = ap₂ more_values (undo g f t v ok.0) (undo_parts g f ts vs ok.1)
+  undo_parts g f _ v ok = grind
+
+  pub undo_option : (g f : Value → Value) (os : Rec) (tag : ℕ) (v : Value) → Each_option (Undoes g f) os tag v →
+      swap_option g os tag (swap_option f os tag v) ≡ v
+  undo_option g f (rec_part i t rest) tag v ok = grind (undo g f t v, undo_option g f rest tag v)
+  undo_option g f _ tag v ok = grind
+
+-- What holds of each value after f, when it follows from what held before. `Q v` may speak of f's result.
+pub follow_items : (P Q : Value → Type 0) → ((v : Value) → P v → Q v) → (vs : Value) → All_values P vs → All_values Q vs
+follow_items P Q go (more_values v vs) ok = (go v ok.0, follow_items P Q go vs ok.1)
+follow_items P Q go _ ok = grind
+
+pub moved_items : (P Q : Value → Type 0) (f : Value → Value) → ((v : Value) → P v → Q (f v)) → (vs : Value) → All_values P vs → All_values Q (all_values f vs)
+moved_items P Q f go (more_values v vs) ok = (go v ok.0, moved_items P Q f go vs ok.1)
+moved_items P Q f go _ ok = grind
+
+mutual
+  pub follow : (P Q : Value → Type 0) → ((x : Value) → P x → Q x) → (s : Rec) (v : Value) → Each P s v → Each Q s v
+  follow P Q go this v ok = go v ok
+  follow P Q go (rec_vector t _) (sequence vs) ok = follow_items (Each P t) (Each Q t) (follow P Q go t) vs ok
+  follow P Q go (rec_list t _) (sequence vs) ok = follow_items (Each P t) (Each Q t) (follow P Q go t) vs ok
+  follow P Q go (rec_container ts) (sequence vs) ok = follow_parts P Q go ts vs ok
+  follow P Q go (rec_progressive t _) v ok = follow P Q go t v ok
+  follow P Q go (rec_union os) (selected tag v) ok = follow_option P Q go os tag v ok
+  follow P Q go (rec_compatible os) (compat_selected tag v) ok = follow_option P Q go os tag v ok
+  follow P Q go _ v ok = grind
+
+  pub follow_parts : (P Q : Value → Type 0) → ((x : Value) → P x → Q x) → (ts : Rec) (vs : Value) → Each_part P ts vs → Each_part Q ts vs
+  follow_parts P Q go (rec_part _ t ts) (more_values v vs) ok = (follow P Q go t v ok.0, follow_parts P Q go ts vs ok.1)
+  follow_parts P Q go _ v ok = grind
+
+  pub follow_option : (P Q : Value → Type 0) → ((x : Value) → P x → Q x) → (os : Rec) (tag : ℕ) (v : Value) → Each_option P os tag v → Each_option Q os tag v
+  follow_option P Q go (rec_part i t rest) tag v ok = grind (follow P Q go t v, follow_option P Q go rest tag v)
+  follow_option P Q go _ tag v ok = grind
+
+mutual
+  pub moved : (P Q : Value → Type 0) (f : Value → Value) → ((x : Value) → P x → Q (f x)) → (s : Rec) (v : Value) → Each P s v → Each Q s (swap f s v)
+  moved P Q f go this v ok = go v ok
+  moved P Q f go (rec_vector t _) (sequence vs) ok = moved_items (Each P t) (Each Q t) (swap f t) (moved P Q f go t) vs ok
+  moved P Q f go (rec_list t _) (sequence vs) ok = moved_items (Each P t) (Each Q t) (swap f t) (moved P Q f go t) vs ok
+  moved P Q f go (rec_container ts) (sequence vs) ok = moved_parts P Q f go ts vs ok
+  moved P Q f go (rec_progressive t _) v ok = moved P Q f go t v ok
+  moved P Q f go (rec_union os) (selected tag v) ok = moved_option P Q f go os tag v ok
+  moved P Q f go (rec_compatible os) (compat_selected tag v) ok = moved_option P Q f go os tag v ok
+  moved P Q f go _ v ok = grind
+
+  pub moved_parts : (P Q : Value → Type 0) (f : Value → Value) → ((x : Value) → P x → Q (f x)) → (ts : Rec) (vs : Value) → Each_part P ts vs → Each_part Q ts (swap_parts f ts vs)
+  moved_parts P Q f go (rec_part _ t ts) (more_values v vs) ok = (moved P Q f go t v ok.0, moved_parts P Q f go ts vs ok.1)
+  moved_parts P Q f go _ v ok = grind
+
+  pub moved_option : (P Q : Value → Type 0) (f : Value → Value) → ((x : Value) → P x → Q (f x)) → (os : Rec) (tag : ℕ) (v : Value) → Each_option P os tag v →
+      Each_option Q os tag (swap_option f os tag v)
+  moved_option P Q f go (rec_part i t rest) tag v ok = grind (moved P Q f go t v, moved_option P Q f go rest tag v)
+  moved_option P Q f go _ tag v ok = grind
+
+-- Values that a runtime integer can hold stay so when bytes stand in some places, and so do their parts.
+pub native_items : (f : Value → Value) → ((v : Value) → NativeValue v → NativeValue (f v)) → (vs : Value) → NativeValue vs → NativeValue (all_values f vs)
+native_items f go (more_values v vs) ok = (go v ok.0, native_items f go vs ok.1)
+native_items f go _ ok = grind
+
+mutual
+  pub native_swap : (h : Value → List ℕ) (s : Rec) (v : Value) → NativeValue v → NativeValue (swap (λ x. octets (h x)) s v)
+  native_swap h this v ok = tt
+  native_swap h (rec_vector t _) (sequence vs) ok = native_items (swap (λ x. octets (h x)) t) (native_swap h t) vs ok
+  native_swap h (rec_list t _) (sequence vs) ok = native_items (swap (λ x. octets (h x)) t) (native_swap h t) vs ok
+  native_swap h (rec_container ts) (sequence vs) ok = native_parts h ts vs ok
+  native_swap h (rec_progressive t _) v ok = native_swap h t v ok
+  native_swap h (rec_union os) (selected tag v) ok = native_options h os tag v ok
+  native_swap h (rec_compatible os) (compat_selected tag v) ok = native_options h os tag v ok
+  native_swap h _ v ok = grind
+
+  pub native_parts : (h : Value → List ℕ) (ts : Rec) (vs : Value) → NativeValue vs → NativeValue (swap_parts (λ x. octets (h x)) ts vs)
+  native_parts h (rec_part _ t ts) (more_values v vs) ok = (native_swap h t v ok.0, native_parts h ts vs ok.1)
+  native_parts h _ vs ok = grind
+
+  pub native_options : (h : Value → List ℕ) (os : Rec) (tag : ℕ) (v : Value) → NativeValue v → NativeValue (swap_option (λ x. octets (h x)) os tag v)
+  native_options h (rec_part i t rest) tag v ok = grind (native_swap h t v ok, native_options h rest tag v ok)
+  native_options h _ tag v ok = grind
+
+pub within_items : (P Q : Value → Type 0) → ((v : Value) → NativeValue v → P v → Q v) → (vs : Value) → NativeValue vs → All_values P vs → All_values Q vs
+within_items P Q go (more_values v vs) nv ok = (go v nv.0 ok.0, within_items P Q go vs nv.1 ok.1)
+within_items P Q go _ nv ok = grind
+
+mutual
+  pub within : (P : Value → Type 0) (s : Rec) (v : Value) → NativeValue v → Each P s v → Each (λ x. NativeValue x × P x) s v
+  within P this v nv ok = (nv, ok)
+  within P (rec_vector t _) (sequence vs) nv ok = within_items (Each P t) (Each (λ x. NativeValue x × P x) t) (within P t) vs nv ok
+  within P (rec_list t _) (sequence vs) nv ok = within_items (Each P t) (Each (λ x. NativeValue x × P x) t) (within P t) vs nv ok
+  within P (rec_container ts) (sequence vs) nv ok = within_parts P ts vs nv ok
+  within P (rec_progressive t _) v nv ok = within P t v nv ok
+  within P (rec_union os) (selected tag v) nv ok = within_option P os tag v nv ok
+  within P (rec_compatible os) (compat_selected tag v) nv ok = within_option P os tag v nv ok
+  within P _ v nv ok = grind
+
+  pub within_parts : (P : Value → Type 0) (ts : Rec) (vs : Value) → NativeValue vs → Each_part P ts vs → Each_part (λ x. NativeValue x × P x) ts vs
+  within_parts P (rec_part _ t ts) (more_values v vs) nv ok = (within P t v nv.0 ok.0, within_parts P ts vs nv.1 ok.1)
+  within_parts P _ vs nv ok = grind
+
+  pub within_option : (P : Value → Type 0) (os : Rec) (tag : ℕ) (v : Value) → NativeValue v → Each_option P os tag v → Each_option (λ x. NativeValue x × P x) os tag v
+  within_option P (rec_part i t rest) tag v nv ok = grind (within P t v nv, within_option P rest tag v nv)
+  within_option P _ tag v nv ok = grind
+
+-- What a value writes, it reads back as, at every depth.
+pub rec_round_trip : (n : ℕ) (s : Rec) → NativeSchema (opened (hole false) s) → (v : Value) → NativeValue v →
+    let w = write_rec n s v in let r = read_rec n s w.1 in w.0 → r.0 × (r.1 ≡ v)
+rec_round_trip zero s ns v nv bad = absurd bad
+rec_round_trip (suc n) s ns v nv ok =
+    let f : Value → Value = λ x. octets (write_rec n s x).1 in
+    let g : Value → Value = λ x. (read_rec n s (raw x)).1 in
+    let P : Value → Type 0 = λ x. NativeValue x × (write_rec n s x).0 in
+    let Q : Value → Type 0 = λ x. (x ≡ octets (raw x)) × (read_rec n s (raw x)).0 in
+    let below : Each P s v = within (λ x. (write_rec n s x).0) s v nv ok.0 in
+    let w = swap f s v in
+    let o = opened (hole false) s in
+    let rt = typed_round_trip o ns w (native_swap (λ x. (write_rec n s x).1) s v nv) ok.1 in
+    let each : Each Q s w = moved P Q f (λ x p. (refl, (rec_round_trip n s ns x p.0 p.1).0)) s v below in
+    let back : swap g s w ≡ v = undo g f s v (follow P (Undoes g f) (λ x p. (rec_round_trip n s ns x p.0 p.1).1) s v below) in
+    ((rt.0, subst (Each Q s) (sym rt.1) each), ap (swap g s) rt.1 ∙ back)
+
+pub agree_items : (P : Value → Type 0) (f g : Value → Value) → ((v : Value) → P v → f v ≡ g v) → (vs : Value) → All_values P vs → all_values f vs ≡ all_values g vs
+agree_items P f g go (more_values v vs) ok = ap₂ more_values (go v ok.0) (agree_items P f g go vs ok.1)
+agree_items P f g go _ ok = refl
+
+abbrev pub Same : (Value → Value) → (Value → Value) → Value → Type 0
+Same f g x = f x ≡ g x
+
+mutual
+  pub agree : (f g : Value → Value) (s : Rec) (v : Value) → Each (Same f g) s v → swap f s v ≡ swap g s v
+  agree f g this v ok = ok
+  agree f g (rec_vector t _) (sequence vs) ok = ap sequence (agree_items (Each (Same f g) t) (swap f t) (swap g t) (agree f g t) vs ok)
+  agree f g (rec_list t _) (sequence vs) ok = ap sequence (agree_items (Each (Same f g) t) (swap f t) (swap g t) (agree f g t) vs ok)
+  agree f g (rec_container ts) (sequence vs) ok = ap sequence (agree_parts f g ts vs ok)
+  agree f g (rec_progressive t _) v ok = agree f g t v ok
+  agree f g (rec_union os) (selected tag v) ok = ap (selected tag) (agree_option f g os tag v ok)
+  agree f g (rec_compatible os) (compat_selected tag v) ok = ap (compat_selected tag) (agree_option f g os tag v ok)
+  agree f g _ v ok = grind
+
+  pub agree_parts : (f g : Value → Value) (ts : Rec) (vs : Value) → Each_part (Same f g) ts vs → swap_parts f ts vs ≡ swap_parts g ts vs
+  agree_parts f g (rec_part _ t ts) (more_values v vs) ok = ap₂ more_values (agree f g t v ok.0) (agree_parts f g ts vs ok.1)
+  agree_parts f g _ vs ok = grind
+
+  pub agree_option : (f g : Value → Value) (os : Rec) (tag : ℕ) (v : Value) → Each_option (Same f g) os tag v → swap_option f os tag v ≡ swap_option g os tag v
+  agree_option f g (rec_part i t rest) tag v ok = grind (agree f g t v, agree_option f g rest tag v)
+  agree_option f g _ tag v ok = grind
+
+-- One more level allowed changes nothing for a value that writes with fewer: the limit refuses, and never alters bytes.
+pub deeper : (n : ℕ) (s : Rec) (v : Value) → (write_rec n s v).0 → (write_rec (suc n) s v).0 × ((write_rec (suc n) s v).1 ≡ (write_rec n s v).1)
+deeper zero s v bad = absurd bad
+deeper (suc n) s v ok =
+    let f : Value → Value = λ x. octets (write_rec n s x).1 in
+    let g : Value → Value = λ x. octets (write_rec (suc n) s x).1 in
+    let P : Value → Type 0 = λ x. (write_rec n s x).0 in
+    let o = opened (hole false) s in
+    let same : swap f s v ≡ swap g s v = agree f g s v (follow P (Same f g) (λ x p. ap octets (sym (deeper n s x p).1)) s v ok.0) in
+    ((follow P (λ x. (write_rec (suc n) s x).0) (λ x p. (deeper n s x p).0) s v ok.0, subst (λ w. (write_value o w).0) same ok.1),
+     ap (λ w. (write_value o w).1) (sym same))

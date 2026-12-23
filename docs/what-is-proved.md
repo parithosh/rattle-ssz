@@ -7,7 +7,8 @@ sequences, vectors, lists, containers, progressive layouts and tagged unions.
 `hash_tree_root` uses SHA-256. `prove` and `prove_many` take generalized indices.
 `Schema` carries no field names, so a compatible union's options are checked by
 type and layout alone: the caller checks that fields at one slot share a name.
-This prototype does not implement Go code generation or tag expressions.
+It has no Go code generation. [src/tags.rt](../src/tags.rt) has dynamic-ssz's tag
+expressions.
 
 For schemas without legacy unions, `schema.unpack(&bytes)`
 returns an owned `Packed` record. It validates offsets, sizes, booleans and bit
@@ -274,6 +275,36 @@ the loops to the mathematical recurrences.
   standard round trip and canonicality through the mapping. These types are
   not SSZ, so EthLib says nothing of them; the tests check bytes and roots
   against dynamic-ssz.
+- [Sizes by dynamic-ssz's tags](../src/tags.rt): `tags::Tagged` is a schema of any
+  type whose sizes are a number, an expression over named constants, or both,
+  where the number stands in when a constant is missing or the result is 0.
+  An expression is an exact fraction, rounded up once at the end, with `%` and
+  `NAME:8` defaults ([specs/Tags.antt](../specs/Tags.antt)). That differs from
+  [src/expr.rt](../src/expr.rt), which rounds each division down, as
+  consensus-specs presets do: `7/2*2` is 7 here and 6 there. A numerator or
+  denominator from 2^128 up is refused, where dynamic-ssz goes on.
+  `ceiling_reaches` and `ceiling_least` say what rounding up means. The rest
+  of the contract is our transcription of dynamic-ssz's rules, tested against it.
+- Views of progressive types: `views::reencode_view` and `project_view` take a
+  value over by field name to a schema with progressive containers and lists.
+  A progressive value holds the same parts as a plain one, so `plain` takes the
+  progressive layouts off for the projection only.
+- [Types that contain themselves](../src/recursive.rt): `recursive::Recursive` is
+  a schema with `This` where the type itself stands, and `encode`, `decode` and
+  `hash_tree_root` take the depth that the caller allows. They go level by level
+  through `Schema`'s functions, with the values inside a level as their bytes
+  or their roots ([specs/Recursive.antt](../specs/Recursive.antt)).
+  `rec_round_trip` proves that what is written reads back, at every depth, and
+  `deeper` that a higher limit never changes the bytes. No theorem relates a
+  `Recursive` to a single `Schema`, as an endless type has none, and that each
+  accepted encoding is the only one for its value is tested, not proved. These
+  types are not SSZ.
+- [Chunks of another size](../src/chunked.rt): `Schema::hash_tree_root_chunked`
+  merkleizes with a caller's hash over chunks of 32 to 65,536 bytes, such as
+  Keccak with 40-byte digests. `tree_is` and `root_is`
+  ([specs/Chunked.antt](../specs/Chunked.antt)) prove that over 32-byte chunks
+  it is SSZ's own tree, and `hash_tree_root_with`'s root under any hash. Other
+  sizes are not SSZ. There are no proofs over such trees yet, only roots.
 - Storage bounds ([specs/Alloc.antt](../specs/Alloc.antt)) bound what `decode`,
   `unpack`, `tree` and `hash_tree_root` return. `decode_storage`: fewer than
   `3 + 3 × (schema_size + 1) × n` value constructors. `unpack_storage`: fixed
