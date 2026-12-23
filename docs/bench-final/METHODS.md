@@ -205,7 +205,8 @@ Silver were not repeated. The files carry the commit in their names.
 
 No case ran on both orbs, and every ratio compares runs on one machine. The second orb was noisier, so more of its
 comparisons are ties. `rattle-6274fa8.csv` holds medians of 10 for the Deneb cases beside `go.csv` and `rust.csv`,
-which ran a day earlier.
+which ran a day earlier. Two of its series spread by more than 40% and were retaken; the old rows are in
+`discarded-release.csv`.
 
 Checks on close questions, none of which count as wins or losses:
 
@@ -233,8 +234,9 @@ timed again beside ours in every paired phase. `run.log` has the times.
   paired rounds only.
 - **libssz's native build hashes slowly here**, because its SHA-NI code is compiled together with AVX. Roots
   are compared with its build without AVX, the faster one.
-- **Fast and slow processes.** Decode of the 17 MB states falls into a fast or a slow group per process, at
-  about 1.5 and 1.8 ms, for every version of ours. The cause is unknown.
+- **Fast and slow processes.** Decode of the 17 MB states takes about 1.4 or about 1.8 ms per process, for every version
+  of ours. In the `afterroot` phases, where libssz runs in between, most of our Gloas runs were slow (8 of 12 at
+  33277dc, all 12 at 6274fa8). In `settle-gloas.csv`, where only ours ran, almost none were. The cause is unknown.
 - **Silver does different work** on some operations: its accept builds nothing, and its state load also
   builds columns, a key index and every hash tree. The tables say so in each row.
 - **Two libraries keep caches.** Lighthouse and Grandine root a freshly decoded value in every call.

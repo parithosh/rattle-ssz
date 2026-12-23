@@ -232,6 +232,7 @@ def main():
         out.append('> **INTERIM, not the final results.** The timings come from several rattle-ssz versions. See [INTERIM.md](INTERIM.md).\n')
     out.append('Operations that do different work never share a column here, and never count as each other\'s win. `rattle-ssz` or "structs" is '
                'our native structs; "packed" is our packed record, which has its own tables. [kinds.py](kinds.py) defines the kinds.\n')
+    out.append('The tables show 33277dc. The release, 6274fa8, has its own files and paired tables; see [METHODS.md](METHODS.md#the-release-6274fa8).\n')
     rivals = rivals_of(go, rust)
     comparisons(ours, rivals, ORDER, BUILDS, 'Deneb')
 

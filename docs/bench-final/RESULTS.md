@@ -2,6 +2,8 @@
 
 Operations that do different work never share a column here, and never count as each other's win. `rattle-ssz` or "structs" is our native structs; "packed" is our packed record, which has its own tables. [kinds.py](kinds.py) defines the kinds.
 
+The tables show 33277dc. The release, 6274fa8, has its own files and paired tables; see [METHODS.md](METHODS.md#the-release-6274fa8).
+
 
 ## Deneb: decode
 
@@ -397,6 +399,40 @@ Cases where our median is below the best rival's. The structs are the count to q
 | native structs | avx512 | 10 of 15 | 14 of 15 | 12 of 15 |
 | packed record, own count | avx512 | not counted | 15 of 15 | 10 of 15 |
 
+## Paired rounds: pairs-afterroot-6274fa8.csv
+
+Each round ran every contestant once, in rotating order. Ratios are per round, against the better libssz build. Verdict: tie when the quartiles include 1. These settle any difference below about 10%.
+
+### decode, with and without a root before each call
+
+Each call is timed alone and a sample is the median of 40. The root is of another copy, off the clock. libssz native-codec hashes without AVX.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-afterroot-6274fa8 | state-mainnet | structs 6274fa8: no root between | 1.48 ms | libssz native-codec | 1.95 ms | 0.782 (0.743 to 0.859) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | state-mainnet | structs 6274fa8: no root between | 1.48 ms | libssz noavx | 1.93 ms | 0.768 (0.744 to 0.867) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | state-mainnet | structs 6274fa8: a root before each call | 2.96 ms | libssz native-codec | 3.32 ms | 0.872 (0.827 to 0.948) | 10/12 | faster |
+| pairs-afterroot-6274fa8 | state-mainnet | structs 6274fa8: a root before each call | 2.96 ms | libssz noavx | 3.51 ms | 0.853 (0.795 to 0.903) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | gloas-state-big | structs 6274fa8: no root between | 1.87 ms | libssz native-codec | 2.01 ms | 0.937 (0.853 to 0.954) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | gloas-state-big | structs 6274fa8: no root between | 1.87 ms | libssz noavx | 2.03 ms | 0.917 (0.890 to 0.942) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | gloas-state-big | structs 6274fa8: a root before each call | 3.13 ms | libssz native-codec | 3.66 ms | 0.867 (0.841 to 0.914) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | gloas-state-big | structs 6274fa8: a root before each call | 3.13 ms | libssz noavx | 3.69 ms | 0.881 (0.836 to 0.902) | 12/12 | faster |
+
+### encode, with and without a root before each call
+
+Each call is timed alone and a sample is the median of 40. The root is of another copy, off the clock. libssz native-codec hashes without AVX.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-afterroot-6274fa8 | state-mainnet | structs 6274fa8: no root between | 1.40 ms | libssz native-codec | 1.52 ms | 0.926 (0.847 to 0.962) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | state-mainnet | structs 6274fa8: no root between | 1.40 ms | libssz noavx | 1.53 ms | 0.898 (0.881 to 0.951) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | state-mainnet | structs 6274fa8: a root before each call | 2.69 ms | libssz native-codec | 2.94 ms | 0.912 (0.857 to 0.979) | 10/12 | faster |
+| pairs-afterroot-6274fa8 | state-mainnet | structs 6274fa8: a root before each call | 2.69 ms | libssz noavx | 3.04 ms | 0.888 (0.854 to 0.931) | 11/12 | faster |
+| pairs-afterroot-6274fa8 | gloas-state-big | structs 6274fa8: no root between | 1.42 ms | libssz native-codec | 1.70 ms | 0.837 (0.809 to 0.861) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | gloas-state-big | structs 6274fa8: no root between | 1.42 ms | libssz noavx | 1.88 ms | 0.762 (0.738 to 0.773) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | gloas-state-big | structs 6274fa8: a root before each call | 2.74 ms | libssz native-codec | 3.00 ms | 0.920 (0.905 to 0.928) | 12/12 | faster |
+| pairs-afterroot-6274fa8 | gloas-state-big | structs 6274fa8: a root before each call | 2.74 ms | libssz noavx | 3.13 ms | 0.879 (0.865 to 0.889) | 12/12 | faster |
+
 ## Paired rounds: pairs-afterroot.csv
 
 Each round ran every contestant once, in rotating order. Ratios are per round, against the better libssz build. Verdict: tie when the quartiles include 1. These settle any difference below about 10%.
@@ -430,6 +466,50 @@ Each call is timed alone and a sample is the median of 40. The root is of anothe
 | pairs-afterroot | gloas-state-big | structs 33277dc: no root between | 1.44 ms | libssz noavx | 1.88 ms | 0.771 (0.753 to 0.836) | 12/12 | faster |
 | pairs-afterroot | gloas-state-big | structs 33277dc: a root before each call | 2.81 ms | libssz native-codec | 3.07 ms | 0.923 (0.892 to 0.939) | 12/12 | faster |
 | pairs-afterroot | gloas-state-big | structs 33277dc: a root before each call | 2.81 ms | libssz noavx | 3.19 ms | 0.880 (0.864 to 0.899) | 12/12 | faster |
+
+## Paired rounds: pairs-deneb-6274fa8.csv
+
+Each round ran every contestant once, in rotating order. Ratios are per round, against the better libssz build. Verdict: tie when the quartiles include 1. These settle any difference below about 10%.
+
+### decode
+
+Both sides build every field.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-deneb-6274fa8 | block-mainnet | structs 6274fa8 | 14.0 µs | libssz | 15.2 µs | 0.908 (0.879 to 0.947) | 10/12 | faster |
+| pairs-deneb-6274fa8 | state-mainnet | structs 6274fa8 | 1.52 ms | libssz | 1.98 ms | 0.747 (0.729 to 0.841) | 12/12 | faster |
+| pairs-deneb-6274fa8 | state-minimal | structs 6274fa8 | 1.22 ms | libssz | 1.79 ms | 0.690 (0.672 to 0.722) | 12/12 | faster |
+
+### encode
+
+Both sides write every field of a value.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-deneb-6274fa8 | block-mainnet | structs 6274fa8 | 7.7 µs | libssz | 7.6 µs | 1.019 (0.942 to 1.061) | 5/12 | tie |
+| pairs-deneb-6274fa8 | state-mainnet | structs 6274fa8 | 1.40 ms | libssz | 1.54 ms | 0.914 (0.875 to 0.943) | 11/12 | faster |
+| pairs-deneb-6274fa8 | state-minimal | structs 6274fa8 | 1.18 ms | libssz | 1.22 ms | 0.992 (0.872 to 1.058) | 6/12 | tie |
+
+### root
+
+Both sides hash a decoded value in full.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-deneb-6274fa8 | block-mainnet | structs 6274fa8 | 634.8 µs | libssz | 700.0 µs | 0.921 (0.898 to 0.954) | 10/12 | faster |
+| pairs-deneb-6274fa8 | state-mainnet | structs 6274fa8 | 56.10 ms | libssz | 73.80 ms | 0.755 (0.732 to 0.780) | 12/12 | faster |
+| pairs-deneb-6274fa8 | state-minimal | structs 6274fa8 | 50.57 ms | libssz | 70.21 ms | 0.722 (0.692 to 0.750) | 12/12 | faster |
+
+### from bytes to root
+
+Compared across kinds; both columns say what that side does.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-deneb-6274fa8 | block-mainnet | structs 6274fa8: decode + root | 649.0 µs | libssz: decode + root | 715.2 µs | 0.922 (0.899 to 0.953) | 11/12 | faster |
+| pairs-deneb-6274fa8 | state-mainnet | structs 6274fa8: decode + root | 57.58 ms | libssz: decode + root | 75.81 ms | 0.756 (0.732 to 0.781) | 12/12 | faster |
+| pairs-deneb-6274fa8 | state-minimal | structs 6274fa8: decode + root | 51.84 ms | libssz: decode + root | 72.04 ms | 0.721 (0.694 to 0.750) | 12/12 | faster |
 
 ## Paired rounds: pairs-deneb.csv
 
@@ -511,6 +591,182 @@ Never compared with a decode.
 | pairs-deneb | block-minimal | packed 33277dc | 11.6 µs |
 | pairs-deneb | state-mainnet | packed 33277dc | 1.67 ms |
 | pairs-deneb | state-minimal | packed 33277dc | 1.41 ms |
+
+## Paired rounds: pairs-fulu-6274fa8.csv
+
+Each round ran every contestant once, in rotating order. Ratios are per round, against the better libssz build. Verdict: tie when the quartiles include 1. These settle any difference below about 10%.
+
+### decode
+
+Both sides build every field.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-fulu-6274fa8 | fulu-block-live | structs 6274fa8 | 5.2 µs | libssz | 6.2 µs | 0.764 (0.722 to 0.857) | 12/12 | faster |
+| pairs-fulu-6274fa8 | fulu-block-0 | structs 6274fa8 | 1.4 µs | libssz | 1.6 µs | 0.872 (0.754 to 0.925) | 10/12 | faster |
+| pairs-fulu-6274fa8 | fulu-block-2 | structs 6274fa8 | 1.7 µs | libssz | 1.7 µs | 0.962 (0.825 to 1.131) | 6/12 | tie |
+| pairs-fulu-6274fa8 | fulu-block-4 | structs 6274fa8 | 1.1 µs | libssz | 1.1 µs | 0.910 (0.827 to 1.012) | 9/12 | tie |
+| pairs-fulu-6274fa8 | fulu-state-sanity | structs 6274fa8 | 231.9 µs | libssz | 201.5 µs | 1.163 (1.132 to 1.195) | 1/8 | slower |
+| pairs-fulu-6274fa8 | fulu-state-100k | structs 6274fa8 | 1.45 ms | libssz | 1.62 ms | 0.851 (0.791 to 0.972) | 7/8 | faster |
+
+### encode
+
+Both sides write every field of a value.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-fulu-6274fa8 | fulu-block-live | structs 6274fa8 | 3.0 µs | libssz | 3.1 µs | 0.999 (0.885 to 1.056) | 6/12 | tie |
+| pairs-fulu-6274fa8 | fulu-block-0 | structs 6274fa8 | 726 ns | libssz | 738 ns | 0.942 (0.832 to 1.067) | 8/12 | tie |
+| pairs-fulu-6274fa8 | fulu-block-2 | structs 6274fa8 | 712 ns | libssz | 720 ns | 0.981 (0.956 to 1.038) | 7/12 | tie |
+| pairs-fulu-6274fa8 | fulu-block-4 | structs 6274fa8 | 404 ns | libssz | 383 ns | 0.929 (0.878 to 1.116) | 7/12 | tie |
+| pairs-fulu-6274fa8 | fulu-state-sanity | structs 6274fa8 | 231.1 µs | libssz | 328.9 µs | 0.708 (0.655 to 0.740) | 8/8 | faster |
+| pairs-fulu-6274fa8 | fulu-state-100k | structs 6274fa8 | 1.41 ms | libssz | 1.44 ms | 0.941 (0.879 to 1.020) | 6/8 | tie |
+
+### root
+
+Both sides hash a decoded value in full.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-fulu-6274fa8 | fulu-block-live | structs 6274fa8 | 513.4 µs | libssz | 576.7 µs | 0.912 (0.851 to 1.058) | 8/12 | tie |
+| pairs-fulu-6274fa8 | fulu-block-0 | structs 6274fa8 | 70.9 µs | libssz | 79.3 µs | 0.982 (0.840 to 1.079) | 7/12 | tie |
+| pairs-fulu-6274fa8 | fulu-block-2 | structs 6274fa8 | 77.5 µs | libssz | 83.1 µs | 0.976 (0.901 to 1.022) | 9/12 | tie |
+| pairs-fulu-6274fa8 | fulu-block-4 | structs 6274fa8 | 56.5 µs | libssz | 51.1 µs | 0.999 (0.940 to 1.196) | 6/12 | tie |
+| pairs-fulu-6274fa8 | fulu-state-sanity | structs 6274fa8 | 4.46 ms | libssz | 5.41 ms | 0.820 (0.781 to 0.915) | 7/8 | faster |
+| pairs-fulu-6274fa8 | fulu-state-100k | structs 6274fa8 | 38.76 ms | libssz | 63.80 ms | 0.652 (0.588 to 0.713) | 8/8 | faster |
+
+### from bytes to root
+
+Compared across kinds; both columns say what that side does.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-fulu-6274fa8 | fulu-block-live | structs 6274fa8: decode + root | 518.4 µs | libssz: decode + root | 582.9 µs | 0.912 (0.852 to 1.052) | 8/12 | tie |
+| pairs-fulu-6274fa8 | fulu-block-0 | structs 6274fa8: decode + root | 72.5 µs | libssz: decode + root | 81.0 µs | 0.980 (0.840 to 1.075) | 8/12 | tie |
+| pairs-fulu-6274fa8 | fulu-block-2 | structs 6274fa8: decode + root | 79.2 µs | libssz: decode + root | 84.7 µs | 0.976 (0.901 to 1.023) | 9/12 | tie |
+| pairs-fulu-6274fa8 | fulu-block-4 | structs 6274fa8: decode + root | 57.5 µs | libssz: decode + root | 52.2 µs | 0.996 (0.941 to 1.187) | 6/12 | tie |
+| pairs-fulu-6274fa8 | fulu-state-sanity | structs 6274fa8: decode + root | 4.69 ms | libssz: decode + root | 5.61 ms | 0.832 (0.790 to 0.925) | 7/8 | faster |
+| pairs-fulu-6274fa8 | fulu-state-100k | structs 6274fa8: decode + root | 40.35 ms | libssz: decode + root | 65.57 ms | 0.660 (0.596 to 0.716) | 8/8 | faster |
+
+## Paired rounds: pairs-gloas-6274fa8.csv
+
+Each round ran every contestant once, in rotating order. Ratios are per round, against the better libssz build. Verdict: tie when the quartiles include 1. These settle any difference below about 10%.
+
+### decode
+
+Both sides build every field.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-gloas-6274fa8 | gloas-block-0 | structs 6274fa8 | 1.1 µs | libssz | 1.2 µs | 0.912 (0.882 to 0.957) | 10/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-0 | structs 6274fa8 | 1.1 µs | dynamic-ssz | 4.7 µs | 0.233 (0.223 to 0.240) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-1 | structs 6274fa8 | 1.5 µs | libssz | 1.7 µs | 0.902 (0.866 to 0.936) | 11/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-1 | structs 6274fa8 | 1.5 µs | dynamic-ssz | 7.5 µs | 0.206 (0.190 to 0.220) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-2 | structs 6274fa8 | 1.4 µs | libssz | 1.6 µs | 0.884 (0.858 to 0.933) | 11/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-2 | structs 6274fa8 | 1.4 µs | dynamic-ssz | 6.6 µs | 0.207 (0.200 to 0.223) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-3 | structs 6274fa8 | 1.3 µs | libssz | 1.5 µs | 0.912 (0.878 to 0.970) | 10/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-3 | structs 6274fa8 | 1.3 µs | dynamic-ssz | 5.5 µs | 0.244 (0.235 to 0.261) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-4 | structs 6274fa8 | 1.4 µs | libssz | 1.5 µs | 0.960 (0.917 to 0.976) | 11/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-4 | structs 6274fa8 | 1.4 µs | dynamic-ssz | 6.9 µs | 0.199 (0.195 to 0.208) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-state-0 | structs 6274fa8 | 225.3 µs | libssz | 223.7 µs | 1.007 (0.973 to 1.111) | 3/8 | tie |
+| pairs-gloas-6274fa8 | gloas-state-0 | structs 6274fa8 | 225.3 µs | dynamic-ssz | 391.1 µs | 0.583 (0.556 to 0.600) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-1 | structs 6274fa8 | 229.6 µs | libssz | 232.2 µs | 1.056 (0.954 to 1.110) | 3/8 | tie |
+| pairs-gloas-6274fa8 | gloas-state-1 | structs 6274fa8 | 229.6 µs | dynamic-ssz | 400.1 µs | 0.576 (0.564 to 0.606) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-2 | structs 6274fa8 | 237.7 µs | libssz | 220.9 µs | 1.063 (0.939 to 1.131) | 3/8 | tie |
+| pairs-gloas-6274fa8 | gloas-state-2 | structs 6274fa8 | 237.7 µs | dynamic-ssz | 406.9 µs | 0.570 (0.545 to 0.596) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-3 | structs 6274fa8 | 230.1 µs | libssz | 237.0 µs | 0.954 (0.876 to 1.044) | 5/8 | tie |
+| pairs-gloas-6274fa8 | gloas-state-3 | structs 6274fa8 | 230.1 µs | dynamic-ssz | 404.9 µs | 0.547 (0.533 to 0.590) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-4 | structs 6274fa8 | 234.1 µs | libssz | 233.7 µs | 0.996 (0.969 to 1.022) | 4/8 | tie |
+| pairs-gloas-6274fa8 | gloas-state-4 | structs 6274fa8 | 234.1 µs | dynamic-ssz | 415.5 µs | 0.581 (0.517 to 0.594) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-big | structs 6274fa8 | 1.56 ms | libssz | 2.07 ms | 0.741 (0.725 to 0.808) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-big | structs 6274fa8 | 1.56 ms | dynamic-ssz | 12.55 ms | 0.123 (0.112 to 0.137) | 8/8 | faster |
+
+### encode
+
+Both sides write every field of a value.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-gloas-6274fa8 | gloas-block-0 | structs 6274fa8 | 356 ns | libssz | 386 ns | 0.906 (0.869 to 0.938) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-0 | structs 6274fa8 | 356 ns | dynamic-ssz | 2.0 µs | 0.178 (0.173 to 0.183) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-1 | structs 6274fa8 | 565 ns | libssz | 556 ns | 1.025 (0.989 to 1.059) | 5/12 | tie |
+| pairs-gloas-6274fa8 | gloas-block-1 | structs 6274fa8 | 565 ns | dynamic-ssz | 2.5 µs | 0.233 (0.223 to 0.236) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-2 | structs 6274fa8 | 480 ns | libssz | 507 ns | 0.951 (0.894 to 0.987) | 10/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-2 | structs 6274fa8 | 480 ns | dynamic-ssz | 2.3 µs | 0.212 (0.200 to 0.225) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-3 | structs 6274fa8 | 410 ns | libssz | 477 ns | 0.845 (0.827 to 0.924) | 11/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-3 | structs 6274fa8 | 410 ns | dynamic-ssz | 2.3 µs | 0.190 (0.175 to 0.197) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-4 | structs 6274fa8 | 528 ns | libssz | 511 ns | 1.000 (0.944 to 1.075) | 6/12 | tie |
+| pairs-gloas-6274fa8 | gloas-block-4 | structs 6274fa8 | 528 ns | dynamic-ssz | 2.3 µs | 0.232 (0.221 to 0.244) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-state-0 | structs 6274fa8 | 251.7 µs | libssz | 346.3 µs | 0.732 (0.706 to 0.749) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-0 | structs 6274fa8 | 251.7 µs | dynamic-ssz | 388.7 µs | 0.646 (0.630 to 0.672) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-1 | structs 6274fa8 | 258.5 µs | libssz | 349.9 µs | 0.729 (0.714 to 0.778) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-1 | structs 6274fa8 | 258.5 µs | dynamic-ssz | 391.1 µs | 0.660 (0.648 to 0.691) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-2 | structs 6274fa8 | 258.9 µs | libssz | 354.2 µs | 0.724 (0.703 to 0.755) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-2 | structs 6274fa8 | 258.9 µs | dynamic-ssz | 394.0 µs | 0.657 (0.636 to 0.667) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-3 | structs 6274fa8 | 253.4 µs | libssz | 355.7 µs | 0.741 (0.713 to 0.748) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-3 | structs 6274fa8 | 253.4 µs | dynamic-ssz | 400.0 µs | 0.645 (0.630 to 0.675) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-4 | structs 6274fa8 | 265.2 µs | libssz | 358.9 µs | 0.744 (0.731 to 0.757) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-4 | structs 6274fa8 | 265.2 µs | dynamic-ssz | 404.4 µs | 0.663 (0.641 to 0.714) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-big | structs 6274fa8 | 1.42 ms | libssz | 1.53 ms | 0.928 (0.871 to 0.952) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-big | structs 6274fa8 | 1.42 ms | dynamic-ssz | 5.66 ms | 0.249 (0.239 to 0.254) | 8/8 | faster |
+
+### root
+
+Both sides hash a decoded value in full.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-gloas-6274fa8 | gloas-block-0 | structs 6274fa8 | 37.8 µs | libssz | 37.8 µs | 1.022 (0.995 to 1.054) | 3/12 | tie |
+| pairs-gloas-6274fa8 | gloas-block-0 | structs 6274fa8 | 37.8 µs | dynamic-ssz | 40.2 µs | 0.957 (0.913 to 0.988) | 10/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-1 | structs 6274fa8 | 55.5 µs | libssz | 56.6 µs | 0.984 (0.966 to 1.030) | 7/12 | tie |
+| pairs-gloas-6274fa8 | gloas-block-1 | structs 6274fa8 | 55.5 µs | dynamic-ssz | 61.2 µs | 0.931 (0.877 to 0.972) | 10/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-2 | structs 6274fa8 | 51.2 µs | libssz | 50.3 µs | 1.012 (1.005 to 1.022) | 2/12 | slower |
+| pairs-gloas-6274fa8 | gloas-block-2 | structs 6274fa8 | 51.2 µs | dynamic-ssz | 54.9 µs | 0.927 (0.900 to 0.947) | 11/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-3 | structs 6274fa8 | 42.7 µs | libssz | 42.0 µs | 1.027 (1.006 to 1.030) | 2/12 | slower |
+| pairs-gloas-6274fa8 | gloas-block-3 | structs 6274fa8 | 42.7 µs | dynamic-ssz | 45.6 µs | 0.935 (0.915 to 0.959) | 11/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-4 | structs 6274fa8 | 53.3 µs | libssz | 54.0 µs | 0.987 (0.973 to 1.024) | 8/12 | tie |
+| pairs-gloas-6274fa8 | gloas-block-4 | structs 6274fa8 | 53.3 µs | dynamic-ssz | 56.7 µs | 0.935 (0.918 to 0.944) | 11/12 | faster |
+| pairs-gloas-6274fa8 | gloas-state-0 | structs 6274fa8 | 5.92 ms | libssz | 6.86 ms | 0.864 (0.830 to 0.883) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-0 | structs 6274fa8 | 5.92 ms | dynamic-ssz | 7.25 ms | 0.818 (0.783 to 0.863) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-1 | structs 6274fa8 | 5.94 ms | libssz | 7.10 ms | 0.841 (0.817 to 0.860) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-1 | structs 6274fa8 | 5.94 ms | dynamic-ssz | 7.48 ms | 0.782 (0.774 to 0.808) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-2 | structs 6274fa8 | 6.03 ms | libssz | 7.18 ms | 0.836 (0.819 to 0.856) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-2 | structs 6274fa8 | 6.03 ms | dynamic-ssz | 7.42 ms | 0.807 (0.791 to 0.836) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-3 | structs 6274fa8 | 6.00 ms | libssz | 7.06 ms | 0.853 (0.812 to 0.881) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-3 | structs 6274fa8 | 6.00 ms | dynamic-ssz | 7.42 ms | 0.809 (0.791 to 0.838) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-4 | structs 6274fa8 | 6.05 ms | libssz | 7.32 ms | 0.820 (0.800 to 0.854) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-4 | structs 6274fa8 | 6.05 ms | dynamic-ssz | 7.59 ms | 0.801 (0.772 to 0.828) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-big | structs 6274fa8 | 57.30 ms | libssz | 75.00 ms | 0.770 (0.754 to 0.781) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-big | structs 6274fa8 | 57.30 ms | dynamic-ssz | 83.20 ms | 0.684 (0.679 to 0.706) | 8/8 | faster |
+
+### from bytes to root
+
+Compared across kinds; both columns say what that side does.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-gloas-6274fa8 | gloas-block-0 | structs 6274fa8: decode + root | 39.0 µs | libssz: decode + root | 39.1 µs | 1.020 (0.991 to 1.051) | 3/12 | tie |
+| pairs-gloas-6274fa8 | gloas-block-0 | structs 6274fa8: decode + root | 39.0 µs | dynamic-ssz: decode + root | 45.3 µs | 0.882 (0.837 to 0.910) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-1 | structs 6274fa8: decode + root | 57.1 µs | libssz: decode + root | 58.4 µs | 0.981 (0.966 to 1.026) | 7/12 | tie |
+| pairs-gloas-6274fa8 | gloas-block-1 | structs 6274fa8: decode + root | 57.1 µs | dynamic-ssz: decode + root | 68.6 µs | 0.853 (0.804 to 0.892) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-2 | structs 6274fa8: decode + root | 52.5 µs | libssz: decode + root | 51.9 µs | 1.007 (1.002 to 1.019) | 2/12 | slower |
+| pairs-gloas-6274fa8 | gloas-block-2 | structs 6274fa8: decode + root | 52.5 µs | dynamic-ssz: decode + root | 61.7 µs | 0.848 (0.827 to 0.869) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-3 | structs 6274fa8: decode + root | 44.1 µs | libssz: decode + root | 43.5 µs | 1.024 (1.002 to 1.030) | 2/12 | slower |
+| pairs-gloas-6274fa8 | gloas-block-3 | structs 6274fa8: decode + root | 44.1 µs | dynamic-ssz: decode + root | 51.0 µs | 0.860 (0.839 to 0.883) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-block-4 | structs 6274fa8: decode + root | 54.7 µs | libssz: decode + root | 55.5 µs | 0.985 (0.972 to 1.023) | 8/12 | tie |
+| pairs-gloas-6274fa8 | gloas-block-4 | structs 6274fa8: decode + root | 54.7 µs | dynamic-ssz: decode + root | 63.7 µs | 0.851 (0.842 to 0.864) | 12/12 | faster |
+| pairs-gloas-6274fa8 | gloas-state-0 | structs 6274fa8: decode + root | 6.16 ms | libssz: decode + root | 7.09 ms | 0.867 (0.838 to 0.889) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-0 | structs 6274fa8: decode + root | 6.16 ms | dynamic-ssz: decode + root | 7.63 ms | 0.805 (0.772 to 0.848) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-1 | structs 6274fa8: decode + root | 6.17 ms | libssz: decode + root | 7.33 ms | 0.846 (0.825 to 0.869) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-1 | structs 6274fa8: decode + root | 6.17 ms | dynamic-ssz: decode + root | 7.88 ms | 0.772 (0.763 to 0.796) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-2 | structs 6274fa8: decode + root | 6.26 ms | libssz: decode + root | 7.40 ms | 0.842 (0.826 to 0.861) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-2 | structs 6274fa8: decode + root | 6.26 ms | dynamic-ssz: decode + root | 7.83 ms | 0.796 (0.779 to 0.820) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-3 | structs 6274fa8: decode + root | 6.23 ms | libssz: decode + root | 7.32 ms | 0.858 (0.816 to 0.876) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-3 | structs 6274fa8: decode + root | 6.23 ms | dynamic-ssz: decode + root | 7.82 ms | 0.797 (0.778 to 0.821) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-4 | structs 6274fa8: decode + root | 6.28 ms | libssz: decode + root | 7.56 ms | 0.826 (0.806 to 0.857) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-4 | structs 6274fa8: decode + root | 6.28 ms | dynamic-ssz: decode + root | 8.00 ms | 0.786 (0.763 to 0.814) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-big | structs 6274fa8: decode + root | 58.91 ms | libssz: decode + root | 77.05 ms | 0.770 (0.757 to 0.780) | 8/8 | faster |
+| pairs-gloas-6274fa8 | gloas-state-big | structs 6274fa8: decode + root | 58.91 ms | dynamic-ssz: decode + root | 96.51 ms | 0.610 (0.607 to 0.626) | 8/8 | faster |
 
 ## Paired rounds: pairs-gloas.csv
 
@@ -729,6 +985,78 @@ Never compared with a decode.
 | pairs-gloas | gloas-state-3 | packed 33277dc | 240.0 µs |
 | pairs-gloas | gloas-state-4 | packed 33277dc | 246.4 µs |
 | pairs-gloas | gloas-state-big | packed 33277dc | 1.65 ms |
+
+## Paired rounds: pairs-heldout-6274fa8.csv
+
+Each round ran every contestant once, in rotating order. Ratios are per round, against the better libssz build. Verdict: tie when the quartiles include 1. These settle any difference below about 10%.
+
+### decode
+
+Both sides build every field.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-heldout-6274fa8 | electra-block-0 | structs 6274fa8 | 1.5 µs | libssz | 1.9 µs | 0.810 (0.752 to 0.911) | 10/12 | faster |
+| pairs-heldout-6274fa8 | electra-block-1 | structs 6274fa8 | 1.4 µs | libssz | 1.5 µs | 0.968 (0.885 to 1.126) | 6/12 | tie |
+| pairs-heldout-6274fa8 | electra-block-2 | structs 6274fa8 | 1.6 µs | libssz | 1.9 µs | 0.876 (0.823 to 0.966) | 10/12 | faster |
+| pairs-heldout-6274fa8 | electra-block-3 | structs 6274fa8 | 1.8 µs | libssz | 2.0 µs | 0.832 (0.757 to 0.979) | 10/12 | faster |
+| pairs-heldout-6274fa8 | electra-block-4 | structs 6274fa8 | 990 ns | libssz | 1.1 µs | 0.899 (0.821 to 1.027) | 8/12 | tie |
+| pairs-heldout-6274fa8 | electra-state-0 | structs 6274fa8 | 233.7 µs | libssz | 202.8 µs | 1.167 (1.135 to 1.222) | 1/8 | slower |
+| pairs-heldout-6274fa8 | electra-state-1 | structs 6274fa8 | 233.4 µs | libssz | 207.8 µs | 1.141 (1.084 to 1.308) | 0/8 | slower |
+| pairs-heldout-6274fa8 | electra-state-2 | structs 6274fa8 | 228.6 µs | libssz | 197.2 µs | 1.181 (1.114 to 1.266) | 0/8 | slower |
+| pairs-heldout-6274fa8 | electra-state-3 | structs 6274fa8 | 230.3 µs | libssz | 202.2 µs | 1.139 (1.089 to 1.270) | 1/8 | slower |
+| pairs-heldout-6274fa8 | electra-state-4 | structs 6274fa8 | 230.2 µs | libssz | 196.5 µs | 1.099 (1.071 to 1.261) | 0/8 | slower |
+
+### encode
+
+Both sides write every field of a value.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-heldout-6274fa8 | electra-block-0 | structs 6274fa8 | 746 ns | libssz | 731 ns | 1.019 (0.913 to 1.064) | 5/12 | tie |
+| pairs-heldout-6274fa8 | electra-block-1 | structs 6274fa8 | 549 ns | libssz | 606 ns | 0.911 (0.836 to 1.059) | 9/12 | tie |
+| pairs-heldout-6274fa8 | electra-block-2 | structs 6274fa8 | 822 ns | libssz | 918 ns | 0.896 (0.873 to 1.044) | 8/12 | tie |
+| pairs-heldout-6274fa8 | electra-block-3 | structs 6274fa8 | 874 ns | libssz | 930 ns | 0.928 (0.903 to 0.985) | 10/12 | faster |
+| pairs-heldout-6274fa8 | electra-block-4 | structs 6274fa8 | 398 ns | libssz | 454 ns | 0.900 (0.810 to 1.029) | 8/12 | tie |
+| pairs-heldout-6274fa8 | electra-state-0 | structs 6274fa8 | 227.2 µs | libssz | 334.4 µs | 0.680 (0.626 to 0.748) | 8/8 | faster |
+| pairs-heldout-6274fa8 | electra-state-1 | structs 6274fa8 | 226.9 µs | libssz | 337.3 µs | 0.673 (0.669 to 0.753) | 8/8 | faster |
+| pairs-heldout-6274fa8 | electra-state-2 | structs 6274fa8 | 211.3 µs | libssz | 325.3 µs | 0.668 (0.596 to 0.716) | 8/8 | faster |
+| pairs-heldout-6274fa8 | electra-state-3 | structs 6274fa8 | 228.1 µs | libssz | 331.9 µs | 0.691 (0.673 to 0.707) | 8/8 | faster |
+| pairs-heldout-6274fa8 | electra-state-4 | structs 6274fa8 | 226.6 µs | libssz | 321.6 µs | 0.707 (0.669 to 0.742) | 8/8 | faster |
+
+### root
+
+Both sides hash a decoded value in full.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-heldout-6274fa8 | electra-block-0 | structs 6274fa8 | 72.1 µs | libssz | 86.4 µs | 0.870 (0.822 to 0.989) | 10/12 | faster |
+| pairs-heldout-6274fa8 | electra-block-1 | structs 6274fa8 | 63.9 µs | libssz | 65.4 µs | 0.957 (0.817 to 1.038) | 7/12 | tie |
+| pairs-heldout-6274fa8 | electra-block-2 | structs 6274fa8 | 84.4 µs | libssz | 82.6 µs | 1.004 (0.908 to 1.125) | 6/12 | tie |
+| pairs-heldout-6274fa8 | electra-block-3 | structs 6274fa8 | 72.5 µs | libssz | 69.6 µs | 1.064 (0.933 to 1.113) | 3/12 | tie |
+| pairs-heldout-6274fa8 | electra-block-4 | structs 6274fa8 | 53.9 µs | libssz | 57.7 µs | 0.982 (0.878 to 1.090) | 8/12 | tie |
+| pairs-heldout-6274fa8 | electra-state-0 | structs 6274fa8 | 4.64 ms | libssz | 5.39 ms | 0.853 (0.843 to 0.890) | 8/8 | faster |
+| pairs-heldout-6274fa8 | electra-state-1 | structs 6274fa8 | 4.64 ms | libssz | 5.18 ms | 0.898 (0.781 to 0.971) | 7/8 | faster |
+| pairs-heldout-6274fa8 | electra-state-2 | structs 6274fa8 | 4.61 ms | libssz | 4.61 ms | 0.886 (0.826 to 1.038) | 6/8 | tie |
+| pairs-heldout-6274fa8 | electra-state-3 | structs 6274fa8 | 4.41 ms | libssz | 5.34 ms | 0.851 (0.777 to 0.950) | 8/8 | faster |
+| pairs-heldout-6274fa8 | electra-state-4 | structs 6274fa8 | 4.23 ms | libssz | 5.11 ms | 0.840 (0.772 to 0.976) | 7/8 | faster |
+
+### from bytes to root
+
+Compared across kinds; both columns say what that side does.
+
+| set | case | ours | our median | against | its median | ratio (quartiles) | rounds won | verdict |
+|---|---|---|---|---|---|---|---|---|
+| pairs-heldout-6274fa8 | electra-block-0 | structs 6274fa8: decode + root | 73.8 µs | libssz: decode + root | 88.0 µs | 0.871 (0.822 to 0.984) | 10/12 | faster |
+| pairs-heldout-6274fa8 | electra-block-1 | structs 6274fa8: decode + root | 65.4 µs | libssz: decode + root | 67.0 µs | 0.955 (0.824 to 1.035) | 7/12 | tie |
+| pairs-heldout-6274fa8 | electra-block-2 | structs 6274fa8: decode + root | 86.0 µs | libssz: decode + root | 84.5 µs | 1.001 (0.911 to 1.118) | 6/12 | tie |
+| pairs-heldout-6274fa8 | electra-block-3 | structs 6274fa8: decode + root | 74.3 µs | libssz: decode + root | 71.4 µs | 1.058 (0.933 to 1.098) | 3/12 | tie |
+| pairs-heldout-6274fa8 | electra-block-4 | structs 6274fa8: decode + root | 54.9 µs | libssz: decode + root | 58.9 µs | 0.981 (0.877 to 1.084) | 8/12 | tie |
+| pairs-heldout-6274fa8 | electra-state-0 | structs 6274fa8: decode + root | 4.88 ms | libssz: decode + root | 5.60 ms | 0.863 (0.852 to 0.901) | 8/8 | faster |
+| pairs-heldout-6274fa8 | electra-state-1 | structs 6274fa8: decode + root | 4.87 ms | libssz: decode + root | 5.39 ms | 0.909 (0.791 to 0.983) | 7/8 | faster |
+| pairs-heldout-6274fa8 | electra-state-2 | structs 6274fa8: decode + root | 4.84 ms | libssz: decode + root | 4.82 ms | 0.899 (0.838 to 1.043) | 6/8 | tie |
+| pairs-heldout-6274fa8 | electra-state-3 | structs 6274fa8: decode + root | 4.64 ms | libssz: decode + root | 5.56 ms | 0.861 (0.791 to 0.959) | 8/8 | faster |
+| pairs-heldout-6274fa8 | electra-state-4 | structs 6274fa8: decode + root | 4.46 ms | libssz: decode + root | 5.31 ms | 0.854 (0.786 to 0.982) | 7/8 | faster |
 
 ## Paired rounds: pairs-heldout.csv
 
@@ -1948,8 +2276,6 @@ Medians of 5.
 | portable@cce7b00 | 1.32 ms | 7.4 µs | 21.1 µs | 1.36 ms | 7.7 µs | 19.5 µs | 103.26 ms | 1.33 ms | 1.67 ms | 83.06 ms | 1.08 ms | 1.37 ms |
 | portable@89935d8 | 1.27 ms | 7.0 µs | 16.9 µs | 1.33 ms | 7.0 µs | 19.1 µs | 114.21 ms | 1.40 ms | 1.83 ms | 87.94 ms | 1.08 ms | 1.50 ms |
 | avx512@89935d8 | 959.8 µs | 7.6 µs | 18.8 µs | 895.6 µs | 6.5 µs | 17.4 µs | 73.48 ms | 1.32 ms | 1.71 ms | 61.11 ms | 1.07 ms | 1.40 ms |
-| avx512@0744c7e | 812.0 µs | 6.6 µs | 13.1 µs | 794.6 µs | 6.9 µs | 13.5 µs | 89.46 ms | 1.51 ms | 2.04 ms | 66.12 ms | 1.28 ms | 1.48 ms |
-| avx512@49e2648 | 723.1 µs | 6.6 µs | 16.1 µs | 959.9 µs | 8.6 µs | 16.7 µs | 71.26 ms | 3.21 ms | 4.07 ms | 67.36 ms | 1.91 ms | 2.49 ms |
 | avx512@a460880 | 1.02 ms | 7.3 µs | 16.1 µs | 803.8 µs | 6.7 µs | 12.4 µs | 68.18 ms | 1.36 ms | 1.91 ms | 59.76 ms | 1.11 ms | 1.41 ms |
 | avx512@226cb8a | 739.3 µs | 6.4 µs | 11.0 µs | 762.5 µs | 6.8 µs | 11.3 µs | 64.62 ms | 1.28 ms | 1.64 ms | 55.51 ms | 1.06 ms | 1.39 ms |
 | avx512@bc0539e | 689.1 µs | 6.4 µs | 11.0 µs | 696.6 µs | 6.4 µs | 10.8 µs | 62.67 ms | 1.29 ms | 1.63 ms | 53.23 ms | 1.05 ms | 1.45 ms |
@@ -1964,6 +2290,8 @@ Medians of 5.
 | avx512@bc903aa | 751.5 µs | 6.4 µs | 11.7 µs | 772.2 µs | 6.6 µs | 11.4 µs | 66.53 ms | 1.28 ms | 1.65 ms | 56.65 ms | 1.07 ms | 1.45 ms |
 | portable@0ebda3d | 1.37 ms | 6.3 µs | 10.7 µs | 1.38 ms | 6.3 µs | 10.8 µs | 107.20 ms | 1.29 ms | 1.62 ms | 89.02 ms | 1.04 ms | 1.38 ms |
 | avx512@0ebda3d | 714.6 µs | 6.3 µs | 10.6 µs | 699.0 µs | 6.0 µs | 10.8 µs | 53.33 ms | 1.30 ms | 1.67 ms | 44.33 ms | 1.07 ms | 1.41 ms |
+| avx512@0744c7e | 723.4 µs | 6.1 µs | 12.2 µs | 769.8 µs | 6.1 µs | 11.8 µs | 62.73 ms | 1.28 ms | 1.60 ms | 53.62 ms | 1.04 ms | 1.39 ms |
+| avx512@49e2648 | 677.7 µs | 6.2 µs | 11.9 µs | 730.1 µs | 6.4 µs | 12.5 µs | 59.49 ms | 1.27 ms | 1.62 ms | 43.17 ms | 1.01 ms | 1.34 ms |
 
 ## Series with spread above 10%
 
