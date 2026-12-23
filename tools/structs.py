@@ -873,7 +873,7 @@ def shared_call(s, f):
 
 def plans(name):
     """The methods that put a container's fields into a plan: each one's name, and its call for a field."""
-    return [('plan_at', plan_call)] + ([('plan_on', shared_call)] if name == 'BeaconState' and not CACHED else [])
+    return [('plan_at', plan_call)] + ([('plan_on', shared_call)] if name == 'BeaconState' and F in STATES and not CACHED else [])
 
 
 

@@ -26,3 +26,28 @@ bazel build --override_module=rattle=RATTLE --define=processor=avx512 //bench/th
 bazel-bin/bench/threads/threads 21 1000000    # samples, validators
 python3 -c 'import os, resource; resource.setrlimit(resource.RLIMIT_NPROC, (1, 1)); os.execv("bazel-bin/bench/threads/threads", ["threads", "21", "1000000"])'   # every thread refused; not as root
 ```
+
+## One core gains from runs too
+
+`hash_tree_root` itself now hashes a list of more than 16,384 records, such as validators, in runs of 4,096. [one-core.csv](one-core.csv) compares it with the version before (f715e1d), on one core of the same idle machine. Both are the Cargo crate, built with stable Rust in one program that takes turns between them. The last column is the median of the paired differences.
+
+| Case | Before, ms | Runs, ms | Change |
+|---|---|---|---|
+| Deneb block-mainnet | 0.678 | 0.675 | -0.1% |
+| Deneb block-minimal | 0.666 | 0.669 | +0.2% |
+| Fulu state of 64 validators | 5.2 | 5.2 | -0.2% |
+| Gloas state of 64 validators | 5.4 | 5.3 | -0.6% |
+| Fulu state of 1000 validators | 5.6 | 5.7 | +0.9% |
+| Gloas state of 1000 validators | 5.7 | 5.7 | +0.2% |
+| Fulu state of 16384 validators | 13.6 | 13.8 | +0.4% |
+| Gloas state of 16384 validators | 14.3 | 14.3 | +0.7% |
+| Fulu state of 20000 validators | 15.2 | 15.0 | -1.9% |
+| Gloas state of 20000 validators | 15.5 | 15.3 | -1.2% |
+| Fulu state of 100000 validators | 63.1 | 55.8 | -9.2% |
+| Gloas state of 100000 validators | 63.9 | 57.6 | -7.7% |
+| Fulu state of 1000000 validators | 610.7 | 496.4 | -18.1% |
+| Gloas state of 1000000 validators | 630.3 | 522.2 | -17.2% |
+| Deneb state-mainnet | 67.9 | 56.2 | -16.1% |
+| Deneb state-minimal | 59.6 | 49.2 | -17.7% |
+
+The Deneb states and blocks are the SSZ benchmark suite's; both states have 100,000 validators. Blocks and states of up to 16,384 validators take the same path as before, and their differences are noise.
