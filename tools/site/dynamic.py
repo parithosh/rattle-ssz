@@ -10,7 +10,7 @@ FEATURES = [
         ('Types that contain themselves', 'proved', 'you give the depth limit', 'yes', ''),
         ('Signed integers, floats, big integers, optionals', 'proved', 'opt-in, not inside progressive types or unions', 'yes', 'opt-in, anywhere'),
         ('Your own native types', 'tested', 'derive macros over proved functions', 'yes', 'any Go struct, or generated code'),
-        ('Ethereum’s types, ready to use', 'proved', 'blocks and states from phase0 to Gloas', 'no', 'you bring the structs'),
+        ('Ethereum’s types, ready to use', 'proved', 'every container from phase0 to Gloas', 'no', 'you bring the structs'),
     ]),
     ('Presets', [
         ('One type, sizes chosen at run time', 'proved', '', 'yes', ''),

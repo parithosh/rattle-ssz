@@ -251,7 +251,7 @@ def proofs_page():
 <div><h3>What you trust</h3><ul>
 <li><b>Rattle</b>Its checker with fast arithmetic built in, its front end, and its models of x86 and Linux.</li>
 <li><b>The translation of EthLib</b>From Lean, by Rattle’s translator with our small patches. The checker proves the translated theorems. Nothing proves they mean what the Lean ones mean.</li>
-<li><b>EthLib as the reading of the English specification</b>Two checks on that: 41,900 official test cases over 345 types, and every one of our schemas compared with the Python specification’s.</li>
+<li><b>EthLib as the reading of the English specification</b>Two checks on that: 49,708 official test cases over 406 types, and every one of our schemas compared with the Python specification’s.</li>
 <li><b>Three axioms</b>The usual ones of classical mathematics.</li></ul></div>
 </div>"""
 
@@ -277,7 +277,7 @@ def index_page(t, libs, s):
  <div class="key"><div class="v num">{ndecl:,}</div><div class="d">declarations checked by machine, {nnot} rejected</div></div>
  <div class="key"><div class="v num">−{100 * (1 - ours / plain):.0f}%</div><div class="d">time to import a block in Lighthouse on {net}, over {seen:,} live blocks with no root different</div></div>
  <div class="key"><div class="v num">{f + tie} of {n}</div><div class="d">comparisons where we match or beat libssz: {f} faster, {tie} level, {slow} slower</div></div>
- <div class="key"><div class="v num">41,900</div><div class="d">official test cases passed, on every fork from phase0 to Gloas</div></div>
+ <div class="key"><div class="v num">49,708</div><div class="d">official test cases passed, on every fork from phase0 to Gloas</div></div>
 </div>
 
 {wheel()}
@@ -301,7 +301,7 @@ def index_page(t, libs, s):
 
 BLOCKERS = [
     ('Keep your own types', 'ok', 'Tested', 'Derive macros and traits with the names of ethereum_ssz and tree_hash. What they write isn’t proved, but it calls proved functions.'),
-    ('Every container', 'ok', 'Proved', 'All 235 from Deneb to Gloas that have official test vectors, the blinded and builder ones, and blocks and states back to phase0.'),
+    ('Every container', 'ok', 'Proved', 'All 387 that have official test vectors, from phase0 to Gloas, and the blinded and builder ones since Deneb.'),
     ('A state that remembers its hashes', 'ok', 'Proved', 'Lists and whole beacon states that rehash only what changed.'),
     ('Reading without decoding', 'ok', 'Proved', 'Check a gossip message and read its fields before building anything.'),
     ('Stable Rust', 'ok', 'Done', 'Version 1.88 or later, 64-bit only.'),
@@ -412,7 +412,7 @@ def appendix_page(t, libs, s):
 tools/check-spec.sh RATTLE ETHLIB_TREE                                  # the proof check, under a minute
 bazel test --override_module=rattle=RATTLE --define=processor=avx512 \\
     //:ssz_test //bench:deneb                                           # every contract, and the tests
-tools/check-forks.sh FIXTURES                                           # 41,900 consensus fixtures
+tools/check-forks.sh FIXTURES                                           # 49,708 consensus fixtures
 REPO=$PWD RATTLE=RATTLE ETHLIB=ETHLIB_TREE CLIMB=WORKDIR \\
     python3 tools/evidence/tamper.py HEAD OUT                           # the planted bugs
 # The benchmark: docs/bench-final/measure.sh on branch bench-final</pre>"""
