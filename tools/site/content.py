@@ -2,8 +2,8 @@
 import csv, json, math, os, re
 from build import (REL, esc, CASES, OPS, CNAME, ONAME, US, DATA, VERSION, fmt_ns, lang, med, ROOT, raw, ratio, against_libssz, forkheat, tally, forest, hbars, panels)
 
-EV = os.path.join(ROOT, 'docs/evidence/tamper-' + os.environ.get('EVIDENCE', 'c78a6d7'))
-TAMPER = os.environ.get('TAMPER', os.environ.get('EVIDENCE', 'c78a6d7'))  # an older full run, while the newest is under way
+EV = os.path.join(ROOT, 'docs/evidence/tamper-' + os.environ.get('EVIDENCE', '6274fa8'))
+TAMPER = os.environ.get('TAMPER', os.environ.get('EVIDENCE', '6274fa8'))  # an older full run, while the newest is under way
 TV = os.path.join(ROOT, 'docs/evidence/tamper-' + TAMPER)
 GH = 'https://github.com/parithosh/rattle-ssz/blob/' + os.environ.get('SITE_COMMIT', 'main')
 
@@ -260,7 +260,8 @@ LIMITS = [
     ('You trust what checks it.', 'Rattle’s checker and its model of the CPU, the translator from Lean, and EthLib’s reading of the specification. <a href="proofs.html#trust">The full list</a>'),
     ('An ordinary Rust build isn’t a proved build.', 'rustc can’t check our proofs, and the crate picks its SHA-256 code at run time from code that is tested, not proved.'),
     ('libssz still wins some.', 'Mostly decoding small states. <a href="performance.html">Every loss is on the chart</a>'),
-    ('Silver updates a cached state faster.', 'Silver is Gattaca’s client. After a real block it needs 2.7 ms and we need 6.9. Lighthouse needs 81.'),
+    ('dynamic-ssz is faster at Merkle proofs and streams.', 'By 1.6 times for checking a multiproof, and by far more for streams. <a href="dynamic.html#slower">The numbers</a>'),
+    ('Silver updates a cached state faster.', 'Silver is Gattaca’s client. After a real block it needs 2.6 ms and we need 7.0. Lighthouse needs 79.'),
 ]
 
 def index_page(t, libs, s):
@@ -386,7 +387,7 @@ def appendix_page(t, libs, s):
 <p>Nanoseconds per operation, median of 10 samples, with the ratio to the fastest library in each case. Ours is commit {REL}. Each Rust library shows its faster build.</p>
 <div class="scroll"><table class="t"><tr><th>Case</th><th>Operation</th><th>Library</th><th class="n">ns</th><th class="n">vs best</th></tr>{raws}</table></div>
 <h2 id="checker">What the checker read</h2>
-<p>One run of tools/check-spec.sh on commit {os.environ.get('EVIDENCE', 'c78a6d7')}: {ndecl:,} declarations in {nmods} modules and {nlibs} libraries, {nnot} rejected, with axioms {", ".join(axioms)}.</p>
+<p>One run of tools/check-spec.sh on commit {os.environ.get('EVIDENCE', '6274fa8')}: {ndecl:,} declarations in {nmods} modules and {nlibs} libraries, {nnot} rejected, with axioms {", ".join(axioms)}.</p>
 <table class="t"><tr><th>Library</th><th class="n">Modules</th><th class="n">Declarations</th></tr>{libtab}</table>
 <h2 id="premises">Which theorem reaches each operation, and under which premises</h2>
 <p>A public function\u2019s contract states what it computes in our model, and Rattle proves the contract. A refinement theorem then ties that model function to EthLib under the premises listed. All of them hold for every Deneb, Electra, Fulu and Gloas block and state, for both presets: refine/Domain.antt and refine/WellFormed.antt prove that for each of those schemas.</p>

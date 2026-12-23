@@ -27,15 +27,16 @@ def silver_section():
 def cached_section():
     ms = lambda v: f'{v:g} ms'; us = lambda v: f'{v:,.0f} µs'; by = lambda v: f'{v:.0f} bytes'
     items = [
-        ('A real block', 'its writes to a mainnet state, then the root', hbars([(US, 6.9), ('Silver', 2.7), ('Lighthouse', 81)], fmt=ms)),
-        ('Nothing changed', 'ask for the same root again', hbars([(US, 12), ('Silver', 32), ('Lighthouse', 326)], fmt=us)),
-        ('One slot', 'Fulu, 100,000 validators', hbars([(US, 890), ('Silver', 523)], fmt=us)),
-        ('Memory', 'per validator, state and hashes', hbars([(US, 204), ('Lighthouse', 389)], fmt=by)),
+        ('A real block', 'its writes to a mainnet state, then the root', hbars([(US, 7.0), ('Silver', 2.6), ('Lighthouse', 79)], fmt=ms)),
+        ('Nothing changed', 'ask for the same root again', hbars([(US, 11), ('Silver', 30), ('Lighthouse', 304)], fmt=us)),
+        ('75,000 validators changed', 'all over the list, then the root', hbars([(US, 226), ('Lighthouse', 497)], fmt=ms)),
+        ('One slot', 'Fulu, 100,000 validators', hbars([(US, 876), ('Silver', 420)], fmt=us)),
+        ('Memory', 'per validator, state and hashes', hbars([(US, 223), ('Lighthouse', 389)], fmt=by)),
     ]
-    return section('cached', 'A cached state takes 7 ms to follow a real block: Lighthouse needs 81, Silver 3',
+    return section('cached', 'A cached state follows a real block in 7 ms: Silver needs 3, Lighthouse 79',
         f"""<p>A client doesn’t hash its whole state on every block. It keeps the tree’s hashes and redoes what changed. We have proved lists and beacon states that do this from Deneb to Gloas. The test is mainnet’s state at slot 15,925,280, with 2,425,626 validators, and the writes of the block after it.</p>
-<div class="fig">{panels(items, 250)}<div class="cap">One core, our AVX-512 build of commit c9f4b1d, Lighthouse v8.3.3, Silver 81d5b27. Lighthouse here is its own state type, timed outside the client. Silver’s memory wasn’t measured. Its times include the commit that makes a version readable.</div></div>
-<p>Silver keeps its hashes in flat pages. We took that idea into our tree, proved it, and went from 8.8 ms to 6.9 in the same session. The rest of the gap is mostly in the writes: ours take 2.9 ms and Silver’s 0.1, because a write to a state that shares its pages with an older one copies the page. That sharing also has a price in memory. Each further state costs 10.6 MB a block later, where Lighthouse’s costs 4.4.</p>""")
+<div class="fig">{panels(items, 250)}<div class="cap">One core, our proved AVX-512 build, Lighthouse v8.3.3, Silver 81d5b27, taking turns for five rounds. Lighthouse here is its own state type, timed outside the client. We didn’t measure Silver’s memory or its 75,000 writes. Its times include the commit that makes a version readable.</div></div>
+<p><strong>Silver’s lead is in the writes.</strong> Ours take 3.0 ms and Silver’s 0.1, because a write to a state that shares its pages with an older one copies the page. Sharing costs memory too. Each further state takes 11.0 MB a block later, where Lighthouse’s takes 4.4.</p>""")
 
 HISTORY = '5a547b8 087f27a a696062 3057dac cdf29cb 41011f6 47594ad 000d5d5 cce7b00 89935d8 0744c7e 49e2648 a460880 226cb8a bc0539e 94def69 5e893fe f80370a aafe555 bba4519 bc903aa 0ebda3d'.split() + [REL]
 TRIED = [
