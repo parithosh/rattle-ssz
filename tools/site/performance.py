@@ -37,13 +37,13 @@ def cached_section():
 <div class="fig">{panels(items, 250)}<div class="cap">One core, our AVX-512 build of commit c9f4b1d, Lighthouse v8.3.3, Silver 81d5b27. Lighthouse here is its own state type, timed outside the client. Silver’s memory wasn’t measured. Its times include the commit that makes a version readable.</div></div>
 <p>Silver keeps its hashes in flat pages. We took that idea into our tree, proved it, and went from 8.8 ms to 6.9 in the same session. The rest of the gap is mostly in the writes: ours take 2.9 ms and Silver’s 0.1, because a write to a state that shares its pages with an older one copies the page. That sharing also has a price in memory. Each further state costs 10.6 MB a block later, where Lighthouse’s costs 4.4.</p>""")
 
-HISTORY = '5a547b8 087f27a a696062 3057dac cdf29cb 41011f6 47594ad 000d5d5 cce7b00 89935d8 49e2648 f80370a bba4519 0ebda3d 33277dc'.split()
+HISTORY = '5a547b8 087f27a a696062 3057dac cdf29cb 41011f6 47594ad 000d5d5 cce7b00 89935d8 0744c7e 49e2648 a460880 226cb8a bc0539e 94def69 5e893fe f80370a aafe555 bba4519 bc903aa 0ebda3d 33277dc'.split()
 TRIED = [
     ('3057dac', 'An automated search: many short-lived agents, each keeping a change only if the proofs held and the benchmark improved. Gains found on other machines didn’t hold up on the reference one.'),
     ('000d5d5', 'A hand redesign after profiling, with the allocator as the main cost.'),
     ('cce7b00', 'AVX-512 SHA-256 kernels in Rattle’s verified assembly. It has no rotate instruction, so each rotate costs three.'),
-    ('49e2648', 'Native structs next to the packed record, and one flat list of hashes for the whole value in place of a pass per tree level.'),
-    ('bba4519', 'Long lists hashed in parts that fit the CPU’s cache, straight from the structs.'),
+    ('a460880', 'Native structs next to the packed record, and one flat list of hashes for the whole value in place of a pass per tree level.'),
+    ('bc903aa', 'Long lists hashed in parts that fit the CPU’s cache, straight from the structs.'),
 ]
 
 def threads_section():
@@ -58,40 +58,26 @@ def threads_section():
         f"""<p>The caller says how many threads to use. The root is proved to be the same for any number of them, in whatever order they finish, whenever it returns.</p><div class="fig">{panels(items, 280)}<div class="cap">The full root of a decoded state, nothing cached, on a machine with 8 cores. Threads alone give 6.4 times at a million Fulu validators. The rest comes from hashing in larger runs.</div></div>""")
 
 def history_section(s):
-    old = defaultdict(list)
-    for r in csv.DictReader(open(os.path.join(DATA, 'old-history.csv'))):
-        if r['op'] == 'HashTreeRoot': old[(r['commit'], r['case'], r['variant'])].append(float(r['sample_ns']))
-    then = load_samples(os.path.join(DATA, 'old-samples.csv'))
-    lib = lambda src, c: min(med(v) for (l, _, cc, o), v in src.items() if l == 'libssz' and cc == c and o == 'HashTreeRoot')
-    first = load_samples(os.path.join(DATA, 'rattle-f80370a.csv'))
-    lean, ver, close = raw('lean-roots'), raw('versions'), raw('close')
-    fin = raw('final')
-    def packed(sha, c):
-        if sha == '33277dc': return ratio(fin[(c, 'HashTreeRoot')], sha)
-        for v in ('avx512', 'portable'):
-            if (sha, c, v) in old: return med(old[(sha, c, v)]) / lib(then, c)
-        if sha == '0ebda3d': return ratio(lean[(c, 'HashTreeRoot')], sha)
-        if c == 'state-mainnet': return ratio(ver[(c, 'HashTreeRoot')], sha)
-        if sha == 'bba4519': return ratio(close[(c, 'HashTreeRoot')], 'ours')
-        return med(first[('rattle-ssz-packed', 'avx512', c, 'HashTreeRoot')]) / lib(s, c)
-    def structs(sha, c):
-        if sha == '33277dc': return ratio(fin[(c, 'HashTreeRoot')], sha + '-structs')
-        if sha == '0ebda3d': return ratio(lean[(c, 'HashTreeRoot')], sha + '-structs')
-        if sha == 'bba4519': return ratio(close[(c, 'HashTreeRoot')], 'ours-structs') if c.startswith('block') else ratio(ver[(c, 'HashTreeRoot')], sha + '-structs')
-        if sha == 'f80370a': return med(first[(US, 'avx512', c, 'HashTreeRoot')]) / lib(s, c)
+    d = {'packed': load_samples(os.path.join(DATA, 'rattle-history.csv')), 'structs': load_samples(os.path.join(DATA, 'rattle-history-structs.csv'))}
+    lib = {c: min(med(v) for (l, _, cc, o), v in s.items() if l == 'libssz' and cc == c and o == 'HashTreeRoot') for c in ('state-mainnet', 'block-mainnet')}
+    def at(kind, sha, c):
+        """The commit's fastest build over libssz, from one run on one machine."""
+        name = US + ('' if kind == 'structs' else '-packed')
+        vs = [med(v) for (l, b, cc, o), v in {**d[kind], **{(l, 'avx512@33277dc', cc, o): v for (l, b, cc, o), v in s.items() if b == 'avx512'}}.items() if l == name and b.endswith('@' + sha) and cc == c and o == 'HashTreeRoot']
+        return min(vs) / lib[c] if vs else None
     shas = HISTORY
-    series = [('Mainnet state, packed record', [packed(h, 'state-mainnet') for h in shas], 'var(--fg-muted)'),
-              ('Mainnet block, packed record', [packed(h, 'block-mainnet') for h in shas], 'var(--line-strong)'),
-              ('Mainnet state, native structs', [structs(h, 'state-mainnet') for h in shas], 'var(--accent)'),
-              ('Mainnet block, native structs', [structs(h, 'block-mainnet') for h in shas], OURS)]
+    series = [('Mainnet state, run-time schema', [at('packed', h, 'state-mainnet') for h in shas], 'var(--fg-muted)'),
+              ('Mainnet block, run-time schema', [at('packed', h, 'block-mainnet') for h in shas], 'var(--line-strong)'),
+              ('Mainnet state, native structs', [at('structs', h, 'state-mainnet') for h in shas], 'var(--accent)'),
+              ('Mainnet block, native structs', [at('structs', h, 'block-mainnet') for h in shas], OURS)]
     notes = [(shas.index(a) + 0.5, i) for i, (a, _) in enumerate(TRIED, 1)]
     chart = svg_line(series, shas, notes, height=390, ylabel='our root time over libssz’s', yfmt=lambda v: f'{v:g}×', ref=1)
     legend = ''.join(f'<span><i style="background:{c}"></i>{esc(n)}</span>' for n, _, c in series)
     items = ''.join(f'<li><span class="num" style="color:var(--highlight)">{i}</span> {esc(t)}</li>' for i, (_, t) in enumerate(TRIED, 1))
     a, z = series[0][1][0], series[2][1][-1]
     return section('history', f'In three days, hashing a mainnet state went from {a:.1f} times libssz’s time to {z:.2f} of it',
-        f"""<p>Each point is a commit, rebuilt and timed on Ethereum’s Deneb fixtures. Lower is better, and the solid line is libssz. Dashed lines mark what we tried between two commits. Every commit on the chart passed every proof it had at the time.</p>
-<div class="fig"><div class="legend">{legend}</div>{chart}<ol class="cap" style="list-style:none;padding:0">{items}</ol><div class="cap">Points up to 49e2648 come from the first campaign, the rest from the current one, each against libssz on the same machine. Steps under 5% are noise. The state bump at bba4519 is real: that version asked the system for fresh memory on every large root, and we fixed it soon after. The builds before 89935d8 had no AVX-512 code.</div></div>""")
+        f"""<p>Each point is a commit, rebuilt and timed in one run on one machine. Lower is better, and the solid line is libssz. Dashed lines mark what we tried. Every commit passed every proof it had at the time.</p>
+<div class="fig"><div class="legend">{legend}</div>{chart}<ol class="cap" style="list-style:none;padding:0">{items}</ol><div class="cap">Steps under 5% are noise. The bump at aafe555 and bba4519 is real: those versions asked the system for fresh memory on every large root, and we fixed it. There is no AVX-512 code before 89935d8.</div></div>""")
 
 def forks_section():
     f, q = raw('final'), raw('final-silver')
