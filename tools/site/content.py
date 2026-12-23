@@ -228,7 +228,7 @@ def proofs_page():
 <div class="fig">{chart}<div class="cap">The two typed-value groups are about EthLib\u2019s Lean type classes, which have no counterpart in a schema-driven library. Full theorem names are in the <a href="appendix.html#coverage">appendix</a>.</div></div>
 
 <h2 id="tamper">We planted {len(breaks)} bugs, and the checks caught all {caught}</h2>
-<p>To test the checks, we copied the published code, made one change at a time and ran them again. The unchanged copy passes, as a control.{hint} A bug counts as caught only if the check fails for the reason we wrote down beforehand.</p>
+<p>To test the checks, we copied the published code, made one change at a time and ran them again. The unchanged copy passes, as a control.{hint} A bug counts as caught only if the check fails at the promise it breaks. We wrote that reason down before the run, except for two of the cached-state bugs, where we did it afterwards.</p>
 <div class="scroll"><table class="t"><tr><th>What we broke</th><th>Caught by</th><th>Result</th></tr>{rows}</table></div>
 <p class="muted">The exact diffs and the checker\u2019s error messages are in the <a href="appendix.html#tamper">appendix</a>.{stale}</p>
 
