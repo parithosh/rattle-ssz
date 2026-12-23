@@ -82,7 +82,7 @@ struct MyState {
 }
 ```
 
-All 139 structs have the traits, and `ssz::cached` has `List`, `Vector` and `ProgressiveList` with the limit in the type.
+All 266 structs have the traits, and `ssz::cached` has `List`, `Vector` and `ProgressiveList` with the limit in the type.
 A list holds a client's own type after one line:
 
 ```rust
@@ -138,12 +138,12 @@ One thing differs on purpose: encoding a value of 4 GiB or more panics. Upstream
 
 ## How the glue is tested
 
-rattle-ssz has 139 containers as proved structs, each for two presets.
+rattle-ssz has 266 containers as proved structs, each for two presets.
 [twins.py](../tools/crate/twins.py) reads their schemas and writes a derived twin of each.
 [The test](../tools/crate/client/tests/containers.rs) gives both the same bytes: random values, the consensus specs'
 vectors, and changed copies of both. The verdict, the bytes and the root must agree. Each input also goes through the
 proved struct as a field of a derived type, and twins of a fixed length go into cached lists that are then edited. A run with the vectors covers
-441,882 inputs, 183,013 of them refused by both.
+820,894 inputs, 336,627 of them refused by both.
 
 ```sh
 cd OUT/client
