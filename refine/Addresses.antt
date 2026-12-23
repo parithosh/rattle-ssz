@@ -1,0 +1,128 @@
+-- Shared addresses (EthLib's Type/CompatibilityIndices): what compatibility buys. The fields of one name in two
+-- compatible progressive containers have one generalized index, whatever else either container holds, and all options
+-- of a compatible union are compatible and hang at one node. Stated for `get_generalized_index`, which
+-- `Schema::generalized_index` computes.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
+from std.Logic use ◌⊎◌, inl, inr
+from native.Bool use eqb
+from Rattle.ssz.specs use Schema, container, progressive_of, compatible_union, no_fields, unsigned, field, member_at, select, field_count, active, active_slot,
+    field_at, union_payload, get_generalized_index, Valid, compatible, options_pairwise, options_against
+from Refine.Codec use Shape, Shared, true_ne_false
+from Refine.Embed use ml_bools, Naming, desc, descs
+from Refine.WellFormed use canon, canon_slotted
+from Refine.Compatible use progressive_agree, masks_same, compatible_exact, Slotted
+from Refine.Progressive use Covered, desc_at
+from Rattle.ssz.specs.Progressive use norm_schema, norm_valid, compat_norm
+from Refine.Coverage use progressive_field_address, union_option_address, compatible_reflexive
+from Refine.Paths use found_get, layout_slot, member_below, find_one
+from Refine.Decode use ok_inj
+from ml.Init.Prelude use String, Option-some-con, Except-ok-con
+from ml.Init.Data.List.Basic use List-idx_of?
+from ml.Init.Data.String.Compare use String-inst_linear_order_package
+from ml.EthLib.Serialization.Ssz.Type'.Desc use EthLib-Serialization-Ssz-Desc, Desc-progressive_container
+from ml.EthLib.Serialization.Ssz.Type'.Valid use is_compatible
+from ml.EthLib.Serialization.Proofs.Ssz.Type'.CompatibilityIndices use layouts_agree_named_field-position
+from ml.EthLib.Serialization.Proofs.Ssz.Type'.CompatibilitySymmetry use is_compatible_symm
+use ml.Init.Prelude as P
+
+-- Where EthLib finds a name in a container's names.
+abbrev pub Named : String → P.List {0} String → ℕ → Type 0
+Named x names i =
+    List-idx_of? {0} {α = String} ⦃i1 = (String-inst_linear_order_package).to_linear_preorder_package.to_preorder_package.to_b_eq⦄ x names ≡ Option-some-con i
+
+-- Two progressive containers with names `ln` and `rn`, compatible to EthLib: the field `x` of one and the field `x` of
+-- the other have one generalized index.
+pub compatible_field_address : (ss ts : Schema) (m1 m2 : List Bool) (ln rn : P.List {0} String) (lf rf : P.List {0} EthLib-Serialization-Ssz-Desc) →
+    is_compatible (Desc-progressive_container (ml_bools m1) ln lf) (Desc-progressive_container (ml_bools m2) rn rf) ≡ true →
+    Valid (progressive_of (container ss) m1) → Valid (progressive_of (container ts) m2) →
+    (x : String) (i j : ℕ) (s t : Schema) → Named x ln i → Named x rn j → member_at ss i ≡ some s → member_at ts j ≡ some t →
+    get_generalized_index (progressive_of (container ss) m1) (field_at i ∷ []) ≡ get_generalized_index (progressive_of (container ts) m2) (field_at j ∷ [])
+compatible_field_address ss ts m1 m2 ln rn lf rf h vs vt x i j s t left right hs ht =
+    let li : i < active m1 = omega only (member_below ss i s hs, vs.0.3) in
+    let lj : j < active m2 = omega only (member_below ts j t ht, vt.0.3) in
+    progressive_field_address ss ts m1 m2 i j s t hs ht
+        (elim (progressive_agree (ml_bools m1) (ml_bools m2) ln rn lf rf h)
+          [ inl same ↦ ap₂ active_slot (masks_same m1 m2 same.0)
+                (find_one x rn i j (subst (λ l. Named x l i) same.1 left) right)
+          | inr agree ↦ layouts_agree_named_field-position agree.0 (ml_bools m1) (ml_bools m2) ln rn lf rf agree.1 i j (active_slot m1 i) (active_slot m2 j) x
+                (layout_slot m1 i li) (layout_slot m2 j lj) (found_get ln x i left) (found_get rn x j right) ])
+
+-- ---- the options of a union
+
+pair_true : (x y : Bool) → cond x y false ≡ true → (x ≡ true) × (y ≡ true)
+pair_true true y h = (refl, h)
+pair_true false y h = absurd (true_ne_false (sym h))
+
+symmetric : (s t : Schema) → Shared s → Shared t → Valid s → Valid t → compatible s t ≡ true → compatible t s ≡ true
+symmetric s t shs sht vs vt h =
+    compatible_exact canon canon_slotted t s sht shs vt vs ∙ is_compatible_symm (desc canon t) (desc canon s)
+    ∙ sym (compatible_exact canon canon_slotted s t shs sht vs vt) ∙ h
+
+chosen : (b : Bool) (u s : Schema) (o : Option Schema) → cond b (some u) o ≡ some s → ((b ≡ true) × (u ≡ s)) ⊎ ((b ≡ false) × (o ≡ some s))
+chosen true u s o e = inl (refl, ap (λ o. elim o as (λ _. Schema) [ none ↦ u | some x ↦ x ]) e)
+chosen false u s o e = inr (refl, e)
+
+selected_parts : (ss : Schema) (tag : ℕ) (s : Schema) → Shape true ss → Valid ss → select ss tag ≡ some s → Shared s × Valid s
+selected_parts (field a u rest) tag s sh va hit =
+    elim (chosen (eqb a tag) u s (select rest tag) hit)
+      [ inl here ↦ subst (λ x. Shared x × Valid x) here.1 (sh.0, va.0) | inr later ↦ selected_parts rest tag s sh.1 va.1 later.1 ]
+selected_parts ss tag s sh va hit = absurd (grind (sh, hit))
+
+-- An option that is compatible with each of a chain is compatible with the one that a selector picks.
+against_picked : (s ts : Schema) (tag : ℕ) (t : Schema) → options_against compatible ts s ≡ true → select ts tag ≡ some t → compatible s t ≡ true
+against_picked s (field a u rest) tag t h hit =
+    let parts = pair_true (compatible s u) (options_against compatible rest s) h in
+    elim (chosen (eqb a tag) u t (select rest tag) hit)
+      [ inl here ↦ subst (λ x. compatible s x ≡ true) here.1 parts.0 | inr later ↦ against_picked s rest tag t parts.1 later.1 ]
+against_picked s ts tag t h hit = absurd (grind (hit, h))
+
+picked_pair : (ss : Schema) (a b : ℕ) (s t : Schema) → Shape true ss → Valid ss → options_pairwise compatible ss ≡ true →
+    select ss a ≡ some s → select ss b ≡ some t → compatible s t ≡ true
+picked_pair (field k u rest) a b s t sh va h hs ht =
+    let parts = pair_true (options_against compatible rest u) (options_pairwise compatible rest) h in
+    elim (chosen (eqb k a) u s (select rest a) hs)
+      [ inl one ↦ elim (chosen (eqb k b) u t (select rest b) ht)
+          [ inl two ↦ subst (λ x. compatible x t ≡ true) (sym two.1 ∙ one.1)
+                (subst (λ x. compatible x x ≡ true) two.1 (compatible_reflexive u sh.0 va.0))
+          | inr two ↦ subst (λ x. compatible x t ≡ true) one.1 (against_picked u rest b t parts.0 two.1) ]
+      | inr one ↦ elim (chosen (eqb k b) u t (select rest b) ht)
+          [ inl two ↦
+              let fs = selected_parts rest a s sh.1 va.1 one.1 in
+              subst (λ x. compatible s x ≡ true) two.1 (symmetric u s sh.0 fs.0 va.0 fs.1 (against_picked u rest a s parts.0 one.1))
+          | inr two ↦ picked_pair rest a b s t sh.1 va.1 parts.1 one.1 two.1 ] ]
+picked_pair ss a b s t sh va h hs ht = absurd (grind (sh, hs))
+
+-- Two options of a valid union are compatible, to us and to EthLib, and both hang at node 2: a proof about the data
+-- needs no word on which option it is (EthLib's `union_options_share_one_tree`).
+pub union_options_share : (ss : Schema) (a b : ℕ) (s t : Schema) → Shared (compatible_union ss) → Valid (compatible_union ss) →
+    select ss a ≡ some s → select ss b ≡ some t →
+    (compatible s t ≡ true) × (is_compatible (desc canon s) (desc canon t) ≡ true) ×
+    (get_generalized_index (compatible_union ss) (union_payload a ∷ []) ≡ some 2) ×
+    (get_generalized_index (compatible_union ss) (union_payload b ∷ []) ≡ some 2)
+union_options_share ss a b s t sh va hs ht =
+    let ours = picked_pair ss a b s t sh va.1 va.4 hs ht in
+    let ps = selected_parts ss a s sh va.1 hs in let pt = selected_parts ss b t sh va.1 ht in
+    (ours, sym (compatible_exact canon canon_slotted s t ps.0 pt.0 ps.1 pt.1) ∙ ours, union_option_address ss a s hs, union_option_address ss b t ht)
+
+-- EthLib's worked pair: a container before and after a field is appended. The field `b` keeps index 40, and the new
+-- field takes 41.
+abbrev before_append : Schema
+before_append = progressive_of (container (field 0 (unsigned 8) (field 0 (unsigned 4) no_fields))) (true ∷ true ∷ [])
+abbrev after_append : Schema
+after_append = progressive_of (container (field 0 (unsigned 8) (field 0 (unsigned 4) (field 0 (unsigned 2) no_fields)))) (true ∷ true ∷ true ∷ [])
+
+pub appended_keeps : (compatible before_append after_append ≡ true)
+    × (get_generalized_index before_append (field_at 1 ∷ []) ≡ some 40) × (get_generalized_index after_append (field_at 1 ∷ []) ≡ some 40)
+    × (get_generalized_index after_append (field_at 2 ∷ []) ≡ some 41)
+appended_keeps = (refl, refl, refl, refl)
+
+-- `compatible_exact` on all of `Covered`, which every shipped type meets: progressive byte lists included, as EthLib
+-- has them.
+pub compatible_exact_covered : (ν : Naming) → Slotted ν → (s t : Schema) → Covered s → Covered t → Valid s → Valid t →
+    compatible s t ≡ is_compatible (desc_at ν s) (desc_at ν t)
+compatible_exact_covered ν sl s t cs ct vs vt =
+    sym (compat_norm s t) ∙ compatible_exact ν sl (norm_schema s) (norm_schema t) cs ct (norm_valid s vs) (norm_valid t vt)
