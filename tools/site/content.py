@@ -314,15 +314,18 @@ def adoption_page():
     bl = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {k}">{esc(p)}</span></td><td>{esc(b)}</td></tr>' for a, k, p, b in BLOCKERS)
     ms = lambda v: f'{v:g} ms'
     lh = panels([
-        ('State root after the block', '', hbars([('Lighthouse', 31.4), ('with ours', 5.4)], us=('with ours',), fmt=ms)),
-        ('Applying the block', 'reads and writes of the state', hbars([('Lighthouse', 26.4), ('with ours', 17.2)], us=('with ours',), fmt=ms)),
-        ('Whole block, signatures too', 'what an operator notices', hbars([('Lighthouse', 85.0), ('with ours', 51.6)], us=('with ours',), fmt=ms)),
-        ('32 empty slots and an epoch', '', hbars([('Lighthouse', 1280), ('with ours', 630)], us=('with ours',), fmt=lambda v: f'{v / 1000:.2f} s'))], 230)
-    return f"""<h1>Lighthouse runs on it, and a real block takes about 40% less time</h1>
+        ('State root after the block', '', hbars([('Lighthouse', 33.5), ('with ours', 4.9)], us=('with ours',), fmt=ms)),
+        ('Applying the block', 'reads and writes of the state', hbars([('Lighthouse', 26.9), ('with ours', 15.1)], us=('with ours',), fmt=ms)),
+        ('Whole block, signatures too', 'what an operator notices', hbars([('Lighthouse', 87.6), ('with ours', 45.9)], us=('with ours',), fmt=ms)),
+        ('Root, nothing changed', '', hbars([('Lighthouse', 0.33), ('with ours', 0.21)], us=('with ours',), fmt=ms)),
+        ('Root after 75,000 writes', 'validators all over the list', hbars([('Lighthouse', 449), ('with ours', 239)], us=('with ours',), fmt=ms)),
+        ('32 empty slots and an epoch', '', hbars([('Lighthouse', 1240), ('with ours', 640)], us=('with ours',), fmt=lambda v: f'{v / 1000:.2f} s'))], 280)
+    return f"""<h1>Lighthouse runs on it, and processes a real block in nearly half the time</h1>
 <p class="lede">Lighthouse keeps its own types and derives our traits for them. Its state holds our cached lists.</p>
 
 <h2 id="lighthouse">One real mainnet block through Lighthouse</h2>
-<div class="fig">{lh}<div class="cap">Lighthouse v8.3.3, mainnet’s state and the block after it, both versions in one session on two cores. Ours is built by ordinary rustc.</div></div>
+<div class="fig">{lh}<div class="cap">Lighthouse v8.3.3 and mainnet’s state with 2.4 million validators, both versions in one session, built by ordinary rustc. Blocks on two cores, medians of fourteen. The 75,000 writes compare the two list types on their own.</div></div>
+<p>One thing is slower. A walk that writes to every validator takes 289 ns each, against 175.</p>
 <p>The state after the block is byte for byte the same. Lighthouse’s 341 type tests pass, and so do its consensus spec tests, on mainnet with real signatures too. On 181,040 test vectors and damaged inputs, both versions gave the same verdict and digest.</p>
 <p>An earlier build of the same swap also passes Lighthouse’s store and network tests, and follows <a href="network.html">a live network</a>. One beacon_chain test fails with it, because it expects writes to a list to wait before they apply, and ours apply at once.</p>
 <p>A second client builds on it too. Ream needed four lines in its Cargo.toml, and passes the same spec tests as before. The <a href="{GH}/docs/client-swap.md">full report</a> has every number and what we didn’t run.</p>
