@@ -314,17 +314,18 @@ def adoption_page():
     bl = ''.join(f'<tr><td>{esc(a)}</td><td><span class="pill {k}">{esc(p)}</span></td><td>{esc(b)}</td></tr>' for a, k, p, b in BLOCKERS)
     ms = lambda v: f'{v:g} ms'
     lh = panels([
-        ('State root after the block', 'lower is better', hbars([('Lighthouse', 31.6), ('with ours', 10.1)], us=('with ours',), fmt=ms)),
-        ('Applying the block', 'reads and writes of the state', hbars([('Lighthouse', 25.5), ('with ours', 19.0)], us=('with ours',), fmt=ms)),
-        ('Whole block, signatures too', 'what an operator would notice', hbars([('Lighthouse', 83.6), ('with ours', 54.4)], us=('with ours',), fmt=ms))], 280)
-    return f"""<h1>We put it inside Lighthouse, and a real block got a third faster</h1>
-<p class="lede">The best test of a library is a real client. Lighthouse v8.3.3 runs its Deneb, Electra and Fulu types through rattle-ssz, and its state holds our cached lists.</p>
+        ('State root after the block', '', hbars([('Lighthouse', 31.4), ('with ours', 5.4)], us=('with ours',), fmt=ms)),
+        ('Applying the block', 'reads and writes of the state', hbars([('Lighthouse', 26.4), ('with ours', 17.2)], us=('with ours',), fmt=ms)),
+        ('Whole block, signatures too', 'what an operator notices', hbars([('Lighthouse', 85.0), ('with ours', 51.6)], us=('with ours',), fmt=ms)),
+        ('32 empty slots and an epoch', '', hbars([('Lighthouse', 1280), ('with ours', 630)], us=('with ours',), fmt=lambda v: f'{v / 1000:.2f} s'))], 230)
+    return f"""<h1>Lighthouse runs on it, and a real block takes 40% less time</h1>
+<p class="lede">Lighthouse keeps its own types and derives our traits for them. Its state holds our cached lists.</p>
 
 <h2 id="lighthouse">One real mainnet block through Lighthouse</h2>
-<div class="fig">{lh}<div class="cap">Mainnet’s state and the block after it, both versions on one machine in one session. Ours is built by ordinary rustc, so it runs neither the proved machine code nor AVX-512 hashing.</div></div>
-<p>The state after the block is byte for byte the one Lighthouse computes. Every suite we reran passes: Lighthouse’s 341 type tests, its mainnet and minimal spec tests, and one group of the fork-choice compliance tests. We also ran both versions side by side on 8.4 million mutated inputs in the first trial and 2.2 million in this one, and they agreed on every one. </p>
-<p>We are also running it live. Two Lighthouse nodes follow the Hoodi testnet, one plain and one with our library, and their block and state roots have matched on all of the first 600 slots. Neither has validators, and the execution client is a stand-in. Lighthouse’s store and network tests pass. One beacon_chain test fails, because it expects writes to a list to wait before they apply and ours apply at once. It passes without that one check.</p>
-<p>Two things got slower. Asking for the root again when nothing changed takes 0.49 ms, up from 0.37. And after 75,000 scattered validator writes, our root takes 1.54 s where Lighthouse’s takes 0.61. The full report is on the <a href="https://github.com/parithosh/rattle-ssz/blob/client-swap/docs/client-swap.md">client-swap</a> branch.</p>
+<div class="fig">{lh}<div class="cap">Lighthouse v8.3.3, mainnet’s state and the block after it, both versions in one session on two cores. Ours is built by ordinary rustc.</div></div>
+<p>The state after the block is byte for byte the same. Lighthouse’s 341 type tests pass, and so do its consensus spec tests, on mainnet with real signatures too. On 181,040 test vectors and damaged inputs, both versions gave the same verdict and digest.</p>
+<p>An earlier build of the same swap also passes Lighthouse’s store and network tests, and follows <a href="network.html">a live network</a>. One beacon_chain test fails with it, because it expects writes to a list to wait before they apply, and ours apply at once.</p>
+<p>A second client builds on it too. Ream needed four lines in its Cargo.toml, and passes the same spec tests as before. The <a href="{GH}/docs/client-swap.md">full report</a> has every number and what we didn’t run.</p>
 
 <h2 id="blockers">What a client asks for</h2>
 <div class="scroll"><table class="t"><tr><th></th><th></th><th></th></tr>{bl}</table></div>
