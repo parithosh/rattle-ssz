@@ -20,6 +20,7 @@ mkdir -p "$out/src/sha256"
 cp "$here/tools/crate/"{lanes,lane8,pool,glue,errors}.rs "$out/src/"
 rm -rf "$out/client" "$out/derive"
 cp -r "$here/tools/crate/client" "$here/tools/crate/derive" "$out/"
+for d in "$out" "$out/client" "$out/derive"; do cp "$here/LICENSE" "$here/NOTICE" "$d/"; done
 cp "$here/tools/crate/kernels.rs" "$out/src/sha256/"
 python3 "$here/tools/crate/avx512.py" sha256.rt > "$out/src/sha256/avx512.rs"
 python3 "$here/tools/crate/graft.py" "$out/src"
@@ -38,6 +39,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.88"
 description = "SSZ for Ethereum, verified in Rattle; this crate is the source with its contracts stripped, and trusted SHA-256 kernels"
+license = "Apache-2.0"
 publish = false
 
 [features]

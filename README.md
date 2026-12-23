@@ -1,3 +1,5 @@
+<p align="center"><img src="site/assets/logo.png" width="200" alt="A panda with a rattlesnake around its neck like a scarf"></p>
+
 # rattle-ssz
 
 Ethereum's [Simple Serialize](https://github.com/ethereum/ssz-specs), with a machine-checked proof that the code does what the specification says.
@@ -90,3 +92,7 @@ python3 tools/evidence/tamper.py HEAD OUT    # plants bugs and shows that the ch
 | `tools/` | generators for the beacon types, the checks, the crate |
 | `docs/` | what is proved, cached states, the Lighthouse trial, statement changes |
 | `site/` | the write-up, with every chart |
+
+## License
+
+[Apache 2.0](LICENSE), as Lighthouse, `ethereum_ssz` and Rattle are. [NOTICE](NOTICE) names the code that comes from others.
