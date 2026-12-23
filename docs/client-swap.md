@@ -58,6 +58,7 @@ commit, vectors and machine.
 | Spec tests, mainnet, real signatures | 80 of 80 | 80 of 80 |
 | Spec tests, minimal, fake crypto | 161 of 161 | 161 of 161 |
 | Fork-choice compliance, minimal, one group of six | 1 of 1 | 1 of 1 |
+| `store` unit tests | not run | 19 of 19 |
 
 **No wrong result turned up.** `cargo check --workspace --all-targets` also passes, so all of Lighthouse compiles on the
 derives, its tests and benches included.
@@ -72,12 +73,12 @@ Lighthouse pins the vectors of v1.7.0-beta.4. The final v1.7.0 limits Gloas's bi
 Lighthouse's `ProgressiveBitList` has no limit. A client on v1.7.0 needs
 [our type with one](client-api.md#attributes), or one of its own.
 
-Another run, before the derives and with the same lists, covered the rest of the node. Lighthouse's `store` and `network`
-tests pass. One `beacon_chain` test fails, because it expects a write to a list to wait until it is applied, and ours
+Another run, before the derives and with the same lists, covered the rest of the node. Lighthouse's `network` tests
+pass. One `beacon_chain` test fails, because it expects a write to a list to wait until it is applied, and ours
 applies at once. Without that one check it passes. Two nodes, one plain and one on our lists, followed
 mainnet and the Hoodi testnet with equal block and state roots.
 
-Not run: those three suites and the nodes with the derives, the other five compliance groups, and the minimal preset
+Not run: `network`, `beacon_chain` and the nodes with the derives, the other five compliance groups, and the minimal preset
 with real signatures.
 
 ## Times
