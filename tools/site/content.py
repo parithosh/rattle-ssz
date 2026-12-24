@@ -239,7 +239,7 @@ def proofs_page():
 <tr><td><a href="{GH}/specs/Lib.antt"><code>specs/Lib.antt</code></a></td><td>What encoding, decoding and hashing mean, in a few hundred lines to compare with the SSZ specification</td></tr>
 <tr><td><a href="{GH}/src/lib.rt"><code>src/lib.rt</code></a></td><td>What each public function promises, in those terms</td></tr></table></div>
 <p>Then run two commands. <code>tools/check-spec.sh</code> checks the mathematics and must say that nothing was rejected. <code>bazel test</code> builds the code, which is when Rattle proves the contracts. A script, <code>tools/theorems.py</code>, compares every public promise of two commits word for word, so none can be weakened quietly.</p>
-<p>A second AI agent also read the public statements as a skeptic. It found three contracts that allowed wrong code, though ours was right. They are fixed, and its <a href="{GH}/docs/audit-2.md">whole report</a> is in the repository. It is no substitute for a person’s reading.</p>
+<p>An AI agent also read the public statements as a skeptic. It found three contracts that allowed wrong code, though ours was right. They are fixed, and its <a href="{GH}/docs/audit-2.md">whole report</a> is in the repository. It is no substitute for a person’s reading.</p>
 
 <h2 id="trust">What the proofs don’t cover</h2>
 <div class="board">
@@ -287,7 +287,7 @@ def index_page(t, libs, s):
 
 <h2>Three questions people ask first</h2>
 <div class="readers">
- <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that Rattle builds, down to the SHA-256 instructions, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. A second AI agent read our public statements as a skeptic, and <a href="https://github.com/parithosh/rattle-ssz/blob/main/docs/audit-2.md">what it found is public</a>. <a href="proofs.html">The proofs</a></p></div>
+ <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that Rattle builds, down to the AVX-512 instructions that compute SHA-256, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. An AI agent also read our public statements as a skeptic, which doesn’t replace a person’s reading, and <a href="https://github.com/parithosh/rattle-ssz/blob/main/docs/audit-2.md">what it found is public</a>. <a href="proofs.html">The proofs</a></p></div>
  <div class="reader"><h3>Can it do what dynamic-ssz does?</h3><p>Most of it: presets at run time, streaming, views, progressive types, unions, proofs. It can’t be called from Go. <a href="dynamic.html">Feature by feature</a></p></div>
  <div class="reader"><h3>Is it fast?</h3><p>It hashes states in {min(st):.2f} to {max(st):.2f} of libssz’s time, decodes blocks in {min(bl):.2f} to {max(bl):.2f} of it, and hashes blocks in about the same time. libssz decodes some small states a little faster. <a href="performance.html">Every number</a></p></div>
 </div>
@@ -307,16 +307,16 @@ def index_page(t, libs, s):
 
 def new_section():
     import performance
-    return f'''<p><b>Small blocks decode about twice as fast.</b> Our structs now read each field from its known place, and no longer build lists of offsets first. Every check on the input stayed, and no theorem changed.</p>
-<div class="fig">{performance.newer()}<div class="cap">The proved build of 23 December against the proved build from the day’s start, medians of 12 paired rounds for blocks and 24 for states. The small states’ decode was timed again, in 60. Level is within 3%.</div></div>
+    return f'''<p><b>Small blocks decode about twice as fast, and real ones 1.25 to 1.56 times.</b> Our structs now read each field from its known place, and no longer build lists of offsets first. Every check on the input stayed, and no theorem changed.</p>
+<div class="fig">{performance.newer()}<div class="cap">The proved build from the end of 23 December against the one from its start, medians of 12 paired rounds for blocks and 24 for states, or 60 for decoding the small states. Level is within 3%.</div></div>
 <div class="readers">
  <div class="reader"><h3>Any network’s sizes</h3><p>Load a preset file, and the same native structs take its sizes. It is proved for every fork, and checked on 166,000 cases under a preset that shares no number with mainnet.</p></div>
- <div class="reader"><h3>Bigger states hash faster</h3><p>With a million validators, a state’s root takes 18% less time on one core. On eight cores it is {performance.eight()} times as fast as on one. <a href="performance.html#threads">By thread count</a></p></div>
+ <div class="reader"><h3>Bigger states hash faster</h3><p>With a million validators, a state’s root takes 18% less time on one core than the day before. Eight cores make it up to {performance.eight()} times as fast as one. <a href="performance.html#threads">By thread count</a></p></div>
  <div class="reader"><h3>More fuzzing</h3><p>All of this has been fuzzed too, with no wrong answer and no crash. <a href="adoption.html#fuzzing">What we ran</a></p></div>
 </div>'''
 
 BLOCKERS = [
-    ('Keep your own types', 'ok', 'Tested', 'Derive macros and traits with the names of ethereum_ssz and tree_hash. What they write isn’t proved, but it calls proved functions. On 1,040,584 inputs over all 307 of our structs it agreed with them. You write each limit yourself.'),
+    ('Keep your own types', 'ok', 'Tested', 'Derive macros and traits with the names of ethereum_ssz and tree_hash. The code they generate isn’t proved, but it calls proved functions. On 1,040,584 inputs over all 307 of our structs, it matched the proved structs every time. You write each limit yourself.'),
     ('Every container', 'ok', 'Proved', 'All 387 that have official test vectors, each fork’s counted, from phase0 to Gloas, and the blinded and builder ones since Deneb.'),
     ('Networks with sizes of their own', 'ok', 'Proved', 'Native structs take a preset file at run time. Cached states and reading without decoding know mainnet and minimal only.'),
     ('A state that remembers its hashes', 'ok', 'Proved', 'Lists and whole beacon states that rehash only what changed.'),
@@ -338,7 +338,7 @@ def adoption_page():
         ('Root, nothing changed', '', hbars([('Lighthouse', 0.33), ('with ours', 0.21)], us=('with ours',), fmt=ms)),
         ('Root after 75,000 writes', 'validators all over the list', hbars([('Lighthouse', 449), ('with ours', 239)], us=('with ours',), fmt=ms)),
         ('32 empty slots and an epoch', '', hbars([('Lighthouse', 1240), ('with ours', 640)], us=('with ours',), fmt=lambda v: f'{v / 1000:.2f} s'))], 280)
-    return f"""<h1>Lighthouse runs on it, and processes a real block in about half the time</h1>
+    return f"""<h1>Lighthouse runs on it, and one real block took about half the time</h1>
 <p class="lede">Lighthouse keeps its own types and derives our traits for them. Its state holds our cached lists.</p>
 
 <h2 id="lighthouse">One real mainnet block through Lighthouse</h2>
@@ -358,8 +358,8 @@ def adoption_page():
 <p>Light clients and bridges that verify Merkle proofs, and anything that decodes bytes from strangers.</p>
 
 <h2 id="fuzzing">Fuzzing found no wrong answers</h2>
-<p>Proofs don’t cover speed, memory or stack use, so that is where we aimed the fuzzers. They found seven problems and no wrong answer. All were about speed or memory: a streamed block with 65,536 empty transactions took 4.3 seconds and now takes 15 ms, and hashing 262,144 tiny transactions took over 600 MB and now takes 60 to 90. Six are fixed. The seventh needs a schema nested tens of thousands of levels deep, and is documented.</p>
-<p>On 23 and 24 December we fuzzed what is new: presets, hashing on several threads, the older forks and the faster block code. That was over eight million runs on our own machines, and nine hours on a paid fuzzing service. The new code gave no wrong answer and no crash. On about 7,000 damaged blocks and containers it gives the same errors as the code before it.</p>
+<p>Proofs don’t cover speed, memory or stack use, so that is where we aimed the fuzzers. They found seven problems and no wrong answer. All were about speed, memory or stack use: a streamed block with 65,536 empty transactions took 4.3 seconds and now takes 15 ms, and hashing 262,144 tiny transactions took over 600 MB and now takes 60 to 90 MB. Six are fixed. The seventh, a crash on a schema nested tens of thousands of levels deep, is documented.</p>
+<p>On 23 and 24 December we fuzzed the newest parts: presets, hashing on several threads, the older forks and the faster block code. That took over eight million runs on our own machines and nearly nine hours on a fuzzing service, with no wrong answer and no crash. On about 7,000 damaged inputs, the new code gives the same errors as the old.</p>
 <p>To test the fuzzers, we planted about 90 bugs. They still miss two that we made to be hard. One gives a wrong hash only when eight bytes equal one chosen number. The other refuses a list only when its five offsets stand in one exact relation. The proof doesn’t depend on luck like that.</p>"""
 
 METHODS = """<p>Everything ran on one Amp orb: an Intel Xeon (Ice Lake) at 2.6 GHz with AVX-512, 2 virtual CPUs and 4 GB of memory. Each timed process had one CPU to itself. It is a cloud machine, so its speed drifts by up to 10% between runs. The comparison with Silver and the roots of run-time schemas are from an earlier build, 33277dc.</p>

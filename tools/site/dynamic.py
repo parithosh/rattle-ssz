@@ -57,7 +57,7 @@ def chain():
     P, T, N = LOOK['proved'][1], LOOK['tested'][1], LOOK['no'][1]
     c = lambda st, t, n='': f'<div style="{st}">{t}{f"<small>{n}</small>" if n else ""}</div>'
     return ('<div class="ch"><div></div><div class="r">Model is EthLib’s</div><div class="r">Code is the model</div><div class="r">Machine code is the code</div>'
-            '<div class="r us">rattle-ssz</div>' + c(P, 'Proved', 'every SSZ schema but legacy unions') + c(P, 'Proved', 'every function') + c(P, 'Proved', 'by Rattle’s compiler. In the crate, rustc and some hashing code are trusted instead') +
+            '<div class="r us">rattle-ssz</div>' + c(P, 'Proved', 'every SSZ schema but legacy unions') + c(P, 'Proved', 'every function in Rattle. Code from our derive macros is tested') + c(P, 'Proved', 'by Rattle’s compiler. In the crate, rustc and some hashing code are trusted instead') +
             '<div class="r">dynamic-ssz <small style="font-weight:400">draft PR #272</small></div>' + c(P, 'Proved', 'per type, and the hasher') + c(T, 'Tested', 'millions of comparisons, and planted bugs') + c(N, 'Trusted', 'the Go compiler') + '</div>')
 
 def counts():

@@ -143,19 +143,19 @@ def page(t, libs, s):
         rs = sorted(ratio(fin[(c, op + 'AfterRoot')], rel + '-structs', ('libssz-native-codec', 'libssz-noavx')) for c in ('state-mainnet', 'gloas-state-big'))
         return f'{rs[0]:.2f} to {rs[1]:.2f}'
     g = against_libssz(); f, tie, sl = tally(g)
-    slow = [f'{lab} ({name.lower()}, {med([r for _, r in rs]):.2f})' for name, rows in g for lab, rs, _ in rows if med([r for _, r in rs]) > 1.03]
+    slow = [f'the {name.lower()} of {lab} ({med([r for _, r in rs]):.2f} of libssz’s time)' for name, rows in g for lab, rs, _ in rows if med([r for _, r in rs]) > 1.03]
     lost = [(c, r) for name, rows in g for lab, rs, _ in rows for c, r in rs if r > 1.03]
     small = [r for c, r in lost if 'state' in c]; live = dict(lost).get('fulu-block-live')
-    one = f'Dot by dot, {len(small)} of the {len(lost)} losses are small states, where libssz decodes {100 * (min(small) - 1):.0f} to {100 * (max(small) - 1):.0f}% faster.' + (f' The other is encoding a live Fulu block, at {live:.2f}.' if live and len(lost) == len(small) + 1 else '')
+    one = f'Dot by dot, {len(small)} of the {len(lost)} losses are small states, where libssz decodes {100 * (min(small) - 1):.0f} to {100 * (max(small) - 1):.0f}% faster.' + (f' The other is encoding a live Fulu block, at {live:.2f} of its time.' if live and len(lost) == len(small) + 1 else '')
     best = {(c, o): min((t[(l, c, o)], l) for l in libs if l != US and (l, c, o) in t) for c in CASES for o in OPS}
     n = lambda o: sum(t[(US, c, o)] < best[(c, o)][0] for c in CASES)
     return f"""<h1>We match or beat libssz in {f + tie} of {f + tie + sl} comparisons</h1>
 <p class="lede">libssz is the fastest rival in nearly everything we measured. Every dot is one block or state. Left of the gray band we are faster, right of it libssz is. That makes {f} faster, {tie} level and {sl} slower. Both sides build or read a full native value, on a CPU with AVX-512.</p>
 <div class="fig">{forest(g)}<div class="cap">Median of the alternating rounds of an input, our time over the faster of libssz’s two builds in that round. We call anything within 3% level. By a rule that asks whether the middle half of the rounds agrees, it is 70 faster, 14 level and 6 slower. All 90 ran on one machine. Blocks and states come from the benchmark’s fixtures, the consensus test vectors and mainnet. </div></div>
-<p>{'Where we still trail: ' + '; '.join(slow) + '. ' if slow else ''}{one}</p>
+<p>{'By the medians, we still trail on ' + '; '.join(slow) + '. ' if slow else ''}{one}</p>
 <p><strong>Large states, right after a root.</strong> These loops repeat one operation, so the CPU’s caches are warm. A client often takes a root first, which slows both libraries down. We stay ahead there too, with {after('Unmarshal')} of libssz’s time to decode and {after('Marshal')} to encode, on the mainnet state and a 17 MB Gloas state.</p>
 
-{section('all', 'Against every library, on the Deneb benchmark', f'''<p>The public <a href="https://pk910.github.io/ssz-benchmark/">SSZ benchmark</a>, with {len(libs)} libraries on one core of one machine: {sum(lang(l) == "Go" for l in libs)} in Go and {sum(lang(l) == "Rust" for l in libs)} in Rust. Our median is the lowest in {n("Unmarshal") + n("HashTreeRoot") + n("Marshal")} of 9. The block’s encode and the small state’s are ties with libssz.</p>
+{section('all', 'Against every library, on the Deneb benchmark', f'''<p>The public <a href="https://pk910.github.io/ssz-benchmark/">SSZ benchmark</a>, with {len(libs)} libraries on one core of one machine: {sum(lang(l) == "Go" for l in libs)} in Go and {sum(lang(l) == "Rust" for l in libs)} in Rust. Our median is the lowest in {n("Unmarshal") + n("HashTreeRoot") + n("Marshal")} of 9. On encoding the block and the small state, libssz is 1 to 2% ahead, which is noise here.</p>
 <p>Each cell is a library’s time over the best time in its column. 1.00 marks the winner, and darker is better.</p><div class="fig">{heat(t, libs)}</div>
 <h3>The same numbers as times</h3><p>Bars past six times ours are cut and marked with an arrow.</p><div class="fig">{small_multiples(t, libs)}</div>
 <h3>Decode, hash, encode</h3><p>What it costs to take a value in, root it and write it out again. Hashing dominates.</p><div class="fig">{stacked(t, libs)}</div>
