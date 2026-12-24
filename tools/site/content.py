@@ -228,7 +228,7 @@ def proofs_page():
 <div class="fig">{chart}<div class="cap">The two typed-value groups are about EthLib\u2019s Lean type classes, which have no counterpart in a schema-driven library. Full theorem names are in the <a href="appendix.html#coverage">appendix</a>.</div></div>
 
 <h2 id="tamper">We planted {len(breaks)} bugs, and the checks caught all {caught}</h2>
-<p>To test the checks, we copied the published code, made one change at a time and ran them again. The unchanged copy passes, as a control.{hint} A bug counts as caught only if the check fails at the promise it breaks. We wrote that reason down before the run, except for two of the cached-state bugs, where we did it afterwards.</p>
+<p>To test the checks, we copied the published code, made one change at a time and ran them again. The unchanged copy passes, as a control.{hint} A bug counts as caught only if the check fails at the promise it breaks. We wrote that reason down before the run, except for two of the cached-state bugs and two about presets, where we read the log afterwards. One needs a caveat. The Fulu state that counts its slashings by the wrong name first broke a generated proof that mentions the name. With that corrected, <a href="{GH}/docs/evidence/presets/README.md">a shorter trial</a> still refused it for the right reason.</p>
 <div class="scroll"><table class="t"><tr><th>What we broke</th><th>Caught by</th><th>Result</th></tr>{rows}</table></div>
 <p class="muted">The exact diffs and the checker\u2019s error messages are in the <a href="appendix.html#tamper">appendix</a>.{stale}</p>
 
