@@ -269,6 +269,7 @@ def index_page(t, libs, s):
     libsv, (nlibs, nmods, ndecl, nnot), axioms, results = evidence()
     g = against_libssz(); f, tie, slow = tally(g); n = f + tie + slow
     st = [med([r for _, r in rs]) for name, rows in g if name == 'Root' for lab, rs, _ in rows if 'states' in lab]  # the median of each fork's states
+    bl = [med([r for _, r in rs]) for name, rows in g if name == 'Decode' for lab, rs, _ in rows if 'block' in lab]
     breaks = [r for r in results if r['id'] not in CONTROL]
     caught = sum(r['verdict'] == 'rejected' for r in breaks)
     live = network.headline(); net, blocks, plain, ours = live[0]; seen = sum(x[1] for x in live)
@@ -288,7 +289,7 @@ def index_page(t, libs, s):
 <div class="readers">
  <div class="reader"><h3>Is the proof worth anything?</h3><p>It covers the code that Rattle builds, down to the SHA-256 instructions, and it is tied to a specification we didn’t write. We planted {len(breaks)} bugs, and the checks caught {caught}. A second AI agent read our public statements as a skeptic, and <a href="https://github.com/parithosh/rattle-ssz/blob/main/docs/audit-2.md">what it found is public</a>. <a href="proofs.html">The proofs</a></p></div>
  <div class="reader"><h3>Can it do what dynamic-ssz does?</h3><p>Most of it: presets at run time, streaming, views, progressive types, unions, proofs. It can’t be called from Go. <a href="dynamic.html">Feature by feature</a></p></div>
- <div class="reader"><h3>Is it fast?</h3><p>It hashes states in {min(st):.2f} to {max(st):.2f} of libssz’s time, and small blocks in about the same time. libssz decodes some small states a little faster. <a href="performance.html">Every number</a></p></div>
+ <div class="reader"><h3>Is it fast?</h3><p>It hashes states in {min(st):.2f} to {max(st):.2f} of libssz’s time, decodes blocks in {min(bl):.2f} to {max(bl):.2f} of it, and hashes blocks in about the same time. libssz decodes some small states a little faster. <a href="performance.html">Every number</a></p></div>
 </div>
 
 <h2>On a live network</h2>
@@ -358,11 +359,12 @@ def adoption_page():
 
 <h2 id="fuzzing">Fuzzing found no wrong answers</h2>
 <p>Proofs don’t cover speed, memory or stack use, so that is where we aimed the fuzzers. They found seven problems and no wrong answer. All were about speed or memory: a streamed block with 65,536 empty transactions took 4.3 seconds and now takes 15 ms, and hashing 262,144 tiny transactions took over 600 MB and now takes 60 to 90. Six are fixed. The seventh needs a schema nested tens of thousands of levels deep, and is documented.</p>
-<p>The cached states have had over 170,000 random edit sequences with no violation, and that harness caught all 12 bugs we planted in it.</p>"""
+<p>On 23 and 24 December we fuzzed what is new: presets, hashing on several threads, the older forks and the faster block code. That was over eight million runs on our own machines, and nine hours on a paid fuzzing service. The new code gave no wrong answer and no crash. On about 7,000 damaged blocks and containers it gives the same errors as the code before it.</p>
+<p>To test the fuzzers, we planted about 90 bugs. They still miss two that we made to be hard. One gives a wrong hash only when eight bytes equal one chosen number. The other refuses a list only when its five offsets stand in one exact relation. The proof doesn’t depend on luck like that.</p>"""
 
-METHODS = """<p>Everything ran on one Amp orb: an Intel Xeon (Ice Lake) at 2.6 GHz with AVX-512, 2 virtual CPUs and 4 GB of memory. Each timed process had one CPU to itself. It is a cloud machine, so its speed drifts by up to 10% between runs. For the release, the Electra and Fulu inputs ran against libssz on a second orb of the same kind. No input ran on both, so no ratio mixes them. The comparison with Silver and the roots of run-time schemas are from an earlier build, 33277dc.</p>
+METHODS = """<p>Everything ran on one Amp orb: an Intel Xeon (Ice Lake) at 2.6 GHz with AVX-512, 2 virtual CPUs and 4 GB of memory. Each timed process had one CPU to itself. It is a cloud machine, so its speed drifts by up to 10% between runs. The comparison with Silver and the roots of run-time schemas are from an earlier build, 33277dc.</p>
 <p><strong>Against libssz, dynamic-ssz on Gloas, and Silver</strong> we ran paired rounds: every contestant once per round, in rotating order, for 8 to 12 rounds. A ratio is taken within each round, so drift hits both sides alike. libssz was built twice, for the native CPU and without AVX, and the faster build of each round counts. For roots only the build without AVX ran, because it is over 30 times faster here.</p>
-<p><strong>Against all libraries</strong> each one ran on its own, 10 samples of at least a second per case. Don\u2019t read anything into differences under 10% there.</p>
+<p><strong>Against all libraries</strong> each one ran on its own, 10 samples of at least a second per case, on the same machine. Ours ran on 24 December, and the others two days before. Don\u2019t read anything into differences under 10% there.</p>
 <p><strong>What counts as the same work.</strong> Decode means bytes to a native value with every field. Encode means a value to new bytes. Root means the full root of a decoded value with nothing cached. Checking bytes without decoding, unpacking to our packed record, and cached roots each have their own charts and never count as a win over a decode or a root.</p>
 <p>Every library\u2019s output was checked against the official bytes and root before it was timed. The raw rounds and scripts are on the <a href="https://github.com/parithosh/rattle-ssz/tree/bench-final/docs/bench-final">bench-final</a> branch. The cached-state timings come from a second machine of the same type, described in <a href="GH/docs/cached-lists.md">docs/cached-lists.md</a>, and the Lighthouse trial from a third.</p>"""
 

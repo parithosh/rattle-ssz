@@ -62,7 +62,7 @@ rustc doesn't check the proofs, and the crate picks its SHA-256 instructions at 
 
 ## How fast it is
 
-On a server CPU with AVX-512, against [libssz](https://github.com/lambdaclass/libssz), the fastest rival: faster in 60 of 90 comparisons, level within 3% in 16 and slower in 14. Hashing a state takes 0.65 to 0.90 of its time. libssz decodes small states about 10% faster. In Lighthouse a mainnet block is imported in 121 ms, against 187 with Lighthouse's own code, with a build from the day before the release. Without AVX-512, the proved build hashes slower than libssz.
+On a server CPU with AVX-512, against [libssz](https://github.com/lambdaclass/libssz), the fastest rival: faster in 68 of 90 comparisons, level within 3% in 13 and slower in 9. Decoding a block takes 0.40 to 0.68 of its time, and hashing a state 0.68 to 0.86. libssz decodes most small states 4 to 12% faster. In Lighthouse a mainnet block is imported in 121 ms, against 187 with Lighthouse's own code, with a build from 22 December. Without AVX-512, the proved build hashes slower than libssz.
 
 `site/` has every number, the slow ones too.
 

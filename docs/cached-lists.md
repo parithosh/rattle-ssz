@@ -75,7 +75,7 @@ In a proved build, each method must also be `#[total]` for the lists' own promis
 
 ## How fast, and how to measure it
 
-All times are from one core of a 2.6 GHz Xeon with AVX-512, with the proved AVX-512 build of the library at commit f6f16b8. Lighthouse is v8.3.3 (57c2abc1), and Silver is 81d5b27. The three took turns on that core for five rounds on 23 December 2026, and each figure is the median of the rounds. [evidence/cached-numbers.csv](evidence/cached-numbers.csv) has every round, and also our times at 788d095, before the leaves of records kept hashes, as `rattle-ssz before`.
+All times are from one core of a 2.6 GHz Xeon with AVX-512, with the proved AVX-512 build of the library at commit f6f16b8. Lighthouse is v8.3.3 (57c2abc1), and Silver is 81d5b27. The three took turns on that core for five rounds on 23 December 2026, and each figure is the median of the rounds. [evidence/cached-numbers.csv](evidence/cached-numbers.csv) has every round, and also an older build of ours as `rattle-ssz before`: 788d095, before the leaves of records kept hashes, or 816893e in the rows with 100,000 validators.
 
 **A real block.** Mainnet's finalized Fulu state at slot 15,925,280 has 2,425,626 validators. The next block changes 529 balances, 21,325 participation flags, three roots, one eth1 vote and the small fields.
 
@@ -99,8 +99,10 @@ Our memory is what the process's resident memory grew by. Lighthouse's is what i
 
 | 100,000 validators | Ours | Silver, with its commit |
 |---|---|---|
-| Fulu: nothing changed, one balance, a slot | 11, 26, 876 µs | 20, 26, 420 µs |
-| Gloas: nothing changed, one balance, a slot | 16, 26, 899 µs | 50, 61, 470 µs |
+| Fulu: nothing changed, one balance, a slot | 12, 30, 915 µs | 23, 31, 551 µs |
+| Gloas: nothing changed, one balance, a slot | 18, 31, 932 µs | 61, 69, 608 µs |
+
+This table is from a later run, at commit ddab128 on 24 December 2026, on another machine of the same type. All its times came out a little higher there, Silver's too.
 
 To measure again:
 

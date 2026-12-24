@@ -180,7 +180,7 @@ def time_of(rows, *names):
     return min(med(list(rows[n].values())) for n in names if n in rows)
 
 # Where each fork's newest paired rounds against libssz are: (group, op) -> (file, case prefix, our version's name)
-REL = os.environ.get('REL', '6274fa8')  # the release that was timed against libssz last
+REL = os.environ.get('REL', 'ddab128')  # the release that was timed against libssz last
 NEW = os.path.exists(os.path.join(DATA, f'pairs-deneb-{REL}.csv'))
 if not NEW: REL = '33277dc'
 SRC = ('new', 'new') if NEW else ('final', 'final-silver')
@@ -211,10 +211,10 @@ def tally(groups):
 LANG = {k: 'Rust' for k in ('rattle-ssz', 'libssz', 'grandine', 'lighthouse', 'ssz-rs')}
 def lang(lib): return LANG.get(lib, 'Go')
 
-def forest(groups, lo=0.6, hi=1.25, versus='libssz'):
+def forest(groups, lo=0.38, hi=1.25, versus='libssz'):
     """One row per kind of input, one dot per input, on a log scale around 1."""
     X = lambda r: 100 * (math.log(min(max(r, lo), hi)) - math.log(lo)) / (math.log(hi) - math.log(lo))
-    ticks = [t for t in (0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2) if lo <= t <= hi]
+    ticks = [t for t in (0.4, 0.5, 0.6, 0.8, 1, 1.2) if lo <= t <= hi]
     lab = {1: 'level'}
     ax = ''.join(f'<span style="left:{X(t):.1f}%">{lab.get(t, f"{t:g}")}</span>' for t in ticks)
     out = f'<div class="l"></div><div class="ax">{ax}</div><div class="m muted" style="font-size:12px">median</div>'
