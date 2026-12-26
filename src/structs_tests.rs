@@ -461,6 +461,7 @@ fn long_lists_of_small_items_hash_in_parts() {
     let root = block.hash_tree_root(false).unwrap();
     assert_eq!(schema.unpack(&bytes).unwrap().hash_tree_root(), root);
     assert_eq!(schema.hash_tree_root(&schema.decode(&bytes).unwrap()).unwrap(), root);
+    assert_eq!(borrowed::deneb::SignedBeaconBlockView::check(&bytes, false).unwrap().hash_tree_root(), root);
     // A record of one field in 256 slots, and a list of them within a list: parts within parts.
     let mut slots = vec![false; 256];
     slots[255] = true;
@@ -474,6 +475,32 @@ fn long_lists_of_small_items_hash_in_parts() {
     let nested = Schema::List(Box::new(records), 4);
     let both = Value::Sequence(vec![Value::Sequence(vec![item(true)]), long]);
     assert_eq!(nested.hash_tree_root(&both).unwrap(), list_root(vec![list_root(vec![kinds[1]], 40), root], 2));
+}
+
+// It runs with little memory too: records of three fields in a struct, and a cached list's root through a shared reference.
+#[test]
+fn long_lists_of_small_items_hash_in_parts_from_records() {
+    use structs::electra::{ExecutionRequests, Validator, WithdrawalRequest};
+    let n = 50_000u64;
+    let request = |i: u64| WithdrawalRequest { source_address: [i as u8; 20], validator_pubkey: [1; 48], amount: i };
+    let requests = ExecutionRequests { deposits: Vec::new(), withdrawals: (0..n).map(request).collect(), consolidations: Vec::new() };
+    let many = preset::Preset::load(b"MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD: 1048576", &preset::Preset::MAINNET).unwrap();
+    let bytes = requests.ssz_encode_with(&many).unwrap();
+    let list = |fields, limit| Schema::List(Box::new(Schema::Container(fields)), limit);
+    let schema = Schema::Container(vec![
+        list(vec![Schema::ByteVector(48), Schema::ByteVector(32), Schema::Uint64, Schema::ByteVector(96), Schema::Uint64], 8192),
+        list(vec![Schema::ByteVector(20), Schema::ByteVector(48), Schema::Uint64], 1 << 20),
+        list(vec![Schema::ByteVector(20), Schema::ByteVector(48), Schema::ByteVector(48)], 2),
+    ]);
+    assert_eq!(schema.unpack(&bytes).unwrap().hash_tree_root(), requests.hash_tree_root_with(&many).unwrap());
+    drop((requests, bytes));
+    let validator = |i: u64| Validator {
+        pubkey: [i as u8; 48], withdrawal_credentials: [1; 32], effective_balance: i, slashed: i % 3 == 0,
+        activation_eligibility_epoch: 1, activation_epoch: 2, exit_epoch: i, withdrawable_epoch: u64::MAX,
+    };
+    let mut kept = cached::List::from_vec((0..n).map(validator).collect(), 1 << 40).unwrap();
+    let root = kept.root();
+    assert_eq!(kept.hash_tree_root(), root);
 }
 
 /// The root of a list of up to 2^depth items with these roots, a level at a time.
