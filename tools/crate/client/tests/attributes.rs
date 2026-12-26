@@ -162,6 +162,44 @@ fn a_progressive_bit_list_has_its_limit() {
     assert!(Limited::with_capacity(301).is_err());
 }
 
+/// Hashes as a u64 through `Deref`, and encodes as four bytes, most significant first.
+#[derive(Debug, Clone, PartialEq)]
+struct Index(u64);
+impl std::ops::Deref for Index {
+    type Target = u64;
+    fn deref(&self) -> &u64 { &self.0 }
+}
+impl ssz::Encode for Index {
+    fn is_ssz_fixed_len() -> bool { true }
+    fn ssz_fixed_len() -> usize { 4 }
+    fn ssz_bytes_len(&self) -> usize { 4 }
+    fn ssz_append(&self, buf: &mut Vec<u8>) { buf.extend((self.0 as u32).to_be_bytes()) }
+}
+
+#[derive(TreeHash, Encode, Clone, PartialEq, Debug)]
+struct Duty { slot: u64, index: Index }
+#[derive(TreeHash)]
+struct Boxed { slot: u64, duty: Box<Duty> }
+#[derive(TreeHash)]
+#[tree_hash(struct_behaviour = "progressive_container", active_fields(1))]
+struct Progressive { index: Index }
+#[derive(TreeHash)]
+#[tree_hash(enum_behaviour = "union")]
+enum Choice { Boxed(Box<Duty>) }
+
+#[test]
+fn fields_hash_through_deref() {
+    let duty = Duty { slot: 1, index: Index(5) };
+    let root = pair(chunk(1), chunk(5));
+    assert_eq!(duty.tree_hash_root(), root);
+    assert_eq!(Boxed { slot: 2, duty: Box::new(duty.clone()) }.tree_hash_root(), pair(chunk(2), root));
+    assert_eq!(Progressive { index: Index(5) }.tree_hash_root(), mix_in_active_fields(&pair(chunk(5), chunk(0)), chunk(1).0));
+    assert_eq!(Choice::Boxed(Box::new(duty)).tree_hash_root(), mix_in_selector(&root, 0).unwrap());
+    // Its encoding isn't what it hashes as, so no list may hash it from its bytes.
+    assert!(<Duty as ssz::TreeHash>::tree_hash_schema().is_none());
+    assert!(<Point as ssz::TreeHash>::tree_hash_schema().is_some());
+}
+
 #[test]
 fn errors_say_what_is_wrong() {
     let e = |bytes: &[u8]| Lists::from_ssz_bytes(bytes).unwrap_err();

@@ -404,7 +404,8 @@ fn derive_tree_hash(item: &DeriveInput) -> Result<Tokens> {
         Data::Struct(s) => {
             if o.enum_behaviour.is_some() { return Err(Error::new(item.span(), "`enum_behaviour` on a struct")); }
             let kept: Vec<_> = fields(&s.fields, "tree_hash")?.into_iter().filter(|f| !f.opts.skip.contains("skip_hashing")).collect();
-            let field = |f: &Field| { let (m, ty) = (&f.member, f.ty); quote!(<#ty as tree_hash::TreeHash>::tree_hash_node(&self.#m, __hasher)) };
+            // A method call, as upstream's, so that a field can reach the trait through `Deref`.
+            let field = |f: &Field| { let m = &f.member; quote!(self.#m.tree_hash_node(__hasher)) };
             let node = match (o.struct_behaviour.as_deref(), &o.active_fields) {
                 (None | Some("container"), None) => {
                     let (nodes, n) = (kept.iter().map(field), kept.len());
@@ -414,7 +415,9 @@ fn derive_tree_hash(item: &DeriveInput) -> Result<Tokens> {
                         let types = kept.iter().map(|f| f.ty);
                         schema = quote! {
                             fn tree_hash_schema() -> ::std::option::Option<tree_hash::Schema> {
-                                Some(tree_hash::Schema::Container(::std::vec![#(<#types as tree_hash::TreeHash>::tree_hash_schema()?),*]))
+                                #[allow(unused_imports)]
+                                use tree_hash::NoSchema as _;
+                                Some(tree_hash::Schema::Container(::std::vec![#(tree_hash::SchemaOf::<#types>(::std::marker::PhantomData).schema()?),*]))
                             }
                         };
                     }
@@ -444,7 +447,7 @@ fn derive_tree_hash(item: &DeriveInput) -> Result<Tokens> {
         Data::Enum(e) => {
             if o.struct_behaviour.is_some() || o.active_fields.is_some() { return Err(Error::new(item.span(), "a struct's attribute on an enum")); }
             let (paths, types): (Vec<_>, Vec<_>) = variants(item, e)?.into_iter().unzip();
-            let inner: Vec<_> = types.iter().map(|ty| quote!(<#ty as tree_hash::TreeHash>::tree_hash_node(x, __hasher))).collect();
+            let inner: Vec<_> = types.iter().map(|_| quote!(x.tree_hash_node(__hasher))).collect();
             match o.enum_behaviour.as_deref() {
                 Some("transparent") => {
                     selectors(e, false)?;
@@ -470,7 +473,11 @@ fn derive_tree_hash(item: &DeriveInput) -> Result<Tokens> {
         fn tree_hash_root(&self) -> tree_hash::Hash256 {
             tree_hash::hash_root(::std::mem::size_of_val(self), |__hasher| <Self as tree_hash::TreeHash>::tree_hash_node(self, __hasher))
         }
-        fn tree_hash_node(&self, __hasher: &mut tree_hash::Hasher) -> tree_hash::Node { #node }
+        fn tree_hash_node(&self, __hasher: &mut tree_hash::Hasher) -> tree_hash::Node {
+            #[allow(unused_imports)]
+            use tree_hash::TreeHash as _;
+            #node
+        }
         #schema
     }))
 }

@@ -63,6 +63,22 @@ pub trait TreeHash {
     }
 }
 
+/// A field's schema for the derive macro: `T`'s, or none where a field only reaches `TreeHash` through `Deref`, since its
+/// own encoding may differ from what it hashes as. A method of the type comes before one of the trait `NoSchema`.
+#[doc(hidden)]
+pub struct SchemaOf<T: ?Sized>(pub std::marker::PhantomData<T>);
+
+impl<T: TreeHash> SchemaOf<T> {
+    pub fn schema(self) -> Option<Schema> { T::tree_hash_schema() }
+}
+
+#[doc(hidden)]
+pub trait NoSchema {
+    fn schema(&self) -> Option<Schema> { None }
+}
+
+impl<T: ?Sized> NoSchema for SchemaOf<T> {}
+
 /// The root of a tree that `node` plans. `size` is about how many bytes the value has.
 #[inline]
 pub fn hash_root(size: usize, node: impl FnOnce(&mut Hasher) -> Node) -> Hash256 {

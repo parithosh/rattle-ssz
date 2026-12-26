@@ -55,6 +55,8 @@ pub use decode::{
     split_container, split_union_bytes,
 };
 pub use encode::{ContainerEncoder, Encode, SszEncoder, encode_length, sequence_ssz_append, sequence_ssz_bytes_len};
+#[doc(hidden)]
+pub use hash::{NoSchema, SchemaOf};
 pub use hash::{
     BYTES_PER_CHUNK, Error, HASHSIZE, Hash256, MerkleHasher, PackedEncoding, ProgressiveMerkleHasher, SMALLVEC_SIZE, TreeHash,
     TreeHashType, bitfield_bytes_tree_hash_root, hash_root, list_node, merkle_root, merkleize_padded, mix_in_active_fields,

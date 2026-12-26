@@ -1,9 +1,8 @@
 # Your own types over rattle-ssz
 
 A client keeps its own structs and derives SSZ for them. The traits and attributes are `ethereum_ssz`'s and
-`tree_hash`'s, so most code written for those compiles unchanged. One gap is known: `derive(TreeHash)` needs the trait on a field's
-own type, where upstream also reaches it through `Deref`. A small `impl TreeHash` on the wrapper gets around it
-([issue 6](https://github.com/parithosh/rattle-ssz/issues/6)). The crates build for 64-bit targets only.
+`tree_hash`'s, so code written for those compiles unchanged. As with upstream's,
+a field of a `TreeHash` struct can reach the trait through `Deref`. The crates build for 64-bit targets only.
 
 ```rust
 #[derive(Encode, Decode, TreeHash)]

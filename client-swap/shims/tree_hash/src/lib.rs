@@ -7,6 +7,9 @@ pub use rattle_ssz_client::{
     merkleize_padded, mix_in_active_fields, mix_in_length, mix_in_selector, packed, progressive_list_node, vector_node,
 };
 
+#[doc(hidden)]
+pub use rattle_ssz_client::{NoSchema, SchemaOf};
+
 pub mod impls {
     pub use rattle_ssz_client::bitfield_bytes_tree_hash_root;
 }
