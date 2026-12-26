@@ -143,3 +143,18 @@ fn many_indices_hash_each_subtree_once() {
     assert!(proof.verify_with(&indices, tree.root_with(&Swapped), &Swapped));
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
+
+#[test]
+fn zero_subtrees_hash_once_for_a_root() {
+    // Each item pads to depth 55. Hashing up from depth 0 for each padding would be 4 * 10^6 pairs.
+    let schema = Schema::List(Box::new(Schema::ByteList(1 << 60)), 1 << 20);
+    let value = Value::Sequence((0..3_000u32).map(|i| Value::Bytes(i.to_le_bytes().to_vec())).collect());
+    let tree = schema.tree(&value).unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(tree.root_with(&Sha256), tree.root());
+    // The roots of 2,000 absent items, each depth 0 there.
+    let indices: Vec<u64> = (0..2000).map(|i| (1 << 21) + 3_000 + i).collect();
+    let proof = tree.prove_many_with(&indices, &Sha256).unwrap();
+    assert!(proof.verify_with(&indices, tree.root(), &Sha256));
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}

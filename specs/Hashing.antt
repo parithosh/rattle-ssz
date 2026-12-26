@@ -1,10 +1,10 @@
 -- Merkleization with any hash, as dynamic-ssz's `WithHashAlgorithm` has it. A tree's shape does not depend
 -- on the hash: `build_tree` makes the same tree for every hash, and only `root` and the zero subtrees in its
 -- padding hash. `root_with h` is `root` with `h` in place of SHA-256 there, and SHA-256 is its instance.
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌/◌, ◌%◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌-◌, ◌/◌, ◌%◌
 from native.Bool use eqb
 from std.Bool use cond
-from native.List use replicate
+from native.List use replicate, length, get_elem?, length-append
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
 from std.Logic use ◌⊎◌, inl, inr
@@ -19,6 +19,34 @@ from std.Logic use ◌↔◌
 abbrev pub zero_with : (List ℕ → List ℕ → List ℕ) → ℕ → List ℕ
 zero_with h zero = replicate 32 0
 zero_with h (suc d) = h (zero_with h d) (zero_with h d)
+
+-- What a run of zero-subtree roots holds: at each place, the root of that depth.
+abbrev pub Kept : (ℕ → List ℕ) → List (List ℕ) → Type 0
+Kept f rs = (i : ℕ) → i < length rs → get_elem? rs i ≡ some (f i)
+
+snoc_old : (rs : List (List ℕ)) (x : List ℕ) (i : ℕ) → i < length rs → get_elem? (rs ++ [ x ]) i ≡ get_elem? rs i
+snoc_old [] x i lt = absurd (omega only lt)
+snoc_old (r ∷ rs) x zero lt = refl
+snoc_old (r ∷ rs) x (suc i) lt = snoc_old rs x i (omega only lt)
+
+snoc_new : (rs : List (List ℕ)) (x : List ℕ) → get_elem? (rs ++ [ x ]) (length rs) ≡ some x
+snoc_new [] x = refl
+snoc_new (r ∷ rs) x = snoc_new rs x
+
+pub kept_snoc : (f : ℕ → List ℕ) (rs : List (List ℕ)) → Kept f rs → Kept f (rs ++ [ f (length rs) ])
+kept_snoc f rs kept = λ i lt.
+    let cases : (i < length rs) ⊎ (i ≡ length rs) = grind (length-append rs [ f (length rs) ]) in
+    elim cases [ inl old ↦ snoc_old rs (f (length rs)) i old ∙ kept i old | inr new ↦ rw (new) (snoc_new rs (f (length rs))) ]
+
+-- The root of the next depth, from the last.
+pub kept_next : (f : ℕ → List ℕ) (h : List ℕ → List ℕ → List ℕ) → ((d : ℕ) → f (suc d) ≡ h (f d) (f d)) →
+    (rs : List (List ℕ)) (x : List ℕ) → 0 < length rs → get_elem? rs (length rs - 1) ≡ some x → Kept f rs → Kept f (rs ++ [ h x x ])
+kept_next f h step rs x more last kept =
+    let same : some x ≡ some (f (length rs - 1)) = sym last ∙ kept (length rs - 1) omega in
+    let is : x ≡ f (length rs - 1) = grind only (same) in
+    let deeper : length rs ≡ suc (length rs - 1) = omega in
+    let next : f (length rs) ≡ h x x = ap f deeper ∙ step (length rs - 1) ∙ ap₂ h (sym is) (sym is) in
+    subst (λ z. Kept f (rs ++ [ z ])) next (kept_snoc f rs kept)
 
 -- A leaf keeps its chunk; a tip of depth d above 0 is an all-zero subtree of that depth.
 abbrev pub root_with : (List ℕ → List ℕ → List ℕ) → Tree → List ℕ

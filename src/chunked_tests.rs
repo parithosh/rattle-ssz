@@ -38,3 +38,14 @@ fn roots_over_other_chunks() {
     assert_eq!(schema.hash_tree_root_chunked(&value, &Wide::new(32)).unwrap(), schema.hash_tree_root_with(&value, &Sha256).unwrap().to_vec());
     assert_eq!(schema.hash_tree_root_chunked(&Value::Uint8(1), &Wide::new(40)), Err(Error::Type));
 }
+
+#[test]
+fn zero_subtrees_hash_once_for_a_chunked_root() {
+    // As `zero_subtrees_hash_once_for_a_root`.
+    let schema = Schema::List(Box::new(Schema::ByteList(1 << 60)), 1 << 20);
+    let value = Value::Sequence((0..3_000u32).map(|i| Value::Bytes(i.to_le_bytes().to_vec())).collect());
+    let start = std::time::Instant::now();
+    let root = schema.hash_tree_root_chunked(&value, &Wide::new(32)).unwrap();
+    assert_eq!(root[..], schema.hash_tree_root_with(&value, &Sha256).unwrap()[..]);
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}

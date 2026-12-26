@@ -6,6 +6,7 @@
 //! caller's hash is.
 
 ghost { use Rattle.ssz.specs.Chunked };
+ghost { use Rattle.ssz.specs.Hashing };
 use crate::expr::copy_bytes;
 use crate::{Error, Schema, Value, append_bytes, encode_uint64};
 
@@ -169,28 +170,34 @@ fn masked(mask: &[bool], nodes: Vec<Knot>, chunk: usize) -> Knot
     join(progressive(placed(mask, nodes, chunk), 0, chunk), leaf(fill(first, chunk)))
 }
 
-/// The root of an all-zero subtree of this depth.
+/// The root of an all-zero subtree of this depth. `kept` has those of the first depths, as in `hashing::zero_with`.
 #[total]
-fn zero_root<H: ChunkHash>(hasher: &H, depth: u32) -> Vec<u8>
-    ensures { result ≡ Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) depth }
+fn zero_root<H: ChunkHash>(hasher: &H, depth: u32, kept: &mut Vec<Vec<u8>>) -> Vec<u8>
+    requires { Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.old }
+    ensures { (result ≡ Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) depth) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.new }
 {
-    let mut root = zeros(hasher.chunk_size());
-    let mut i = 0;
-    while i < depth {
-        root = hasher.pair(&root, &root);
-        i += 1;
+    if kept.is_empty() { kept.push(zeros(hasher.chunk_size())); }
+    while kept.len() <= depth as usize {
+        let last = &kept[kept.len() - 1];
+        let next = hasher.pair(last, last);
+        kept.push(next);
     }
-    root
+    copy_bytes(&kept[depth as usize])
 }
 
 impl Knot {
     #[total]
-    fn root<H: ChunkHash>(&self, hasher: &H) -> Vec<u8>
-        ensures { result ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) self.now }
+    fn root<H: ChunkHash>(&self, hasher: &H, kept: &mut Vec<Vec<u8>>) -> Vec<u8>
+        requires { Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.old }
+        ensures { (result ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) self.now) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.new }
     {
         match &self.children {
-            Some(children) => hasher.pair(&children.0.root(hasher), &children.1.root(hasher)),
-            None => if self.zeros == 0 { copy_bytes(&self.chunk) } else { zero_root(hasher, self.zeros) },
+            Some(children) => {
+                let left = children.0.root(hasher, kept);
+                let right = children.1.root(hasher, kept);
+                hasher.pair(&left, &right)
+            }
+            None => if self.zeros == 0 { copy_bytes(&self.chunk) } else { zero_root(hasher, self.zeros, kept) },
         }
     }
 }
@@ -202,7 +209,7 @@ impl Schema {
     pub fn hash_tree_root_chunked<H: ChunkHash>(&self, value: &Value, hasher: &H) -> Result<Vec<u8>, Error>
         ensures { let ok = (specs.write_value self.now value.now).0 in let c = H-ChunkHash.chunk hasher.now in elim result [ Ok r ↦ ok × (r ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) c (Chunked.tree_in c self.now value.now false [])) | Err e ↦ (ok → ⊥) ] }
     {
-        match self.knot(value, false, &[], hasher.chunk_size()) { Ok(t) => Ok(t.root(hasher)), Err(e) => Err(e) }
+        match self.knot(value, false, &[], hasher.chunk_size()) { Ok(t) => Ok(t.root(hasher, &mut Vec::new())), Err(e) => Err(e) }
     }
 
     #[total]

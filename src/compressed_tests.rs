@@ -1,5 +1,5 @@
 use super::*;
-use crate::compressed::Helper;
+use crate::compressed::{CompressedMultiProof, Helper};
 
 #[test]
 fn compressed_multiproof_round_trip() {
@@ -44,4 +44,20 @@ fn tree_get_by_index() {
     assert_eq!(tree.get(6 * 16 + 15), Some([0u8; 32]));
     assert_eq!(tree.get(4), None);
     assert_eq!(tree.get(0), None);
+}
+
+#[test]
+fn deep_zero_helpers_hash_each_depth_once() {
+    let mut roots = vec![[0u8; 32]];
+    for d in 0..255 {
+        roots.push(crate::pair(roots[d], roots[d]));
+    }
+    // Deep and shallow in no order. Hashing up from depth 64 for each would be 10^7 pairs.
+    let depths: Vec<u8> = (0..100_000u32).map(|i| if i % 3 == 0 { 255 } else { (i * 151 % 256) as u8 }).collect();
+    let proof = CompressedMultiProof { leaves: vec![[0; 32]], helpers: depths.iter().map(|d| Helper::Zero(*d)).collect() };
+    let start = std::time::Instant::now();
+    let helpers = proof.decompress().helpers;
+    assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+    assert!(helpers.len() == depths.len() && helpers.iter().zip(&depths).all(|(h, d)| *h == roots[*d as usize]));
+    assert!(!proof.verify(&[2], [0; 32]));
 }

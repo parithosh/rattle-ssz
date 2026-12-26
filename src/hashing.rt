@@ -31,18 +31,19 @@ impl PairHash for Sha256 {
     }
 }
 
-/// The root of an all-zero subtree of this depth under the hash.
+/// The root of an all-zero subtree of this depth under the hash. `kept` has those of the first depths, and gets the ones
+/// that it lacks up to this one, so that a call that passes one `kept` along hashes each depth once.
 #[total]
-pub(crate) fn zero_with<H: PairHash>(hasher: &H, depth: u32) -> Root
-    ensures { result ≡ Hashing.zero_with (H-PairHash.digest hasher.now) depth }
+pub(crate) fn zero_with<H: PairHash>(hasher: &H, depth: u32, kept: &mut Vec<Root>) -> Root
+    requires { Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+    ensures { (result ≡ Hashing.zero_with (H-PairHash.digest hasher.now) depth) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
 {
-    let mut root = [0; 32];
-    let mut i = 0;
-    while i < depth {
-        root = hasher.pair(root, root);
-        i += 1;
+    if kept.is_empty() { kept.push([0; 32]); }
+    while kept.len() <= depth as usize {
+        let last = kept[kept.len() - 1];
+        kept.push(hasher.pair(last, last));
     }
-    root
+    kept[depth as usize]
 }
 
 /// Whether `proof` shows its leaf at generalized index `index` under the root `expected`, with the tree
@@ -79,22 +80,22 @@ struct PositionWith<'a> {
 }
 
 #[total]
-fn locate_with<'a, H: PairHash>(tree: &'a Node, index: u64, hasher: &H) -> Option<PositionWith<'a>>
-    requires { 0 < index }
-    ensures { let h = H-PairHash.digest hasher.now in elim result [ Some p ↦ let at : specs.Tree = elim p.node [ Some n ↦ n.now | None ↦ specs.padded p.depth ] in specs.Present tree.now index at × Hashing.Branch_with h index (Hashing.root_with h at) p.siblings (Hashing.root_with h tree.now) | None ↦ specs.Absent tree.now index ] }
+fn locate_with<'a, H: PairHash>(tree: &'a Node, index: u64, hasher: &H, kept: &mut Vec<Root>) -> Option<PositionWith<'a>>
+    requires { (0 < index) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+    ensures { let h = H-PairHash.digest hasher.now in elim result [ Some p ↦ let at : specs.Tree = elim p.node [ Some n ↦ n.now | None ↦ specs.padded p.depth ] in specs.Present tree.now index at × Hashing.Branch_with h index (Hashing.root_with h at) p.siblings (Hashing.root_with h tree.now) | None ↦ specs.Absent tree.now index ] × Hashing.Kept (Hashing.zero_with h) kept.new }
 {
     if index == 1 {
         return Some(PositionWith { node: Some(tree), depth: 0, siblings: Vec::new() });
     }
-    let Some(parent) = locate_with(tree, index / 2, hasher) else { return None; };
+    let Some(parent) = locate_with(tree, index / 2, hasher, kept) else { return None; };
     let mut siblings = parent.siblings;
     let depth = match parent.node {
         Some(node) => match &node.children {
             Some(children) => {
                 let (child, sibling) = if index % 2 == 0 {
-                    (&children.0, children.1.root_with(hasher))
+                    (&children.0, children.1.root_kept(hasher, kept))
                 } else {
-                    (&children.1, children.0.root_with(hasher))
+                    (&children.1, children.0.root_kept(hasher, kept))
                 };
                 siblings.insert(0, sibling);
                 return Some(PositionWith { node: Some(child), depth: 0, siblings });
@@ -104,7 +105,7 @@ fn locate_with<'a, H: PairHash>(tree: &'a Node, index: u64, hasher: &H) -> Optio
         None => parent.depth,
     };
     if depth == 0 { return None; }
-    siblings.insert(0, zero_with(hasher, depth - 1));
+    siblings.insert(0, zero_with(hasher, depth - 1, kept));
     Some(PositionWith { node: None, depth: depth - 1, siblings })
 }
 
@@ -135,10 +136,11 @@ impl Node {
         ensures { let h = H-PairHash.digest hasher.now in elim result [ Some p ↦ (1 < index) × Hashing.RootAt h (specs.lookup self.now index) p.leaf × Hashing.Branch_with h index p.leaf p.siblings (Hashing.root_with h self.now) | None ↦ (index < 2) ⊎ specs.Absent self.now index ] }
     {
         if index < 2 { return None; }
-        let Some(pos) = locate_with(self, index, hasher) else { return None; };
+        let mut kept = Vec::new();
+        let Some(pos) = locate_with(self, index, hasher, &mut kept) else { return None; };
         let leaf = match pos.node {
-            Some(node) => node.root_with(hasher),
-            None => zero_with(hasher, pos.depth),
+            Some(node) => node.root_kept(hasher, &mut kept),
+            None => zero_with(hasher, pos.depth, &mut kept),
         };
         Some(Proof { leaf, siblings: pos.siblings })
     }
@@ -148,24 +150,34 @@ impl Node {
     pub fn get_with<H: PairHash>(&self, index: u64, hasher: &H) -> Option<Root>
         ensures { let h = H-PairHash.digest hasher.now in elim result [ Some r ↦ Hashing.RootAt h (specs.lookup self.now index) r | None ↦ (index ≡ 0) ⊎ specs.Absent self.now index ] }
     {
+        self.get_kept(index, hasher, &mut Vec::new())
+    }
+
+    /// `get_with`, with the roots of zero subtrees in `kept`, as `zero_with` has them.
+    #[total]
+    fn get_kept<H: PairHash>(&self, index: u64, hasher: &H, kept: &mut Vec<Root>) -> Option<Root>
+        requires { Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+        ensures { let h = H-PairHash.digest hasher.now in elim result [ Some r ↦ Hashing.RootAt h (specs.lookup self.now index) r | None ↦ (index ≡ 0) ⊎ specs.Absent self.now index ] × Hashing.Kept (Hashing.zero_with h) kept.new }
+    {
         if index == 0 { return None; }
         let Some((node, depth)) = node_at(self, index) else { return None; };
         Some(match node {
-            Some(node) => node.root_with(hasher),
-            None => zero_with(hasher, depth),
+            Some(node) => node.root_kept(hasher, kept),
+            None => zero_with(hasher, depth, kept),
         })
     }
 }
 
 /// The roots under the hash of the nodes at these indices.
 #[total]
-fn roots_with<H: PairHash>(tree: &Node, mut indices: &[u64], hasher: &H) -> Option<Vec<Root>>
-    ensures { let h = H-PairHash.digest hasher.now in elim result [ Some rs ↦ Hashing.LocatedWith h tree.now indices.now rs | None ↦ (rs : List (List ℕ)) → Hashing.LocatedWith h tree.now indices.now rs → ⊥ ] }
+fn roots_with<H: PairHash>(tree: &Node, mut indices: &[u64], hasher: &H, kept: &mut Vec<Root>) -> Option<Vec<Root>>
+    requires { Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+    ensures { let h = H-PairHash.digest hasher.now in elim result [ Some rs ↦ Hashing.LocatedWith h tree.now indices.now rs | None ↦ (rs : List (List ℕ)) → Hashing.LocatedWith h tree.now indices.now rs → ⊥ ] × Hashing.Kept (Hashing.zero_with h) kept.new }
 {
     let mut out = Vec::new();
     while !indices.is_empty() {
         let (&i, rest) = indices.split_first().unwrap();
-        let Some(r) = tree.get_with(i, hasher) else { return None; };
+        let Some(r) = tree.get_kept(i, hasher, kept) else { return None; };
         out.push(r);
         indices = rest;
     }
@@ -180,8 +192,9 @@ impl Node {
         ensures { let h = H-PairHash.digest hasher.now in elim result [ Some p ↦ Hashing.LocatedWith h self.now indices.now p.leaves × elim (G.helpers indices.now) [ None ↦ ⊥ | Some ks ↦ Hashing.LocatedWith h self.now ks p.helpers ] | None ↦ elim (G.helpers indices.now) [ None ↦ ⊤ | Some ks ↦ (ls hs : List (List ℕ)) → Hashing.LocatedWith h self.now indices.now ls → Hashing.LocatedWith h self.now ks hs → ⊥ ] ] }
     {
         let Ok(helper_indices) = crate::get_helper_indices(indices) else { return None; };
-        let Some(leaves) = roots_with(self, indices, hasher) else { return None; };
-        let Some(helpers) = roots_with(self, &helper_indices, hasher) else { return None; };
+        let mut kept = Vec::new();
+        let Some(leaves) = roots_with(self, indices, hasher, &mut kept) else { return None; };
+        let Some(helpers) = roots_with(self, &helper_indices, hasher, &mut kept) else { return None; };
         Some(crate::MultiProof { leaves, helpers })
     }
 }
