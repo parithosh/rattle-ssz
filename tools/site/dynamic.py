@@ -22,7 +22,7 @@ FEATURES = [
     ('Reading and writing', [
         ('Streaming in and out', 'proved', 'on run-time values', 'yes', ''),
         ('Read fields without decoding', 'proved', '', 'no', ''),
-        ('JSON as the specification maps it', 'proved', '', 'no', ''),
+        ('JSON as the specification maps it', 'proved', 'as EthLib has it; participation flags before Gloas come out as hex', 'no', ''),
         ('Decode into a value you already have', 'no', '', 'yes', 'reuses its memory'),
         ('Errors that name the field', 'no', '', 'yes', ''),
     ]),

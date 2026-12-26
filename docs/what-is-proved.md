@@ -585,7 +585,10 @@ In detail:
   what `to_json` writes for the value read, `read_write` that every written
   document reads back, and `reads` that EthLib's `valueOf` reads each
   accepted document as our value, again for well-formed types. The reader is stricter than EthLib: it
-  refuses uppercase hex.
+  refuses uppercase hex. One mapping isn't the specification's: the epoch
+  participation flags of Altair to Fulu states are byte lists here, as in EthLib,
+  so they are written as hex, where consensus-specs and beacon-APIs have a list of
+  numbers ([issue 8](https://github.com/parithosh/rattle-ssz/issues/8)). Bytes and roots are not affected.
 
 Excluded from the translation, by name: EthLib's random-oracle proofs and
 its typed layer. The collision-extraction theorems above return an explicit
@@ -605,6 +608,12 @@ levels; near 2,700 on 512 KiB), so don't build schemas from untrusted
 input without a depth limit. A size expression with 2,000 open
 parentheses, the most `eval` accepts, needs about 0.7 MB of stack, so
 don't load configuration on a thread with less.
+A reader measured more: `hash_tree_root` overflows 512 KiB near 770 levels,
+`decode` overflows 2 MiB on a flat container of about 45,000 fields, and
+`tags::read_size` needs about 1.3 MB for its 2,000 parentheses. `unpack`, and
+so `Schema::hash_tree_root`, takes twice as long for each further level of
+nested one-item vectors: limit those to 20 levels
+([issue 4](https://github.com/parithosh/rattle-ssz/issues/4)).
 
 `decoded_size_not_wire_only` proves why a decoded-size bound must account for
 the schema: arbitrarily many nested singleton containers still encode one
@@ -679,7 +688,8 @@ There, `rustc` and LLVM are trusted in place of Rattle's verified compiler.
 ## What a change may not touch
 
 `tools/theorems.py BASE CANDIDATE` compares two trees' public contracts, models,
-`refine/` theorems and every definition that those rest on, word for word, and
+`refine/` theorems and every definition that those rest on, word for word and with
+the module that each name in them comes from, and
 also trait contracts, ghost members, type invariants, the check scripts and the
 theorems this file names. The proof checkers show that a tree proves what it
 states. This shows that it still states the same. It can't say whether a

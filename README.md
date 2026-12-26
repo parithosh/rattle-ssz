@@ -29,10 +29,13 @@ For a network with its own preset, load its file. The same structs then take its
 ```rust
 use rattle_ssz::preset::Preset;
 
-let devnet = Preset::load(&std::fs::read("devnet.yaml")?, &Preset::MAINNET)?;   // mainnet's number for a name that the file lacks
+// A name that the file lacks takes mainnet's number.
+let devnet = Preset::load(&std::fs::read("devnet.yaml")?, &Preset::MAINNET)?;
 let block = SignedBeaconBlock::ssz_decode_with(&bytes, &devnet)?;
 let root = block.message.hash_tree_root_with(&devnet)?;
 ```
+
+Cached states and reading without decoding, below, know mainnet and minimal only.
 
 Or check a block and read it where it lies, without decoding it:
 
@@ -74,19 +77,21 @@ On a server CPU with AVX-512, against [libssz](https://github.com/lambdaclass/li
 - Two values of one type with one root are equal, or you hold a SHA-256 collision.
 - Proofs and multiproofs are EthLib's, and cached states and borrowed views are proved to agree with the plain ones.
 
-[docs/what-is-proved.md](docs/what-is-proved.md) has every theorem by name, with its premises. [docs/ethlib-coverage.csv](docs/ethlib-coverage.csv) compares us with EthLib's own list, row by row. [docs/audit-2.md](docs/audit-2.md) is a second AI agent's skeptical reading of the public statements.
+[docs/what-is-proved.md](docs/what-is-proved.md) has every theorem by name, with its premises. [docs/ethlib-coverage.csv](docs/ethlib-coverage.csv) compares us with EthLib's own list, row by row. [docs/audit-2.md](docs/audit-2.md) is an AI agent's skeptical reading of the public statements.
 
-**What you still trust.** Rattle: its checker with native arithmetic, its front end, and its models of x86 and Linux. The Lean translator, with [our patches](tools/translator-patches). Three axioms of classical mathematics. And EthLib itself, as the reading of the English specification. No proof covers speed, stack depth or memory use.
+**What you still trust.** Rattle: its checker with native arithmetic, its front end, and its models of x86 and Linux. The Lean translator, with [our patches](tools/translator-patches). Three axioms of classical mathematics, used only in the link to EthLib. Rattle's authors expect its logic to be consistent with them, but nobody has proved it. And EthLib itself, as the reading of the English specification. No proof covers speed, stack depth or memory use.
+
+**Known problems** are in the [issues](https://github.com/parithosh/rattle-ssz/issues). Most concern untrusted input: some paths take far more memory or time than they should, such as the root of a borrowed view with a million tiny transactions. None changes a byte or a root.
 
 ## Check it yourself
 
-You need a built [Rattle at 3237c14](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56) (its bootstrap takes a few hours), and EthLib translated by `tools/gen-ethlib.sh`.
+You need a built [Rattle at 3237c14](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56) (its bootstrap takes a few hours), and EthLib translated by `tools/gen-ethlib.sh`. That script needs `antt-core`, which the bootstrap leaves out. In Rattle's `antt/`: `CARGO_TARGET_DIR=$PWD/../rattle/build/cargo cargo build --release -p antt-core`.
 
 ```sh
 tools/check-spec.sh RATTLE ETHLIB_TREE       # the mathematics: must say "0 not" (none rejected), and name the same three axioms
 bazel test --jobs=2 --override_module=rattle=RATTLE --define=processor=avx512 //:ssz_test //bench:deneb
-                                             # the code: Rattle proves every contract. About 42 minutes and 39 GB; --jobs=1 needs less memory
-tools/check-forks.sh VECTORS                 # Ethereum's official test vectors, v1.7.0
+                                             # the code: Rattle proves every contract. About 45 minutes and 40 GB; --jobs=1 needs less memory
+tools/check-forks.sh VECTORS                 # Ethereum's official test vectors, from the consensus-specs v1.7.0 release; needs nightly Rust
 python3 tools/theorems.py OLD_TREE NEW_TREE  # whether a change altered any public promise
 python3 tools/evidence/tamper.py HEAD OUT    # plants bugs and shows that the checks catch them
 ```

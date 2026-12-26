@@ -1,7 +1,9 @@
 # Your own types over rattle-ssz
 
 A client keeps its own structs and derives SSZ for them. The traits and attributes are `ethereum_ssz`'s and
-`tree_hash`'s, so code written for those compiles unchanged.
+`tree_hash`'s, so most code written for those compiles unchanged. One gap is known: `derive(TreeHash)` needs the trait on a field's
+own type, where upstream also reaches it through `Deref`. A small `impl TreeHash` on the wrapper gets around it
+([issue 6](https://github.com/parithosh/rattle-ssz/issues/6)). The crates build for 64-bit targets only.
 
 ```rust
 #[derive(Encode, Decode, TreeHash)]
@@ -111,8 +113,10 @@ let mut validators = ssz::cached::List::<Validator, 1_099_511_627_776>::from_ssz
 ```
 
 The type needs a fixed length. For a type of a third crate, wrap it: `List<Held<B256>, N>`.
-[client-swap/milhouse](../client-swap/milhouse) does that for every item type and gives the lists `milhouse`'s interface,
-so a client that has `milhouse` changes nothing in its state.
+[client-swap/milhouse](../client-swap/milhouse) does that for every item type of one length and gives the lists
+`milhouse`'s interface, so a client that has `milhouse` changes little in its state. Items whose length varies panic
+there; Lighthouse needed four changed lines for them ([client-swap.md](client-swap.md)). `PartialEq` of an item must
+compare every encoded field, because `set` skips a write of an equal item.
 
 `tree_hash_root` takes `&self`, so it uses the hashes that a list keeps but can't keep new ones. Call the list's
 `hash_tree_root` first, or every root of the whole value hashes the changed parts again.
@@ -124,7 +128,14 @@ rattle-ssz's structs hold plain `Vec`s, so a value can break its list's limit. E
 `DecodeError` has upstream's variants. Unlike upstream's it implements `Display`, `std::error::Error` and `Eq`.
 rattle-ssz's own `Error` implements `Display`, `std::error::Error`, `Clone`, `Copy` and `Eq`.
 
-One thing differs on purpose: encoding a value of 4 GiB or more panics. Upstream writes offsets that wrap.
+Three things differ on purpose:
+
+- Encoding panics when an offset would pass 4 GiB. Upstream writes offsets that wrap. When only the last field passes
+  it, the bytes are written, and then don't decode.
+- An enum with `enum_behaviour = "tag"` decodes from exactly one byte. Upstream ignores bytes after it.
+- A list of items of no length, such as `Vec<[u8; 0]>`, doesn't decode. Upstream reads an empty one.
+
+Some malformed inputs give another variant of `DecodeError` than upstream's.
 
 ## What the macros leave unproved
 
