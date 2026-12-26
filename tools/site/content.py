@@ -256,7 +256,7 @@ def proofs_page():
 </div>"""
 
 LIMITS = [
-    ('It has known problems.', 'A reader reported eight, and the ones we reran are real. Some paths use far more memory or time than they should on hostile input. No bytes or roots are wrong. <a href="https://github.com/parithosh/rattle-ssz/issues">The list</a>'),
+    ('It has known problems.', 'A reader reported eight, and seven are fixed. Hashing a borrowed view still takes far more memory than it should on hostile input. Its roots are right. <a href="https://github.com/parithosh/rattle-ssz/issues">The list</a>'),
     ('No client ships it.', 'It is days old.'),
     ('You trust what checks it.', 'Rattle’s checker and its model of the CPU, the translator from Lean, and EthLib’s reading of the specification. <a href="proofs.html#trust">The full list</a>'),
     ('An ordinary Rust build isn’t a proved build.', 'rustc can’t check our proofs, and the crate picks its SHA-256 code at run time from code that is tested, not proved.'),

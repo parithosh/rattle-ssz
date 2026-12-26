@@ -81,7 +81,7 @@ On a server CPU with AVX-512, against [libssz](https://github.com/lambdaclass/li
 
 **What you still trust.** Rattle: its checker with native arithmetic, its front end, and its models of x86 and Linux. The Lean translator, with [our patches](tools/translator-patches). Three axioms of classical mathematics, used only in the link to EthLib. Rattle's authors expect its logic to be consistent with them, but nobody has proved it. And EthLib itself, as the reading of the English specification. No proof covers speed, stack depth or memory use.
 
-**Known problems** are in the [issues](https://github.com/parithosh/rattle-ssz/issues). Most concern untrusted input: some paths take far more memory or time than they should, such as the root of a borrowed view with a million tiny transactions. None changes a byte or a root.
+**Known problems** are in the [issues](https://github.com/parithosh/rattle-ssz/issues). The root of a borrowed view takes far more memory than it should on hostile input, such as a million tiny transactions. The root itself is right.
 
 ## Check it yourself
 
