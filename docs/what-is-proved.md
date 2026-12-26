@@ -175,6 +175,13 @@ the loops to the mathematical recurrences.
   on the whole buffer, for every chunking. This is chunked I/O, not
   constant memory: the decoder buffers the whole input and decodes it in
   `finish`.
+- [Decoding a stream](../src/streaming.rt): `StreamDecoder` keeps values instead of
+  bytes, and `finish` returns what `decode` returns for every byte fed. Once a list
+  or vector holds more items than its limit, no more bytes can make the frame valid
+  (`Refused` in [specs/Streaming.antt](../specs/Streaming.antt)). The decoder looks for
+  that every 16 KiB, then drops what it holds and only counts, and `finish` refuses. `ValueDecoder` takes the
+  schema at each call, so it goes on storing: a caller with one schema can ask its
+  `over_limit`.
 - Progressive types (EIP-7916, EIP-7495): progressive lists, bit lists and
   byte lists, and progressive containers. An unbounded progressive type is a
   limit of `usize::MAX`; `unbounded_list`, `unbounded_bit_list` and

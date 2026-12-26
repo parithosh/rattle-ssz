@@ -348,3 +348,58 @@ fn value_encoder_small_budgets_do_not_walk_each_time() {
     assert!(out == expected);
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
+
+#[test]
+fn a_list_past_its_limit_is_given_up() {
+    let list = |n| Schema::List(Box::new(Schema::Uint8), n);
+    // 2^28 items of a list of 4 would take 12 GB.
+    let small = list(4);
+    let mut reader = small.stream_decoder();
+    let chunk = vec![1; 1 << 20];
+    let start = std::time::Instant::now();
+    for _ in 0..256 { reader.feed(&chunk).unwrap(); }
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    assert_eq!(reader.finish(), Err(Error::Length));
+    // The frame still has an end, and a chunk that would pass it changes nothing.
+    let mut reader = small.stream_decoder();
+    for _ in 0..4095 { reader.feed(&chunk).unwrap(); }
+    assert!(reader.feed(&chunk).is_err());
+    reader.feed(&chunk[1..]).unwrap();
+    assert!(reader.feed(&[1]).is_err());
+    assert!(reader.finish().is_err());
+
+    // The open list, inside each kind of type. `over_limit` says so at the first item too many, and not before.
+    let inner = || list(3);
+    let schemas = [
+        (inner(), vec![]),
+        (Schema::Container(vec![Schema::Uint8, inner()]), vec![7, 5, 0, 0, 0]),
+        (Schema::Container(vec![inner(), Schema::Uint8, inner()]), vec![9, 0, 0, 0, 7, 10, 0, 0, 0, 1]),
+        (Schema::List(Box::new(inner()), 2), vec![8, 0, 0, 0, 9, 0, 0, 0, 1]),
+        (Schema::Vector(Box::new(inner()), 2), vec![8, 0, 0, 0, 9, 0, 0, 0, 1]),
+        (Schema::Union(vec![(1, inner())]), vec![1]),
+        (Schema::CompatibleUnion(vec![(1, inner())]), vec![1]),
+        (Schema::Progressive(Box::new(inner()), vec![]), vec![]),
+    ];
+    for (schema, head) in schemas {
+        for more in 0..6 {
+            let bytes = [&head[..], &[1; 6][..more]].concat();
+            let mut decoder = ValueDecoder::new(&schema);
+            let mut reader = schema.stream_decoder();
+            for b in &bytes {
+                decoder.feed(&schema, &[*b]).unwrap();
+                reader.feed(&[*b]).unwrap();
+            }
+            assert_eq!(decoder.over_limit(&schema), more > 3, "{more} items");
+            assert_eq!(decoder.finish(&schema).is_ok(), more <= 3);
+            let read = schema.decode(&bytes);
+            assert_eq!(read.is_ok(), more <= 3);
+            assert_eq!(reader.finish().ok(), read.ok());
+        }
+    }
+
+    // A decoder that `feed`s on may still finish under a larger limit.
+    let mut decoder = ValueDecoder::new(&small);
+    decoder.feed(&small, &[7; 9]).unwrap();
+    assert!(decoder.over_limit(&small) && !decoder.over_limit(&list(9)));
+    assert_eq!(decoder.finish(&list(9)), list(9).decode(&[7; 9]));
+}

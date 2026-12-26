@@ -10,7 +10,8 @@ from package.Rattle.ssz.specs use Schema, Value, Writer, write_value, write_part
     field_widths, widths, child, schema_size, list_of, vector_of, serialize_fields, repeated, value_count, repeat_size
 from package.Rattle.ssz.specs use read_value, read_parts, smaller_reads, read_child, read_sequence, interleave, Rows, child_smaller,
     sequence, none_value, variable_slots, Valid, row_sequence, field_count, Children, at, container, child_valid, field_count_exact, Countable, list_count, parse_fields, row_fields, fields_round_trip, list_rows, vector_rows, Arity
-from native.Nat use mul-div_cancel, mul-mod_left, mul-mod_right, mul_comm, mul-add-mod_self_right, mod-eq_of_lt
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from native.Nat use le-div_iff_mul-le, mul-div_cancel, mul-mod_left, mul-mod_right, mul_comm, mul-add-mod_self_right, mod-eq_of_lt
 from std.Bool use Bool, true, false, ◌&&◌
 from std.Logic use ◌⊎◌, inl, inr, ◌↔◌
 from std.Option use Option, some, none
@@ -1092,3 +1093,147 @@ option_read s o tag bs hit split small valid =
     (λ ok. u.0 (subst (λ b. (read_value s b).0) split ok),
      λ ok. subst (λ b. (read_value s b).0) back (u.1 valid (subst (λ b. length b < 2 ^ 32) split small) ok),
      ap (λ b. (read_value s b).1) split ∙ u.2)
+
+-- ---- a stream decoder stops storing once a list is past its limit
+
+-- No continuation of `bs` is a valid encoding.
+abbrev pub Refused : Schema → List ℕ → Type 0
+Refused s bs = (more : List ℕ) → (read_value s (bs ++ more)).0 → ⊥
+
+pub refused_more : (s : Schema) (bs part : List ℕ) → Refused s bs → Refused s (bs ++ part)
+refused_more s bs part refuse = λ more ok. refuse (part ++ more) (subst (λ b. (read_value s b).0) (append_assoc bs part more) ok)
+
+pub refused_now : (s : Schema) (bs : List ℕ) → Refused s bs → (read_value s bs).0 → ⊥
+refused_now s bs refuse ok = refuse [] (subst (λ b. (read_value s b).0) (sym (append-nil bs)) ok)
+
+count_below : (k w r t : ℕ) → 0 < w → t ≡ k * w + r → k ≤ t / w
+count_below k w r t pos is = (le-div_iff_mul-le pos).1 (omega only is)
+
+first_more : (bs more : List ℕ) → 3 < length bs → first_start (bs ++ more) ≡ first_start bs
+first_more bs more long = ap of_little_endian (take-append_of_le 4 bs more (omega only long))
+
+inside_reads : (t : Schema) (l : List Bool) (bs : List ℕ) → (read_value (progressive_of t l) bs).0 → (read_value t bs).0
+inside_reads t l bs ok = grind (read_child (progressive_of t l) t (omega))
+
+-- The items that a list or vector may have.
+abbrev pub most : Schema → ℕ
+most (list_of _ n) = n
+most (vector_of _ n) = n
+most _ = 0
+
+pub items_over : (s : Schema) (w k : ℕ) (vs : List Value) (bad : Bool) (n : ℕ) (cur : DState) (bs : List ℕ) →
+    Holds s (items w k vs bad n cur) bs → most s < k → Refused s bs
+items_over (list_of t m) w k vs bad n cur bs held over more ok =
+    let hit = held.0 in let pos = held.1.0 in let size : length bs ≡ k * w + n = held.1.3 in
+    let long : length (bs ++ more) ≡ k * w + n + length more = grind (length-append bs more) in
+    let counted : Countable (some w) m (bs ++ more) = subst (λ o. Countable o m (bs ++ more)) hit ok.3.0 in
+    let few : length (bs ++ more) / w ≤ m = grind (counted) in
+    let many : k ≤ length (bs ++ more) / w = rw (long) (count_below k w (n + length more) (k * w + n + length more) pos (omega)) in
+    omega only (few, many, over)
+items_over (vector_of t c) w k vs bad n cur bs held over more ok =
+    let hit = held.0 in let pos = held.1.0 in let size : length bs ≡ k * w + n = held.1.3 in
+    let sized : length (bs ++ more) ≡ w * c = subst (λ o. elim (repeat_size o c) [ none ↦ Unit {0} | some w'' ↦ length (bs ++ more) ≡ w'' ]) hit ok.2 in
+    let many : k ≤ (c * w) / w = count_below k w (n + length more) (c * w) pos (grind (length-append bs more, size, sized, mul_comm w c)) in
+    omega only (many, mul-div_cancel c {n = w} pos, over)
+items_over s w k vs bad n cur bs held over more ok = absurd (grind only (held.0))
+
+-- The parts after the first ones, from where those end.
+pub split_pieces : (p : ℕ) (xs : List (List ℕ)) (rest b : List ℕ) →
+    split p (ends p xs ++ rest) (payload xs ++ b) ≡ xs ++ split (p + length (payload xs)) rest b
+split_pieces p [] rest b = let sum : p ≡ p + 0 = omega in ap (λ n. split n rest b) sum
+split_pieces p (x ∷ xs) rest b =
+    let q = p + length x in
+    let size : q - p ≡ length x = omega in
+    let whole : (x ++ payload xs) ++ b ≡ x ++ (payload xs ++ b) = append_assoc x (payload xs) b in
+    let front : take (q - p) ((x ++ payload xs) ++ b) ≡ x = rw (size, whole) (take-append_of_le (length x) x (payload xs ++ b) omega ∙ take_of_length-le x {i = length x} omega) in
+    let back : drop (q - p) ((x ++ payload xs) ++ b) ≡ payload xs ++ b = rw (size, whole) (drop-append_of_le (length x) x (payload xs ++ b) omega ∙ ap (λ t. t ++ (payload xs ++ b)) (drop_of_length-le x {i = length x} omega)) in
+    let where' : q + length (payload xs) ≡ p + length (x ++ payload xs) = grind (length-append x (payload xs)) in
+    ap₂ (λ a c. a ∷ c) front (ap (split q (ends q xs ++ rest)) back ∙ split_pieces q xs rest b ∙ ap (λ n. xs ++ split n rest b) where')
+
+pub split_length : (p : ℕ) (qs b : List ℕ) → length (split p qs b) ≡ length qs
+split_length p [] b = refl
+split_length p (q ∷ qs) b = ap suc (split_length q qs (drop (q - p) b))
+
+pub varok_at : (p : Schema) (i : ℕ) (ws : List (Option ℕ)) (xs ys : List (List ℕ)) (k : ℕ) (t : Schema) (x : List ℕ) →
+    VarOk p i ws (xs ++ x ∷ ys) → var_index ws (length xs) i ≡ some k → child p k ≡ some t → (read_value t x).0
+varok_at p i [] xs ys k t x ok hit kid = absurd (grind only (hit))
+varok_at p i (some w ∷ ws) xs ys k t x ok hit kid = varok_at p (suc i) ws xs ys k t x ok hit kid
+varok_at p i (none ∷ ws) [] ys k t x ok hit kid = let at_i : k ≡ i = grind (hit) in grind (ok.0, kid, at_i)
+varok_at p i (none ∷ ws) (y ∷ xs) ys k t x ok hit kid = varok_at p (suc i) ws xs ys k t x ok.1 hit kid
+
+-- The current part goes on where its bytes end, so if none of its continuations reads, none of the whole does.
+pub fields_over : (s : Schema) (ws : List (Option ℕ)) (hs : ℕ) (head table : List ℕ) (vs : List Value) (bad : Bool)
+    (j slot start got : ℕ) (cur : DState) (bs : List ℕ) (t : Schema) →
+    Holds s (fields ws hs head table vs bad j slot start got false cur) bs → hs ≤ length head → child s slot ≡ some t →
+    ((c : List ℕ) → Holds t cur c → Refused t c) → Refused s bs
+fields_over s ws hs head table vs bad j slot start got cur bs t held full kid refuse more ok =
+    let ss = widths ws in let m = variable_slots ss in
+    let inner : List ℕ → Type 0 = λ c. elim (child s slot) [ none ↦ ⊥ | some t ↦ Holds t cur c ] in
+    let body = FieldsBody inner s ws hs head table vs bad j slot start got false bs in
+    let cases : (length bs < hs) ⊎ (hs ≤ length bs) = omega in
+    elim cases [
+      inl early ↦
+        let phase = phase_early (ltb (length bs) hs) ((head ≡ bs) × (vs ≡ []) × (bad ≡ false)) body (grind) held.6 in
+        absurd (grind (phase.0, early, full))
+    | inr late ↦
+        let fine : body = phase_late (ltb (length bs) hs) _ body (grind (late)) held.6 in
+        let pieces = fine.2 in let c = fine.3 in let t1 = drop 1 table in
+        let all = bs ++ more in let L = length all in
+        let tlen : length table ≡ m = rw (fine.1) (starts_length ss head) in
+        let front : take hs all ≡ head = take-append_of_le hs bs more late ∙ sym fine.0 in
+        let back : drop hs all ≡ payload pieces ++ (c ++ more) =
+            drop-append_of_le hs bs more late ∙ ap (λ b. b ++ more) fine.4 ∙ append_assoc (payload pieces) c more in
+        let size : L ≡ start + got + length more = grind (length-append bs more, fields_len s ws hs head table vs bad j slot start got false cur bs held full) in
+        let parts = (seq_read s ws all held.0 held.3).0.0 ok in
+        let tab : drop 1 (starts ss (take hs all) ++ [ L ]) ≡ t1 ++ [ L ] =
+            rw (front, ← fine.1) (ap (λ x. drop 1 (x ++ [ L ])) (list_front table (omega only (tlen, held.3)))) in
+        let xs = split hs (t1 ++ [ L ]) (drop hs all) in
+        let parsed : parse_fields ss all ≡ interleave ss head xs =
+            subst (λ h. parse_fields ss all ≡ interleave ss (take h all) (split h (drop 1 (starts ss (take h all) ++ [ L ])) (drop h all))) (sym held.2) refl ∙
+            ap₂ (λ h q. interleave ss h (split hs q (drop hs all))) front tab in
+        let count : length xs ≡ m = split_length hs (t1 ++ [ L ]) (drop hs all) ∙ grind (length-append t1 [ L ], length-drop 1 table, tlen, held.3) in
+        let good : VarOk s 0 ws xs = (fields_ok s 0 ws head xs count (subst (λ q. (read_parts (smaller_reads s) s 0 q).0) parsed parts.6)).1 in
+        let ends_when : (suc j < m) ⊎ (m ≤ suc j) = omega in
+        let next : (q : ℕ) × (qs : List ℕ) × (drop j t1 ++ [ L ] ≡ q ∷ qs) × (start + got ≤ q) =
+            elim ends_when [
+              inl two ↦ (at t1 j, drop (suc j) t1 ++ [ L ],
+                  ap (λ r. r ++ [ L ]) (next_offset t1 [] j (grind (length-drop 1 table, tlen, two))),
+                  grind (fine.12.0 two, at_drop1 table j))
+            | inr one ↦ (L, [], ap (λ r. r ++ [ L ]) (drop_of_length-le t1 {i = j} (grind (length-drop 1 table, tlen, one))), omega only size) ] in
+        let q = next.0 in
+        let arranged : t1 ++ [ L ] ≡ ends hs pieces ++ (q ∷ next.1) =
+            ap (λ x. x ++ [ L ]) fine.8 ∙ append_assoc (ends hs pieces) (drop j t1) [ L ] ∙ ap (λ r. ends hs pieces ++ r) next.2 in
+        let start' = hs + length (payload pieces) in
+        let x = take (q - start') (c ++ more) in
+        let cut : xs ≡ pieces ++ (x ∷ split q next.1 (drop (q - start') (c ++ more))) =
+            ap₂ (split hs) arranged back ∙ split_pieces hs pieces (q ∷ next.1) (c ++ more) in
+        let grown : x ≡ c ++ take (q - start' - length c) more =
+            take-append (q - start') c more ∙ ap (λ a. a ++ take (q - start' - length c) more) (take_of_length-le c {i = q - start'} (omega only (next.3, fine.9, fine.6))) in
+        let read_x : (read_value t x).0 =
+            varok_at s 0 ws pieces (split q next.1 (drop (q - start') (c ++ more))) slot t x (subst (VarOk s 0 ws) cut good) (rw (fine.5) fine.10) kid in
+        refuse c (kid_open s slot t cur c kid fine.12.1) (take (q - start' - length c) more) (subst (λ b. (read_value t b).0) grown read_x) ]
+
+pub listed_over : (s : Schema) (k : ℕ) (cur : DState) (bs : List ℕ) → Holds s (listed k cur) bs →
+    ((c : List ℕ) → Holds (vector_of (item_schema s) k) cur c → Refused (vector_of (item_schema s) k) c) → Refused s bs
+listed_over (list_of t n) k cur bs held refuse more ok =
+    let h = held.0 in
+    let same : first_start (bs ++ more) ≡ first_start bs = first_more bs more (omega only h.1) in
+    let r = list_as_vector t n (bs ++ more) h.0 (rw (same) h.2) (rw (same) h.4) in
+    refuse bs held.2 more (subst (λ q. (read_value (vector_of t q) (bs ++ more)).0) (ap (λ a. a / 4) same ∙ sym held.1) (r.1 ok))
+listed_over s k cur bs held refuse more ok = absurd (grind only (held.0))
+
+pub inside_over : (s : Schema) (cur : DState) (bs : List ℕ) → Holds s (inside cur) bs → Refused (body_of s) bs → Refused s bs
+inside_over (progressive_of t l) cur bs held refuse more ok = refuse more (inside_reads t l (bs ++ more) ok)
+inside_over s cur bs held refuse more ok = absurd (grind only (held.0))
+
+pub option_over : (s o : Schema) (tag n : ℕ) (cur : DState) (bs : List ℕ) → Holds s (option tag n cur) bs → option_for s tag ≡ some o →
+    ((c : List ℕ) → Holds o cur c → Refused o c) → Refused s bs
+option_over s o tag n cur bs held hit refuse more ok =
+    let opened = option_open s o tag n cur bs held hit in
+    let split : bs ++ more ≡ tag ∷ (drop 1 bs ++ more) = ap (λ b. b ++ more) opened.1 in
+    refuse (drop 1 bs) opened.0 more ((union_read s o tag (drop 1 bs ++ more) hit).0 (subst (λ b. (read_value s b).0) split ok))
+
+-- The bytes of a state that holds them all.
+abbrev pub fed : DState → List ℕ
+fed (whole b) = b
+fed _ = []

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Write the library as an ordinary Cargo crate for stable Rust 1.88 or later, contracts stripped: tools/package-crate.sh OUT
 # rustc cannot check Rattle contracts. The crate also differs from the proved source in what tools/crate holds, all of it
-# trusted and not proved: plain-Rust stand-ins for `core::simd::u32x8` and for Rattle's thread pool, and SHA-256 kernels chosen at run time.
+# trusted and not proved: plain-Rust stand-ins for `core::simd::u32x8`, Rattle's thread pool and its ghost state, and SHA-256 kernels chosen at run time.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:?pass the directory to write the crate to}

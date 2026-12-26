@@ -53,3 +53,16 @@ impl Pool {
         outputs.into_iter().map(|(_, output)| output).collect()
     }
 }
+
+/// What src/streaming.rt uses of Rattle's `std::algebra`: ghost state, which does nothing there either.
+pub mod algebra {
+    pub unsafe trait Algebra {}
+
+    pub struct Element<A>(std::marker::PhantomData<A>);
+
+    impl<A: Algebra> Element<A> {
+        pub fn new() -> Self {
+            Element(std::marker::PhantomData)
+        }
+    }
+}
