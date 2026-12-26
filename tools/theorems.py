@@ -7,7 +7,10 @@ A theorem here is the contract of a public function in src/ or of a trait's func
 member (a schema, a model or an invariant) of a trait, an impl or a public type, a public statement in refine/, or a
 statement in specs/ that README.md or docs/what-is-proved.md of BASE names. The scripts that decide what the check accepts (check-spec.sh,
 gen-ethlib.sh and the translator's patches) must also be the same. A theorem's definitions are all that its words lead to in specs/ and refine/. Helper lemmas and private code may
-change or go: the checkers prove the theorems again without them. Prints each difference and exits 1 if there is any.
+change or go: the checkers prove the theorems again without them.
+
+Words alone don't say what they mean, so each theorem and each definition also carries the module that every name in it
+comes from, by its file's imports, or its own file. A definition must stand in the same file. Prints each difference and exits 1 if there is any.
 --list prints the theorems of BASE instead.
 """
 import re
@@ -21,6 +24,26 @@ MODIFIERS = {'pub', 'abbrev', 'data', 'record', 'inline', 'unfoldable'}
 
 def norm(text):
     return re.sub(r'\s+', ' ', re.sub(r'(?m)(^|\s)--(\s.*|)$', ' ', text)).strip()
+
+
+def imports(text):
+    """[(name, where it comes from)] of a file's own `from` and `use` lines, in order: `from M use a, b as c`, `use M as N`."""
+    out = []
+    for m in re.finditer(r'(?m)^(?:pub )?(?:ghost \{ )?(from \S+ use|use) ((?:[^\n]|\n[ \t]+)*)', re.sub(r'(?m)(^|\s)--(\s.*|)$', ' ', text)):
+        source, names = m[1].split()[1:2], re.split(r'\s\}|;', m[2])[0]
+        for item in filter(None, (norm(x) for x in names.split(','))):
+            name, _, alias = item.partition(' as ')
+            out.append((alias or name.rsplit('.', 1)[-1] if not source else alias or name, f'{source[0]}.{name}' if source else name))
+    return out
+
+
+def origins(origin, text):
+    """Which of a file's names occur in a text, each with where it comes from. An operator occurs if all its parts do."""
+    words, found = set(WORD.findall(text)), []
+    for name, sources in origin.items():
+        if name in words or (WORD.fullmatch(name) is None or '◌' in name) and all(part in text for part in name.split('◌')):
+            found.append(f'{name} = {" | ".join(sources)}')
+    return ' ⟨' + ', '.join(sorted(found)) + '⟩'
 
 
 def declarations(text):
@@ -98,14 +121,25 @@ def promises(rel, text):
 def read(root, claimed):
     named, theorems = defaultdict(set), {}
     for path in sorted((root / 'specs').rglob('*.antt')) + sorted((root / 'refine').rglob('*.antt')):
-        rel = path.relative_to(root)
-        for name, public, statement, whole in declarations(path.read_text()):
-            named[name].add(whole)
+        rel, text, origin = path.relative_to(root), path.read_text(), defaultdict(list)
+        for name, source in imports(text):
+            origin[name].append(source)
+        for m in re.finditer(r'(?m)^pub from (\S+) use (.*)$', text):  # what the file hands on under its own name
+            for item in m[2].split(','):
+                named[norm(item).split(' as ')[-1]].add((rel, norm(f'pub from {m[1]} use {item}')))
+        found = list(declarations(text))
+        for name, *_ in found:
+            origin[name].append('here')
+        for name, public, statement, whole in found:
+            named[name].add((rel, whole + origins(origin, whole)))
             if public and (rel.parts[0] == 'refine' or name in claimed):
-                theorems[f'{rel}: {name}'] = statement
+                theorems[f'{rel}: {name}'] = statement + origins(origin, statement)
     for path in sorted((root / 'src').rglob('*.rt')):
-        theorems.update(contracts(path.relative_to(root), path.read_text()))
-        theorems.update(promises(path.relative_to(root), path.read_text()))
+        rel, text, origin = path.relative_to(root), path.read_text(), defaultdict(list)
+        for name, source in imports('\n'.join(l for l in text.splitlines() if re.match(r'(pub )?ghost \{ (from|use) ', l))):
+            origin[name].append(source)
+        for key, words in [*contracts(rel, text), *promises(rel, text)]:
+            theorems[key] = words + origins(origin, words)
     for path in [root / 'tools/check-spec.sh', root / 'tools/gen-ethlib.sh', *sorted((root / 'tools/translator-patches').rglob('*'))]:
         if path.is_file():
             theorems[f'check: {path.relative_to(root)}'] = path.read_text()
@@ -118,7 +152,7 @@ def reached(named, theorems):
         word = stack.pop()
         if word in named and word not in seen:
             seen.add(word)
-            stack += [w for text in named[word] for w in WORD.findall(text)]
+            stack += [w for _, text in named[word] for w in WORD.findall(text)]
     return seen
 
 
@@ -137,9 +171,10 @@ def main():
             bad += 1
             print(f'THEOREM {"changed" if key in cand[1] else "gone"}: {key}')
     for name in sorted(definitions):
-        if not base[0][name] <= cand[0][name]:
+        files = {rel for rel, _ in base[0][name]}  # a second one of that name in the same file would hide the first
+        if base[0][name] != {(rel, text) for rel, text in cand[0][name] if rel in files}:
             bad += 1
-            print(f'DEFINITION changed or gone: {name}')
+            print(f'DEFINITION changed, gone or doubled: {name}')
     print(f'{len(base[1])} theorems and the {len(definitions)} definitions they rest on: {bad} differ')
     sys.exit(bad > 0)
 
