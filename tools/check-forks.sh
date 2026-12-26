@@ -122,6 +122,11 @@ for case in sorted(tests.glob('*/*/ssz_static/*/*/*/serialized.ssz_snappy')):
         root = 'invalid'
     dest = out / f'fixtures/{len(lines)}.ssz'
     dest.write_bytes(raw)
+    # The participation flags of a state, as numbers: what its JSON has to say.
+    if typ == 'BeaconState' and fork not in ('phase0', 'gloas') and root != 'invalid':
+        flags = re.findall(r'^(?:previous|current)_epoch_participation: \[(.*)\]$', (case.parent / 'value.yaml').read_text(), re.M)
+        assert len(flags) == 2, case
+        pathlib.Path(f'{dest}.flags').write_text('\n'.join(flags) + '\n')
     lines.append(f'{preset} {fork} {typ} {dest} {root}')
 if not lines:
     sys.exit('no fork fixtures found')
@@ -246,6 +251,39 @@ fn check_refused(minimal: bool, fork: &str, typ: &str, input: &[u8], line: &str)
     assert!(schema.unpack(input).is_err() && schema.decode(input).is_err(), "schema accepted {line}");
 }
 
+/// A state from Altair to Fulu under `participation_as_numbers`: the same bytes and root, the official numbers in its
+/// JSON, and a view that carries them to Gloas.
+fn check_flags(shipped: &Schema, bytes: &Value, input: &[u8], expected: [u8; 32], flags: &str, line: &str) {
+    let schema = forks::participation_as_numbers(shipped);
+    let value = schema.decode(input).unwrap();
+    assert_eq!(schema.encode(&value).unwrap(), input, "flags encode {line}");
+    assert_eq!(schema.hash_tree_root(&value).unwrap(), expected, "flags root {line}");
+    assert_eq!(schema.unpack(input).unwrap().hash_tree_root(), expected, "flags packed root {line}");
+    let doc = schema.to_json(&value).unwrap();
+    assert!(schema.from_json(&doc).unwrap() == value, "flags read back {line}");
+    let (Json::Object(members), Json::Object(plain)) = (&doc, shipped.to_json(bytes).unwrap()) else { panic!("no object") };
+    let mut official = flags.lines();
+    for (i, member) in members.iter().enumerate() {
+        if i != 15 && i != 16 {
+            assert!(*member == plain[i], "field {i} {line}");
+            continue;
+        }
+        let numbers = official.next().unwrap().split(", ").filter(|n| !n.is_empty());
+        assert!(*member == Json::Array(numbers.map(|n| Json::Text(n.as_bytes().to_vec())).collect()), "flags JSON {line}");
+    }
+    let names = |n: usize| {
+        views::Names::Fields((0..n).map(|i| (format!("f{i}").into_bytes(), views::Names::Leaf)).collect())
+    };
+    let Schema::Container(fields) = &schema else { panic!("no container") };
+    let gloas = Schema::Container((15..17).map(|i| field(forks::gloas_beacon_state(false), i)).collect());
+    let wanted = views::Names::Fields((15..17).map(|i| (format!("f{i}").into_bytes(), views::Names::Leaf)).collect());
+    let carried = views::reencode_view(&schema, &names(fields.len()), input, &gloas, &wanted).unwrap();
+    let Value::Sequence(kept) = gloas.decode(&carried).unwrap() else { panic!("no sequence") };
+    let Value::Sequence(all) = &value else { panic!("no sequence") };
+    assert!(kept[..] == all[15..17], "flags to Gloas {line}");
+    assert!(views::reencode_view(shipped, &names(fields.len()), input, &gloas, &wanted).is_err() || kept.iter().all(|k| *k == Value::Sequence(vec![])));
+}
+
 #[test]
 fn fork_fixtures() {
     let manifest = fs::read_to_string("$work/manifest.txt").unwrap();
@@ -277,6 +315,9 @@ fn fork_fixtures() {
         let value = schema.decode(&input).unwrap_or_else(|e| panic!("decode {line}: {e:?}"));
         assert_eq!(schema.encode(&value).unwrap(), input, "reencode {line}");
         assert_eq!(schema.hash_tree_root(&value).unwrap(), expected, "value root {line}");
+        if typ == "BeaconState" && !matches!(fork, "phase0" | "gloas") {
+            check_flags(&schema, &value, &input, expected, &fs::read_to_string(format!("{path}.flags")).unwrap(), line);
+        }
     }
     println!("validated {count} fork fixtures");
 }

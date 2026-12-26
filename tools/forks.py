@@ -679,7 +679,8 @@ def emit_fork(source, name, builder):
     for ty, s, fields in definitions(fork):
         names = f'\n-- {", ".join(fields)}' if fields and s[0] == 'container' else ''
         spec.append(f'{names}\nabbrev pub {name}_{ty} : Bool → Schema\n{name}_{ty} minimal = {spec_text(s, name)}')
-        rust.append(f'\n#[total]\npub fn {name}_{snake(ty)}(minimal: bool) -> Schema\n'
+        doc = STATE_DOC if ty == 'BeaconState' and name not in ('phase0', 'gloas') else ''
+        rust.append(f'\n{doc}#[total]\npub fn {name}_{snake(ty)}(minimal: bool) -> Schema\n'
                     f'    ensures {{ result ≡ {"specs" if name == "deneb" else "Forks"}.{name}_{ty} minimal }}\n'
                     f'{{\n    {rust_text(s, name)}\n}}')
     return spec, rust
@@ -832,8 +833,10 @@ from package.Rattle.ssz.specs.Expr use Env, lookup'''
 RUST_HEAD = '''#![dialect(Rust)]
 
 ghost { use Rattle.ssz.specs.Forks };
+ghost { use Rattle.ssz.specs.Flags };
 
 use crate::Schema::{self, *};
+use crate::expr::copy_schema;
 
 #[total]
 fn list(item: Schema, limit: usize) -> Schema
@@ -868,7 +871,36 @@ fn progressive(inner: Schema, active: Vec<bool>) -> Schema
     ensures { result ≡ specs.progressive_of inner active }
 {
     Progressive(Box::new(inner), active)
+}
+
+/// The schema of a beacon state with its two epoch participation fields as consensus-specs has them, `List(Uint8, _)`.
+/// It is for the states of Altair to Fulu, under any preset, and for nothing else: it goes by the fields' places, the 16th
+/// and 17th. Those states have `ByteList(_)` there, as EthLib does, which `to_json` writes as hex. Under this schema
+/// `to_json` writes, and `from_json` reads, the list of decimal strings of consensus-specs and the beacon API, and
+/// `views::reencode_view` carries the fields to Gloas. Bytes and roots are the same: refine/Flags.antt proves it. A value has
+/// `Uint8`s in place of `Bytes`, so decode under this schema what you write with it. A state of phase0 or Gloas has no
+/// `ByteList` there, and comes back as it is.
+#[total]
+pub fn participation_as_numbers(state: &Schema) -> Schema
+    ensures { result ≡ Flags.participation_as_numbers state.now }
+{
+    let Container(fields) = state else { return copy_schema(state); };
+    let mut out = Vec::new();
+    let mut rest = fields.as_slice();
+    while !rest.is_empty() {
+        let (field, more) = rest.split_first().unwrap();
+        out.push(match field {
+            ByteList(n) if out.len() == 15 || out.len() == 16 => list(Uint8, *n),
+            _ => copy_schema(field),
+        });
+        rest = more;
+    }
+    Container(out)
 }'''
+
+STATE_DOC = '''/// `to_json` writes the two epoch participation fields as hex, as EthLib has byte lists there: for the numbers of
+/// consensus-specs and the beacon API, use the schema that `participation_as_numbers` makes of this one.
+'''
 
 
 def main():

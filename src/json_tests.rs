@@ -349,3 +349,29 @@ fn a_state_reads_by_name() {
     let doc = named(&fields, &schema.to_json(&value).unwrap());
     assert!(schema.from_named_json(&fields, &doc) == Ok(value));
 }
+
+#[test]
+fn participation_flags_are_numbers() {
+    let numbers = Json::Array(vec![text("0"), text("7")]);
+    for minimal in [false, true] {
+        for state in [forks::altair_beacon_state, forks::bellatrix_beacon_state, forks::capella_beacon_state,
+            forks::deneb_beacon_state, forks::electra_beacon_state, forks::fulu_beacon_state] {
+            let shipped = state(minimal);
+            let schema = forks::participation_as_numbers(&shipped);
+            let (Schema::Container(old), Schema::Container(new)) = (&shipped, &schema) else { panic!() };
+            assert_eq!(old.len(), new.len());
+            for i in [15, 16] {
+                let flags = Value::Sequence(vec![Value::Uint8(0), Value::Uint8(7)]);
+                assert_eq!(new[i].to_json(&flags), Ok(Json::Array(vec![text("0"), text("7")])));
+                assert_eq!(new[i].from_json(&numbers), Ok(flags));
+                assert_eq!(old[i].to_json(&Value::Bytes(vec![0, 7])), Ok(text("0x0007")));
+            }
+            let value = schema.default_value().unwrap();
+            assert_eq!(schema.encode(&value), shipped.encode(&shipped.default_value().unwrap()));
+        }
+        // These two have no such byte lists.
+        for state in [forks::phase0_beacon_state(minimal), forks::gloas_beacon_state(minimal)] {
+            assert!(crate::codec::same_type(&forks::participation_as_numbers(&state), &state));
+        }
+    }
+}

@@ -1,0 +1,253 @@
+-- `forks::participation_as_numbers` changes nothing but the shape of a state's value and its JSON. Its schema
+-- (`participation_as_numbers`, specs/Flags.antt) writes the bytes that the shipped state writes, reads what that reads,
+-- and has its root, with each epoch participation field a list of numbers in place of bytes. So all that Refine.Shipped
+-- says of our states against EthLib's own holds of the bytes and roots here too. `flags_document` says what the new
+-- fields' JSON is.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌↔◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
+from native.List use length
+from Rattle.ssz.specs use Schema, Value, Bytes, ValueBytes, byte_list, list_of, unsigned, container, field, field_count, member_at, child,
+    child_smaller, Children, Valid, fixed, field_widths, widths, write_value, write_parts, write_child, smaller_writes, value_count,
+    write_sequence, read_value, read_parts, read_child, smaller_reads, read_sequence, parse_fields, build_tree, child_nodes, tree_child,
+    smaller_trees, is_none_option, has_none, section_size, slot_size, combine, no_fields, octets, sequence, more_values, empty_values, values
+from Rattle.ssz.specs.Progressive use byte_numbers, byte_numbers_count, child_or
+from Rattle.ssz.specs.Flags use is_flags, as_numbers, number_fields, participation_as_numbers, flag_numbers, number_values, participation_values
+from Rattle.ssz.specs.Json use Doc, json, whole, items, array, text, decimal, more_docs, no_docs
+from Refine.Coverage use byte_list_encodes, byte_list_decodes, byte_list_tree
+from Refine.Decode use Fine, parts_fine
+
+-- ---- one field
+
+abbrev at_field : ℕ → Schema → Schema
+at_field i s = cond (is_flags i) (as_numbers s) s
+
+abbrev in_field : ℕ → Schema → Value → Value
+in_field i s v = cond (is_flags i) (flag_numbers s v) v
+
+abbrev Writes : Schema → Value → Schema → Value → Type 0
+Writes s v t w = (write_value s v).0 → (write_value t w).0 × ((write_value t w).1 ≡ (write_value s v).1)
+
+abbrev Reads : Schema → Schema → List ℕ → Value → Type 0
+Reads s t b w = ((read_value s b).0 ↔ (read_value t b).0) × ((read_value s b).0 → (read_value t b).1 ≡ w)
+
+numbers_write : (s : Schema) (v : Value) → ValueBytes v → Writes s v (as_numbers s) (flag_numbers s v)
+numbers_write (byte_list n) (octets bs) small ok = (byte_list_encodes n bs small).1 ok
+numbers_write (byte_list n) v small ok = absurd (grind)
+numbers_write s v small ok = (ok, refl)
+
+numbers_read : (s : Schema) (b : List ℕ) → Bytes b → length b < 2 ^ 32 → Reads s (as_numbers s) b (flag_numbers s (read_value s b).1)
+numbers_read (byte_list n) b small short =
+    let d = byte_list_decodes n b small short in
+    ((λ ok. (d.1 ok).0, d.2), λ ok. (d.1 ok).1)
+numbers_read s b small short = ((λ ok. ok, λ ok. ok), λ _. refl)
+
+numbers_tree : (s : Schema) (v : Value) → ValueBytes v → (write_value s v).0 →
+    build_tree (as_numbers s) (flag_numbers s v) false [] ≡ build_tree s v false []
+numbers_tree (byte_list n) (octets bs) small ok = byte_list_tree n bs small ok
+numbers_tree (byte_list n) v small ok = absurd (grind)
+numbers_tree s v small ok = refl
+
+field_write : (i : ℕ) (s : Schema) (v : Value) → ValueBytes v → Writes s v (at_field i s) (in_field i s v)
+field_write i s v small = elim (is_flags i) as (λ f. Writes s v (cond f (as_numbers s) s) (cond f (flag_numbers s v) v)) [
+    true ↦ numbers_write s v small | false ↦ λ ok. (ok, refl) ]
+
+field_read : (i : ℕ) (s : Schema) (b : List ℕ) → Bytes b → length b < 2 ^ 32 → Reads s (at_field i s) b (in_field i s (read_value s b).1)
+field_read i s b small short = elim (is_flags i) as (λ f. Reads s (cond f (as_numbers s) s) b (cond f (flag_numbers s (read_value s b).1) (read_value s b).1)) [
+    true ↦ numbers_read s b small short | false ↦ ((λ ok. ok, λ ok. ok), λ _. refl) ]
+
+field_tree : (i : ℕ) (s : Schema) (v : Value) → ValueBytes v → (write_value s v).0 →
+    build_tree (at_field i s) (in_field i s v) false [] ≡ build_tree s v false []
+field_tree i s v small ok = elim (is_flags i) as (λ f. build_tree (cond f (as_numbers s) s) (cond f (flag_numbers s v) v) false [] ≡ build_tree s v false []) [
+    true ↦ numbers_tree s v small ok | false ↦ refl ]
+
+numbers_fixed : (s : Schema) → fixed (as_numbers s) ≡ fixed s
+numbers_fixed (byte_list n) = refl
+numbers_fixed s = refl
+
+numbers_valid : (s : Schema) → Valid s ↔ Valid (as_numbers s)
+numbers_valid (byte_list n) = (λ _. (tt, refl), λ _. tt)
+numbers_valid s = (λ ok. ok, λ ok. ok)
+
+field_fixed : (i : ℕ) (s : Schema) → fixed (at_field i s) ≡ fixed s
+field_fixed i s = elim (is_flags i) as (λ f. fixed (cond f (as_numbers s) s) ≡ fixed s) [ true ↦ numbers_fixed s | false ↦ refl ]
+
+field_valid : (i : ℕ) (s : Schema) → Valid s ↔ Valid (at_field i s)
+field_valid i s = elim (is_flags i) as (λ f. Valid s ↔ Valid (cond f (as_numbers s) s)) [ true ↦ numbers_valid s | false ↦ (λ ok. ok, λ ok. ok) ]
+
+numbers_none : (s : Schema) → is_none_option (as_numbers s) ≡ is_none_option s
+numbers_none (byte_list n) = refl
+numbers_none s = refl
+
+field_none : (i : ℕ) (s : Schema) → is_none_option (at_field i s) ≡ is_none_option s
+field_none i s = elim (is_flags i) as (λ f. is_none_option (cond f (as_numbers s) s) ≡ is_none_option s) [ true ↦ numbers_none s | false ↦ refl ]
+
+-- ---- the container's fields
+
+abbrev told : Schema → Schema
+told ss = container (number_fields 0 ss)
+
+members_from : (j : ℕ) (ss : Schema) (i : ℕ) →
+    member_at (number_fields j ss) i ≡ elim (member_at ss i) [ none ↦ none | some t ↦ some (at_field (i + j) t) ]
+members_from j (field t s ss) zero = let start : j ≡ 0 + j = omega in ap (λ k. some (at_field k s)) start
+members_from j (field t s ss) (suc i) =
+    let shift : i + suc j ≡ suc i + j = omega in
+    members_from (suc j) ss i ∙ ap (λ k. elim (member_at ss i) [ none ↦ none | some t ↦ some (at_field k t) ]) shift
+members_from j ss i = grind
+
+members_hit : (ss : Schema) (i : ℕ) (t : Schema) → child (container ss) i ≡ some t → child (told ss) i ≡ some (at_field i t)
+members_hit ss i t hit =
+    let place : i + 0 ≡ i = omega in
+    members_from 0 ss i ∙ ap (λ o. elim o [ none ↦ none | some t ↦ some (at_field (i + 0) t) ]) hit ∙ ap (λ k. some (at_field k t)) place
+
+members_miss : (ss : Schema) (i : ℕ) → child (container ss) i ≡ none → child (told ss) i ≡ none
+members_miss ss i miss = members_from 0 ss i ∙ ap (λ o. elim o [ none ↦ none | some t ↦ some (at_field (i + 0) t) ]) miss
+
+either : (p : Schema) (i : ℕ) → (child p i ≡ none) ⊎ ((t : Schema) × (child p i ≡ some t))
+either p i = grind
+
+count_same : (j : ℕ) (ss : Schema) → field_count (number_fields j ss) ≡ field_count ss
+count_same j (field t s ss) = ap suc (count_same (suc j) ss)
+count_same j ss = grind
+
+fixed_same : (j : ℕ) (ss : Schema) → fixed (number_fields j ss) ≡ fixed ss
+fixed_same j (field t s ss) = ap₂ combine (field_fixed j s) (fixed_same (suc j) ss)
+fixed_same j ss = refl
+
+section_same : (j : ℕ) (ss : Schema) → section_size (number_fields j ss) ≡ section_size ss
+section_same j (field t s ss) = ap₂ (λ a b. slot_size a + b) (field_fixed j s) (section_same (suc j) ss)
+section_same j ss = refl
+
+none_same : (j : ℕ) (ss : Schema) → has_none (number_fields j ss) ≡ has_none ss
+none_same j (field t s ss) = ap₂ (λ a b. cond a true b) (field_none j s) (none_same (suc j) ss)
+none_same j ss = refl
+
+fields_valid : (j : ℕ) (ss : Schema) → Valid ss ↔ Valid (number_fields j ss)
+fields_valid j (field t s ss) =
+    let a = field_valid j s in let b = fields_valid (suc j) ss in ((λ ok. (a.0 ok.0, b.0 ok.1), λ ok. (a.1 ok.0, b.1 ok.1)))
+fields_valid j ss = (λ ok. ok, λ ok. ok)
+
+empty_same : (j : ℕ) (ss : Schema) → (ss ≢ no_fields) ↔ (number_fields j ss ≢ no_fields)
+empty_same j (field t s ss) = (λ _ e. absurd (grind only (e)), λ _ e. absurd (grind only (e)))
+empty_same j ss = (λ ok. ok, λ ok. ok)
+
+told_valid : (ss : Schema) → Valid (container ss) ↔ Valid (told ss)
+told_valid ss =
+    let e = empty_same 0 ss in let v = fields_valid 0 ss in let c = section_same 0 ss in let h = none_same 0 ss in
+    (λ ok. (e.0 ok.0, v.0 ok.1, rw (c) ok.2, h ∙ ok.3), λ ok. (e.1 ok.0, v.1 ok.1, rw (← c) ok.2, sym h ∙ ok.3))
+
+widths_same : (ss : Schema) (n : ℕ) → field_widths (told ss) n ≡ field_widths (container ss) n
+widths_same ss zero = refl
+widths_same ss (suc n) =
+    let ih = widths_same ss n in
+    elim (either (container ss) n) [
+      inl miss ↦ grind (members_miss ss n miss)
+    | inr found ↦ grind (members_hit ss n found.0 found.1, field_fixed n found.0) ]
+
+children_same : (ss : Schema) (n : ℕ) → Children (container ss) n ↔ Children (told ss) n
+children_same ss zero = (λ _. tt, λ _. tt)
+children_same ss (suc n) =
+    let ih = children_same ss n in
+    elim (either (container ss) n) [
+      inl miss ↦ grind (members_miss ss n miss)
+    | inr found ↦ grind (members_hit ss n found.0 found.1, field_valid n found.0) ]
+
+values_count : (p : Schema) (i : ℕ) (vs : Value) → value_count (number_values p i vs) ≡ value_count vs
+values_count p i (more_values v vs) = ap suc (values_count p (suc i) vs)
+values_count p i vs = grind
+
+parts_write : (ss : Schema) (i : ℕ) (vs : Value) → ValueBytes vs →
+    let p = container ss in let r = write_parts (smaller_writes p) p i vs in
+    let q = write_parts (smaller_writes (told ss)) (told ss) i (number_values p i vs) in
+    r.0 → q.0 × (q.1 ≡ r.1)
+parts_write ss i (more_values v vs) small ok =
+    let p = container ss in let ih = parts_write ss (suc i) vs small.1 in
+    elim (either p i) [
+      inl miss ↦ absurd (grind (miss))
+    | inr found ↦
+        let t = found.0 in let hit = members_hit ss i t found.1 in
+        let w = write_child p t (child_smaller p i t found.1) in
+        let nw = write_child (told ss) (at_field i t) (child_smaller (told ss) i (at_field i t) hit) in
+        let here = field_write i t v small.0 in
+        grind (found.1) ]
+parts_write ss i empty_values small ok = (tt, refl)
+parts_write ss i vs small ok = absurd (grind)
+
+parts_read : (ss : Schema) (i : ℕ) (bs : List (List ℕ)) → Fine bs →
+    let p = container ss in let r = read_parts (smaller_reads p) p i bs in
+    let q = read_parts (smaller_reads (told ss)) (told ss) i bs in
+    (r.0 ↔ q.0) × (r.0 → values q.1 ≡ number_values p i (values r.1))
+parts_read ss i [] fine = ((λ ok. ok, λ ok. ok), λ _. refl)
+parts_read ss i (b ∷ bs) fine =
+    let p = container ss in let ih = parts_read ss (suc i) bs fine.2 in
+    elim (either p i) [
+      inl miss ↦ grind (members_miss ss i miss)
+    | inr found ↦
+        let t = found.0 in let hit = members_hit ss i t found.1 in
+        let w = read_child p t (child_smaller p i t found.1) in
+        let nw = read_child (told ss) (at_field i t) (child_smaller (told ss) i (at_field i t) hit) in
+        let here = field_read i t b fine.0 fine.1 in
+        grind (found.1) ]
+
+nodes_same : (ss : Schema) (i : ℕ) (vs : Value) → ValueBytes vs → (write_parts (smaller_writes (container ss)) (container ss) i vs).0 →
+    child_nodes (smaller_trees (told ss)) (told ss) i (number_values (container ss) i vs) ≡ child_nodes (smaller_trees (container ss)) (container ss) i vs
+nodes_same ss i (more_values v vs) small ok =
+    let p = container ss in
+    elim (either p i) [
+      inl miss ↦ absurd (grind)
+    | inr found ↦
+        let t = found.0 in let hit = members_hit ss i t found.1 in
+        let w = write_child p t (child_smaller p i t found.1) in
+        let nt = tree_child p t (child_smaller p i t found.1) in
+        let nn = tree_child (told ss) (at_field i t) (child_smaller (told ss) i (at_field i t) hit) in
+        let oks : (write_value t v).0 × (write_parts (smaller_writes p) p (suc i) vs).0 = grind (found.1) in
+        let ih = nodes_same ss (suc i) vs small.1 oks.1 in
+        let here = field_tree i t v small.0 oks.0 in
+        grind (found.1) ]
+nodes_same ss i empty_values small ok = refl
+nodes_same ss i vs small ok = absurd (grind)
+
+-- ---- the state
+
+-- What the shipped schema writes, the new one writes, for the value with the same flags.
+pub participation_writes : (ss vs : _) → ValueBytes vs → let s = container ss in let v = sequence vs in
+    (write_value s v).0 →
+    (write_value (participation_as_numbers s) (participation_values s v)).0 ×
+    ((write_value (participation_as_numbers s) (participation_values s v)).1 ≡ (write_value s v).1)
+participation_writes ss vs small ok =
+    let n = value_count vs in
+    let parts = parts_write ss 0 vs small ok.1.0.2 in
+    grind (told_valid ss, fixed_same 0 ss, count_same 0 ss, widths_same ss n, children_same ss n, values_count (container ss) 0 vs)
+
+-- Both read the same inputs, to values with the same flags.
+pub participation_reads : (ss : Schema) (b : List ℕ) → Bytes b → length b < 2 ^ 32 → let s = container ss in
+    ((read_value s b).0 ↔ (read_value (participation_as_numbers s) b).0) ×
+    ((read_value s b).0 → (read_value (participation_as_numbers s) b).1 ≡ participation_values s (read_value s b).1)
+participation_reads ss b small short =
+    let n = field_count ss in
+    let parts = parts_read ss 0 (parse_fields (widths (field_widths (container ss) n)) b) (parts_fine (widths (field_widths (container ss) n)) b small short) in
+    grind (told_valid ss, fixed_same 0 ss, count_same 0 ss, widths_same ss n, children_same ss n)
+
+-- Both have one Merkle tree, so one root.
+pub participation_tree : (ss vs : _) → ValueBytes vs → let s = container ss in let v = sequence vs in (write_value s v).0 →
+    build_tree (participation_as_numbers s) (participation_values s v) false [] ≡ build_tree s v false []
+participation_tree ss vs small ok =
+    grind (nodes_same ss 0 vs small ok.1.0.2, values_count (container ss) 0 vs)
+
+-- The document of a field of numbers is the list of their decimal digits, each as text: the specification's.
+abbrev pub digits_of : List ℕ → Doc
+digits_of [] = no_docs
+digits_of (b ∷ bs) = more_docs (text (decimal b)) (digits_of bs)
+
+numbers_document : (bs : List ℕ) → Bytes bs →
+    (json items (unsigned 1) (byte_numbers bs)).0 × ((json items (unsigned 1) (byte_numbers bs)).1 ≡ digits_of bs)
+numbers_document [] small = (tt, refl)
+numbers_document (b ∷ bs) small = let ih = numbers_document bs small.1 in (((refl, small.0), ih.0), ap (more_docs (text (decimal b))) ih.1)
+
+pub flags_document : (n : ℕ) (bs : List ℕ) → Bytes bs → length bs < suc n →
+    let r = json whole (as_numbers (byte_list n)) (flag_numbers (byte_list n) (octets bs)) in r.0 × (r.1 ≡ array (digits_of bs))
+flags_document n bs small short =
+    let r = numbers_document bs small in ((subst (λ k. k < suc n) (sym (byte_numbers_count bs)) short, r.0), ap array r.1)

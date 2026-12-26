@@ -592,10 +592,19 @@ In detail:
   what `to_json` writes for the value read, `read_write` that every written
   document reads back, and `reads` that EthLib's `valueOf` reads each
   accepted document as our value, again for well-formed types. The reader is stricter than EthLib: it
-  refuses uppercase hex. One mapping isn't the specification's: the epoch
-  participation flags of Altair to Fulu states are byte lists here, as in EthLib,
-  so they are written as hex, where consensus-specs and beacon-APIs have a list of
-  numbers ([issue 8](https://github.com/parithosh/rattle-ssz/issues/8)). Bytes and roots are not affected.
+  refuses uppercase hex.
+- Participation flags in JSON: the shipped states of Altair to Fulu have their two
+  epoch participation fields as byte lists, so `to_json` writes them as hex, where
+  consensus-specs and the beacon API have a list of decimal strings. The default
+  follows EthLib: its `BeaconState` has byte lists there, and the theorems of
+  [refine/Shipped.antt](../refine/Shipped.antt) say that our schemas are
+  EthLib's own types. For the specification's JSON, take the state's schema through
+  `forks::participation_as_numbers`, and decode and call `to_json` or `from_json`
+  with the result. `views::reencode_view` then also carries the two fields to Gloas.
+  [refine/Flags.antt](../refine/Flags.antt) proves that the bytes and the root
+  stay the same (`participation_writes`, `participation_tree`), that both schemas
+  read the same inputs (`participation_reads`), and that a field's document is the
+  list of its numbers (`flags_document`).
 
 Excluded from the translation, by name: EthLib's random-oracle proofs and
 its typed layer. The collision-extraction theorems above return an explicit
