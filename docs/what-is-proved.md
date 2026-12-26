@@ -610,10 +610,8 @@ parentheses, the most `eval` accepts, needs about 0.7 MB of stack, so
 don't load configuration on a thread with less.
 A reader measured more: `hash_tree_root` overflows 512 KiB near 770 levels,
 `decode` overflows 2 MiB on a flat container of about 45,000 fields, and
-`tags::read_size` needs about 1.3 MB for its 2,000 parentheses. `unpack`, and
-so `Schema::hash_tree_root`, takes twice as long for each further level of
-nested one-item vectors: limit those to 20 levels
-([issue 4](https://github.com/parithosh/rattle-ssz/issues/4)).
+`tags::read_size` needs about 1.3 MB for its 2,000 parentheses. Depth costs `unpack`,
+and so `Schema::hash_tree_root`, little time: 200 nested one-item vectors take 0.2 ms.
 
 `decoded_size_not_wire_only` proves why a decoded-size bound must account for
 the schema: arbitrarily many nested singleton containers still encode one

@@ -763,3 +763,27 @@ fn a_value_has_its_root_without_being_encoded() {
     assert_eq!(Schema::ByteList(3).value_root(&bytes(4)), Err(Error::Type));
     assert_eq!(Schema::ByteVector(0).value_root(&bytes(0)), Err(Error::Schema));
 }
+
+#[test]
+fn unpack_checks_nested_one_item_vectors_once() {
+    // Each level that looked at its item twice would double the time: 2^64 looks.
+    for wrap in [|s| Schema::Vector(Box::new(s), 1), |s| Schema::Container(vec![Schema::Vector(Box::new(s), 1)])] {
+        let mut schema = Schema::Bool;
+        for _ in 0..64 { schema = wrap(schema); }
+        for bytes in [&[1][..], &[0], &[2], &[], &[1, 1]] {
+            let read = schema.decode(bytes);
+            match schema.unpack(bytes) {
+                Ok(record) => assert_eq!(record.hash_tree_root(), schema.hash_tree_root(&read.unwrap()).unwrap()),
+                Err(e) => assert_eq!(Err(e), read),
+            }
+        }
+    }
+    // Every item but the first is still checked.
+    let pairs = Schema::Vector(Box::new(Schema::Vector(Box::new(Schema::Bool), 2)), 2);
+    for i in 0..4 {
+        let mut bytes = [1; 4];
+        assert!(pairs.unpack(&bytes).is_ok());
+        bytes[i] = 2;
+        assert_eq!(pairs.unpack(&bytes).err(), Some(Error::Boolean));
+    }
+}
