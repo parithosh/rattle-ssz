@@ -347,7 +347,7 @@ def adoption_page():
 <p>One thing is slower. A walk that writes to every validator takes 289 ns each, against 175.</p>
 <p>The state after the block is byte for byte the same. Lighthouse’s type and store tests pass, and so do its consensus spec tests, on mainnet with real signatures too. On 181,040 test vectors and damaged inputs, both versions gave the same verdict and digest.</p>
 <p>An earlier build of the swap also passes Lighthouse’s network tests, and <a href="network.html">followed two live networks</a>. One beacon_chain test fails with it, because it expects writes to a list to wait before they apply, and ours apply at once.</p>
-<p>A second client builds on it too. Ream needed four lines in its Cargo.toml, and passes the same spec tests as before. The <a href="{GH}/docs/client-swap.md">full report</a> has every number and what we didn’t run.</p>
+<p>A second client builds on it too. Ream needed four lines in its Cargo.toml, and passes the same spec tests as before. A third, SSV’s Anchor, builds with five changed lines and passes all 1,030 of its tests. The <a href="{GH}/docs/client-swap.md">full report</a> has every number and what we didn’t run.</p>
 
 <h2 id="blockers">It has most of what a client asks for</h2>
 <div class="scroll"><table class="t"><tr><th></th><th></th><th></th></tr>{bl}</table></div>

@@ -158,6 +158,14 @@ pass with upstream's crates. The other five need files that I didn't download: f
 The whole run takes 166 s of processor time on rattle-ssz and 335 on upstream's crates. Other builds shared the machine,
 so take that as a rough figure.
 
+## A third client: Anchor
+
+[Anchor](https://github.com/sigp/anchor) (573088f), SSV's client, builds with five `[patch.crates-io]` lines changed and no
+Rust source: the four shims, and `ssz_types` with our patch. Anchor already patches those five crates, so the lines are
+replaced, not added. All 1,030 tests of its workspace pass, and the same 1,030 pass without the swap. One program built both
+ways printed the same 189,200 lines of encodings, roots and refusals for the types that wrap a validator index. We didn't
+run it as a node. Savid found that it didn't build before ([issue 6](https://github.com/parithosh/rattle-ssz/issues/6)).
+
 ## What blocks adoption now
 
 Solved: traits, derives and error types for a client's own structs; cached, shared lists of its own records; Gloas at
