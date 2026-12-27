@@ -120,7 +120,7 @@ def page(fname, title, body, lede=''):
 <title>{esc(title)} · rattle-ssz</title><link rel="icon" type="image/png" href="assets/favicon.png"><link rel="stylesheet" href="assets/stone.css"><style>{CSS}</style></head>
 <body><div class="page"><header class="site"><a class="mark" href="index.html"><img src="assets/logo.png" width="44" height="44" alt="">rattle-ssz</a><nav>{nav}</nav></header>
 {body}
-<footer>rattle-ssz is a formally verified SSZ library written in Rattle. Code: <a href="https://github.com/parithosh/rattle-ssz">github.com/parithosh/rattle-ssz</a>. Apache 2.0. Built from commit {esc(COMMIT)}.</footer>
+<footer>rattle-ssz is a formally verified SSZ library written in Rattle. Code: <a href="https://github.com/parithosh/rattle-ssz">github.com/parithosh/rattle-ssz</a>. Apache 2.0. Benchmarks and proof counts are from commit {esc(COMMIT)}.</footer>
 </div></body></html>"""
 
 # ---------------------------------------------------------------- data
