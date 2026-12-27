@@ -3,18 +3,24 @@
 use crate::{Error, Schema, Value, sha256::pair};
 use std::lang::rust::native::BTreeMap;
 
-ghost { from std.List use map };
+ghost { from std.List use map, reverse };
 ghost { use Rattle.ssz.specs.MerkleNodes as MN };
+ghost { use Rattle.ssz.specs.Chains };
 ghost { use Rattle.ssz.specs.Hashing };
 ghost { use Rattle.ssz.specs.Defaults };
 ghost { use Rattle.ssz.specs.Roots };
+ghost { use Rattle.ssz.specs.Typed };
+ghost { from Prim.Native.Nat use ◌%◌ };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+ghost { from std.Option use some, none };
 
 pub type Root = [u8; 32];
 
 pub struct Node {
-    pub(crate) root: Root,
-    pub(crate) children: Option<Box<(Node, Node)>>,
-    pub(crate) padding_depth: u32,
+    root: Root,
+    children: Option<Box<Kids>>,
+    padding_depth: u32,
     ghost consistent: { specs.Consistent root children padding_depth },
     ghost well: { specs.WellTree (specs.node root children padding_depth) },
 }
@@ -35,11 +41,146 @@ pub struct Proof {
     pub siblings: Vec<Root>,
 }
 
-struct Position<'a> {
+/// A node's two children, or in place of them the chain that has the node on top.
+enum Kids {
+    Pair(Node, Node),
+    Chain(Chain),
+}
+
+impl core::marker::Model for Kids {
+    ghost Value = { specs.Tree × specs.Tree };
+    ghost Pair = { λ left right. (left, right) };
+    ghost Chain = { λ chain. chain };
+    ghost any = { (specs.padded 0, specs.padded 0) };
+}
+
+/// Levels that each have a zero subtree on the right, such as those of a short list with a large limit: `above` of them
+/// over `low`, which sits at depth `base`, and one more on top. Nodes would take 100 bytes a level. This keeps the level's
+/// root alone, in `kept` from the bottom up, for the zeros' roots are in a table.
+struct Chain {
+    low: Node,
+    base: u32,
+    above: u32,
+    kept: Vec<Root>,
+    ghost held: { Chains.Held low base above kept },
+    ghost well: { specs.WellTree low },
+}
+
+impl core::marker::Model for Chain {
+    ghost Value = { specs.Tree × specs.Tree };
+    ghost Chain = { λ low base above kept. (Chains.chain low base above, specs.padded (base + above)) };
+    ghost any = { (specs.padded 0, specs.padded 0) };
+}
+
+/// A subtree, which may have no `Node` of its own: `levels` of a chain over `node`, or zeros of depth `base` without one.
+pub(crate) struct Spot<'a> {
     node: Option<&'a Node>,
-    depth: u32,
-    proof: Proof,
-    ghost matches: { elim node [ Some n ↦ proof.leaf ≡ specs.root n.now | None ↦ proof.leaf ≡ specs.zero_root depth ] },
+    base: u32,
+    levels: u32,
+    kept: &'a [Root],
+    ghost held: { elim node [ Some n ↦ Chains.Held n.now base levels kept.now | None ↦ levels ≡ 0 ] },
+}
+
+impl<'a> core::marker::Model for Spot<'a> {
+    ghost Value = { specs.Tree };
+    ghost Spot = { λ node base levels kept. elim node [ Some n ↦ Chains.chain n.now base levels | None ↦ specs.padded base ] };
+}
+
+impl<'a> Spot<'a> {
+    #[total]
+    pub(crate) fn of(node: &'a Node) -> Spot<'a>
+        ensures { result ≡ node.now }
+    {
+        Spot { node: Some(node), base: 0, levels: 0, kept: &[] }
+    }
+
+    #[total]
+    fn zeros(depth: u32) -> Spot<'a>
+        ensures { result ≡ specs.padded depth }
+    {
+        Spot { node: None, base: depth, levels: 0, kept: &[] }
+    }
+
+    #[total]
+    fn root(&self) -> Root
+        ensures { result ≡ specs.root self.now }
+    {
+        let Some(node) = self.node else { return padding(self.base); };
+        if self.levels == 0 { node.root } else { self.kept[self.levels as usize - 1] }
+    }
+
+    /// The root under another hash, with the roots of zero subtrees in `kept`, as `hashing::zero_with` has them.
+    #[total]
+    pub(crate) fn root_kept<H: crate::hashing::PairHash>(&self, hasher: &H, kept: &mut Vec<Root>) -> Root
+        requires { Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+        ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) self.now) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
+    {
+        let Some(node) = self.node else { return crate::hashing::zero_with(hasher, self.base, kept); };
+        let low = node.root_kept(hasher, kept);
+        climb(low, self.base, self.levels, hasher, kept)
+    }
+
+    /// The left and the right child; none below a leaf.
+    #[total]
+    pub(crate) fn kids(&self) -> Option<(Spot<'a>, Spot<'a>)>
+        ensures { elim result [ Some p ↦ ((i : ℕ) → specs.descend (some self.now) i ≡ some (cond (eqb (i % 2) 0) p.0 p.1)) × (specs.root self.now ≡ specs.pair (specs.root p.0) (specs.root p.1)) | None ↦ (i : ℕ) → specs.descend (some self.now) i ≡ none ] }
+    {
+        let zeros = match self.node {
+            None => self.base,
+            Some(node) if self.levels > 0 => {
+                let above = self.levels - 1;
+                return Some((Spot { node: Some(node), base: self.base, levels: above, kept: self.kept }, Spot::zeros(self.base + above)));
+            }
+            Some(node) => match &node.children {
+                Some(kids) => match &**kids {
+                    Kids::Pair(left, right) => return Some((Spot::of(left), Spot::of(right))),
+                    Kids::Chain(chain) => return Some((
+                        Spot { node: Some(&chain.low), base: chain.base, levels: chain.above, kept: &chain.kept },
+                        Spot::zeros(chain.base + chain.above),
+                    )),
+                },
+                None => node.padding_depth,
+            },
+        };
+        if zeros == 0 { return None; }
+        Some((Spot::zeros(zeros - 1), Spot::zeros(zeros - 1)))
+    }
+}
+
+/// The root of `levels` of a chain over a tree of root `low`, under the hash.
+#[total]
+fn climb<H: crate::hashing::PairHash>(low: Root, base: u32, levels: u32, hasher: &H, kept: &mut Vec<Root>) -> Root
+    requires { (base + levels ≤ 64) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+    ensures { (result ≡ Chains.over (H-PairHash.digest hasher.now) low base levels) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
+{
+    let mut root = low;
+    let mut i = 0;
+    while i < levels {
+        let zeros = crate::hashing::zero_with(hasher, base + i, kept);
+        root = hasher.pair(root, zeros);
+        i += 1;
+    }
+    root
+}
+
+impl Kids {
+    /// The children as two nodes.
+    #[total]
+    fn open(self) -> (Node, Node)
+        ensures { result ≡ self }
+    {
+        match self {
+            Self::Pair(left, right) => (left, right),
+            Self::Chain(chain) => {
+                let Chain { low, base, above, kept } = chain;
+                let right = Node { root: padding(base + above), children: None, padding_depth: base + above };
+                if above == 0 { return (low, right); }
+                let root = Spot { node: Some(&low), base, levels: above, kept: &kept }.root();
+                let chain = Chain { low, base, above: above - 1, kept };
+                (Node { root, children: Some(Box::new(Self::Chain(chain))), padding_depth: 0 }, right)
+            }
+        }
+    }
 }
 
 impl Proof {
@@ -149,11 +290,17 @@ impl Node {
         ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) self.now) × specs.WellTree self.now × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
     {
         match &self.children {
-            Some(kids) => {
-                let left = kids.0.root_kept(hasher, kept);
-                let right = kids.1.root_kept(hasher, kept);
-                hasher.pair(left, right)
-            }
+            Some(kids) => match &**kids {
+                Kids::Pair(left, right) => {
+                    let left = left.root_kept(hasher, kept);
+                    let right = right.root_kept(hasher, kept);
+                    hasher.pair(left, right)
+                }
+                Kids::Chain(chain) => {
+                    let low = chain.low.root_kept(hasher, kept);
+                    climb(low, chain.base, chain.above + 1, hasher, kept)
+                }
+            },
             None => if self.padding_depth == 0 { self.root } else { crate::hashing::zero_with(hasher, self.padding_depth, kept) },
         }
     }
@@ -228,48 +375,24 @@ impl Node {
         ensures { elim result [ Some p ↦ (1 < index) × specs.HasRoot (specs.lookup self.now index) p.leaf × specs.Branch index p.leaf p.siblings (specs.root self.now) × MN.Beside self.now index p.siblings | None ↦ (index < 2) ⊎ specs.Absent self.now index ] }
     {
         if index < 2 { return None; }
-        match self.locate(index) {
-            Some(pos) => Some(pos.proof),
-            None => None,
-        }
+        let mut siblings = Vec::with_capacity(63 - index.leading_zeros() as usize);
+        let Some(at) = self.locate(index, &mut siblings) else { return None; };
+        siblings.reverse();
+        Some(Proof { leaf: at.root(), siblings })
     }
 
-    // Each return adds one low index bit and its sibling to the parent's path.
+    // Each return adds one low index bit and its sibling to the parent's path, which `siblings` has from the top down.
     #[total]
-    fn locate(&self, index: u64) -> Option<Position<'_>>
-        requires { 0 < index }
-        ensures { elim result [ Some p ↦ specs.Present self.now index (elim p.node [ Some n ↦ n.now | None ↦ specs.padded p.depth ]) × specs.Branch index p.proof.leaf p.proof.siblings (specs.root self.now) × MN.Beside self.now index p.proof.siblings | None ↦ specs.Absent self.now index ] }
+    fn locate(&self, index: u64, siblings: &mut Vec<Root>) -> Option<Spot<'_>>
+        requires { (0 < index) × (siblings.old ≡ []) }
+        ensures { elim result [ Some at ↦ specs.Present self.now index at × specs.Branch index (specs.root at) (reverse siblings.new) (specs.root self.now) × MN.Beside self.now index (reverse siblings.new) | None ↦ specs.Absent self.now index ] }
     {
-        if index == 1 {
-            return Some(Position {
-                node: Some(self), depth: 0,
-                proof: Proof { leaf: self.root(), siblings: Vec::new() },
-            });
-        }
-        let Some(parent) = self.locate(index / 2) else { return None; };
-        let mut siblings = parent.proof.siblings;
-        let depth = match parent.node {
-            Some(node) => match &node.children {
-                Some(children) => {
-                    let (child, sibling) = if index % 2 == 0 {
-                        (&children.0, children.1.root())
-                    } else {
-                        (&children.1, children.0.root())
-                    };
-                    siblings.insert(0, sibling);
-                    return Some(Position {
-                        node: Some(child), depth: 0,
-                        proof: Proof { leaf: child.root(), siblings },
-                    });
-                }
-                None => node.padding_depth,
-            },
-            None => parent.depth,
-        };
-        if depth == 0 { return None; }
-        let leaf = padding(depth - 1);
-        siblings.insert(0, leaf);
-        Some(Position { node: None, depth: depth - 1, proof: Proof { leaf, siblings } })
+        if index == 1 { return Some(Spot::of(self)); }
+        let Some(parent) = self.locate(index / 2, siblings) else { return None; };
+        let Some((left, right)) = parent.kids() else { return None; };
+        let (at, sibling) = if index % 2 == 0 { (left, right) } else { (right, left) };
+        siblings.push(sibling.root());
+        Some(at)
     }
 
     #[total]
@@ -289,9 +412,64 @@ impl Node {
     {
         Node {
             root: pair(left.root(), right.root()),
-            children: Some(Box::new((left, right))),
+            children: Some(Box::new(Kids::Pair(left, right))),
             padding_depth: 0,
         }
+    }
+
+    /// `levels` of a chain over a node at depth `base`.
+    #[total]
+    fn chain(low: Node, base: u32, levels: u32) -> Node
+        requires { (0 < levels) × (base + levels ≤ 64) }
+        ensures { result ≡ Chains.chain low base levels }
+    {
+        let mut root = low.root;
+        let mut kept = Vec::with_capacity(levels as usize - 1);
+        let mut i = 0;
+        while i < levels {
+            if i > 0 { kept.push(root); }
+            root = pair(root, padding(base + i));
+            i += 1;
+        }
+        let chain = Chain { low, base, above: levels - 1, kept };
+        Node { root, children: Some(Box::new(Kids::Chain(chain))), padding_depth: 0 }
+    }
+
+    /// Puts `fresh` at the end of a path that follows the top `height` bits of `index` down, and hashes the path again.
+    #[total]
+    pub(crate) fn rehash(&mut self, height: u32, index: u64, fresh: Node)
+        requires { height ≤ 65 }
+        ensures { self.new ≡ Typed.patch height index self.old fresh }
+    {
+        if height == 0 {
+            *self = fresh;
+            return;
+        }
+        if let Some(kids) = &mut self.children {
+            if let Kids::Pair(left, right) = &mut **kids {
+                self.root = Self::rehash_kids(left, right, height, index, fresh);
+                return;
+            }
+        }
+        let Some(kids) = self.children.take() else { return; };
+        let (mut left, mut right) = kids.open();
+        let root = Self::rehash_kids(&mut left, &mut right, height, index, fresh);
+        *self = Node { root, children: Some(Box::new(Kids::Pair(left, right))), padding_depth: 0 };
+    }
+
+    /// `rehash` from a node's children on. Returns the node's root.
+    #[total]
+    fn rehash_kids(left: &mut Node, right: &mut Node, height: u32, index: u64, fresh: Node) -> Root
+        requires { (0 < height) × (height ≤ 65) }
+        ensures { (specs.fork left.new right.new ≡ Typed.patch height index (specs.fork left.old right.old) fresh) × (result ≡ specs.pair (specs.root left.new) (specs.root right.new)) × specs.WellTree left.new × specs.WellTree right.new }
+    {
+        // A list's length mix-in can sit above all 64 index bits.
+        if height == 65 || index < (1u64 << (height - 1)) {
+            left.rehash(height - 1, index, fresh);
+        } else {
+            right.rehash(height - 1, index - (1u64 << (height - 1)), fresh);
+        }
+        pair(left.root(), right.root())
     }
 
     #[total]
@@ -390,6 +568,14 @@ pub(crate) fn padding(depth: u32) -> Root
     pair(child, child)
 }
 
+/// The depth of the smallest tree with this many leaves.
+#[total]
+pub(crate) fn depth_for(leaves: usize) -> u32
+    ensures { (result ≡ specs.depth leaves) × (result ≤ 64) }
+{
+    if leaves <= 1 { 0 } else { 64 - (leaves as u64 - 1).leading_zeros() }
+}
+
 #[total]
 fn balanced(mut nodes: Vec<Node>, depth: u32) -> Node
     requires { (depth ≤ 64) × (length nodes ≤ 2 ^ depth) }
@@ -398,6 +584,9 @@ fn balanced(mut nodes: Vec<Node>, depth: u32) -> Node
     if nodes.is_empty() {
         return Node { root: padding(depth), children: None, padding_depth: depth };
     }
+    let low = depth_for(nodes.len());
+    // A chain of one level saves nothing over two nodes.
+    if low + 1 < depth { return Node::chain(balanced(nodes, low), low, depth - low); }
     if depth == 0 { return nodes.remove(0); }
     let half = 1u64 << (depth - 1);
     let right = if nodes.len() as u64 > half { nodes.split_off(half as usize) } else { Vec::new() };
@@ -409,8 +598,7 @@ fn merkleize(nodes: Vec<Node>, limit: usize) -> Node
     ensures { result ≡ specs.tree_root (specs.depth (specs.capacity limit nodes)) nodes }
 {
     let limit = if nodes.len() > limit { nodes.len() } else { limit };
-    let depth = if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() };
-    balanced(nodes, depth)
+    balanced(nodes, depth_for(limit))
 }
 
 #[total]
@@ -446,7 +634,7 @@ fn chunks(bytes: &[u8]) -> Vec<Node>
     ensures { result ≡ specs.chunk_roots bytes.now }
 {
     let count = chunks_for(bytes.len(), 32);
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(count);
     let mut i = 0;
     while i < count {
         out.push(Node::leaf(chunk_at(bytes, i)));
@@ -523,8 +711,7 @@ fn merkle_root<H: crate::hashing::PairHash>(roots: &[Root], limit: usize, hasher
     ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) (specs.reduce_nodes (Hashing.tips roots.now) limit)) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
 {
     let limit = if roots.len() > limit { roots.len() } else { limit };
-    let depth = if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() };
-    balanced_root(roots, depth, hasher, kept)
+    balanced_root(roots, depth_for(limit), hasher, kept)
 }
 
 #[total]
@@ -571,7 +758,7 @@ fn chunk_roots(bytes: &[u8]) -> Vec<Root>
     ensures { Hashing.tips result ≡ specs.chunk_roots bytes.now }
 {
     let count = chunks_for(bytes.len(), 32);
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(count);
     let mut i = 0;
     while i < count {
         out.push(chunk_at(bytes, i));
@@ -773,7 +960,7 @@ impl Schema {
         requires { Roots.Placed self.now 0 (specs.values items.now) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
         ensures { (Hashing.tips result ≡ Hashing.flat (H-PairHash.digest hasher.now) (specs.child_nodes (specs.smaller_trees self.now) self.now 0 (specs.values items.now))) × (length result ≡ length items.now) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
     {
-        let mut roots = Vec::new();
+        let mut roots = Vec::with_capacity(items.len());
         while !items.is_empty() {
             let (v, rest) = items.split_first().unwrap();
             let field = self.child(roots.len()).unwrap();

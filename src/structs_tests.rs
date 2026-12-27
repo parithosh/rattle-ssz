@@ -507,6 +507,28 @@ fn long_lists_of_tiny_lists_over_chunks() {
 }
 
 #[test]
+fn long_lists_of_tiny_lists_in_a_tree() {
+    let (schema, value, root) = tiny_lists();
+    let tree = schema.tree(&value).unwrap();
+    assert_eq!(tree.root(), root);
+    // Item 3's chunks without its length, nodes 3 and 4 levels down on its left edge, and empty ones beside that edge.
+    let item = schema.generalized_index(&[PathPart::Element(3)]).unwrap() << 1;
+    for index in [2, item, item << 3, item << 4, item << 5 | 1, item << 5 | 16] {
+        assert!(tree.prove(index).unwrap().verify(index, root), "{index}");
+    }
+}
+
+#[test]
+fn long_lists_of_tiny_lists_that_change() {
+    let (schema, value, root) = tiny_lists();
+    let mut rooted = schema.rooted(value).unwrap();
+    rooted.set(32767, Value::Bytes(vec![7])).unwrap();
+    assert_ne!(rooted.root(), root);
+    rooted.set(32767, Value::Bytes(vec![(32767 % 3 == 0) as u8])).unwrap();
+    assert_eq!(rooted.root(), root);
+}
+
+#[test]
 fn long_lists_of_tiny_lists_in_a_union() {
     // A legacy union has no packed form.
     let (list, value, root) = tiny_lists();

@@ -5,10 +5,11 @@
 //! whose roots are `hash_tree_root`'s. The functions here that take a hash are total, neither panicking nor
 //! looping, only when the caller's `PairHash::pair` is: declare it `#[total]`, as `Sha256`'s is.
 
+ghost { from std.List use reverse };
 ghost { use Rattle.ssz.specs.Hashing };
 ghost { use Rattle.ssz.specs.Gindex as G };
 use crate::{MultiProof, Node, Proof, Root};
-use crate::merkle::{put, take_sibling};
+use crate::merkle::{Spot, put, take_sibling};
 use std::lang::rust::native::BTreeMap;
 
 /// A hash of two 32-byte nodes into their parent, such as SHA-256 of their concatenation.
@@ -71,61 +72,30 @@ fn branch_with<H: PairHash>(index: u64, hash: Root, siblings: &[Root], expected:
 
 // ---- Proofs under the hash
 
-/// Where an index sits: its node, or the depth of the zero subtree it is the root of, and the hashes of
-/// its siblings under the hash, from the bottom up.
-struct PositionWith<'a> {
-    node: Option<&'a Node>,
-    depth: u32,
-    siblings: Vec<Root>,
-}
-
+/// Where an index sits. `siblings` gets the hashes of its siblings under the hash, from the top down.
 #[total]
-fn locate_with<'a, H: PairHash>(tree: &'a Node, index: u64, hasher: &H, kept: &mut Vec<Root>) -> Option<PositionWith<'a>>
-    requires { (0 < index) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
-    ensures { let h = H-PairHash.digest hasher.now in elim result [ Some p ↦ let at : specs.Tree = elim p.node [ Some n ↦ n.now | None ↦ specs.padded p.depth ] in specs.Present tree.now index at × Hashing.Branch_with h index (Hashing.root_with h at) p.siblings (Hashing.root_with h tree.now) | None ↦ specs.Absent tree.now index ] × Hashing.Kept (Hashing.zero_with h) kept.new }
+fn locate_with<'a, H: PairHash>(tree: &'a Node, index: u64, siblings: &mut Vec<Root>, hasher: &H, kept: &mut Vec<Root>) -> Option<Spot<'a>>
+    requires { (0 < index) × (siblings.old ≡ []) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+    ensures { let h = H-PairHash.digest hasher.now in elim result [ Some at ↦ specs.Present tree.now index at × Hashing.Branch_with h index (Hashing.root_with h at) (reverse siblings.new) (Hashing.root_with h tree.now) | None ↦ specs.Absent tree.now index ] × Hashing.Kept (Hashing.zero_with h) kept.new }
 {
-    if index == 1 {
-        return Some(PositionWith { node: Some(tree), depth: 0, siblings: Vec::new() });
-    }
-    let Some(parent) = locate_with(tree, index / 2, hasher, kept) else { return None; };
-    let mut siblings = parent.siblings;
-    let depth = match parent.node {
-        Some(node) => match &node.children {
-            Some(children) => {
-                let (child, sibling) = if index % 2 == 0 {
-                    (&children.0, children.1.root_kept(hasher, kept))
-                } else {
-                    (&children.1, children.0.root_kept(hasher, kept))
-                };
-                siblings.insert(0, sibling);
-                return Some(PositionWith { node: Some(child), depth: 0, siblings });
-            }
-            None => node.padding_depth,
-        },
-        None => parent.depth,
-    };
-    if depth == 0 { return None; }
-    siblings.insert(0, zero_with(hasher, depth - 1, kept));
-    Some(PositionWith { node: None, depth: depth - 1, siblings })
+    if index == 1 { return Some(Spot::of(tree)); }
+    let Some(parent) = locate_with(tree, index / 2, siblings, hasher, kept) else { return None; };
+    let Some((left, right)) = parent.kids() else { return None; };
+    let (at, sibling) = if index % 2 == 0 { (left, right) } else { (right, left) };
+    siblings.push(sibling.root_kept(hasher, kept));
+    Some(at)
 }
 
-/// The node at an index, or the depth of the zero subtree it is the root of: `locate_with` without hashing siblings.
+/// The subtree at an index: `locate_with` without hashing siblings.
 #[total]
-fn node_at(tree: &Node, index: u64) -> Option<(Option<&Node>, u32)>
+fn node_at(tree: &Node, index: u64) -> Option<Spot<'_>>
     requires { 0 < index }
-    ensures { elim result [ Some p ↦ specs.Present tree.now index (elim p.0 [ Some n ↦ n.now | None ↦ specs.padded p.1 ]) | None ↦ specs.Absent tree.now index ] }
+    ensures { elim result [ Some p ↦ specs.Present tree.now index p | None ↦ specs.Absent tree.now index ] }
 {
-    if index == 1 { return Some((Some(tree), 0)); }
-    let Some((parent, zeros)) = node_at(tree, index / 2) else { return None; };
-    let depth = match parent {
-        Some(node) => match &node.children {
-            Some(children) => return Some((Some(if index % 2 == 0 { &children.0 } else { &children.1 }), 0)),
-            None => node.padding_depth,
-        },
-        None => zeros,
-    };
-    if depth == 0 { return None; }
-    Some((None, depth - 1))
+    if index == 1 { return Some(Spot::of(tree)); }
+    let Some(parent) = node_at(tree, index / 2) else { return None; };
+    let Some((left, right)) = parent.kids() else { return None; };
+    Some(if index % 2 == 0 { left } else { right })
 }
 
 impl Node {
@@ -137,12 +107,10 @@ impl Node {
     {
         if index < 2 { return None; }
         let mut kept = Vec::new();
-        let Some(pos) = locate_with(self, index, hasher, &mut kept) else { return None; };
-        let leaf = match pos.node {
-            Some(node) => node.root_kept(hasher, &mut kept),
-            None => zero_with(hasher, pos.depth, &mut kept),
-        };
-        Some(Proof { leaf, siblings: pos.siblings })
+        let mut siblings = Vec::with_capacity(63 - index.leading_zeros() as usize);
+        let Some(at) = locate_with(self, index, &mut siblings, hasher, &mut kept) else { return None; };
+        siblings.reverse();
+        Some(Proof { leaf: at.root_kept(hasher, &mut kept), siblings })
     }
 
     /// The root under the hash of the node at generalized index `index`, as `get` gives under SHA-256.
@@ -160,11 +128,8 @@ impl Node {
         ensures { let h = H-PairHash.digest hasher.now in elim result [ Some r ↦ Hashing.RootAt h (specs.lookup self.now index) r | None ↦ (index ≡ 0) ⊎ specs.Absent self.now index ] × Hashing.Kept (Hashing.zero_with h) kept.new }
     {
         if index == 0 { return None; }
-        let Some((node, depth)) = node_at(self, index) else { return None; };
-        Some(match node {
-            Some(node) => node.root_kept(hasher, kept),
-            None => zero_with(hasher, depth, kept),
-        })
+        let Some(at) = node_at(self, index) else { return None; };
+        Some(at.root_kept(hasher, kept))
     }
 }
 

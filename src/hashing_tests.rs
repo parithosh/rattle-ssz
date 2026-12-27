@@ -2,18 +2,10 @@ use super::*;
 use crate::hashing::Sha256;
 use crate::hashing_toy::Swapped;
 
-
-fn swapped_root(node: &Node) -> Root {
-    match &node.children {
-        Some(kids) => crate::pair(swapped_root(&kids.1), swapped_root(&kids.0)),
-        None => {
-            let mut z = if node.padding_depth == 0 { node.root } else { [0; 32] };
-            for _ in 0..node.padding_depth {
-                z = crate::pair(z, z);
-            }
-            z
-        }
-    }
+/// The root at an index and below it, from SHA-256's roots of the leaves.
+fn swapped_root(tree: &Node, index: u64) -> Root {
+    if tree.get(2 * index).is_none() { return tree.get(index).unwrap(); }
+    crate::pair(swapped_root(tree, 2 * index + 1), swapped_root(tree, 2 * index))
 }
 
 #[test]
@@ -43,7 +35,7 @@ fn hash_with_another_hash() {
     ]);
     let tree = schema.tree(&value).unwrap();
     let root = schema.hash_tree_root_with(&value, &Swapped).unwrap();
-    assert_eq!(root, swapped_root(&tree));
+    assert_eq!(root, swapped_root(&tree, 1));
     assert_ne!(root, schema.hash_tree_root(&value).unwrap());
     assert_eq!(schema.hash_tree_root_with(&Value::Uint8(1), &Swapped), Err(Error::Type));
 }
