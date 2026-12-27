@@ -535,31 +535,32 @@ impl ValueDecoder {
         *self = next;
     }
 
-    /// Whether a list or vector that is being filled holds more items than `schema` allows. Then no bytes that may follow make
-    /// a valid frame. `feed` goes on storing items past a limit, as `finish` may get a schema with a larger one: a caller
-    /// with one schema can ask here after each `feed`, and drop the decoder. `StreamDecoder` does so. It costs a step for
-    /// each open part inside another, as the parts that are complete were checked when they ended.
+    /// Whether what came so far is refused already, so that no bytes that may follow make a valid frame: a list, vector or
+    /// byte list holds more than `schema` allows, a complete part was no valid value, an offset can't be right, or a type of
+    /// fixed size has too many bytes, here or in the open part at any depth. `false` promises nothing: a bad fixed-size field
+    /// of a container that also has variable-size ones shows only in `finish`.
+    ///
+    /// `feed` goes on storing after that, as `finish` may get a schema with a larger limit: a caller with one schema can ask
+    /// here after each `feed`, and drop the decoder. `StreamDecoder` does so. It costs a step for each open part inside
+    /// another, as the parts that are complete were checked when they ended.
     #[total]
-    pub fn over_limit(&self, schema: &Schema) -> bool
+    pub fn refused(&self, schema: &Schema) -> bool
         ensures { (result ≡ true) → (bs : List ℕ) → Streaming.Holds schema.now self.now bs → Streaming.Refused schema.now bs }
     {
         match self {
-            ValueDecoder::Whole(_) => return false,
-            ValueDecoder::Items(st) => match schema {
-                Schema::List(_, max) | Schema::Vector(_, max) => return st.count > *max,
-                _ => return false,
-            },
-            ValueDecoder::Fields(st) => return st.over_limit(schema),
+            ValueDecoder::Whole(bytes) => return whole_refused(schema, bytes),
+            ValueDecoder::Items(st) => return st.refused(schema),
+            ValueDecoder::Fields(st) => return st.refused(schema),
             ValueDecoder::Listed(st) => {
                 let Some(vector) = st.vector(schema) else { return false; };
-                return st.fields.over_limit(&vector);
+                return st.fields.refused(&vector);
             }
             ValueDecoder::Inside(inner) => match schema {
-                Schema::Progressive(body, _) => return inner.over_limit(body),
+                Schema::Progressive(body, _) => return inner.refused(body),
                 _ => return false,
             },
             ValueDecoder::Chosen(st) => match schema.option(st.tag) {
-                Ok(option) => return st.inner.over_limit(option),
+                Ok(option) => return st.inner.refused(option),
                 Err(_) => return false,
             },
         }
@@ -577,6 +578,25 @@ impl ValueDecoder {
             ValueDecoder::Inside(inner) => finish_inside(*inner, schema),
             ValueDecoder::Chosen(st) => st.finish(schema),
         }
+    }
+}
+
+/// Whether these first bytes are too many for the type, or start with an offset that its list can't have.
+#[total]
+fn whole_refused(schema: &Schema, bytes: &[u8]) -> bool
+    ensures { (result ≡ true) → Streaming.Refused schema.now bytes.now }
+{
+    if let Ok(Some(w)) = schema.fixed() { return bytes.len() > w; }
+    match schema {
+        Schema::ByteList(max) => bytes.len() > *max,
+        // The last byte may hold no more than the delimiter.
+        Schema::BitList(max) => bytes.len() > *max / 8 + 1,
+        Schema::List(item, max) => {
+            let Ok(None) = item.fixed() else { return false; };
+            let Ok(first) = crate::offset(bytes, 0) else { return false; };
+            first == 0 || first % 4 != 0 || first / 4 > *max
+        }
+        _ => false,
     }
 }
 
@@ -709,6 +729,18 @@ impl ItemsState {
             rest = more;
         }
         Ok(())
+    }
+
+    /// `ValueDecoder::refused` of the items.
+    #[total]
+    fn refused(&self, schema: &Schema) -> bool
+        ensures { (result ≡ true) → (bs : List ℕ) → Streaming.Holds schema.now self.now bs → Streaming.Refused schema.now bs }
+    {
+        if self.bad { return true; }
+        match schema {
+            Schema::List(item, max) | Schema::Vector(item, max) => self.count > *max || (self.filled > 0 && (self.count == *max || self.current.refused(item))),
+            _ => false,
+        }
     }
 
     #[total]
@@ -872,14 +904,17 @@ impl FieldsState {
         Ok(())
     }
 
-    /// `ValueDecoder::over_limit` of the current part.
+    /// `ValueDecoder::refused` of the parts.
     #[total]
-    fn over_limit(&self, schema: &Schema) -> bool
+    fn refused(&self, schema: &Schema) -> bool
         ensures { (result ≡ true) → (bs : List ℕ) → Streaming.Holds schema.now self.now bs → Streaming.Refused schema.now bs }
     {
-        if self.head.len() < self.hs || self.stuck { return false; }
+        if self.head.len() < self.hs { return false; }
+        if self.bad || self.stuck { return true; }
+        // `take_header` looks at the second offset, and `finish` at the first.
+        if self.table.len() > 0 && self.table[0] != self.hs { return true; }
         match schema.child(self.slot) {
-            Ok(field) => self.current.over_limit(field),
+            Ok(field) => self.current.refused(field),
             Err(_) => false,
         }
     }
@@ -1081,33 +1116,58 @@ impl Fed {
 }
 
 /// Decodes one SSZ frame from chunks, without an outer length. `finish` marks the end of the frame.
-/// It holds the decoded parts and what the current part needs, as `ValueDecoder` lists. Every 16 KiB it looks for a list
-/// that holds more items than its limit: from then on it holds nothing and only counts the bytes, as `finish` will refuse
-/// them.
+/// It holds the decoded parts and what the current part needs, as `ValueDecoder` lists. Every 16 KiB, and right
+/// after the most bytes that a list or vector of fixed-size items can have, it asks `ValueDecoder::refused`: once that is
+/// true, it holds nothing and only counts the bytes, as `finish` will refuse them.
 pub struct StreamDecoder<'a> {
     schema: &'a Schema,
     state: Fed,
     inner: Option<ValueDecoder>,
     len: usize,
+    /// How many bytes there are at the next look.
+    look: usize,
     ghost holds: { (state ≡ Streaming.whole (Streaming.fed state)) × (len ≡ length (Streaming.fed state)) × (len < 2 ^ 32) × elim inner [ Some d ↦ Streaming.Holds schema.now d (Streaming.fed state) | None ↦ Streaming.Refused schema.now (Streaming.fed state) ] },
 }
 
-/// How many bytes a stream decoder takes before it looks for a list past its limit.
+/// The most bytes that a stream decoder takes before it looks again whether they are refused.
 const PIECE: usize = 1 << 14;
 
-/// Feeds a chunk in pieces, and gives the decoder up once it finds that no bytes that may follow make a valid frame. It
-/// looks after each piece if `look`.
+/// After how many bytes it looks first: right after the most that a list or vector of fixed-size items can have, if those
+/// are few. Items deep inside others may hold much for each byte.
 #[total]
-fn feed_pieces(decoder: ValueDecoder, schema: &Schema, chunk: &[u8], look: bool) -> Option<ValueDecoder>
+fn first_look(schema: &Schema) -> usize {
+    match schema {
+        Schema::List(item, max) | Schema::Vector(item, max) => match item.fixed() {
+            Ok(Some(w)) => {
+                let most = max.saturating_mul(w);
+                if most < PIECE { most + 1 } else { PIECE }
+            }
+            _ => PIECE,
+        },
+        _ => PIECE,
+    }
+}
+
+/// Feeds a chunk that follows `len` bytes in pieces, and gives the decoder up once it finds that no bytes that may follow
+/// make a valid frame. It looks when there are `look` bytes, and then sets the next look.
+#[total]
+fn feed_pieces(decoder: ValueDecoder, schema: &Schema, chunk: &[u8], len: usize, look: &mut usize) -> Option<ValueDecoder>
+    requires { len + length chunk.now < 2 ^ 32 }
     ensures { (bs : List ℕ) → Streaming.Holds schema.now decoder bs → length bs + length chunk.now < 2 ^ 32 → elim result [ Some d ↦ Streaming.Holds schema.now d (bs ++ chunk.now) | None ↦ Streaming.Refused schema.now (bs ++ chunk.now) ] }
 {
     let mut decoder = decoder;
     let mut rest = chunk;
+    let mut len = len;
     while !rest.is_empty() {
-        let n = if rest.len() < PIECE { rest.len() } else { PIECE };
+        let room = if *look > len { *look - len } else { 1 };
+        let n = if rest.len() < room { rest.len() } else { room };
         let (piece, more) = rest.split_at(n);
         if decoder.feed(schema, piece).is_err() { return None; }
-        if look && decoder.over_limit(schema) { return None; }
+        len += n;
+        if len >= *look {
+            if decoder.refused(schema) { return None; }
+            *look = len.saturating_add(PIECE);
+        }
         rest = more;
     }
     Some(decoder)
@@ -1118,7 +1178,7 @@ impl Schema {
     pub fn stream_decoder(&self) -> StreamDecoder<'_>
         ensures { (result.schema.now ≡ self.now) × Streaming.Holds self.now result.state [] }
     {
-        StreamDecoder { schema: self, state: Fed::new(), inner: Some(ValueDecoder::new(self)), len: 0 }
+        StreamDecoder { schema: self, state: Fed::new(), inner: Some(ValueDecoder::new(self)), len: 0, look: first_look(self) }
     }
 }
 
@@ -1129,10 +1189,8 @@ impl StreamDecoder<'_> {
         ensures { (self.new.schema ≡ self.old.schema) × ((bs : List ℕ) → Streaming.Holds self.old.schema.now self.old.state bs → elim result [ Ok _ ↦ Streaming.Holds self.old.schema.now self.new.state (bs ++ chunk.now) | Err e ↦ (2 ^ 32 ≤ length bs + length chunk.now) × (self.new.state ≡ self.old.state) ]) }
     {
         let len = match add(self.len, chunk.len()) { Ok(n) => n, Err(e) => return Err(e) };
-        // Small chunks fill a piece together before the look.
-        let look = len / PIECE != self.len / PIECE;
         self.inner = match self.inner.take() {
-            Some(decoder) => feed_pieces(decoder, self.schema, chunk, look),
+            Some(decoder) => feed_pieces(decoder, self.schema, chunk, self.len, &mut self.look),
             None => None,
         };
         self.state = self.state.then(chunk);
@@ -1145,7 +1203,7 @@ impl StreamDecoder<'_> {
     pub fn finish(self) -> Result<Value, Error>
         ensures { (bs : List ℕ) → Streaming.Holds self.schema.now self.state bs → let r = specs.read_value self.schema.now bs in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
     {
-        let StreamDecoder { schema, state: _, inner, len: _ } = self;
+        let StreamDecoder { schema, state: _, inner, len: _, look: _ } = self;
         match inner {
             Some(decoder) => decoder.finish(schema),
             None => Err(Error::Length),

@@ -22,7 +22,7 @@ use Rattle.ssz.specs.Streaming as St
 from Rattle.ssz.specs.Streaming use consume, fields_stuck_part, seq_count, fields_stuck, fields_framed_next, fields_final, fields_len, seq_read, fields_ok, parts_values, varok_snoc, varreads_snoc, varreads_length, InlineOk', VarOk, VarReads, field_values, phase_early, phase_late
 from std.Bool use false, true
 from native.List use get_elem?-eq-get_or
-from Rattle.ssz.specs.Streaming use whole, listed as listed_state, option, fed, item_schema, Refused, refused_more, refused_now, fields_over, listed_over, option_over
+from Rattle.ssz.specs.Streaming use whole, listed as listed_state, option, fed, item_schema, Refused, refused_more, refused_now, items_over, items_bad, items_beyond, items_over_inside, fields_over, fields_broken, listed_over, option_over
 from RattleOwnership.Model use number, number_of, listed, unlisted
 from std.List use map
 from std.Path use refl
@@ -1000,7 +1000,7 @@ streaming-impl-ChosenState-finish-returns known = λ bs held.
       | inl way ↦ grind (fin, rr, known.in-Ok-finish.is)
       | inr way ↦ grind (fin, rr, known.in-Ok-finish.is) ]
 
--- ---- StreamDecoder: every byte fed as ghost state, and a decoder that is given up once a list is past its limit
+-- ---- StreamDecoder: every byte fed as ghost state, and a decoder that is given up once its bytes are refused
 
 told_listed : (bs : List ℕ) → map number_of (unlisted (listed (map number bs))) ≡ bs
 told_listed [] = refl
@@ -1013,58 +1013,97 @@ pub streaming-impl-Fed-then-returns {𝓁} : needs.streaming-impl-Fed-then-retur
 streaming-impl-Fed-then-returns known =
     ap (λ p. whole (map number_of (unlisted p))) known.new.ensures.value ∙ ap whole (told_listed (fed known.args.self.now ++ known.args.chunk.now))
 
-pub streaming-impl-FieldsState-over_limit-returns {𝓁} : needs.streaming-impl-FieldsState-over_limit-returns-goal {𝓁}
-streaming-impl-FieldsState-over_limit-returns known = λ yes bs held.
+pub streaming-impl-ItemsState-refused-returns-then-bad {𝓁} : needs.streaming-impl-ItemsState-refused-returns-then-bad-goal {𝓁}
+streaming-impl-ItemsState-refused-returns-then-bad known = λ yes bs held.
+    let st = known.fields_of-self in let s = known.args.schema.now in
+    let mine : Holds s (St.items st.w st.count st.values true st.filled st.current) bs = grind in
+    items_bad s st.w st.count st.values st.filled st.current bs mine
+
+pub streaming-impl-ItemsState-refused-returns {𝓁} : needs.streaming-impl-ItemsState-refused-returns-goal {𝓁}
+streaming-impl-ItemsState-refused-returns known = λ yes bs held.
+    let st = known.fields_of-self in let s = known.args.schema.now in
+    let mine : Holds s (St.items st.w st.count st.values st.bad st.filled st.current) bs = grind in
+    elim known.after-match-schema.branch [
+      | inl way ↦
+        let of : (St.most s ≡ way.after-match-schema-3.max.now) × (item_schema s ≡ way.after-match-schema-3.item.now) =
+            elim way.after-match-schema-3.branch [ inl list ↦ grind | inr vector ↦ grind ] in
+        elim way.after-if-count-max.branch [
+          | inl found ↦ elim found.after-if-count-max-2.branch [
+              | inl over ↦ items_over s st.w st.count st.values st.bad st.filled st.current bs mine (grind (of.0))
+              | inr part ↦ elim part.after-if-count-max-then-filled-gt0.branch [
+                  | inl full ↦ items_beyond s st.w st.count st.values st.bad st.filled st.current bs mine (grind) (grind (of.0))
+                  | inr open_part ↦
+                    items_over_inside s st.w st.count st.values st.bad st.filled st.current bs mine (grind)
+                        (grind (open_part.refused.ensures.value open_part.if-refused.is, of.1)) ] ]
+          | inr fine ↦ absurd (grind) ]
+      | inr way ↦ absurd (grind) ]
+
+pub streaming-impl-FieldsState-refused-returns-then-stuck {𝓁} : needs.streaming-impl-FieldsState-refused-returns-then-stuck-goal {𝓁}
+streaming-impl-FieldsState-refused-returns-then-stuck known = λ yes bs held.
+    let st = known.fields_of-self in let s = known.args.schema.now in
+    let mine : Holds s (fields st.widths st.hs st.head st.table st.values st.bad st.done st.slot st.start st.got st.stuck st.current) bs = grind in
+    fields_broken s st.widths st.hs st.head st.table st.values st.bad st.done st.slot st.start st.got st.stuck st.current bs mine (grind)
+        (elim known.after-if-bad-2.branch [ inl way ↦ inl way.if-bad.is | inr way ↦ inr (inl way.if-stuck.is) ])
+
+pub streaming-impl-FieldsState-refused-returns-then-deref-hs {𝓁} : needs.streaming-impl-FieldsState-refused-returns-then-deref-hs-goal {𝓁}
+streaming-impl-FieldsState-refused-returns-then-deref-hs known = λ yes bs held.
+    let st = known.fields_of-self in let s = known.args.schema.now in
+    let mine : Holds s (fields st.widths st.hs st.head st.table st.values st.bad st.done st.slot st.start st.got st.stuck st.current) bs = grind in
+    fields_broken s st.widths st.hs st.head st.table st.values st.bad st.done st.slot st.start st.got st.stuck st.current bs mine (grind)
+        (inr (inr (λ first. grind (first, known.element-value.is, known.if-deref-hs.is, known.deref.ensures.value, get_elem?-eq-get_or {A = ℕ}))))
+
+pub streaming-impl-FieldsState-refused-returns {𝓁} : needs.streaming-impl-FieldsState-refused-returns-goal {𝓁}
+streaming-impl-FieldsState-refused-returns known = λ yes bs held.
     let st = known.fields_of-self in let s = known.args.schema.now in
     elim known.match-child.branch [
       | inl way ↦
         let t = way.in-Ok.field-0.now in
         let kid : child s st.slot ≡ some t = grind in
-        let over = way.over_limit.ensures.value (grind) in
+        let over = way.refused.ensures.value (grind) in
         let mine : Holds s (fields st.widths st.hs st.head st.table st.values st.bad st.done st.slot st.start st.got false st.current) bs = grind in
         fields_over s st.widths st.hs st.head st.table st.values st.bad st.done st.slot st.start st.got st.current bs t mine (grind) kid (grind (over))
       | inr way ↦ absurd (grind) ]
 
-pub streaming-impl-ValueDecoder-over_limit-returns-in-Listed {𝓁} : needs.streaming-impl-ValueDecoder-over_limit-returns-in-Listed-goal {𝓁}
-streaming-impl-ValueDecoder-over_limit-returns-in-Listed known = λ yes bs held.
+pub streaming-impl-ValueDecoder-refused-returns-in-Listed {𝓁} : needs.streaming-impl-ValueDecoder-refused-returns-in-Listed-goal {𝓁}
+streaming-impl-ValueDecoder-refused-returns-in-Listed known = λ yes bs held.
     let s = known.args.schema.now in let st = known.fields_of-value in
     let mine : Holds s (listed_state st.count st.fields) bs = grind in
     let vector : known.in-Some.field-0 ≡ vector_of (item_schema s) st.count = grind in
-    listed_over s st.count st.fields bs mine (subst (λ v. (c : List ℕ) → Holds v st.fields c → Refused v c) vector (known.over_limit-in-Listed.ensures.value yes))
+    listed_over s st.count st.fields bs mine (subst (λ v. (c : List ℕ) → Holds v st.fields c → Refused v c) vector (known.refused-in-Listed.ensures.value yes))
 
-pub streaming-impl-ValueDecoder-over_limit-returns-in-Ok {𝓁} : needs.streaming-impl-ValueDecoder-over_limit-returns-in-Ok-goal {𝓁}
-streaming-impl-ValueDecoder-over_limit-returns-in-Ok known = λ yes bs held.
+pub streaming-impl-ValueDecoder-refused-returns-in-Ok {𝓁} : needs.streaming-impl-ValueDecoder-refused-returns-in-Ok-goal {𝓁}
+streaming-impl-ValueDecoder-refused-returns-in-Ok known = λ yes bs held.
     let s = known.args.schema.now in let st = known.fields_of-value-2 in let o = known.in-Ok.field-0.now in
     let mine : Holds s (option st.tag st.len st.inner) bs = grind in
     let hit : option_for s st.tag ≡ some o = grind in
-    option_over s o st.tag st.len st.inner bs mine hit (known.over_limit-in-Ok.ensures.value yes)
+    option_over s o st.tag st.len st.inner bs mine hit (known.refused-in-Ok.ensures.value yes)
 
 pub streaming-feed_pieces-loop-rest-init {𝓁} : needs.streaming-feed_pieces-loop-rest-init-goal {𝓁}
 streaming-feed_pieces-loop-rest-init known =
     let c = known.args.chunk.now in let none : length c - length c ≡ 0 = omega in
-    (omega, ap (λ n. drop n c) none, λ bs held short. subst (Holds known.args.schema.now known.args.decoder) (sym (ap (λ n. bs ++ take n c) none ∙ append-nil bs)) held)
+    (omega, ap (λ n. drop n c) none, known.requires, λ bs held short. subst (Holds known.args.schema.now known.args.decoder) (sym (ap (λ n. bs ++ take n c) none ∙ append-nil bs)) held)
 
 pub streaming-feed_pieces-loop-rest-preserved {𝓁} : needs.streaming-feed_pieces-loop-rest-preserved-goal {𝓁}
 streaming-feed_pieces-loop-rest-preserved known =
-    let s = known.args.schema.now in let c = known.args.chunk.now in let rest = known.loop-rest.rest.now in let n = known.if-len-lt16384.n in
+    let s = known.args.schema.now in let c = known.args.chunk.now in let rest = known.loop-rest.rest.now in let n = known.if-len-room.n in
     let inv = known.loop-rest.invariant in let used = length c - length rest in
     let cut = known.split_at-piece.ensures in
     let e = consume c rest n inv.1 inv.0 (grind (cut.fits)) in
-    (grind (e.2, cut.rest), grind (e.1, cut.rest), λ bs held short.
-        let before = inv.2 bs held short in
+    (grind (e.2, cut.rest), grind (e.1, cut.rest), grind (inv.2, cut.rest, cut.fits, length-drop n rest), λ bs held short.
+        let before = inv.3 bs held short in
         let fed' = known.feed.ensures.value (bs ++ take used c) before in
         let after : Holds s known.borrow-feed.new ((bs ++ take used c) ++ take n rest) = grind (fed', cut.front) in
         subst (Holds s known.borrow-feed.new) (append_assoc bs (take used c) (take n rest) ∙ ap (λ x. bs ++ x) (sym e.0) ∙ ap (λ r. bs ++ take (length c - length r) c) (sym cut.rest)) after)
 
-pub streaming-feed_pieces-returns-then-over_limit {𝓁} : needs.streaming-feed_pieces-returns-then-over_limit-goal {𝓁}
-streaming-feed_pieces-returns-then-over_limit known = λ bs held short.
-    let s = known.args.schema.now in let c = known.args.chunk.now in let rest = known.loop-rest.rest.now in let n = known.if-len-lt16384.n in
+pub streaming-feed_pieces-returns-then-refused {𝓁} : needs.streaming-feed_pieces-returns-then-refused-goal {𝓁}
+streaming-feed_pieces-returns-then-refused known = λ bs held short.
+    let s = known.args.schema.now in let c = known.args.chunk.now in let rest = known.loop-rest.rest.now in let n = known.if-len-room.n in
     let inv = known.loop-rest.invariant in let used = length c - length rest in
     let cut = known.split_at-piece.ensures in
-    let before = inv.2 bs held short in
+    let before = inv.3 bs held short in
     let fed' = known.feed.ensures.value (bs ++ take used c) before in
     let after : Holds s known.borrow-feed.new ((bs ++ take used c) ++ take n rest) = grind (fed', cut.front) in
-    let refuse = refused_more s ((bs ++ take used c) ++ take n rest) (drop n rest) (known.over_limit.ensures.value known.if-over_limit.is _ after) in
+    let refuse = refused_more s ((bs ++ take used c) ++ take n rest) (drop n rest) (known.refused.ensures.value known.if-refused.is _ after) in
     let whole' : ((bs ++ take used c) ++ take n rest) ++ drop n rest ≡ bs ++ c =
         append_assoc (bs ++ take used c) (take n rest) (drop n rest) ∙ ap (λ x. (bs ++ take used c) ++ x) (take-append-drop n rest ∙ sym inv.1) ∙
         append_assoc bs (take used c) (drop used c) ∙ ap (λ x. bs ++ x) (take-append-drop used c) in
@@ -1075,7 +1114,7 @@ streaming-feed_pieces-returns known = λ bs held short.
     let c = known.args.chunk.now in
     let done : length known.loop-rest.rest.now ≡ 0 = grind in
     let all : take (length c - length known.loop-rest.rest.now) c ≡ c = take_of_length-le c {i = length c - length known.loop-rest.rest.now} (omega only done) in
-    subst (λ x. Holds known.args.schema.now known.loop-rest.decoder (bs ++ x)) all (known.loop-rest.invariant.2 bs held short)
+    subst (λ x. Holds known.args.schema.now known.loop-rest.decoder (bs ++ x)) all (known.loop-rest.invariant.3 bs held short)
 
 -- What a stream decoder's state holds is what it was fed.
 fed_is : (s : Schema) (st : St.DState) (bs : List ℕ) → st ≡ whole (fed st) → Holds s st bs → fed st ≡ bs

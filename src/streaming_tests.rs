@@ -368,7 +368,7 @@ fn a_list_past_its_limit_is_given_up() {
     assert!(reader.feed(&[1]).is_err());
     assert!(reader.finish().is_err());
 
-    // The open list, inside each kind of type. `over_limit` says so at the first item too many, and not before.
+    // The open list, inside each kind of type. `refused` says so at the first item too many, and not before.
     let inner = || list(3);
     let schemas = [
         (inner(), vec![]),
@@ -389,7 +389,7 @@ fn a_list_past_its_limit_is_given_up() {
                 decoder.feed(&schema, &[*b]).unwrap();
                 reader.feed(&[*b]).unwrap();
             }
-            assert_eq!(decoder.over_limit(&schema), more > 3, "{more} items");
+            assert_eq!(decoder.refused(&schema), more > 3, "{more} items");
             assert_eq!(decoder.finish(&schema).is_ok(), more <= 3);
             let read = schema.decode(&bytes);
             assert_eq!(read.is_ok(), more <= 3);
@@ -400,6 +400,70 @@ fn a_list_past_its_limit_is_given_up() {
     // A decoder that `feed`s on may still finish under a larger limit.
     let mut decoder = ValueDecoder::new(&small);
     decoder.feed(&small, &[7; 9]).unwrap();
-    assert!(decoder.over_limit(&small) && !decoder.over_limit(&list(9)));
+    assert!(decoder.refused(&small) && !decoder.refused(&list(9)));
     assert_eq!(decoder.finish(&list(9)), list(9).decode(&[7; 9]));
+}
+
+#[test]
+fn what_follows_a_refused_part_is_not_kept() {
+    let list = |t, n| Schema::List(Box::new(t), n);
+    let one = |t| Schema::Vector(Box::new(t), 1);
+    let far = || list(Schema::Uint8, 1 << 30);
+    let small = || list(Schema::Uint8, 4);
+    let record = || Schema::Container(vec![Schema::Uint8]);
+    // A type, first bytes, and how many of them it takes to refuse every frame that starts with them.
+    let cases = [
+        // A complete part past its limit, with an open one behind it, at several depths.
+        (Schema::Container(vec![small(), far()]), vec![8, 0, 0, 0, 13, 0, 0, 0, 1, 1, 1, 1, 1], 13),
+        (Schema::Container(vec![Schema::ByteList(4), far()]), vec![8, 0, 0, 0, 13, 0, 0, 0, 1, 1, 1, 1, 1], 13),
+        (Schema::Container(vec![Schema::BitList(9), far()]), vec![8, 0, 0, 0, 10, 0, 0, 0, 1, 4, 1], 10),
+        (list(list(small(), 2), 1), vec![4, 0, 0, 0, 8, 0, 0, 0, 13, 0, 0, 0, 1, 1, 1, 1, 1], 17),
+        (Schema::Union(vec![(1, Schema::Progressive(Box::new(Schema::Container(vec![small(), far()])), vec![]))]),
+            vec![1, 8, 0, 0, 0, 13, 0, 0, 0, 1, 1, 1, 1, 1], 14),
+        // A bad item of a fixed size, also inside one that is not complete.
+        (list(Schema::Bool, 1 << 30), vec![1, 0, 2, 1], 3),
+        (list(Schema::Vector(Box::new(Schema::Bool), 1 << 20), 9), vec![1, 0, 2, 1], 3),
+        (Schema::Container(vec![list(Schema::Bool, 9)]), vec![4, 0, 0, 0, 1, 2], 6),
+        // Offsets: the first is not the header's size, one runs backwards, the count is past the limit or has a rest.
+        (Schema::Container(vec![small(), far()]), vec![9, 0, 0, 0, 13, 0, 0, 0, 1], 8),
+        (Schema::Container(vec![small(), far()]), vec![8, 0, 0, 0, 7, 0, 0, 0, 1], 8),
+        (Schema::Container(vec![small(), small(), far()]), vec![12, 0, 0, 0, 14, 0, 0, 0, 13, 0, 0, 0, 1, 1], 14),
+        (list(small(), 2), vec![12, 0, 0, 0, 12], 4),
+        (list(small(), 2), vec![6, 0, 0, 0, 12], 4),
+        (list(small(), 2), vec![0, 0, 0, 0, 12], 4),
+        // Too many bytes for the type.
+        (record(), vec![1, 1, 1], 2),
+        (one(one(record())), vec![1, 1, 1], 2),
+        (one(Schema::Vector(Box::new(Schema::Uint8), 2)), vec![1; 5], 3),
+        (list(Schema::Uint16, 2), vec![1; 6], 5),
+        (Schema::ByteList(4), vec![1; 6], 5),
+        (Schema::BitList(16), vec![1; 5], 4),
+        (Schema::BitList(15), vec![1; 5], 3),
+    ];
+    for (schema, bytes, at) in &cases {
+        let mut decoder = ValueDecoder::new(schema);
+        for n in 1..=bytes.len() {
+            decoder.feed(schema, &bytes[n - 1..n]).unwrap();
+            assert_eq!(decoder.refused(schema), n >= *at, "{bytes:?}, {n} of them");
+        }
+        assert!(decoder.finish(schema).is_err() && schema.decode(bytes).is_err(), "{bytes:?}");
+        // Kept, 64 MiB of items would take 3 GB.
+        let mut reader = schema.stream_decoder();
+        reader.feed(bytes).unwrap();
+        let chunk = vec![1; 1 << 20];
+        let start = std::time::Instant::now();
+        for _ in 0..64 { reader.feed(&chunk).unwrap(); }
+        assert!(start.elapsed().as_millis() < 500, "{bytes:?}: {:?}", start.elapsed());
+        assert!(reader.finish().is_err());
+    }
+
+    // Each byte is an item inside 100 others: the decoder looks as soon as there is one too many.
+    let deep = |n| (0..n).fold(record(), |t, _| one(t));
+    let start = std::time::Instant::now();
+    for deep in [deep(100), list(deep(99), 4), Schema::Vector(Box::new(deep(99)), 4)] {
+        let mut reader = deep.stream_decoder();
+        reader.feed(&vec![1; 1 << 16]).unwrap();
+        assert!(reader.finish().is_err());
+    }
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
