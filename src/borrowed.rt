@@ -11,7 +11,7 @@
 
 use crate::{Error, Schema};
 use core::marker::PhantomData;
-use crate::packed::hash::{Plan, Ref, finish, start};
+use crate::packed::hash::{Plan, Ref, finish, part, start};
 use crate::structs::{Bitlist, Bitvector, Fixed, plan_bytelist, progressive_plan_bytelist};
 
 pub mod phase0;
@@ -29,7 +29,7 @@ ghost { from native.Bool use eqb };
 ghost { use Rattle.ssz.specs.Borrowed };
 ghost { from Rattle.ssz.types use Error };
 ghost { use Rattle.ssz.specs.StructsList };
-ghost { from native.List use get_or, get_elem?, replicate };
+ghost { from native.List use get_or, get_elem?, replicate, drop };
 ghost { use Rattle.ssz.specs.Structs };
 ghost { use Rattle.ssz.specs.BorrowedRoot };
 
@@ -646,10 +646,32 @@ impl<'a, T: Kind, const S: usize, const L: usize> List<'a, T, S, L> {
     {
         let mut refs = Vec::with_capacity(n);
         let mut i: usize = 0;
+        let since = Plan::size(plan);
         while i < n {
+            if plan.crowded(since) { return self.plan_parts(i, n, plan, refs); }
             let r = T::plan_at(self.item(i, n), self.minimal, plan);
             refs.push(r);
             i += 1;
+        }
+        refs
+    }
+
+    // The rest of `plan_items`, from item `i` on: a plan to every few items, for their roots alone.
+    #[total]
+    fn plan_parts(&self, mut i: usize, n: usize, plan: &mut Plan, mut refs: Vec<Ref>) -> Vec<Ref>
+        requires { specs.Sound plan.old × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs ts) }
+        requires { (i ≤ n) × (n ≡ Borrowed.item_count (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1) }
+        ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs ts → Structs.Grown plan.old plan.new result (ts ++ StructsList.uniform_trees (T-Kind.schema self.now.minimal) (drop i (BorrowedRoot.seq_items (specs.read_value (specs.list_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1))) }
+    {
+        while i < n {
+            let mut some = part();
+            let mut roots = Vec::new();
+            while i < n && (roots.is_empty() || !some.crowded(0)) {
+                let r = T::plan_at(self.item(i, n), self.minimal, &mut some);
+                roots.push(r);
+                i += 1;
+            }
+            plan.absorb(some, &roots, &mut refs);
         }
         refs
     }
@@ -871,10 +893,32 @@ impl<'a, T: Kind, const S: usize, const L: usize> Vector<'a, T, S, L> {
     {
         let mut refs = Vec::with_capacity(n);
         let mut i: usize = 0;
+        let since = Plan::size(plan);
         while i < n {
+            if plan.crowded(since) { return self.plan_parts(i, n, plan, refs); }
             let r = T::plan_at(self.item(i, n), self.minimal, plan);
             refs.push(r);
             i += 1;
+        }
+        refs
+    }
+
+    // The rest of `plan_items`, from item `i` on: a plan to every few items, for their roots alone.
+    #[total]
+    fn plan_parts(&self, mut i: usize, n: usize, plan: &mut Plan, mut refs: Vec<Ref>) -> Vec<Ref>
+        requires { specs.Sound plan.old × ((ts : List specs.Tree) × specs.Forest (specs.table plan.old) refs ts) }
+        requires { (i ≤ n) × (n ≡ Borrowed.item_count (specs.read_value (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1) }
+        ensures { (ts : List specs.Tree) → specs.Forest (specs.table plan.old) refs ts → Structs.Grown plan.old plan.new result (ts ++ StructsList.uniform_trees (T-Kind.schema self.now.minimal) (drop i (BorrowedRoot.seq_items (specs.read_value (specs.vector_of (T-Kind.schema self.now.minimal) (cond self.now.minimal S L)) self.now.bytes.now).1))) }
+    {
+        while i < n {
+            let mut some = part();
+            let mut roots = Vec::new();
+            while i < n && (roots.is_empty() || !some.crowded(0)) {
+                let r = T::plan_at(self.item(i, n), self.minimal, &mut some);
+                roots.push(r);
+                i += 1;
+            }
+            plan.absorb(some, &roots, &mut refs);
         }
         refs
     }

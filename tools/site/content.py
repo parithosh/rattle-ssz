@@ -256,7 +256,7 @@ def proofs_page():
 </div>"""
 
 LIMITS = [
-    ('It has known problems.', 'A reader reported eight, and seven are fixed. Hashing a borrowed view still takes far more memory than it should on hostile input. Its roots are right. <a href="https://github.com/parithosh/rattle-ssz/issues">The list</a>'),
+    ('Outsiders have only begun to test it.', 'The first reader who did reported eight problems, most of them time or memory on hostile input. All eight are fixed. <a href="https://github.com/parithosh/rattle-ssz/issues">The list</a>'),
     ('No client ships it.', 'It is days old.'),
     ('You trust what checks it.', 'Rattle’s checker and its model of the CPU, the translator from Lean, and EthLib’s reading of the specification. <a href="proofs.html#trust">The full list</a>'),
     ('An ordinary Rust build isn’t a proved build.', 'rustc can’t check our proofs, and the crate picks its SHA-256 code at run time from code that is tested, not proved.'),
@@ -359,7 +359,7 @@ def adoption_page():
 <p>Light clients and bridges that verify Merkle proofs, and anything that decodes bytes from strangers.</p>
 
 <h2 id="fuzzing">Fuzzing found no wrong answers</h2>
-<p>Proofs don’t cover speed, memory or stack use, so that is where we aimed the fuzzers. They found seven problems and no wrong answer. All were about speed, memory or stack use: a streamed block with 65,536 empty transactions took 4.3 seconds and now takes 15 ms, and hashing 262,144 tiny transactions took over 600 MB and now takes 60 to 90 MB, except through a borrowed view, which still takes over 400. Six are fixed. The seventh, a crash on a schema nested tens of thousands of levels deep, is documented.</p>
+<p>Proofs don’t cover speed, memory or stack use, so that is where we aimed the fuzzers. They found seven problems and no wrong answer. All were about speed, memory or stack use: a streamed block with 65,536 empty transactions took 4.3 seconds and now takes 15 ms, and hashing 262,144 tiny transactions took over 600 MB and now takes 60 to 90 MB. Six are fixed. The seventh, a crash on a schema nested tens of thousands of levels deep, is documented.</p>
 <p>On 23 and 24 December we fuzzed the newest parts: presets, hashing on several threads, the older forks and the faster block code. That took over eight million runs on our own machines and nearly nine hours on a fuzzing service, with no wrong answer and no crash. On about 7,000 damaged inputs, the new code gives the same errors as the old.</p>
 <p>To test the fuzzers, we planted about 90 bugs. They still miss two that we made to be hard. One gives a wrong hash only when eight bytes equal one chosen number. The other refuses a list only when its five offsets stand in one exact relation. The proof doesn’t depend on luck like that.</p>"""
 
