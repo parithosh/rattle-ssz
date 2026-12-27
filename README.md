@@ -81,7 +81,7 @@ On a server CPU with AVX-512, against [libssz](https://github.com/lambdaclass/li
 
 **What you still trust.** Rattle: its checker with native arithmetic, its front end, and its models of x86 and Linux. The Lean translator, with [our patches](tools/translator-patches). Three axioms of classical mathematics, used only in the link to EthLib. Rattle's authors expect its logic to be consistent with them, but nobody has proved it. And EthLib itself, as the reading of the English specification. No proof covers speed, stack depth or memory use.
 
-**Known problems** are in the [issues](https://github.com/parithosh/rattle-ssz/issues).
+**Known problems** are in the [issues](https://github.com/parithosh/rattle-ssz/issues), and the inputs that take more time or memory than they should in [docs/what-is-proved.md](docs/what-is-proved.md#known-costs).
 
 ## Check it yourself
 

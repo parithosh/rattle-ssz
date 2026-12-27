@@ -684,6 +684,32 @@ A Rattle crate that depends on this one needs `logic = "@rattle//compiler:front_
 in its rule, as [bench/BUILD.bazel](../bench/BUILD.bazel) has. That is the logic that the
 thread pool is proved in, and a crate shares it with those above it.
 
+## Known costs
+
+No proof covers time or memory. A fuzz target gives every public function a budget for both, relative to its input, and
+these went over it on 26 December 2026. None gives a wrong result. Decoding, encoding and hashing the native structs of
+blocks and states stayed within budget.
+
+Bytes or values from a stranger can cause these under an ordinary schema:
+
+- `StreamDecoder` stores what follows a bad fixed-size field, such as a `bool` of 2, in a container that also has
+  variable-size fields. 4 MB of small numbers after it take about 200 MB, and `finish` refuses. The same bytes after a
+  good field take more, so a limit on the length of a stream bounds both.
+- Lists of many tiny lists take about 2.5 KB an item in `value_root`, `tree`, `hash_tree_root_with`,
+  `hash_tree_root_chunked` and `Rooted::set`. `hash_tree_root` and `unpack` don't.
+- JSON takes about 0.3 ms for each `uint256`, and 0.6 s for one number of 262,144 digits.
+- `ValueEncoder` takes 0.6 s for a bit list of 1 MiB when it is written 1 KiB at a time.
+
+These need an unusual schema, or thousands of names:
+
+- Compatible unions or one-item vectors, nested many levels deep, in `unpack`, `StreamDecoder` and the roots of values.
+- Records of one byte, and progressive containers with 256 places, in the roots of values and packed records.
+- `project_view` and `project_strict` build the default of a missing field before they refuse.
+- `from_named_json`, `project_view`, `reencode_view`, `eval`, `read_size` and `config_value` take quadratic time in the
+  number of fields or names.
+
+Limit the length of the input, and don't take schemas, presets or field names from strangers.
+
 ## Platforms
 
 A proved binary runs on x86-64 Linux only, which is Rattle's one target. The
