@@ -6,6 +6,7 @@ from std.Option use Option, some, none
 from std.Path use ◌≡◌, refl, ap, ap₂, sym, ◌∙◌, subst
 from std.Bool use Bool, true, false
 from native.List use length
+from package.Rattle.ssz.specs use NativeSchema, FieldsOnly, native_child, native_option, selected_smaller
 from package.Rattle.ssz.specs use Schema, Value, more_values, empty_values, vector_of, list_of, sequence, values, write_value, write_child, smaller_writes, write_parts,
     write_sequence, Writer, schema_size, child, fixed, value_count, payload, serialize_fields, header, head_size, widths, field_widths,
     fixed_slots, fixed_empty, homogeneous, repeated, basic
@@ -283,3 +284,71 @@ pub fields_counted : (ss : Schema) (vs : Value) → fits_fields ss vs ≡ true �
 fields_counted no_fields empty_values fit = refl
 fields_counted (field t s rest) (more_values v vs) fit = ap suc (fields_counted rest vs (both_true (fits s v) (fits_fields rest vs) fit).1)
 fields_counted ss vs fit = absurd (grind (fit))
+
+-- ---- a value that `write_value` accepts fits its type, so what holds of a value that fits holds of it
+
+abbrev pub Fitting : Schema → Type 0
+Fitting s = NativeSchema s → (v : Value) → (write_value s v).0 → fits s v ≡ true
+
+parts_fit : (p e : Schema) → schema_size e < schema_size p → ((v : Value) → (write_value e v).0 → fits e v ≡ true) → (i : ℕ) (vs : Value) →
+    ((j : ℕ) → j < i + value_count vs → child p j ≡ some e) → (write_parts (smaller_writes p) p i vs).0 → every (fits e) vs ≡ true
+parts_fit p e lt ih i empty_values all ok = refl
+parts_fit p e lt ih i (more_values v vs) all ok =
+    let both = subst (λ r. r.0) (parts_next (smaller_writes p) p e i v vs (all i omega)) ok in
+    let head = ih v (subst (λ f. (f v).0) (write_child p e lt) both.0) in
+    ap₂ (λ a b. a && b) head (parts_fit p e lt ih (suc i) vs (λ j lt. all j (omega only lt)) both.1)
+parts_fit p e lt ih i vs all ok = absurd (grind (ok))
+
+fields_fit : (p ss : Schema) → FieldsOnly ss → ((j : ℕ) (s : Schema) → member_at ss j ≡ some s → (schema_size s < schema_size p) × ((v : Value) → (write_value s v).0 → fits s v ≡ true)) →
+    (i : ℕ) (vs : Value) → ((j : ℕ) → child p (i + j) ≡ member_at ss j) → (write_parts (smaller_writes p) p i vs).0 → value_count vs ≡ field_count ss → fits_fields ss vs ≡ true
+fields_fit p no_fields only ih i empty_values link ok same = refl
+fields_fit p (field t s rest) only ih i (more_values v vs) link ok same =
+    let here : child p i ≡ some s = (let e : i ≡ i + 0 = omega in ap (child p) e) ∙ link 0 in
+    let both = subst (λ r. r.0) (parts_next (smaller_writes p) p s i v vs here) ok in
+    let mine = ih 0 s refl in
+    let head = mine.1 v (subst (λ f. (f v).0) (write_child p s mine.0) both.0) in
+    ap₂ (λ a b. a && b) head (fields_fit p rest only (λ j. ih (suc j)) (suc i) vs
+        (λ j. (let e : suc i + j ≡ i + suc j = omega in ap (child p) e) ∙ link (suc j)) both.1 (omega only same))
+fields_fit p ss only ih i vs link ok same = absurd (grind (only, ok, same))
+
+fitting_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Fitting s) → Fitting p
+fitting_step (progressive_of s m) ih native v ok =
+    ih s omega native v (subst (λ f. (f v).0) (write_child (progressive_of s m) s omega) ok.1)
+fitting_step (vector_of e n) ih native (sequence vs) ok =
+    let p = vector_of e n in
+    let count : value_count vs ≡ n = ok.1.0.0 in
+    let all = parts_fit p e omega (ih e omega native.1) 0 vs (λ j lt. grind (lt, count)) ok.1.0.2 in
+    grind (all, count)
+fitting_step (list_of e n) ih native (sequence vs) ok =
+    let p = list_of e n in
+    let count : value_count vs < suc n = ok.1.0.0 in
+    let all = parts_fit p e omega (ih e omega native.1) 0 vs (λ j lt. grind (lt, count)) ok.1.0.2 in
+    grind (all, count)
+fitting_step (container ss) ih native (sequence vs) ok =
+    let p = container ss in
+    fields_fit p ss native.0 (λ j s hit. let lt = child_smaller p j s hit in (lt, ih s lt (native_child p j s native hit).1))
+        0 vs (λ j. let e : 0 + j ≡ j = omega in ap (member_at ss) e) ok.1.0.2 ok.1.0.0
+fitting_step (union_of ss) ih native (selected tag v) ok = elim (select ss tag) as (λ o. select ss tag ≡ o → fits_option ss tag v ≡ true) [
+  | none ↦ λ e. absurd (grind (e, ok))
+  | some s ↦ λ e.
+      let lt : schema_size s < schema_size (union_of ss) = omega only (selected_smaller ss tag s e) in
+      let wrote : (smaller_writes (union_of ss) s v).0 = grind (e, ok) in
+      option_fits ss tag v ∙ ap (λ o. elim o as (λ _. Bool) [ none ↦ false | some t ↦ fits t v ]) e
+          ∙ ih s lt (native_option ss tag s native e) v (subst (λ f. (f v).0) (write_child (union_of ss) s lt) wrote)
+  ] refl
+fitting_step (compatible_union ss) ih native (compat_selected tag v) ok = elim (select ss tag) as (λ o. select ss tag ≡ o → fits_option ss tag v ≡ true) [
+  | none ↦ λ e. absurd (grind (e, ok))
+  | some s ↦ λ e.
+      let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s e) in
+      let wrote : (smaller_writes (compatible_union ss) s v).0 = grind (e, ok) in
+      option_fits ss tag v ∙ ap (λ o. elim o as (λ _. Bool) [ none ↦ false | some t ↦ fits t v ]) e
+          ∙ ih s lt (native_option ss tag s native e) v (subst (λ f. (f v).0) (write_child (compatible_union ss) s lt) wrote)
+  ] refl
+fitting_step p ih native v ok = grind (ok)
+
+fitting_below : (n : ℕ) (s : Schema) → schema_size s < n → Fitting s
+fitting_below zero s bad = absurd (omega only bad)
+fitting_below (suc n) s lt = fitting_step s (λ t smaller. fitting_below n t (omega only (lt, smaller)))
+
+pub written_fits : (s : Schema) → Fitting s
+written_fits s = fitting_below (suc (schema_size s)) s omega

@@ -6,8 +6,11 @@
 //! caller's hash is.
 
 ghost { use Rattle.ssz.specs.Chunked };
+ghost { use Rattle.ssz.specs.Defaults };
 ghost { use Rattle.ssz.specs.Hashing };
+ghost { use Rattle.ssz.specs.Roots };
 use crate::expr::copy_bytes;
+use crate::merkle::{basic_bytes, run};
 use crate::{Error, Schema, Value, append_bytes, encode_uint64};
 
 /// A hash of two chunks into their parent, one chunk again. A chunk is 32 to 65,536 bytes, so that it holds any basic value.
@@ -20,24 +23,6 @@ pub trait ChunkHash {
 
     fn pair(&self, left: &[u8], right: &[u8]) -> Vec<u8>
         ensures { result ≡ digest self.now left.now right.now };
-}
-
-/// A node: a chunk, a zero subtree of depth `zeros`, or two children. No hashes are kept.
-struct Knot {
-    chunk: Vec<u8>,
-    children: Option<Box<(Knot, Knot)>>,
-    zeros: u32,
-}
-
-impl Drop for Knot {
-    #[total]
-    fn drop(&mut self);
-}
-
-impl core::marker::Model for Knot {
-    ghost Value = { specs.Tree };
-    ghost Knot = { λ chunk children zeros. specs.node chunk children zeros };
-    ghost any = { specs.padded 0 };
 }
 
 #[total]
@@ -57,32 +42,12 @@ fn fill(part: &[u8], chunk: usize) -> Vec<u8>
     out
 }
 
+/// The chunk that holds a list's length or a union's selector.
 #[total]
-fn leaf(chunk: Vec<u8>) -> Knot
-    ensures { result ≡ specs.tip chunk 0 }
+fn number(n: usize, chunk: usize) -> Vec<u8>
+    ensures { result ≡ Chunked.fill chunk (specs.little_endian 8 n) }
 {
-    Knot { chunk, children: None, zeros: 0 }
-}
-
-#[total]
-fn empty(chunk: usize, depth: u32) -> Knot
-    ensures { result ≡ Chunked.empty chunk depth }
-{
-    Knot { chunk: zeros(chunk), children: None, zeros: depth }
-}
-
-#[total]
-fn join(left: Knot, right: Knot) -> Knot
-    ensures { result ≡ specs.fork left right }
-{
-    Knot { chunk: Vec::new(), children: Some(Box::new((left, right))), zeros: 0 }
-}
-
-#[total]
-fn mix(tree: Knot, n: usize, chunk: usize) -> Knot
-    ensures { result ≡ Chunked.mix chunk tree n }
-{
-    join(tree, leaf(fill(&encode_uint64(n as u64), chunk)))
+    fill(&encode_uint64(n as u64), chunk)
 }
 
 #[total]
@@ -93,11 +58,11 @@ fn count(n: usize, per: usize) -> usize
     n / per + (n % per != 0) as usize
 }
 
-/// The leaves of `bytes`, `stride` of them to a chunk.
+/// The chunks of `bytes`, `stride` of them to a chunk.
 #[total]
-fn leaves(bytes: &[u8], stride: usize, chunk: usize) -> Vec<Knot>
+fn rows(bytes: &[u8], stride: usize, chunk: usize) -> Vec<Vec<u8>>
     requires { 0 < stride }
-    ensures { result ≡ Chunked.leaves chunk stride bytes.now }
+    ensures { Hashing.tips result ≡ Chunked.leaves chunk stride bytes.now }
 {
     let total = count(bytes.len(), stride);
     let mut out = Vec::new();
@@ -105,69 +70,11 @@ fn leaves(bytes: &[u8], stride: usize, chunk: usize) -> Vec<Knot>
     let mut rest = bytes;
     while i < total {
         let (part, more) = if rest.len() > stride { rest.split_at(stride) } else { rest.split_at(rest.len()) };
-        out.push(leaf(fill(part, chunk)));
+        out.push(fill(part, chunk));
         rest = more;
         i += 1;
     }
     out
-}
-
-#[total]
-fn balanced(mut nodes: Vec<Knot>, depth: u32, chunk: usize) -> Knot
-    requires { (depth ≤ 64) × (length nodes ≤ 2 ^ depth) }
-    ensures { result ≡ Chunked.balanced chunk depth nodes }
-{
-    if nodes.is_empty() { return empty(chunk, depth); }
-    if depth == 0 { return nodes.remove(0); }
-    let half = 1u64 << (depth - 1);
-    let right = if nodes.len() as u64 > half { nodes.split_off(half as usize) } else { Vec::new() };
-    join(balanced(nodes, depth - 1, chunk), balanced(right, depth - 1, chunk))
-}
-
-#[total]
-fn reduce(nodes: Vec<Knot>, limit: usize, chunk: usize) -> Knot
-    ensures { result ≡ Chunked.reduce chunk nodes limit }
-{
-    let limit = if nodes.len() > limit { nodes.len() } else { limit };
-    let depth = if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() };
-    balanced(nodes, depth, chunk)
-}
-
-#[total]
-fn progressive(mut nodes: Vec<Knot>, depth: u32, chunk: usize) -> Knot
-    requires { (depth ≤ 64) × (depth % 2 ≡ 0) }
-    ensures { result ≡ Chunked.progressive_in chunk depth nodes }
-{
-    if nodes.is_empty() { return empty(chunk, 0); }
-    if depth == 64 { return join(balanced(nodes, depth, chunk), empty(chunk, 0)); }
-    let width = 1u64 << depth;
-    let rest = if nodes.len() as u64 > width { nodes.split_off(width as usize) } else { Vec::new() };
-    join(balanced(nodes, depth, chunk), progressive(rest, depth + 2, chunk))
-}
-
-#[total]
-fn placed(mut mask: &[bool], mut nodes: Vec<Knot>, chunk: usize) -> Vec<Knot>
-    requires { specs.active mask.now ≡ length nodes }
-    ensures { result ≡ Chunked.placed chunk mask.now nodes }
-{
-    let mut out = Vec::new();
-    while !mask.is_empty() {
-        let (&active, rest) = mask.split_first().unwrap();
-        out.push(if active { nodes.remove(0) } else { empty(chunk, 0) });
-        mask = rest;
-    }
-    out
-}
-
-#[total]
-fn masked(mask: &[bool], nodes: Vec<Knot>, chunk: usize) -> Knot
-    requires { specs.active mask.now ≡ length nodes }
-    ensures { result ≡ Chunked.masked chunk mask.now nodes }
-{
-    let mut bits = Vec::new();
-    crate::pack_bits(mask, false, &mut bits);
-    let first = if bits.len() > chunk { bits.split_at(chunk).0 } else { bits.as_slice() };
-    join(progressive(placed(mask, nodes, chunk), 0, chunk), leaf(fill(first, chunk)))
 }
 
 /// The root of an all-zero subtree of this depth. `kept` has those of the first depths, as in `hashing::zero_with`.
@@ -185,21 +92,74 @@ fn zero_root<H: ChunkHash>(hasher: &H, depth: u32, kept: &mut Vec<Vec<u8>>) -> V
     copy_bytes(&kept[depth as usize])
 }
 
-impl Knot {
-    #[total]
-    fn root<H: ChunkHash>(&self, hasher: &H, kept: &mut Vec<Vec<u8>>) -> Vec<u8>
-        requires { Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.old }
-        ensures { (result ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) self.now) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.new }
-    {
-        match &self.children {
-            Some(children) => {
-                let left = children.0.root(hasher, kept);
-                let right = children.1.root(hasher, kept);
-                hasher.pair(&left, &right)
-            }
-            None => if self.zeros == 0 { copy_bytes(&self.chunk) } else { zero_root(hasher, self.zeros, kept) },
-        }
+// ---- Roots of trees that are never built, as in merkle.rt: a node is only its root.
+
+#[total]
+fn balanced_root<H: ChunkHash>(roots: &[Vec<u8>], depth: u32, hasher: &H, kept: &mut Vec<Vec<u8>>) -> Vec<u8>
+    requires { (depth ≤ 64) × (length roots.now ≤ 2 ^ depth) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.old }
+    ensures { (result ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) (Chunked.balanced (H-ChunkHash.chunk hasher.now) depth (Hashing.tips roots.now))) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.new }
+{
+    if roots.is_empty() { return zero_root(hasher, depth, kept); }
+    if depth == 0 { return copy_bytes(&roots[0]); }
+    let half = 1u64 << (depth - 1);
+    let (front, back) = roots.split_at(if roots.len() as u64 > half { half as usize } else { roots.len() });
+    let left = balanced_root(front, depth - 1, hasher, kept);
+    let right = balanced_root(back, depth - 1, hasher, kept);
+    hasher.pair(&left, &right)
+}
+
+#[total]
+fn merkle_root<H: ChunkHash>(roots: &[Vec<u8>], limit: usize, hasher: &H, kept: &mut Vec<Vec<u8>>) -> Vec<u8>
+    requires { Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.old }
+    ensures { (result ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) (Chunked.reduce (H-ChunkHash.chunk hasher.now) (Hashing.tips roots.now) limit)) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.new }
+{
+    let limit = if roots.len() > limit { roots.len() } else { limit };
+    let depth = if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() };
+    balanced_root(roots, depth, hasher, kept)
+}
+
+#[total]
+fn progressive_root<H: ChunkHash>(roots: &[Vec<u8>], depth: u32, hasher: &H, kept: &mut Vec<Vec<u8>>) -> Vec<u8>
+    requires { (depth ≤ 64) × (depth % 2 ≡ 0) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.old }
+    ensures { (result ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) (Chunked.progressive_in (H-ChunkHash.chunk hasher.now) depth (Hashing.tips roots.now))) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.new }
+{
+    if roots.is_empty() { return zeros(hasher.chunk_size()); }
+    if depth == 64 {
+        let left = balanced_root(roots, depth, hasher, kept);
+        return hasher.pair(&left, &zeros(hasher.chunk_size()));
     }
+    let width = 1u64 << depth;
+    let (front, back) = roots.split_at(if roots.len() as u64 > width { width as usize } else { roots.len() });
+    let left = balanced_root(front, depth, hasher, kept);
+    let right = progressive_root(back, depth + 2, hasher, kept);
+    hasher.pair(&left, &right)
+}
+
+#[total]
+fn placed(mut mask: &[bool], mut roots: Vec<Vec<u8>>, chunk: usize) -> Vec<Vec<u8>>
+    requires { specs.active mask.now ≡ length roots }
+    ensures { Hashing.tips result ≡ Chunked.placed chunk mask.now (Hashing.tips roots) }
+{
+    let mut out = Vec::new();
+    while !mask.is_empty() {
+        let (&active, rest) = mask.split_first().unwrap();
+        out.push(if active { roots.remove(0) } else { zeros(chunk) });
+        mask = rest;
+    }
+    out
+}
+
+#[total]
+fn masked_root<H: ChunkHash>(mask: &[bool], roots: Vec<Vec<u8>>, hasher: &H, kept: &mut Vec<Vec<u8>>) -> Vec<u8>
+    requires { (specs.active mask.now ≡ length roots) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.old }
+    ensures { (result ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) (Chunked.masked (H-ChunkHash.chunk hasher.now) mask.now (Hashing.tips roots))) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.new }
+{
+    let chunk = hasher.chunk_size();
+    let mut bits = Vec::new();
+    crate::pack_bits(mask, false, &mut bits);
+    let first = if bits.len() > chunk { bits.split_at(chunk).0 } else { bits.as_slice() };
+    let fields = progressive_root(&placed(mask, roots, chunk), 0, hasher, kept);
+    hasher.pair(&fields, &fill(first, chunk))
 }
 
 impl Schema {
@@ -209,77 +169,71 @@ impl Schema {
     pub fn hash_tree_root_chunked<H: ChunkHash>(&self, value: &Value, hasher: &H) -> Result<Vec<u8>, Error>
         ensures { let ok = (specs.write_value self.now value.now).0 in let c = H-ChunkHash.chunk hasher.now in elim result [ Ok r ↦ ok × (r ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) c (Chunked.tree_in c self.now value.now false [])) | Err e ↦ (ok → ⊥) ] }
     {
-        match self.knot(value, false, &[], hasher.chunk_size()) { Ok(t) => Ok(t.root(hasher, &mut Vec::new())), Err(e) => Err(e) }
+        if let Err(e) = self.encode(value) { return Err(e); }
+        Ok(self.root_chunked(value, false, &[], hasher, &mut Vec::new()))
     }
 
+    /// The root of `Chunked.tree_in`'s tree, as `root_by` has that of `specs.build_tree`'s.
     #[total]
-    fn knot(&self, value: &Value, prog: bool, mask: &[bool], chunk: usize) -> Result<Knot, Error>
-        requires { (prog ≡ true → specs.Progressive self.now mask.now) × (32 ≤ chunk) × (chunk ≤ 65536) }
-        ensures { let ok = (specs.write_value self.now value.now).0 in elim result [ Ok t ↦ ok × (t ≡ Chunked.tree_in chunk self.now value.now prog mask.now) | Err e ↦ (ok → ⊥) ] }
+    fn root_chunked<H: ChunkHash>(&self, value: &Value, prog: bool, mask: &[bool], hasher: &H, kept: &mut Vec<Vec<u8>>) -> Vec<u8>
+        requires { specs.Valid self.now × (Defaults.fits self.now value.now ≡ true) × (prog ≡ true → specs.Progressive self.now mask.now) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.old }
+        ensures { (result ≡ Chunked.root_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now) (Chunked.tree_in (H-ChunkHash.chunk hasher.now) self.now value.now prog mask.now)) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.new }
     {
-        let encoded = match self.encode(value) { Ok(b) => b, Err(e) => return Err(e) };
-        match (self, value) {
-            (Self::Progressive(inner, layout), _) => inner.knot(value, true, layout, chunk),
+        let chunk = hasher.chunk_size();
+        let (roots, limit, len) = match (self, value) {
+            (Self::Progressive(inner, layout), _) => return inner.root_chunked(value, true, layout, hasher, kept),
             (Self::Union(_), Value::Selected(id, data)) => {
-                let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
-                match option.knot(data, false, &[], chunk) {
-                    Ok(t) => Ok(mix(t, *id as usize, chunk)),
-                    Err(e) => Err(e),
-                }
+                let root = self.option(*id).unwrap().root_chunked(data, false, &[], hasher, kept);
+                return hasher.pair(&root, &number(*id as usize, chunk));
             }
             (Self::CompatibleUnion(_), Value::CompatibleSelected(id, data)) => {
-                let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
-                match option.knot(data, false, &[], chunk) {
-                    Ok(t) => Ok(mix(t, *id as usize, chunk)),
-                    Err(e) => Err(e),
-                }
+                let root = self.option(*id).unwrap().root_chunked(data, false, &[], hasher, kept);
+                return hasher.pair(&root, &number(*id as usize, chunk));
             }
-            (Self::BitVector(n), _) => Ok(reduce(leaves(&encoded, chunk, chunk), count(*n, 8 * chunk), chunk)),
+            (Self::BitVector(n), Value::Bits(bits)) => {
+                let mut raw = Vec::new();
+                crate::pack_bits(bits, false, &mut raw);
+                return merkle_root(&rows(&raw, chunk, chunk), count(*n, 8 * chunk), hasher, kept);
+            }
             (Self::BitList(n), Value::Bits(bits)) => {
                 let mut raw = Vec::new();
                 crate::pack_bits(bits, false, &mut raw);
-                let nodes = leaves(&raw, chunk, chunk);
-                let tree = if prog { progressive(nodes, 0, chunk) } else { reduce(nodes, count(*n, 8 * chunk), chunk) };
-                Ok(mix(tree, bits.len(), chunk))
+                (rows(&raw, chunk, chunk), count(*n, 8 * chunk), bits.len())
             }
-            (Self::ByteVector(n), _) => Ok(reduce(leaves(&encoded, chunk, chunk), count(*n, chunk), chunk)),
-            (Self::ByteList(n), _) => {
-                let nodes = leaves(&encoded, chunk, chunk);
-                let tree = if prog { progressive(nodes, 0, chunk) } else { reduce(nodes, count(*n, chunk), chunk) };
-                Ok(mix(tree, encoded.len(), chunk))
+            (Self::ByteVector(n), Value::Bytes(bytes)) => return merkle_root(&rows(bytes, chunk, chunk), count(*n, chunk), hasher, kept),
+            (Self::ByteList(n), Value::Bytes(bytes)) => (rows(bytes, chunk, chunk), count(*n, chunk), bytes.len()),
+            (Self::Vector(_, n), Value::Sequence(items)) => {
+                let Some(width) = self.basic_width() else { return merkle_root(&self.parts_chunked(items, hasher, kept), *n, hasher, kept); };
+                return merkle_root(&rows(&run(items), chunk / width * width, chunk), count(*n, chunk / width), hasher, kept);
             }
-            (_, Value::Sequence(items)) => {
-                let limit = match self {
-                    Self::List(_, n) | Self::Vector(_, n) => *n,
-                    _ => items.len(),
-                };
-                let (nodes, capacity) = match self.basic_width() {
-                    Some(width) => (leaves(&encoded, chunk / width * width, chunk), count(limit, chunk / width)),
-                    None => (self.knots(items, chunk), limit),
-                };
-                if prog {
-                    if mask.is_empty() { return Ok(mix(progressive(nodes, 0, chunk), items.len(), chunk)); }
-                    return Ok(masked(mask, nodes, chunk));
-                }
-                let tree = reduce(nodes, capacity, chunk);
-                if matches!(self, Self::List(_, _)) { Ok(mix(tree, items.len(), chunk)) } else { Ok(tree) }
+            (Self::List(_, n), Value::Sequence(items)) => match self.basic_width() {
+                Some(width) => (rows(&run(items), chunk / width * width, chunk), count(*n, chunk / width), items.len()),
+                None => (self.parts_chunked(items, hasher, kept), *n, items.len()),
+            },
+            (Self::Container(_), Value::Sequence(items)) => {
+                let roots = self.parts_chunked(items, hasher, kept);
+                if prog { return masked_root(mask, roots, hasher, kept); }
+                return merkle_root(&roots, items.len(), hasher, kept);
             }
-            _ => Ok(reduce(leaves(&encoded, chunk, chunk), 1, chunk)),
-        }
+            _ => return merkle_root(&rows(&basic_bytes(value), chunk, chunk), 1, hasher, kept),
+        };
+        let root = if prog { progressive_root(&roots, 0, hasher, kept) } else { merkle_root(&roots, limit, hasher, kept) };
+        hasher.pair(&root, &number(len, chunk))
     }
 
+    /// The roots of a container's, vector's or list's parts.
     #[total]
-    fn knots(&self, mut items: &[Value], chunk: usize) -> Vec<Knot>
-        requires { (specs.write_parts (specs.smaller_writes self.now) self.now 0 (specs.values items.now)).0 × (32 ≤ chunk) × (chunk ≤ 65536) }
-        ensures { (result ≡ specs.child_nodes (Chunked.smaller_in chunk self.now) self.now 0 (specs.values items.now)) × (length result ≡ length items.now) }
+    fn parts_chunked<H: ChunkHash>(&self, mut items: &[Value], hasher: &H, kept: &mut Vec<Vec<u8>>) -> Vec<Vec<u8>>
+        requires { Roots.Placed self.now 0 (specs.values items.now) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.old }
+        ensures { let c = (H-ChunkHash.chunk hasher.now) in (Hashing.tips result ≡ Chunked.flat (H-ChunkHash.digest hasher.now) c (specs.child_nodes (Chunked.smaller_in c self.now) self.now 0 (specs.values items.now))) × (length result ≡ length items.now) × Hashing.Kept (Chunked.zero_in (H-ChunkHash.digest hasher.now) (H-ChunkHash.chunk hasher.now)) kept.new }
     {
-        let mut nodes = Vec::new();
+        let mut roots = Vec::new();
         while !items.is_empty() {
             let (v, rest) = items.split_first().unwrap();
-            let field = self.child(nodes.len()).unwrap();
-            nodes.push(field.knot(v, false, &[], chunk).unwrap());
+            let field = self.child(roots.len()).unwrap();
+            roots.push(field.root_chunked(v, false, &[], hasher, kept));
             items = rest;
         }
-        nodes
+        roots
     }
 }

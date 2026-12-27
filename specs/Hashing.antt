@@ -3,6 +3,10 @@
 -- padding hash. `root_with h` is `root` with `h` in place of SHA-256 there, and SHA-256 is its instance.
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌-◌, ◌/◌, ◌%◌
 from native.Bool use eqb
+from std.Bool use Bool, true, false
+from Prim.Native.Nat use ◌+◌, ◌^◌
+from native.List use take, drop
+from std.List use map
 from std.Bool use cond
 from native.List use replicate, length, get_elem?, length-append
 from std.List use List, [], ◌∷◌, ◌++◌
@@ -11,6 +15,9 @@ from std.Logic use ◌⊎◌, inl, inr
 from std.Option use Option, some, none
 from package.Rattle.ssz.specs use Tree, tip, fork, root, zero_root, pair, WellTree, Branch, padded, lookup
 from package.Rattle.ssz.specs use Check, Frontier, find_root, put_root, erase_root, sibling_index, weight, reduce_step, reduce_below, Fold, Collect, end_weight, erase_weight, put_weight
+from package.Rattle.ssz.specs use Schema, Value, progressive_of, union_of, compatible_union, bit_list, byte_list, selected, compat_selected, bits_value, sequence, more_values
+from package.Rattle.ssz.specs use tree_root, reduce_nodes, capacity, depth, spine, progressive, positions, masked_tree, mix_node, chunk_at, chunks, chunk_roots, chunk_count, pack_bits
+from package.Rattle.ssz.specs use build_tree, smaller_trees, tree_child, child_nodes, child, child_smaller, select, selected_smaller, schema_size, sequence_tree, write_value, value_count, max_items, basic_width, is_list
 from std.List use reverse, reverse-append, reverse-reverse
 from native.Bool use ltb
 from std.Logic use ◌↔◌
@@ -173,3 +180,200 @@ fold_last_with h xs i x hs r =
         omega only (gt, end_weight xs i x, erase_weight (sibling_index i) xs, put_weight (i / 2) (parent_with h i x other) rest) in
     let stable_next = λ (other : List ℕ) (gt : 1 < i). fold_stable_with h n _ (less other gt) in
     grind (reverse-append xs [ (i, x) ], reverse-reverse xs, stable_next)
+
+-- ---- A tree over its parts' roots has the root of the tree over the parts, so a part's own tree need not be kept.
+
+abbrev pub tips : List (List ℕ) → List Tree
+tips = map (λ r. tip r 0)
+
+abbrev pub flat : (List ℕ → List ℕ → List ℕ) → List Tree → List Tree
+flat h = map (λ t. tip (root_with h t) 0)
+
+pub tips_length : (rs : List (List ℕ)) → length (tips rs) ≡ length rs
+tips_length [] = refl
+tips_length (r ∷ rs) = ap suc (tips_length rs)
+
+pub tips_take : (n : ℕ) (rs : List (List ℕ)) → tips (take n rs) ≡ take n (tips rs)
+tips_take zero rs = refl
+tips_take (suc n) [] = refl
+tips_take (suc n) (r ∷ rs) = ap (tip r 0 ∷◌) (tips_take n rs)
+
+pub tips_drop : (n : ℕ) (rs : List (List ℕ)) → tips (drop n rs) ≡ drop n (tips rs)
+tips_drop zero rs = refl
+tips_drop (suc n) [] = refl
+tips_drop (suc n) (r ∷ rs) = tips_drop n rs
+
+pub tips_append : (rs qs : List (List ℕ)) → tips (rs ++ qs) ≡ tips rs ++ tips qs
+tips_append [] qs = refl
+tips_append (r ∷ rs) qs = ap (tip r 0 ∷◌) (tips_append rs qs)
+
+pub first_tip : (h : List ℕ → List ℕ → List ℕ) (rs : List (List ℕ)) (r : List ℕ) → get_elem? rs 0 ≡ some r → r ≡ root_with h (tree_root 0 (tips rs))
+unfolding tree_root
+first_tip h [] r hit = absurd (grind (hit))
+first_tip h (x ∷ rs) r hit = grind (hit)
+
+some_left : (n : ℕ) → eqb (suc n) 0 ≡ false
+some_left n = grind
+
+-- One level of the tree over some roots, and one of the progressive tree.
+pub tips_step : (h : List ℕ → List ℕ → List ℕ) (d : ℕ) (rs : List (List ℕ)) → 0 < length rs →
+    root_with h (tree_root (suc d) (tips rs)) ≡ h (root_with h (tree_root d (tips (take (2 ^ d) rs)))) (root_with h (tree_root d (tips (drop (2 ^ d) rs))))
+unfolding tree_root
+tips_step h d [] more = absurd omega
+tips_step h d (r ∷ rs) more = rw (some_left (length (tips rs)), tips_take (2 ^ d) (r ∷ rs), tips_drop (2 ^ d) (r ∷ rs)) refl
+
+pub tips_spine : (h : List ℕ → List ℕ → List ℕ) (fuel d : ℕ) (rs : List (List ℕ)) → 0 < length rs →
+    root_with h (spine (suc fuel) d (tips rs)) ≡ h (root_with h (tree_root d (tips (take (2 ^ d) rs)))) (root_with h (spine fuel (d + 2) (tips (drop (2 ^ d) rs))))
+unfolding spine
+tips_spine h fuel d [] more = absurd omega
+tips_spine h fuel d (r ∷ rs) more = rw (some_left (length (tips rs)), tips_take (2 ^ d) (r ∷ rs), tips_drop (2 ^ d) (r ∷ rs)) refl
+
+pub flat_length : (h : List ℕ → List ℕ → List ℕ) (ts : List Tree) → length (flat h ts) ≡ length ts
+flat_length h [] = refl
+flat_length h (t ∷ ts) = ap suc (flat_length h ts)
+
+flat_take : (h : List ℕ → List ℕ → List ℕ) (n : ℕ) (ts : List Tree) → take n (flat h ts) ≡ flat h (take n ts)
+flat_take h zero ts = refl
+flat_take h (suc n) [] = refl
+flat_take h (suc n) (t ∷ ts) = ap (tip (root_with h t) 0 ∷◌) (flat_take h n ts)
+
+flat_drop : (h : List ℕ → List ℕ → List ℕ) (n : ℕ) (ts : List Tree) → drop n (flat h ts) ≡ flat h (drop n ts)
+flat_drop h zero ts = refl
+flat_drop h (suc n) [] = refl
+flat_drop h (suc n) (t ∷ ts) = flat_drop h n ts
+
+flat_balanced : (h : List ℕ → List ℕ → List ℕ) (d : ℕ) (ts : List Tree) → root_with h (tree_root d (flat h ts)) ≡ root_with h (tree_root d ts)
+unfolding tree_root
+flat_balanced h zero [] = refl
+flat_balanced h zero (t ∷ ts) = refl
+flat_balanced h (suc d) [] = refl
+flat_balanced h (suc d) (t ∷ ts) =
+    let left = ap (λ x. root_with h (tree_root d x)) (flat_take h (2 ^ d) (t ∷ ts)) ∙ flat_balanced h d (take (2 ^ d) (t ∷ ts)) in
+    let right = ap (λ x. root_with h (tree_root d x)) (flat_drop h (2 ^ d) (t ∷ ts)) ∙ flat_balanced h d (drop (2 ^ d) (t ∷ ts)) in
+    grind only (left, right)
+
+pub flat_reduce : (h : List ℕ → List ℕ → List ℕ) (ts : List Tree) (n : ℕ) → root_with h (reduce_nodes (flat h ts) n) ≡ root_with h (reduce_nodes ts n)
+flat_reduce h ts n =
+    ap (λ k. root_with h (tree_root (depth (cond (ltb n k) k n)) (flat h ts))) (flat_length h ts) ∙ flat_balanced h (depth (capacity n ts)) ts
+
+pub flat_spine : (h : List ℕ → List ℕ → List ℕ) (fuel d : ℕ) (ts : List Tree) → root_with h (spine fuel d (flat h ts)) ≡ root_with h (spine fuel d ts)
+unfolding spine
+flat_spine h zero d ts = refl
+flat_spine h (suc fuel) d [] = refl
+flat_spine h (suc fuel) d (t ∷ ts) =
+    let left = ap (λ x. root_with h (tree_root d x)) (flat_take h (2 ^ d) (t ∷ ts)) ∙ flat_balanced h d (take (2 ^ d) (t ∷ ts)) in
+    let right = ap (λ x. root_with h (spine fuel (d + 2) x)) (flat_drop h (2 ^ d) (t ∷ ts)) ∙ flat_spine h fuel (d + 2) (drop (2 ^ d) (t ∷ ts)) in
+    grind only (left, right)
+
+flat_positions : (h : List ℕ → List ℕ → List ℕ) (mask : List Bool) (ts : List Tree) → positions mask (flat h ts) ≡ flat h (positions mask ts)
+unfolding zero_root
+flat_positions h [] ts = refl
+flat_positions h (false ∷ mask) ts = ap (padded 0 ∷◌) (flat_positions h mask ts)
+flat_positions h (true ∷ mask) (t ∷ ts) = ap (tip (root_with h t) 0 ∷◌) (flat_positions h mask ts)
+flat_positions h (true ∷ mask) [] = refl
+
+pub flat_masked : (h : List ℕ → List ℕ → List ℕ) (mask : List Bool) (ts : List Tree) → root_with h (masked_tree mask (flat h ts)) ≡ root_with h (masked_tree mask ts)
+flat_masked h mask ts = ap (λ r. h r (chunk_at (pack_bits mask false) 0))
+    (ap (λ x. root_with h (progressive 0 x)) (flat_positions h mask ts) ∙ flat_spine h 33 0 (positions mask ts))
+
+-- ---- Every tree that `build_tree` makes is well formed: a tip above depth 0 is a zero subtree.
+
+abbrev pub AllWell : List Tree → Type 0
+AllWell [] = Unit {0}
+AllWell (t ∷ ts) = WellTree t × AllWell ts
+
+well_take : (n : ℕ) (ts : List Tree) → AllWell ts → AllWell (take n ts)
+well_take zero ts ok = tt
+well_take (suc n) [] ok = tt
+well_take (suc n) (t ∷ ts) ok = (ok.0, well_take n ts ok.1)
+
+well_drop : (n : ℕ) (ts : List Tree) → AllWell ts → AllWell (drop n ts)
+well_drop zero ts ok = ok
+well_drop (suc n) [] ok = tt
+well_drop (suc n) (t ∷ ts) ok = well_drop n ts ok.1
+
+well_append : (ts us : List Tree) → AllWell ts → AllWell us → AllWell (ts ++ us)
+well_append [] us a b = b
+well_append (t ∷ ts) us a b = (a.0, well_append ts us a.1 b)
+
+well_balanced : (d : ℕ) (ts : List Tree) → AllWell ts → WellTree (tree_root d ts)
+unfolding tree_root
+well_balanced zero [] ok = inl refl
+well_balanced zero (t ∷ ts) ok = ok.0
+well_balanced (suc d) [] ok = inr refl
+well_balanced (suc d) (t ∷ ts) ok =
+    rw (some_left (length ts)) (well_balanced d (take (2 ^ d) (t ∷ ts)) (well_take (2 ^ d) (t ∷ ts) ok), well_balanced d (drop (2 ^ d) (t ∷ ts)) (well_drop (2 ^ d) (t ∷ ts) ok))
+
+well_spine : (fuel d : ℕ) (ts : List Tree) → AllWell ts → WellTree (spine fuel d ts)
+unfolding spine
+well_spine zero d ts ok = inl refl
+well_spine (suc fuel) d [] ok = inl refl
+well_spine (suc fuel) d (t ∷ ts) ok =
+    rw (some_left (length ts)) (well_balanced d (take (2 ^ d) (t ∷ ts)) (well_take (2 ^ d) (t ∷ ts) ok), well_spine fuel (d + 2) (drop (2 ^ d) (t ∷ ts)) (well_drop (2 ^ d) (t ∷ ts) ok))
+
+well_positions : (mask : List Bool) (ts : List Tree) → AllWell ts → AllWell (positions mask ts)
+well_positions [] ts ok = tt
+well_positions (false ∷ mask) ts ok = (inl refl, well_positions mask ts ok)
+well_positions (true ∷ mask) (t ∷ ts) ok = (ok.0, well_positions mask ts ok.1)
+well_positions (true ∷ mask) [] ok = tt
+
+well_chunks : (bytes : List ℕ) (n : ℕ) → AllWell (chunks bytes n)
+unfolding chunks
+well_chunks bytes zero = tt
+well_chunks bytes (suc i) = well_append (chunks bytes i) [ tip (chunk_at bytes i) 0 ] (well_chunks bytes i) (inl refl, tt)
+
+abbrev pub Built : Schema → Type 0
+Built s = (v : Value) (prog : Bool) (mask : List Bool) → WellTree (build_tree s v prog mask)
+
+well_children : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Built s) → (i : ℕ) (vs : Value) → AllWell (child_nodes (smaller_trees p) p i vs)
+well_children p ih i (more_values v vs) = elim (child p i) as (λ o. child p i ≡ o → AllWell (child_nodes (smaller_trees p) p i (more_values v vs))) [
+  | none ↦ λ e. grind
+  | some s ↦ λ e.
+      let lt = child_smaller p i s e in
+      grind (ih s lt v false [], tree_child p s lt, well_children p ih (suc i) vs)
+  ] refl
+well_children p ih i _ = tt
+
+well_shape : (ts : List Tree) (cap n : ℕ) (prog : Bool) (mask : List Bool) (list : Bool) → AllWell ts →
+    WellTree (cond prog (cond (eqb (length mask) 0) (mix_node (progressive 0 ts) n) (masked_tree mask ts)) (cond list (mix_node (reduce_nodes ts cap) n) (reduce_nodes ts cap)))
+well_shape ts cap n true [] list ok = (well_spine 33 0 ts ok, inl refl)
+well_shape ts cap n true (b ∷ mask) list ok = rw (some_left (length mask)) (well_spine 33 0 (positions (b ∷ mask) ts) (well_positions (b ∷ mask) ts ok), inl refl)
+well_shape ts cap n false mask true ok = (well_balanced (depth (capacity cap ts)) ts ok, inl refl)
+well_shape ts cap n false mask false ok = well_balanced (depth (capacity cap ts)) ts ok
+
+well_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Built s) → Built p
+well_step (progressive_of s mask) ih v _ _ = grind (ih s omega v true mask, tree_child (progressive_of s mask) s omega)
+well_step (union_of ss) ih (selected tag v) prog mask = elim (select ss tag) as (λ o. select ss tag ≡ o → WellTree (build_tree (union_of ss) (selected tag v) prog mask)) [
+  | none ↦ λ e. grind
+  | some s ↦ λ e.
+      let lt : schema_size s < schema_size (union_of ss) = omega only (selected_smaller ss tag s e) in
+      grind (ih s lt v false [], tree_child (union_of ss) s lt)
+  ] refl
+well_step (compatible_union ss) ih (compat_selected tag v) prog mask = elim (select ss tag) as (λ o. select ss tag ≡ o → WellTree (build_tree (compatible_union ss) (compat_selected tag v) prog mask)) [
+  | none ↦ λ e. grind
+  | some s ↦ λ e.
+      let lt : schema_size s < schema_size (compatible_union ss) = omega only (selected_smaller ss tag s e) in
+      grind (ih s lt v false [], tree_child (compatible_union ss) s lt)
+  ] refl
+well_step (bit_list n) ih (bits_value bs) prog mask =
+    let b = pack_bits bs false in
+    let bare = well_shape (chunk_roots b) ((n + 255) / 256) (length bs) prog [] true (well_chunks b (chunk_count (length b))) in
+    grind (bare)
+well_step p ih (sequence vs) prog mask =
+    let b = (write_value p (sequence vs)).1 in
+    let limit = max_items p (value_count vs) in
+    elim (basic_width p) as (λ o. basic_width p ≡ o → WellTree (sequence_tree (smaller_trees p) p vs b prog mask)) [
+      | none ↦ λ e. grind only (e, well_shape (child_nodes (smaller_trees p) p 0 vs) limit (value_count vs) prog mask (is_list p) (well_children p ih 0 vs))
+      | some w ↦ λ e. grind only (e, well_shape (chunk_roots b) ((limit + (32 / w - 1)) / (32 / w)) (value_count vs) prog mask (is_list p) (well_chunks b (chunk_count (length b))))
+      ] refl
+well_step (byte_list n) ih v prog mask =
+    let b = (write_value (byte_list n) v).1 in
+    grind only (well_shape (chunk_roots b) (chunk_count n) (length b) prog [] true (well_chunks b (chunk_count (length b))))
+well_step p ih v prog mask = grind (well_chunks, well_balanced)
+
+well_below : (n : ℕ) (s : Schema) → schema_size s < n → Built s
+well_below zero s bad = absurd omega
+well_below (suc n) s lt = well_step s (λ t less. well_below n t omega)
+
+pub well_built : (s : Schema) → Built s
+well_built s = well_below (suc (schema_size s)) s omega

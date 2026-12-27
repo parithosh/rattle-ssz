@@ -298,10 +298,17 @@ impl Node {
     fn mix(self, len: usize) -> Node
         ensures { result ≡ specs.fork self (specs.tip (specs.length_chunk len) 0) }
     {
-        let mut chunk = [0; 32];
-        chunk.split_at_mut(8).0.copy_from_slice(&(len as u64).to_le_bytes());
-        Self::join(self, Self::leaf(chunk))
+        Self::join(self, Self::leaf(length_chunk(len)))
     }
+}
+
+#[total]
+fn length_chunk(len: usize) -> Root
+    ensures { result ≡ specs.length_chunk len }
+{
+    let mut chunk = [0; 32];
+    chunk.split_at_mut(8).0.copy_from_slice(&(len as u64).to_le_bytes());
+    chunk
 }
 
 // The roots of the all-zero subtrees of depth 0 to 64: row d is SHA-256 of row d - 1 twice over.
@@ -423,18 +430,26 @@ fn progressive(mut nodes: Vec<Node>, depth: u32) -> Node
 }
 
 #[total]
+fn chunk_at(bytes: &[u8], i: usize) -> Root
+    requires { 32 * i ≤ length bytes.now }
+    ensures { result ≡ specs.chunk_at bytes.now i }
+{
+    let tail = bytes.split_at(32 * i).1;
+    let data = if tail.len() > 32 { tail.split_at(32).0 } else { tail };
+    let mut chunk = [0; 32];
+    chunk.split_at_mut(data.len()).0.copy_from_slice(data);
+    chunk
+}
+
+#[total]
 fn chunks(bytes: &[u8]) -> Vec<Node>
     ensures { result ≡ specs.chunk_roots bytes.now }
 {
-    let count = bytes.len() / 32 + (bytes.len() % 32 != 0) as usize;
+    let count = chunks_for(bytes.len(), 32);
     let mut out = Vec::new();
     let mut i = 0;
     while i < count {
-        let tail = bytes.split_at(32 * i).1;
-        let data = if tail.len() > 32 { tail.split_at(32).0 } else { tail };
-        let mut chunk = [0; 32];
-        chunk.split_at_mut(data.len()).0.copy_from_slice(data);
-        out.push(Node::leaf(chunk));
+        out.push(Node::leaf(chunk_at(bytes, i)));
         i += 1;
     }
     out
@@ -456,14 +471,23 @@ pub(crate) fn chunks_for(count: usize, per_chunk: usize) -> usize
 }
 
 #[total]
-fn masked_tree(mut mask: &[bool], mut nodes: Vec<Node>) -> Node
-    requires { (length mask.now ≤ 256) × (specs.active mask.now ≡ length nodes) }
-    ensures { result ≡ specs.masked_tree mask.now nodes }
+fn mask_word(mask: &[bool]) -> Root
+    requires { length mask.now ≤ 256 }
+    ensures { result ≡ specs.chunk_at (specs.pack_bits mask.now false) 0 }
 {
     let mut bytes = Vec::new();
     crate::pack_bits(mask, false, &mut bytes);
     let mut word = [0; 32];
     word.split_at_mut(bytes.len()).0.copy_from_slice(&bytes);
+    word
+}
+
+#[total]
+fn masked_tree(mut mask: &[bool], mut nodes: Vec<Node>) -> Node
+    requires { (length mask.now ≤ 256) × (specs.active mask.now ≡ length nodes) }
+    ensures { result ≡ specs.masked_tree mask.now nodes }
+{
+    let word = mask_word(mask);
     let mut positions = Vec::new();
     while !mask.is_empty() {
         let (&active, rest) = mask.split_first().unwrap();
@@ -477,6 +501,85 @@ fn masked_tree(mut mask: &[bool], mut nodes: Vec<Node>) -> Node
     Node::join(progressive(positions, 0), Node::leaf(word))
 }
 
+// ---- Roots of the same trees without the trees: a node is only its root, and `kept` holds zero subtrees' as in `root_kept`.
+
+#[total]
+fn balanced_root<H: crate::hashing::PairHash>(roots: &[Root], depth: u32, hasher: &H, kept: &mut Vec<Root>) -> Root
+    requires { (depth ≤ 64) × (length roots.now ≤ 2 ^ depth) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+    ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) (specs.tree_root depth (Hashing.tips roots.now))) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
+{
+    if roots.is_empty() { return crate::hashing::zero_with(hasher, depth, kept); }
+    if depth == 0 { return roots[0]; }
+    let half = 1u64 << (depth - 1);
+    let (front, back) = roots.split_at(if roots.len() as u64 > half { half as usize } else { roots.len() });
+    let left = balanced_root(front, depth - 1, hasher, kept);
+    let right = balanced_root(back, depth - 1, hasher, kept);
+    hasher.pair(left, right)
+}
+
+#[total]
+fn merkle_root<H: crate::hashing::PairHash>(roots: &[Root], limit: usize, hasher: &H, kept: &mut Vec<Root>) -> Root
+    requires { Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+    ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) (specs.reduce_nodes (Hashing.tips roots.now) limit)) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
+{
+    let limit = if roots.len() > limit { roots.len() } else { limit };
+    let depth = if limit <= 1 { 0 } else { 64 - (limit as u64 - 1).leading_zeros() };
+    balanced_root(roots, depth, hasher, kept)
+}
+
+#[total]
+fn progressive_root<H: crate::hashing::PairHash>(roots: &[Root], depth: u32, hasher: &H, kept: &mut Vec<Root>) -> Root
+    requires { (depth ≤ 64) × (depth % 2 ≡ 0) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+    ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) (specs.progressive depth (Hashing.tips roots.now))) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
+{
+    if roots.is_empty() { return [0; 32]; }
+    if depth == 64 {
+        let left = balanced_root(roots, depth, hasher, kept);
+        return hasher.pair(left, [0; 32]);
+    }
+    let width = 1u64 << depth;
+    let (front, back) = roots.split_at(if roots.len() as u64 > width { width as usize } else { roots.len() });
+    let left = balanced_root(front, depth, hasher, kept);
+    let right = progressive_root(back, depth + 2, hasher, kept);
+    hasher.pair(left, right)
+}
+
+#[total]
+fn masked_root<H: crate::hashing::PairHash>(mut mask: &[bool], mut roots: &[Root], hasher: &H, kept: &mut Vec<Root>) -> Root
+    requires { (length mask.now ≤ 256) × (specs.active mask.now ≡ length roots.now) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+    ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) (specs.masked_tree mask.now (Hashing.tips roots.now))) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
+{
+    let word = mask_word(mask);
+    let mut positions = Vec::new();
+    while !mask.is_empty() {
+        let (&active, rest) = mask.split_first().unwrap();
+        if active {
+            let (&root, more) = roots.split_first().unwrap();
+            positions.push(root);
+            roots = more;
+        } else {
+            positions.push([0; 32]);
+        }
+        mask = rest;
+    }
+    let fields = progressive_root(&positions, 0, hasher, kept);
+    hasher.pair(fields, word)
+}
+
+#[total]
+fn chunk_roots(bytes: &[u8]) -> Vec<Root>
+    ensures { Hashing.tips result ≡ specs.chunk_roots bytes.now }
+{
+    let count = chunks_for(bytes.len(), 32);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < count {
+        out.push(chunk_at(bytes, i));
+        i += 1;
+    }
+    out
+}
+
 impl Schema {
     #[total]
     pub fn hash_tree_root(&self, value: &Value) -> Result<Root, Error>
@@ -485,7 +588,7 @@ impl Schema {
         let bytes = match self.encode(value) { Ok(b) => b, Err(e) => return Err(e) };
         // The packed root holds no tree. A schema with a legacy union has no packed form.
         if let Ok(packed) = self.unpack(&bytes) { return Ok(packed.hash_tree_root()); }
-        match self.tree(value) { Ok(t) => Ok(t.root()), Err(e) => Err(e) }
+        self.value_root(value)
     }
 
     /// The hash tree root with another hash, chosen per call: the same tree as `hash_tree_root`'s, with
@@ -494,7 +597,8 @@ impl Schema {
     pub fn hash_tree_root_with<H: crate::hashing::PairHash>(&self, value: &Value, hasher: &H) -> Result<Root, Error>
         ensures { let ok = (specs.write_value self.now value.now).0 in let t = specs.build_tree self.now value.now false [] in elim result [ Ok r ↦ ok × (r ≡ Hashing.root_with (H-PairHash.digest hasher.now) t) × specs.WellTree t | Err e ↦ (ok → ⊥) ] }
     {
-        match self.tree(value) { Ok(t) => Ok(t.root_with(hasher)), Err(e) => Err(e) }
+        if let Err(e) = self.encode(value) { return Err(e); }
+        Ok(self.root_by(value, false, &[], hasher, &mut Vec::new()))
     }
 
     #[total]
@@ -611,83 +715,78 @@ impl Schema {
     {
         if let Err(e) = self.fixed() { return Err(e); }
         if !self.fits(value) { return Err(Error::Type); }
-        Ok(self.value_tree(value, false, &[]).root())
+        // SHA-256's zero subtrees need no hashing.
+        Ok(self.root_by(value, false, &[], &crate::hashing::Sha256, &mut ZERO_ROOTS.to_vec()))
     }
 
+    /// The root of `specs.build_tree`'s tree under the hash. Each part is its root before the next one starts, so that no
+    /// more than one path of the value is taken apart at a time.
     #[total]
-    fn value_tree(&self, value: &Value, prog: bool, mask: &[bool]) -> Node
-        requires { specs.Valid self.now × (Defaults.fits self.now value.now ≡ true) × (prog ≡ true → specs.Progressive self.now mask.now) }
-        ensures { result ≡ specs.build_tree self.now value.now prog mask.now }
+    fn root_by<H: crate::hashing::PairHash>(&self, value: &Value, prog: bool, mask: &[bool], hasher: &H, kept: &mut Vec<Root>) -> Root
+        requires { specs.Valid self.now × (Defaults.fits self.now value.now ≡ true) × (prog ≡ true → specs.Progressive self.now mask.now) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+        ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) (specs.build_tree self.now value.now prog mask.now)) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
     {
-        match (self, value) {
-            (Self::Progressive(inner, layout), _) => return inner.value_tree(value, true, layout),
+        let (roots, limit, len) = match (self, value) {
+            (Self::Progressive(inner, layout), _) => return inner.root_by(value, true, layout, hasher, kept),
             (Self::Union(_), Value::Selected(id, data)) => {
-                let option = self.option(*id).unwrap();
-                return option.value_tree(data, false, &[]).mix(*id as usize);
+                let root = self.option(*id).unwrap().root_by(data, false, &[], hasher, kept);
+                return hasher.pair(root, length_chunk(*id as usize));
             }
             (Self::CompatibleUnion(_), Value::CompatibleSelected(id, data)) => {
-                let option = self.option(*id).unwrap();
-                return option.value_tree(data, false, &[]).mix(*id as usize);
+                let root = self.option(*id).unwrap().root_by(data, false, &[], hasher, kept);
+                return hasher.pair(root, length_chunk(*id as usize));
             }
             (Self::BitVector(n), Value::Bits(bits)) => {
                 let mut raw = Vec::new();
                 crate::pack_bits(bits, false, &mut raw);
-                return packed(&raw, chunks_for(*n, 256));
+                return merkle_root(&chunk_roots(&raw), chunks_for(*n, 256), hasher, kept);
             }
             (Self::BitList(n), Value::Bits(bits)) => {
                 let mut raw = Vec::new();
                 crate::pack_bits(bits, false, &mut raw);
-                if prog { return progressive(chunks(&raw), 0).mix(bits.len()); }
-                return packed(&raw, chunks_for(*n, 256)).mix(bits.len());
+                (chunk_roots(&raw), chunks_for(*n, 256), bits.len())
             }
-            (Self::ByteVector(n), Value::Bytes(bytes)) => return packed(bytes, chunks_for(*n, 32)),
-            (Self::ByteList(n), Value::Bytes(bytes)) => {
-                if prog { return progressive(chunks(bytes), 0).mix(bytes.len()); }
-                return packed(bytes, chunks_for(*n, 32)).mix(bytes.len());
-            }
+            (Self::ByteVector(n), Value::Bytes(bytes)) => return merkle_root(&chunk_roots(bytes), chunks_for(*n, 32), hasher, kept),
+            (Self::ByteList(n), Value::Bytes(bytes)) => (chunk_roots(bytes), chunks_for(*n, 32), bytes.len()),
             (Self::Vector(_, n), Value::Sequence(items)) => {
-                let Some(width) = self.basic_width() else { return merkleize(self.value_nodes(items), *n); };
-                return packed(&run(items), chunks_for(*n, 32 / width));
+                let Some(width) = self.basic_width() else { return merkle_root(&self.part_roots(items, hasher, kept), *n, hasher, kept); };
+                return merkle_root(&chunk_roots(&run(items)), chunks_for(*n, 32 / width), hasher, kept);
             }
-            (Self::List(_, n), Value::Sequence(items)) => {
-                let Some(width) = self.basic_width() else {
-                    let nodes = self.value_nodes(items);
-                    if prog { return progressive(nodes, 0).mix(items.len()); }
-                    return merkleize(nodes, *n).mix(items.len());
-                };
-                let bytes = run(items);
-                if prog { return progressive(chunks(&bytes), 0).mix(items.len()); }
-                return packed(&bytes, chunks_for(*n, 32 / width)).mix(items.len());
-            }
+            (Self::List(_, n), Value::Sequence(items)) => match self.basic_width() {
+                Some(width) => (chunk_roots(&run(items)), chunks_for(*n, 32 / width), items.len()),
+                None => (self.part_roots(items, hasher, kept), *n, items.len()),
+            },
             (Self::Container(_), Value::Sequence(items)) => {
-                let nodes = self.value_nodes(items);
-                if prog { return masked_tree(mask, nodes); }
-                return merkleize(nodes, items.len());
+                let roots = self.part_roots(items, hasher, kept);
+                if prog { return masked_root(mask, &roots, hasher, kept); }
+                return merkle_root(&roots, items.len(), hasher, kept);
             }
-            _ => return packed(&basic_bytes(value), 1),
-        }
+            _ => return merkle_root(&chunk_roots(&basic_bytes(value)), 1, hasher, kept),
+        };
+        let root = if prog { progressive_root(&roots, 0, hasher, kept) } else { merkle_root(&roots, limit, hasher, kept) };
+        hasher.pair(root, length_chunk(len))
     }
 
-    /// The trees of a container's, vector's or list's parts.
+    /// The roots of a container's, vector's or list's parts.
     #[total]
-    fn value_nodes(&self, mut items: &[Value]) -> Vec<Node>
-        requires { Roots.Placed self.now 0 (specs.values items.now) }
-        ensures { (result ≡ specs.child_nodes (specs.smaller_trees self.now) self.now 0 (specs.values items.now)) × (length result ≡ length items.now) }
+    fn part_roots<H: crate::hashing::PairHash>(&self, mut items: &[Value], hasher: &H, kept: &mut Vec<Root>) -> Vec<Root>
+        requires { Roots.Placed self.now 0 (specs.values items.now) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+        ensures { (Hashing.tips result ≡ Hashing.flat (H-PairHash.digest hasher.now) (specs.child_nodes (specs.smaller_trees self.now) self.now 0 (specs.values items.now))) × (length result ≡ length items.now) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
     {
-        let mut nodes = Vec::new();
+        let mut roots = Vec::new();
         while !items.is_empty() {
             let (v, rest) = items.split_first().unwrap();
-            let field = self.child(nodes.len()).unwrap();
-            nodes.push(field.value_tree(v, false, &[]));
+            let field = self.child(roots.len()).unwrap();
+            roots.push(field.root_by(v, false, &[], hasher, kept));
             items = rest;
         }
-        nodes
+        roots
     }
 }
 
 /// The bytes that a boolean or an integer packs as.
 #[total]
-fn basic_bytes(value: &Value) -> Vec<u8>
+pub(crate) fn basic_bytes(value: &Value) -> Vec<u8>
     ensures { result ≡ Roots.basic_bytes value.now }
 {
     let mut out = Vec::new();
@@ -705,7 +804,7 @@ fn basic_bytes(value: &Value) -> Vec<u8>
 }
 
 #[total]
-fn run(mut items: &[Value]) -> Vec<u8>
+pub(crate) fn run(mut items: &[Value]) -> Vec<u8>
     ensures { result ≡ Roots.basic_run items.now }
 {
     let mut out = Vec::new();

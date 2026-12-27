@@ -42,5 +42,5 @@ rustc --edition 2024 --test --crate-name ssz "${flags[@]}" - -o "$work/check" < 
 "${run[@]}" "$work/check" --quiet
 if [ -z "${2:-}" ]; then
     # Roots of long lists of small items, in 60 MB of address space.
-    (ulimit -v 60000; MALLOC_ARENA_MAX=1 "$work/check" --quiet --test-threads=1 long_lists_of_small_items_hash_in_parts)
+    (ulimit -v 60000; MALLOC_ARENA_MAX=1 "$work/check" --quiet --test-threads=1 long_lists_of_)
 fi

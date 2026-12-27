@@ -478,6 +478,42 @@ fn long_lists_of_small_items_hash_in_parts() {
 }
 
 // It runs with little memory too: records of three fields in a struct, and a cached list's root through a shared reference.
+/// 32,768 byte lists of one byte, whose trees are 25 levels deep each, and their root. All those trees at once take 80 MB.
+fn tiny_lists() -> (Schema, Value, Root) {
+    let mut one = [0; 32];
+    one[0] = 1;
+    let kinds = [[0; 32], one].map(|chunk| list_root(vec![chunk], 25));
+    let value = Value::Sequence((0..32768).map(|i| Value::Bytes(vec![(i % 3 == 0) as u8])).collect());
+    let root = list_root((0..32768).map(|i| kinds[(i % 3 == 0) as usize]).collect(), 40);
+    (Schema::List(Box::new(Schema::ByteList(1 << 30)), 1 << 40), value, root)
+}
+
+#[test]
+fn long_lists_of_tiny_lists_in_value_root() {
+    let (schema, value, root) = tiny_lists();
+    assert_eq!(schema.value_root(&value), Ok(root));
+}
+
+#[test]
+fn long_lists_of_tiny_lists_with_a_hash() {
+    let (schema, value, root) = tiny_lists();
+    assert_eq!(schema.hash_tree_root_with(&value, &hashing::Sha256), Ok(root));
+}
+
+#[test]
+fn long_lists_of_tiny_lists_over_chunks() {
+    let (schema, value, root) = tiny_lists();
+    assert_eq!(schema.hash_tree_root_chunked(&value, &chunked_toy::Wide::new(32)), Ok(root.to_vec()));
+}
+
+#[test]
+fn long_lists_of_tiny_lists_in_a_union() {
+    // A legacy union has no packed form.
+    let (list, value, root) = tiny_lists();
+    let schema = Schema::Union(vec![(0, list)]);
+    assert_eq!(schema.hash_tree_root(&Value::Selected(0, Box::new(value))), Ok(sha256::pair(root, [0; 32])));
+}
+
 #[test]
 fn long_lists_of_small_items_hash_in_parts_from_records() {
     use structs::electra::{ExecutionRequests, Validator, WithdrawalRequest};

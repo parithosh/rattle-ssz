@@ -6,7 +6,7 @@
 -- so 40-byte chunks hold five uint64 values, and one uint256 with 8 bytes of zeros. Limits count such leaves.
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
 from native.Bool use eqb, ltb
-from native.List use length, take, drop, replicate, get_or
+from native.List use length, take, drop, replicate, get_or, get_elem?
 from std.List use List, [], ◌∷◌, ◌++◌, map
 from std.Path use ◌≡◌, refl, ap, ap₂, sym, subst, ◌∙◌
 from std.Bool use Bool, true, false, cond
@@ -18,7 +18,7 @@ from package.Rattle.ssz.specs use bits_value, sequence, selected, compat_selecte
 from package.Rattle.ssz.specs use Tree, tip, fork, root, zero_root, padded, tree_root, spine, progressive, depth, chunk_at, chunks, chunk_count, chunk_roots
 from package.Rattle.ssz.specs use positions, masked_tree, child_nodes, mix_node, basic_width, max_items, is_list, sequence_tree, tree_step, smaller_trees, build_tree, tree_child
 from package.Rattle.ssz.specs use length_chunk, reduce_nodes, child_smaller, selected_smaller, WellTree, pair, Builder, basic, fixed
-from package.Rattle.ssz.specs.Hashing use root_with, zero_with, root_with_pair
+from package.Rattle.ssz.specs.Hashing use root_with, zero_with, root_with_pair, tips, tips_take, tips_drop
 
 abbrev pub zeros : ℕ → List ℕ
 zeros n = replicate n 0
@@ -311,3 +311,73 @@ tree_is s = tree_is_below (suc (schema_size s)) s omega
 pub root_is : (h : List ℕ → List ℕ → List ℕ) (s : Schema) (v : Value) → Aligned s →
     root_in h 32 (tree_in 32 s v false []) ≡ root_with h (build_tree s v false [])
 root_is h s v ok = ap (root_in h 32) (sym (tree_is s v false [] ok)) ∙ root_bare h (build_tree s v false [])
+
+-- ---- As `Hashing.flat`: a tree over its parts' roots has the root of the tree over the parts.
+
+abbrev pub flat : (List ℕ → List ℕ → List ℕ) → ℕ → List Tree → List Tree
+flat h c = map (λ t. tip (root_in h c t) 0)
+
+pub flat_length : (h : List ℕ → List ℕ → List ℕ) (c : ℕ) (ts : List Tree) → length (flat h c ts) ≡ length ts
+flat_length h c [] = refl
+flat_length h c (t ∷ ts) = ap suc (flat_length h c ts)
+
+flat_take : (h : List ℕ → List ℕ → List ℕ) (c n : ℕ) (ts : List Tree) → take n (flat h c ts) ≡ flat h c (take n ts)
+flat_take h c zero ts = refl
+flat_take h c (suc n) [] = refl
+flat_take h c (suc n) (t ∷ ts) = ap (tip (root_in h c t) 0 ∷◌) (flat_take h c n ts)
+
+flat_drop : (h : List ℕ → List ℕ → List ℕ) (c n : ℕ) (ts : List Tree) → drop n (flat h c ts) ≡ flat h c (drop n ts)
+flat_drop h c zero ts = refl
+flat_drop h c (suc n) [] = refl
+flat_drop h c (suc n) (t ∷ ts) = flat_drop h c n ts
+
+flat_balanced : (h : List ℕ → List ℕ → List ℕ) (c d : ℕ) (ts : List Tree) → root_in h c (balanced c d (flat h c ts)) ≡ root_in h c (balanced c d ts)
+unfolding balanced
+flat_balanced h c zero [] = refl
+flat_balanced h c zero (t ∷ ts) = refl
+flat_balanced h c (suc d) [] = refl
+flat_balanced h c (suc d) (t ∷ ts) =
+    let left = ap (λ x. root_in h c (balanced c d x)) (flat_take h c (2 ^ d) (t ∷ ts)) ∙ flat_balanced h c d (take (2 ^ d) (t ∷ ts)) in
+    let right = ap (λ x. root_in h c (balanced c d x)) (flat_drop h c (2 ^ d) (t ∷ ts)) ∙ flat_balanced h c d (drop (2 ^ d) (t ∷ ts)) in
+    grind only (left, right)
+
+pub flat_reduce : (h : List ℕ → List ℕ → List ℕ) (c : ℕ) (ts : List Tree) (n : ℕ) → root_in h c (reduce c (flat h c ts) n) ≡ root_in h c (reduce c ts n)
+flat_reduce h c ts n =
+    ap (λ k. root_in h c (balanced c (depth (cond (ltb n k) k n)) (flat h c ts))) (flat_length h c ts) ∙ flat_balanced h c (depth (capacity n ts)) ts
+
+pub flat_spine : (h : List ℕ → List ℕ → List ℕ) (c fuel d : ℕ) (ts : List Tree) → root_in h c (spine_in c fuel d (flat h c ts)) ≡ root_in h c (spine_in c fuel d ts)
+unfolding spine_in
+flat_spine h c zero d ts = refl
+flat_spine h c (suc fuel) d [] = refl
+flat_spine h c (suc fuel) d (t ∷ ts) =
+    let left = ap (λ x. root_in h c (balanced c d x)) (flat_take h c (2 ^ d) (t ∷ ts)) ∙ flat_balanced h c d (take (2 ^ d) (t ∷ ts)) in
+    let right = ap (λ x. root_in h c (spine_in c fuel (d + 2) x)) (flat_drop h c (2 ^ d) (t ∷ ts)) ∙ flat_spine h c fuel (d + 2) (drop (2 ^ d) (t ∷ ts)) in
+    grind only (left, right)
+
+flat_placed : (h : List ℕ → List ℕ → List ℕ) (c : ℕ) (mask : List Bool) (ts : List Tree) → placed c mask (flat h c ts) ≡ flat h c (placed c mask ts)
+flat_placed h c [] ts = refl
+flat_placed h c (false ∷ mask) ts = ap (empty c 0 ∷◌) (flat_placed h c mask ts)
+flat_placed h c (true ∷ mask) (t ∷ ts) = ap (tip (root_in h c t) 0 ∷◌) (flat_placed h c mask ts)
+flat_placed h c (true ∷ mask) [] = refl
+
+pub flat_masked : (h : List ℕ → List ℕ → List ℕ) (c : ℕ) (mask : List Bool) (ts : List Tree) → root_in h c (masked c mask (flat h c ts)) ≡ root_in h c (masked c mask ts)
+flat_masked h c mask ts = ap (λ r. h r (root_in h c (row c c (pack_bits mask false) 0)))
+    (ap (λ x. root_in h c (progressive_in c 0 x)) (flat_placed h c mask ts) ∙ flat_spine h c 33 0 (placed c mask ts))
+
+-- What `Hashing.first_tip`, `tips_step` and `tips_spine` say, for these trees.
+pub first_tip : (h : List ℕ → List ℕ → List ℕ) (c : ℕ) (rs : List (List ℕ)) (r : List ℕ) → get_elem? rs 0 ≡ some r → r ≡ root_in h c (balanced c 0 (tips rs))
+unfolding balanced
+first_tip h c [] r hit = absurd (grind (hit))
+first_tip h c (x ∷ rs) r hit = grind (hit)
+
+pub tips_step : (h : List ℕ → List ℕ → List ℕ) (c d : ℕ) (rs : List (List ℕ)) → 0 < length rs →
+    root_in h c (balanced c (suc d) (tips rs)) ≡ h (root_in h c (balanced c d (tips (take (2 ^ d) rs)))) (root_in h c (balanced c d (tips (drop (2 ^ d) rs))))
+unfolding balanced
+tips_step h c d [] more = absurd omega
+tips_step h c d (r ∷ rs) more = rw (nonempty (length (tips rs)), tips_take (2 ^ d) (r ∷ rs), tips_drop (2 ^ d) (r ∷ rs)) refl
+
+pub tips_spine : (h : List ℕ → List ℕ → List ℕ) (c fuel d : ℕ) (rs : List (List ℕ)) → 0 < length rs →
+    root_in h c (spine_in c (suc fuel) d (tips rs)) ≡ h (root_in h c (balanced c d (tips (take (2 ^ d) rs)))) (root_in h c (spine_in c fuel (d + 2) (tips (drop (2 ^ d) rs))))
+unfolding spine_in
+tips_spine h c fuel d [] more = absurd omega
+tips_spine h c fuel d (r ∷ rs) more = rw (nonempty (length (tips rs)), tips_take (2 ^ d) (r ∷ rs), tips_drop (2 ^ d) (r ∷ rs)) refl
