@@ -256,7 +256,7 @@ def proofs_page():
 </div>"""
 
 LIMITS = [
-    ('Outsiders have only begun to test it.', 'The first reader who did reported eight problems, most of them time or memory on hostile input. All eight are fixed. <a href="https://github.com/parithosh/rattle-ssz/issues">The list</a>'),
+    ('Outsiders have only begun to test it.', 'The first reader who did reported eight problems, half of them about time or memory on hostile input. All eight are fixed. <a href="https://github.com/parithosh/rattle-ssz/issues">The list</a>'),
     ('No client ships it.', 'It is days old.'),
     ('You trust what checks it.', 'Rattle’s checker and its model of the CPU, the translator from Lean, and EthLib’s reading of the specification. <a href="proofs.html#trust">The full list</a>'),
     ('An ordinary Rust build isn’t a proved build.', 'rustc can’t check our proofs, and the crate picks its SHA-256 code at run time from code that is tested, not proved.'),
