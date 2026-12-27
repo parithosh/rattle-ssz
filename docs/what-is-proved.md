@@ -182,9 +182,10 @@ the loops to the mathematical recurrences.
   [specs/Streaming.antt](../specs/Streaming.antt)). The decoder looks for that every
   16 KiB, and right after the most bytes that a list or vector of fixed-size items can
   have. Then it drops what it holds and only counts, and `finish` refuses. That it does so only when `decode`
-  refuses is proved; that it finds each such frame early is tested. It misses one kind
-  until `finish`: a bad fixed-size field, such as a `bool` of 2, in a container that also
-  has variable-size ones. `ValueDecoder` takes the schema at each call, so it goes on
+  refuses is proved; that it finds each such frame early is tested. It misses three
+  kinds until later: a bad fixed-size field, such as a `bool` of 2, in a container that also
+  has variable-size ones, and a union's unknown selector, both until `finish`, and a list's
+  bad offset until the stream gets to it. `ValueDecoder` takes the schema at each call, so it goes on
   storing: a caller with one schema can ask its `refused`.
 - Progressive types (EIP-7916, EIP-7495): progressive lists, bit lists and
   byte lists, and progressive containers. An unbounded progressive type is a
@@ -687,23 +688,28 @@ thread pool is proved in, and a crate shares it with those above it.
 ## Known costs
 
 No proof covers time or memory. A fuzz target gives every public function a budget for both, relative to its input, and
-these went over it on 26 December 2026. None gives a wrong result. Decoding, encoding and hashing the native structs of
+these went over it on 27 December 2026. None gives a wrong result. Decoding, encoding and hashing the native structs of
 blocks and states stayed within budget.
 
 Bytes or values from a stranger can cause these under an ordinary schema:
 
 - `StreamDecoder` stores what follows a bad fixed-size field, such as a `bool` of 2, in a container that also has
-  variable-size fields. 4 MB of small numbers after it take about 200 MB, and `finish` refuses. The same bytes after a
-  good field take more, so a limit on the length of a stream bounds both.
+  variable-size fields. 4 MB of small numbers after it peak at about 300 MB, and `finish` refuses. The same bytes after a
+  good field peak at as much, so a limit on the length of a stream bounds both.
+- `StreamDecoder` finds a list's bad offset only when it gets there: 54 MB for 2 MB of byte lists whose last offset is bad,
+  against 13 MB in `decode`.
 - Lists of many tiny lists take about 2.5 KB an item in `value_root`, `tree`, `hash_tree_root_with`,
   `hash_tree_root_chunked` and `Rooted::set`. `hash_tree_root` and `unpack` don't.
-- JSON takes about 0.3 ms for each `uint256`, and 0.6 s for one number of 262,144 digits.
+- JSON takes about 0.3 ms to read a `uint256` and half that to write one, and 0.6 s for one number of 262,144 digits.
 - `ValueEncoder` takes 0.6 s for a bit list of 1 MiB when it is written 1 KiB at a time.
 
 These need an unusual schema, or thousands of names:
 
-- Compatible unions or one-item vectors, nested many levels deep, in `unpack`, `StreamDecoder` and the roots of values.
-- Records of one byte, and progressive containers with 256 places, in the roots of values and packed records.
+- Compatible unions or one-item vectors, nested many levels deep, in `unpack`, the roots of values, and
+  `ValueDecoder` for a caller who asks `refused` very often.
+- Progressive containers with 256 places, in the roots of values and packed records.
+- `ExtSchema::hash_tree_root` of big integers and `Recursive::hash_tree_root` of empty lists allocate about 21 KB an item in
+  all, though they don't hold it.
 - `project_view` and `project_strict` build the default of a missing field before they refuse.
 - `from_named_json`, `project_view`, `reencode_view`, `eval`, `read_size` and `config_value` take quadratic time in the
   number of fields or names.
