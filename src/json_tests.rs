@@ -375,3 +375,22 @@ fn participation_flags_are_numbers() {
         }
     }
 }
+
+#[test]
+fn long_numbers() {
+    // Each digit took a step for each of the 32 bytes, and as many allocations.
+    let max = "115792089237316195423570985008687907853269984665640564039457584007913129639935";
+    let zeros = "0".repeat(1 << 21);
+    let start = std::time::Instant::now();
+    for (number, error) in [
+        (zeros.clone(), Error::Type),
+        (format!("{zeros}{max}"), Error::Type),
+        (format!("{zeros}{max}0"), Error::Overflow),
+        ("9".repeat(1 << 21), Error::Overflow),
+        (format!("0{max}"), Error::Type),
+        (max.replace("9935", "9936"), Error::Overflow),
+    ] {
+        assert_eq!(Schema::Uint256.from_json(&text(&number)), Err(error));
+    }
+    assert!(start.elapsed().as_secs() < 4, "{:?}", start.elapsed());
+}

@@ -700,7 +700,6 @@ Bytes or values from a stranger can cause these under an ordinary schema:
   against 13 MB in `decode`.
 - `tree` and `Rooted` keep the root of every node. A list of many tiny lists takes about 1 KB an item there: 32 bytes for
   each level of an item's limit, and 300 more. `value_root`, `hash_tree_root_with` and `hash_tree_root_chunked` take less than 100 bytes an item.
-- JSON takes about 0.3 ms to read a `uint256` and half that to write one, and 0.6 s for one number of 262,144 digits.
 - `ValueEncoder` takes 0.6 s for a bit list of 1 MiB when it is written 1 KiB at a time.
 
 These need an unusual schema, or thousands of names:

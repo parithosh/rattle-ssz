@@ -85,18 +85,15 @@ pub(crate) fn decimal(n: u128) -> Vec<u8>
     decimal_from(n, &[])
 }
 
-/// The quotient of the little-endian number that `n` holds by 10, in as many bytes, and the remainder.
+/// Divides the little-endian number that `n` holds by 10^16, and returns the remainder.
 #[total]
-fn div10(n: &[u8]) -> (Vec<u8>, u8)
-    ensures { (of_little_endian result.0 * 10 + result.1 ≡ of_little_endian n.now) × (result.1 < 10) × (length result.0 ≡ length n.now) }
+fn div_digits(n: &mut [u8]) -> u64
+    ensures { (of_little_endian n.new * 10 ^ 16 + result ≡ of_little_endian n.old) × (result < 10 ^ 16) × (length n.new ≡ length n.old) }
 {
-    let Some((&b, rest)) = n.split_first() else { return (Vec::new(), 0); };
-    let (q, r) = div10(rest);
-    let c = b as u16 + 256 * r as u16;
-    let mut out = Vec::new();
-    out.push((c / 10) as u8);
-    crate::append_bytes(&mut out, &q);
-    (out, (c % 10) as u8)
+    let Some((b, rest)) = n.split_first_mut() else { return 0; };
+    let c = *b as u64 + 256 * div_digits(rest);
+    *b = (c / 10_000_000_000_000_000) as u8;
+    c % 10_000_000_000_000_000
 }
 
 /// Whether the little-endian number that `n` holds is zero.
@@ -108,27 +105,28 @@ fn is_zero(n: &[u8]) -> bool
     b == 0 && is_zero(rest)
 }
 
-/// The decimal digits of the little-endian number that `n` holds, then `tail`.
-#[total]
-fn wide_from(n: &[u8], tail: &[u8]) -> Vec<u8>
-    ensures { let m = of_little_endian n.now in result ≡ Json.decimal_from (m + 1) m tail.now }
-{
-    let (q, r) = div10(n);
-    let mut out = Vec::new();
-    out.push(b'0' + r);
-    crate::append_bytes(&mut out, tail);
-    if is_zero(&q) {
-        return out;
-    }
-    wide_from(&q, &out)
-}
-
 /// The decimal digits of a 256-bit integer held as 32 little-endian bytes.
 #[total]
 pub(crate) fn decimal_wide(bytes: &[u8; 32]) -> Vec<u8>
     ensures { result ≡ Json.decimal (of_little_endian bytes.now) }
 {
-    wide_from(bytes, &[])
+    let mut n = *bytes;
+    // The digits so far are those from `at` on.
+    let mut text = [0; 78];
+    let mut at = 78;
+    // Sixteen at a time, until a u128 holds the rest.
+    while !is_zero(&n[16..]) {
+        let mut low = div_digits(&mut n);
+        let mut left: usize = 16;
+        while left > 0 {
+            at -= 1;
+            text[at] = b'0' + (low % 10) as u8;
+            low /= 10;
+            left -= 1;
+        }
+    }
+    let high = match crate::decode_uint128(&n[..16]) { Ok(k) => k, Err(_) => 0 };
+    decimal_from(high, &text[at..])
 }
 
 impl Schema {
@@ -339,33 +337,37 @@ fn read_uint(text: &[u8], max: u128) -> Result<u128, Error>
     Ok(n)
 }
 
-/// 10 n + d for the little-endian number that `n` holds, in as many bytes, and what carries out of the top.
+/// Multiplies the little-endian number that `n` holds by `scale`, adds `more`, and returns what carries out of the top.
 #[total]
-fn mul10_add(n: &[u8], d: u8) -> (Vec<u8>, u16)
-    ensures { (of_little_endian result.0 + 256 ^ length n.now * result.1 ≡ 10 * of_little_endian n.now + d) × (length result.0 ≡ length n.now) × (result.1 < 256) }
+fn mul_add(n: &mut [u8], scale: u64, more: u64) -> u64
+    requires { (scale < 10 ^ 16) × (more < 2 ^ 62) }
+    ensures { (of_little_endian n.new + 256 ^ length n.old * result ≡ of_little_endian n.old * scale + more) × (length n.new ≡ length n.old) }
 {
-    let Some((&b, rest)) = n.split_first() else { return (Vec::new(), d as u16); };
-    let c = 10 * b as u16 + d as u16;
-    let (q, carry) = mul10_add(rest, (c / 256) as u8);
-    let mut out = Vec::new();
-    out.push((c % 256) as u8);
-    crate::append_bytes(&mut out, &q);
-    (out, carry)
+    let Some((b, rest)) = n.split_first_mut() else { return more; };
+    let c = *b as u64 * scale + more;
+    *b = (c % 256) as u8;
+    mul_add(rest, scale, c / 256)
 }
 
 /// The 32 little-endian bytes of the number that decimal text spells, read leniently, below 2^256.
 #[total]
-fn parse_wide(mut text: &[u8]) -> Result<Vec<u8>, Error>
-    ensures { elim result [ Ok bs ↦ (of_little_endian bs ≡ Json.of_decimal text.now) × (length bs ≡ 32) | Err e ↦ 256 ^ 32 ≤ Json.of_decimal text.now ] }
+fn parse_wide(mut text: &[u8]) -> Result<[u8; 32], Error>
+    ensures { elim result [ Ok bs ↦ of_little_endian bs ≡ Json.of_decimal text.now | Err e ↦ 256 ^ 32 ≤ Json.of_decimal text.now ] }
 {
-    let mut n: Vec<u8> = vec![0; 32];
+    // The number so far is `n * scale + low`: `n` takes fifteen digits at a time.
+    let mut n = [0; 32];
+    let mut scale: u64 = 1;
+    let mut low: u64 = 0;
     while !text.is_empty() {
         let (&c, rest) = text.split_first().unwrap();
-        let d = if c < b'0' { 0 } else { c - b'0' };
-        let (m, carry) = mul10_add(&n, d);
-        if carry != 0 { return Err(Error::Overflow); }
-        n = m;
+        low = 10 * low + if c < b'0' { 0 } else { c - b'0' } as u64;
+        scale *= 10;
         text = rest;
+        if scale >= 1_000_000_000_000_000 || text.is_empty() {
+            if mul_add(&mut n, scale, low) != 0 { return Err(Error::Overflow); }
+            scale = 1;
+            low = 0;
+        }
     }
     Ok(n)
 }
@@ -375,8 +377,7 @@ fn parse_wide(mut text: &[u8]) -> Result<Vec<u8>, Error>
 fn read_wide(text: &[u8]) -> Result<[u8; 32], Error>
     ensures { let n = Json.of_decimal text.now in elim result [ Ok bs ↦ (bs ≡ little_endian 32 n) × (Json.decimal n ≡ text.now) × (n < 256 ^ 32) | Err e ↦ ((Json.decimal n ≡ text.now) × (n < 256 ^ 32) → ⊥) ] }
 {
-    let n = match parse_wide(text) { Ok(n) => n, Err(e) => return Err(e) };
-    let bytes = match crate::decode_fixed::<32>(&n) { Ok(b) => b, Err(e) => return Err(e) };
+    let bytes = match parse_wide(text) { Ok(b) => b, Err(e) => return Err(e) };
     if !crate::equal_root(&decimal_wide(&bytes), text) { return Err(Error::Type); }
     Ok(bytes)
 }

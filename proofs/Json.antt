@@ -17,7 +17,11 @@ from std.List use List, map
 from std.Option use Option, some
 from Prim.Native.Nat use ℕ, zero, suc
 from native.List use length, get_elem?
-from std.Path use ap, refl, sym, ◌∙◌
+from std.Path use ap, ap₂, refl, sym, subst, ◌∙◌
+from native.List use drop, set, replicate, length-replicate, length-set, drop_of_length-le
+from native.Nat use pow-suc
+from std.Logic use inl, inr
+from Prim.Native.Nat use ◌^◌, ◌≤◌
 
 pub json-impl-Drop-for-Json-drop-drop-value-field-0-ends {𝓁} : needs.json-impl-Drop-for-Json-drop-drop-value-field-0-ends-goal {𝓁}
 json-impl-Drop-for-Json-drop-drop-value-field-0-ends known =
@@ -42,14 +46,46 @@ json-decimal_from-returns known =
     let n = known.args.n in
     grind (Json.decimal_step n known.args.tail.now omega)
 
-pub json-wide_from-returns {𝓁} : needs.json-wide_from-returns-goal {𝓁}
-json-wide_from-returns known =
-    let m = of_little_endian known.args.n.now in
-    let q = of_little_endian known.div10-q.result.0 in
-    let e = known.div10-q.ensures.value in
-    let nz : of_little_endian known.deref.result.now ≡ 0 → ⊥ = λ z. grind (known.is_zero.ensures.value.1 z) in
-    let big : 0 < m / 10 = grind in
-    grind (Json.decimal_step m known.args.tail.now big)
+pub json-decimal_wide-loop-n-init {𝓁} : needs.json-decimal_wide-loop-n-init-goal {𝓁}
+json-decimal_wide-loop-n-init known =
+    let b = known.args.bytes.now in
+    let bound = specs.decoded_bound b (specs.byte_range b known.ranges.bytes-items) in
+    let below : of_little_endian b < 256 ^ 32 = subst (λ k. of_little_endian b < 256 ^ k) known.ranges.bytes-length bound in
+    let text = length-replicate {A = ℕ} 78 0 in
+    grind (text, below, known.ranges.bytes-length, drop_of_length-le (replicate {A = ℕ} 78 0) {i = 78} (omega only text))
+
+tens : (k q : ℕ) → 0 < q → 0 < q * 10 ^ k
+tens zero q some_q = omega only some_q
+tens (suc k) q some_q = omega only (tens k q some_q, pow-suc 10 k)
+
+-- The last digit of a number of more than one goes in front of those that follow it.
+put_digit : (text : List ℕ) (i d : ℕ) → i < length text → drop i (set text i d) ≡ d ∷ drop (suc i) text
+put_digit [] i d bad = absurd (omega only bad)
+put_digit (x ∷ text) zero d _ = refl
+put_digit (x ∷ text) (suc i) d inside = put_digit text i d (omega only inside)
+
+pub json-decimal_wide-loop-left-preserved {𝓁} : needs.json-decimal_wide-loop-left-preserved-goal {𝓁}
+json-decimal_wide-loop-left-preserved known =
+    let l = known.loop-left in let q = of_little_endian known.borrow-div_digits.new in
+    let k = known.left.result in let i = known.at.result in let p = 10 ^ k in
+    let one_less : l.left ≡ suc k = omega only (known.left.is, known.sub-left.passed) in
+    let one_back : l.at ≡ suc i = omega only (known.at.is, known.sub-at.passed) in
+    let m = q * 10 ^ l.left + l.low in
+    let shape : m ≡ 10 * (q * p) + l.low = ap (λ j. q * 10 ^ j + l.low) one_less ∙ grind (pow-suc 10 k) in
+    let some_q : 0 < q * p = tens k q l.invariant.3 in
+    let high : m / 10 ≡ q * p + l.low / 10 = omega only shape in
+    let digit : m % 10 ≡ l.low % 10 = omega only shape in
+    let small : l.low / 10 < p = omega only (l.invariant.4, ap (λ j. 10 ^ j) one_less, pow-suc 10 k) in
+    let room : m / 10 < 10 ^ i = omega only (l.invariant.5, ap (λ j. 10 ^ j) one_back, pow-suc 10 i) in
+    let d = 48 + (l.low % 10) % 2 ^ 8 in
+    let same_digit : 48 + m % 10 ≡ d = omega only digit in
+    let text = put_digit l.text i d (omega only (l.invariant.1, l.invariant.2, one_back)) in
+    let step = Json.decimal_step m (drop l.at l.text) (omega only (high, some_q)) in
+    let front : (48 + m % 10) ∷ drop l.at l.text ≡ drop i (set l.text i d) =
+        ap₂ (λ x j. x ∷ drop j l.text) same_digit one_back ∙ sym text in
+    let written : Json.decimal (of_little_endian known.args.bytes.now) ≡ Json.decimal_from (q * p + known.low.result + 1) (q * p + known.low.result) (drop i (set l.text i d)) =
+        l.invariant.6 ∙ step ∙ ap₂ (λ n r. Json.decimal_from (n + 1) n r) (high ∙ ap (λ x. q * p + x) (sym known.low.is)) front in
+    grind (length-set l.text i d, written, l.invariant, small, known.low.is, room, high, one_back)
 
 pub json-impl-Schema-to_json-returns-then-len-n-5 {𝓁} : needs.json-impl-Schema-to_json-returns-then-len-n-5-goal {𝓁}
 json-impl-Schema-to_json-returns-then-len-n-5 known = grind (specs.values_length known.in-Sequence.field-0)
@@ -123,17 +159,24 @@ json-read_fields-returns known =
     grind (Json.values_then_nil known.loop-rest.out, length-eq-zero_iff known.loop-rest.rest.now, length-eq-zero_iff known.loop-rest.schemas.now)
 
 pub json-parse_wide-loop-text-init {𝓁} : needs.json-parse_wide-loop-text-init-goal {𝓁}
-json-parse_wide-loop-text-init known = grind (Json.zeros_value 32)
+json-parse_wide-loop-text-init known = grind (Json.zeros_value 32, length-replicate {A = ℕ} 32 0)
 
-pub json-parse_wide-returns-then-carry-ne0 {𝓁} : needs.json-parse_wide-returns-then-carry-ne0-goal {𝓁}
-json-parse_wide-returns-then-carry-ne0 known =
-    let c = known.unwrap-c.result.0.now in let rest = known.unwrap-c.result.1.now in
-    let n = of_little_endian known.loop-text.n in
-    grind (Json.digits_ge (10 * n + (c - 48)) rest)
+pub json-parse_wide-returns-then-mul_add-ne0 {𝓁} : needs.json-parse_wide-returns-then-mul_add-ne0-goal {𝓁}
+json-parse_wide-returns-then-mul_add-ne0 known =
+    let c = known.unwrap-c.result.0.now in let rest = known.unwrap-c.result.1.now in let l = known.loop-text in
+    let n = of_little_endian l.n in
+    let m = n * l.scale + l.low in
+    let digit : known.if-c-lt48.value ≡ c - 48 = elim known.if-c-lt48.branch [
+        inl way ↦ omega only (way.value-is, way.if-c-lt48.is) | inr way ↦ way.value-is ] in
+    let next : n * known.scale.result + (10 * l.low + known.if-c-lt48.value) ≡ 10 * m + (c - 48) = grind (known.scale.is, digit) in
+    let over : 256 ^ 32 ≤ 10 * m + (c - 48) = grind (known.mul_add.ensures.value, next, known.if-mul_add-ne0.is) in
+    let text : l.text.now ≡ c ∷ rest = grind (known.split_first.ensures.value, known.unwrap-c.ensures.value) in
+    let read : Json.of_decimal known.args.text.now ≡ Json.digits_from (10 * m + (c - 48)) rest = l.invariant.5 ∙ ap (Json.digits_from m) text in
+    omega only (over, Json.digits_ge (10 * m + (c - 48)) rest, read)
 
 pub json-read_wide-returns {𝓁} : needs.json-read_wide-returns-goal {𝓁}
 json-read_wide-returns known =
-    let b = known.in-Ok-decode_fixed.field-0 in
+    let b = known.in-Ok.field-0 in
     let small = specs.byte_range b known.ranges-b.b-items in
     grind (specs.canonical b small, specs.decoded_bound b small)
 
