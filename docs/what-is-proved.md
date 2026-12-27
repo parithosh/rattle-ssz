@@ -698,16 +698,17 @@ Bytes or values from a stranger can cause these under an ordinary schema:
   good field peak at as much, so a limit on the length of a stream bounds both.
 - `StreamDecoder` finds a list's bad offset only when it gets there: 54 MB for 2 MB of byte lists whose last offset is bad,
   against 13 MB in `decode`.
-- Lists of many tiny lists take about 2.5 KB an item in `value_root`, `tree`, `hash_tree_root_with`,
-  `hash_tree_root_chunked` and `Rooted::set`. `hash_tree_root` and `unpack` don't.
+- `tree` and `Rooted` keep the root of every node. A list of many tiny lists takes about 1 KB an item there: 32 bytes for
+  each level of an item's limit, and 300 more. `value_root`, `hash_tree_root_with` and `hash_tree_root_chunked` take less than 100 bytes an item.
 - JSON takes about 0.3 ms to read a `uint256` and half that to write one, and 0.6 s for one number of 262,144 digits.
 - `ValueEncoder` takes 0.6 s for a bit list of 1 MiB when it is written 1 KiB at a time.
 
 These need an unusual schema, or thousands of names:
 
-- Compatible unions or one-item vectors, nested many levels deep, in `unpack`, the roots of values, and
-  `ValueDecoder` for a caller who asks `refused` very often.
-- Progressive containers with 256 places, in the roots of values and packed records.
+- Compatible unions or one-item vectors, nested many levels deep, in `unpack`, `hash_tree_root`, `tree`, `Rooted`, and
+  `ValueDecoder` for a caller who asks `refused` very often. Vectors 70 deep around 1 MB also in the roots under
+  another hash, which encode the value first.
+- Progressive containers with 256 places, in `tree`, `Rooted`, `hash_tree_root_chunked` and packed records.
 - `ExtSchema::hash_tree_root` of big integers and `Recursive::hash_tree_root` of empty lists allocate about 21 KB an item in
   all, though they don't hold it.
 - `project_view` and `project_strict` build the default of a missing field before they refuse.
