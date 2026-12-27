@@ -700,13 +700,13 @@ Bytes or values from a stranger can cause these under an ordinary schema:
   against 13 MB in `decode`.
 - `tree` and `Rooted` keep the root of every node. A list of many tiny lists takes about 1 KB an item there: 32 bytes for
   each level of an item's limit, and 300 more. `value_root`, `hash_tree_root_with` and `hash_tree_root_chunked` take less than 100 bytes an item.
-- `ValueEncoder` takes 0.6 s for a bit list of 1 MiB when it is written 1 KiB at a time.
 
 These need an unusual schema, or thousands of names:
 
 - Compatible unions or one-item vectors, nested many levels deep, in `unpack`, `hash_tree_root`, `tree`, `Rooted`, and
   `ValueDecoder` for a caller who asks `refused` very often. Vectors 70 deep around 1 MB also in the roots under
   another hash, which encode the value first.
+- `ValueEncoder` on lists or vectors nested many levels deep: 7 to 9 ms for 400 bytes at 100 levels.
 - Progressive containers with 256 places, in `tree`, `Rooted`, `hash_tree_root_chunked` and packed records.
 - `ExtSchema::hash_tree_root` of big integers and `Recursive::hash_tree_root` of empty lists allocate about 21 KB an item in
   all, though they don't hold it.

@@ -1,7 +1,7 @@
 -- Streaming encoder and decoder: what they emit and what they hold, stated over `write_value` and `read_value`.
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌*◌, ◌/◌, ◌%◌
 from native.Bool use ltb
-from native.List use length, take, drop, length-append, take-append, drop-append, length-drop, take-nil, drop-nil, drop_of_length-le, take_of_length-le, take-append_of_le, drop-append_of_le, take-append-drop, length-take_of_le
+from native.List use length, take, drop, length-append, take-append, drop-append, length-drop, take-nil, drop-nil, drop_of_length-le, take_of_length-le, take-append_of_le, drop-append_of_le, take-append-drop, length-take_of_le, take-take, drop-take
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
 from std.Path use ◌≡◌, refl, ap, ap₂, ◌∙◌, subst, sym
 from package.Rattle.ssz.specs use Slot, inline_bytes, pointer, Fits, header, payload, variables, head_size, ends, split, Framed, starts, AcceptFields, AcceptTable, framing_round_trip
@@ -18,6 +18,9 @@ from std.Option use Option, some, none
 from native.List use drop-drop, take-add
 from std.List use append-nil
 from package.Rattle.ssz.specs use option_smaller, selected, compat_selected, union_of, compatible_union, progressive_of, option_for, first_start, Reader, widths_count
+from package.Rattle.ssz.specs use pack_bits, full_byte, bit_word, vector_wire_length, bitlist_length_inverse, serialized_size, little_endian, more_values, encoded_length
+from package.Rattle.ssz.specs use boolean, unsigned, byte_vector, byte_list, bit_vector, bit_list, no_fields, field, none_option, NativeSchema, native_child, native_option
+from Prim.Native.Nat use min
 from package.Rattle.ssz.specs.Progressive use interleave_short
 
 -- The inline slots of a sequence hold parts of their own width.
@@ -168,6 +171,304 @@ items_skip s w (suc q) (v ∷ vs) ok =
     let split : drop (suc q * w) (x ++ rest) ≡ drop (q * w) (drop w (x ++ rest)) = ap (λ n. drop n (x ++ rest)) sum ∙ sym (drop-drop (q * w) w (x ++ rest)) in
     (split ∙ ap (drop (q * w)) past ∙ ih.0, ih.1)
 
+-- ---- bits: a window of whole bytes packs the bits it covers
+
+pub pack_drop : (f : ℕ) (bs : List Bool) (m : Bool) → 8 * f ≤ length bs → drop f (pack_bits bs m) ≡ pack_bits (drop (8 * f) bs) m
+pack_drop zero bs m le = refl
+pack_drop (suc f) bs m le =
+    let more = pack_drop f (drop 8 bs) m (omega only (le, length-drop 8 bs)) in
+    let far : 8 + 8 * f ≡ 8 * suc f = omega in
+    ap (drop (suc f)) (full_byte bs m (omega only le)) ∙ more ∙ ap (λ r. pack_bits r m) (drop-drop (8 * f) 8 bs ∙ ap (λ n. drop n bs) far)
+
+pub pack_take : (k : ℕ) (bs : List Bool) (m : Bool) → 8 * k ≤ length bs → take k (pack_bits bs m) ≡ pack_bits (take (8 * k) bs) false
+unfolding pack_bits
+pack_take zero bs m le = refl
+pack_take (suc k) bs m le =
+    let more = pack_take k (drop 8 bs) m (omega only (le, length-drop 8 bs)) in
+    let t = take (8 * suc k) bs in
+    let long : 7 < length t = omega only (length-take_of_le (8 * suc k) bs le) in
+    let least : min 8 (8 * suc k) ≡ 8 = grind in
+    let gap : 8 * suc k - 8 ≡ 8 * k = omega in
+    let first : take 8 t ≡ take 8 bs = take-take 8 (8 * suc k) bs ∙ ap (λ n. take n bs) least in
+    let rest : drop 8 t ≡ take (8 * k) (drop 8 bs) = drop-take 8 (8 * suc k) bs ∙ ap (λ n. take n (drop 8 bs)) gap in
+    ap (take (suc k)) (full_byte bs m (omega only le)) ∙ ap (λ r. bit_word (take 8 bs) false ∷ r) more
+    ∙ sym (full_byte t false long ∙ ap₂ (λ x r. bit_word x false ∷ pack_bits r false) first rest)
+
+pub pack_length : (bs : List Bool) (m : Bool) → length (pack_bits bs m) ≤ length bs / 8 + 1
+pack_length bs true = grind (bitlist_length_inverse bs)
+pack_length bs false = omega only (vector_wire_length bs)
+
+-- ---- what an encoder has yet to write
+
+-- A value from one of its bytes on, a few bytes from one of them on, or a sequence from its field `i` on: its header,
+-- with the offset of its next variable part, or its variable parts.
+pub data Left : Type 0 where
+    value_left : Schema → Value → ℕ → Left
+    bytes_left : List ℕ → ℕ → Left
+    header_left : Schema → List Value → ℕ → ℕ → Left
+    parts_left : Schema → List Value → ℕ → Left
+
+abbrev pub Fields : Schema → ℕ → List Value → Type 0
+Fields p i [] = Unit {0}
+Fields p i (v ∷ vs) = elim (child p i) [ none ↦ ⊥ | some s ↦ (write_value s v).0 ] × Fields p (suc i) vs
+
+abbrev pub parts_from : Schema → ℕ → List Value → List ℕ
+parts_from p i [] = []
+parts_from p i (v ∷ vs) = elim (child p i) [ none ↦ [] | some s ↦
+    elim (fixed s) [ some _ ↦ [] | none ↦ (write_value s v).1 ] ] ++ parts_from p (suc i) vs
+
+abbrev pub header_from : Schema → ℕ → List Value → ℕ → List ℕ
+header_from p i [] o = []
+header_from p i (v ∷ vs) o = elim (child p i) [ none ↦ [] | some s ↦ let x = (write_value s v).1 in
+    elim (fixed s) [ some _ ↦ x ++ header_from p (suc i) vs o | none ↦ little_endian 4 o ++ header_from p (suc i) vs (o + length x) ] ]
+
+abbrev pub LeftOk : Left → Type 0
+LeftOk (value_left s v f) = (write_value s v).0 × (f ≤ length (write_value s v).1) × NativeSchema s
+LeftOk (bytes_left b f) = (length b ≡ 4) × (f ≤ 4)
+LeftOk (header_left p vs i o) = Fields p i vs × (o + length (parts_from p i vs) < 2 ^ 32) × NativeSchema p
+LeftOk (parts_left p vs i) = Fields p i vs × NativeSchema p
+
+abbrev pub left_bytes : Left → List ℕ
+left_bytes (value_left s v f) = drop f (write_value s v).1
+left_bytes (bytes_left b f) = drop f b
+left_bytes (header_left p vs i o) = header_from p i vs o
+left_bytes (parts_left p vs i) = parts_from p i vs
+
+-- A stack of them: the last one is written first.
+abbrev pub AllOk : List Left → Type 0
+AllOk [] = Unit {0}
+AllOk (t ∷ ts) = LeftOk t × AllOk ts
+
+abbrev pub all_bytes : List Left → List ℕ
+all_bytes [] = []
+all_bytes (t ∷ ts) = all_bytes ts ++ left_bytes t
+
+pub all_bytes_push : (ts : List Left) (t : Left) → all_bytes (ts ++ [ t ]) ≡ left_bytes t ++ all_bytes ts
+all_bytes_push [] t = sym (append-nil (left_bytes t))
+all_bytes_push (x ∷ ts) t = ap (λ b. b ++ left_bytes x) (all_bytes_push ts t) ∙ append_assoc (left_bytes t) (all_bytes ts) (left_bytes x)
+
+pub all_ok_push : (ts : List Left) (t : Left) → AllOk (ts ++ [ t ]) ↔ (LeftOk t × AllOk ts)
+all_ok_push [] t = ((λ ok. ok), (λ ok. ok))
+all_ok_push (x ∷ ts) t = let more = all_ok_push ts t in
+    ((λ ok. let r = more.0 ok.1 in (r.0, (ok.0, r.1))), (λ ok. (ok.1.0, more.1 (ok.0, ok.1.1))))
+
+-- What falls when one of them is taken and its parts are put back. A sequence counts its items for its header and again
+-- for its variable parts.
+abbrev pub value_steps : Value → ℕ
+value_steps (sequence vs) = 3 + value_steps vs
+value_steps (more_values v vs) = 6 + 2 * value_steps v + value_steps vs
+value_steps (selected _ v) = 3 + value_steps v
+value_steps (compat_selected _ v) = 3 + value_steps v
+value_steps _ = 1
+
+abbrev pub items_steps : List Value → ℕ
+items_steps [] = 1
+items_steps (v ∷ vs) = 3 + value_steps v + items_steps vs
+
+abbrev pub left_steps : Left → ℕ
+left_steps (value_left _ v _) = 1 + value_steps v
+left_steps (bytes_left _ _) = 1
+left_steps (header_left _ vs _ _) = items_steps vs
+left_steps (parts_left _ vs _) = items_steps vs
+
+abbrev pub all_steps : List Left → ℕ
+all_steps [] = 0
+all_steps (t ∷ ts) = left_steps t + all_steps ts
+
+pub all_steps_push : (ts : List Left) (t : Left) → all_steps (ts ++ [ t ]) ≡ left_steps t + all_steps ts
+all_steps_push [] t = refl
+all_steps_push (x ∷ ts) t = omega only (all_steps_push ts t)
+
+pub steps_twice : (vs : List Value) → 2 * items_steps vs ≤ 1 + value_steps (values vs)
+steps_twice [] = omega
+steps_twice (v ∷ vs) = omega only (steps_twice vs)
+
+pub some_steps : (vs : List Value) → 0 < items_steps vs
+some_steps [] = omega
+some_steps (v ∷ vs) = omega
+
+-- ---- a sequence is its header and its variable parts, field by field
+
+abbrev widths_from : Schema → ℕ → ℕ → List (Option ℕ)
+widths_from p i zero = []
+widths_from p i (suc n) = elim (child p i) [ none ↦ none | some s ↦ fixed s ] ∷ widths_from p (suc i) n
+
+widths_split : (p : Schema) (n i : ℕ) → field_widths p (i + n) ≡ field_widths p i ++ widths_from p i n
+widths_split p zero i = let same : i + 0 ≡ i = omega in ap (field_widths p) same ∙ sym (append-nil (field_widths p i))
+widths_split p (suc n) i =
+    let w : Option ℕ = elim (child p i) [ none ↦ none | some s ↦ fixed s ] in
+    let next : i + suc n ≡ suc i + n = omega in
+    ap (field_widths p) next ∙ widths_split p n (suc i) ∙ append_assoc (field_widths p i) [ w ] (widths_from p (suc i) n)
+
+abbrev LaidOut : Schema → ℕ → List Value → List (Option ℕ) → List (List ℕ) → Type 0
+LaidOut p i vs ws xs = Fields p i vs × (payload (variables (widths ws) xs) ≡ parts_from p i vs) ×
+    ((o : ℕ) → header (widths ws) xs o ≡ header_from p i vs o)
+
+lay_field : (p s : Schema) (i : ℕ) (v : Value) (vs : List Value) (ws : List (Option ℕ)) (xs : List (List ℕ)) (w : Option ℕ) →
+    child p i ≡ some s → fixed s ≡ w → (write_value s v).0 → LaidOut p (suc i) vs ws xs →
+    LaidOut p i (v ∷ vs) (w ∷ ws) ((write_value s v).1 ∷ xs)
+lay_field p s i v vs ws xs none hit size ok more =
+    let x = (write_value s v).1 in
+    rw (hit, size) ((ok, more.0), ap (λ b. x ++ b) more.1, λ o. ap (λ b. little_endian 4 o ++ b) (more.2 (o + length x)))
+lay_field p s i v vs ws xs (some n) hit size ok more =
+    let x = (write_value s v).1 in
+    rw (hit, size) ((ok, more.0), more.1, λ o. ap (λ b. x ++ b) (more.2 o))
+
+lay_fields : (p : Schema) (i : ℕ) (vs : List Value) → let r = write_parts (smaller_writes p) p i (values vs) in
+    r.0 → LaidOut p i vs (widths_from p i (length vs)) r.1
+lay_fields p i [] ok = (tt, refl, λ o. refl)
+lay_fields p i (v ∷ vs) ok =
+    let found : (s : Schema) × (child p i ≡ some s) = grind in
+    let s = found.0 in let hit = found.1 in
+    let same = write_child p s (child_smaller p i s hit) in
+    let oks = parts_ok (smaller_writes p) p s i v vs hit ok in
+    let r1 = write_parts (smaller_writes p) p (suc i) (values vs) in
+    let shape = parts_cons (smaller_writes p) p s i v vs hit ∙ ap (λ f. (f v).1 ∷ r1.1) same in
+    let first = subst (λ f. (f v).0) same oks.0 in
+    let slot : elim (child p i) [ none ↦ none | some t ↦ fixed t ] ≡ fixed s = ap (λ c. elim c [ none ↦ none | some t ↦ fixed t ]) hit in
+    let ws = widths_from p (suc i) (length vs) in
+    subst (λ xs. LaidOut p i (v ∷ vs) (widths_from p i (length (v ∷ vs))) xs) (sym shape)
+        (subst (λ w. LaidOut p i (v ∷ vs) (w ∷ ws) ((write_value s v).1 ∷ r1.1)) (sym slot)
+            (lay_field p s i v vs ws r1.1 (fixed s) hit refl first (lay_fields p (suc i) vs oks.1)))
+
+pub sequence_left : (p : Schema) (vs : List Value) →
+    let r = write_sequence (smaller_writes p) p (values vs) in let o = head_size (widths (field_widths p (length vs))) in
+    r.0 → Fields p 0 vs × (r.1 ≡ header_from p 0 vs o ++ parts_from p 0 vs) × (o + length (parts_from p 0 vs) < 2 ^ 32)
+sequence_left p vs ((arity, children, ok, fit), small) =
+    let n = length vs in let m = value_count (values vs) in let cnt : m ≡ n = values_length vs in
+    let front : m ≡ 0 + n = omega only cnt in
+    let ss = widths (field_widths p m) in let xs = (write_parts (smaller_writes p) p 0 (values vs)).1 in
+    let o = head_size (widths (field_widths p n)) in
+    let slots : field_widths p m ≡ widths_from p 0 n = ap (field_widths p) front ∙ widths_split p n 0 in
+    let laid = subst (λ ws. LaidOut p 0 vs ws xs) (sym slots) (lay_fields p 0 vs ok) in
+    let start : head_size ss ≡ o = ap (λ k. head_size (widths (field_widths p k))) cnt in
+    let shape : serialize_fields ss xs ≡ header_from p 0 vs o ++ parts_from p 0 vs =
+        ap₂ (λ h t. h ++ t) (laid.2 (head_size ss) ∙ ap (header_from p 0 vs) start) laid.1 in
+    let size = serialized_size ss xs fit in
+    (laid.0, shape, omega only (size, start, ap (λ b. length b) laid.1, small))
+
+-- ---- taking the last entry of an encoder's stack
+
+-- A window that covers `x`, and one that ends inside it.
+pub cut_whole : (k : ℕ) (x r : List ℕ) → length x ≤ k →
+    (take k (x ++ r) ≡ take k x ++ take (k - length x) r) × (drop k (x ++ r) ≡ drop (k - length x) r)
+cut_whole k x r le = (take-append k x r, drop-append k x r ∙ ap (λ b. b ++ drop (k - length x) r) (drop_of_length-le x {i = k} le))
+
+pub cut_inside : (k : ℕ) (x r : List ℕ) → k ≤ length x → (take k (x ++ r) ≡ take k x) × (drop k (x ++ r) ≡ drop k x ++ r)
+cut_inside k x r le = (take-append_of_le k x r le, drop-append_of_le k x r le)
+
+-- `new` holds the bytes that `old` does, in fewer steps.
+abbrev pub Same : List Left → List Left → Type 0
+Same old new = (AllOk old → AllOk new) × (all_bytes new ≡ all_bytes old) × (all_steps new < all_steps old)
+
+abbrev pub Halves : Left → Left → Left → Type 0
+Halves t a b = (LeftOk t → LeftOk a × LeftOk b) × (left_bytes t ≡ left_bytes b ++ left_bytes a) × (left_steps b + left_steps a < left_steps t)
+
+pub same_halves : (ts : List Left) (t a b : Left) → Halves t a b → Same (ts ++ [ t ]) ((ts ++ [ a ]) ++ [ b ])
+same_halves ts t a b (good, bytes, fewer) =
+    ((λ ok. let got = (all_ok_push ts t).0 ok in let two = good got.0 in
+        (all_ok_push (ts ++ [ a ]) b).1 (two.1, (all_ok_push ts a).1 (two.0, got.1))),
+     all_bytes_push (ts ++ [ a ]) b ∙ ap (λ r. left_bytes b ++ r) (all_bytes_push ts a)
+        ∙ sym (append_assoc (left_bytes b) (left_bytes a) (all_bytes ts)) ∙ ap (λ x. x ++ all_bytes ts) (sym bytes) ∙ sym (all_bytes_push ts t),
+     omega only (all_steps_push (ts ++ [ a ]) b, all_steps_push ts a, all_steps_push ts t, fewer))
+
+pub same_rest : (ts : List Left) (t a : Left) → (LeftOk t → LeftOk a) × (left_bytes t ≡ left_bytes a) × (left_steps a < left_steps t) →
+    Same (ts ++ [ t ]) (ts ++ [ a ])
+same_rest ts t a (good, bytes, fewer) =
+    ((λ ok. let got = (all_ok_push ts t).0 ok in (all_ok_push ts a).1 (good got.0, got.1)),
+     all_bytes_push ts a ∙ ap (λ x. x ++ all_bytes ts) (sym bytes) ∙ sym (all_bytes_push ts t),
+     omega only (all_steps_push ts a, all_steps_push ts t, fewer))
+
+pub same_none : (ts : List Left) (t : Left) → left_bytes t ≡ [] → 0 < left_steps t → Same (ts ++ [ t ]) ts
+same_none ts t bytes some_step =
+    ((λ ok. ((all_ok_push ts t).0 ok).1), sym (all_bytes_push ts t ∙ ap (λ x. x ++ all_bytes ts) bytes), omega only (all_steps_push ts t, some_step))
+
+-- A field in place: its bytes, then the rest of the header.
+pub header_inline_field : (p s : Schema) (i o w : ℕ) (v : Value) (vs : List Value) → child p i ≡ some s → fixed s ≡ some w →
+    Halves (header_left p (v ∷ vs) i o) (header_left p vs (suc i) o) (value_left s v 0)
+header_inline_field p s i o w v vs hit size = rw (hit, size) ((λ ok. ((ok.0.1, ok.1, ok.2), (ok.0.0, omega, (native_child p i s ok.2 hit).1))), refl, omega)
+
+-- A field of variable size: its offset, then the rest of the header.
+pub header_offset : (p s : Schema) (i o : ℕ) (v : Value) (vs : List Value) → child p i ≡ some s → fixed s ≡ none →
+    Halves (header_left p (v ∷ vs) i o) (header_left p vs (suc i) (o + length (write_value s v).1)) (bytes_left (little_endian 4 o) 0)
+header_offset p s i o v vs hit size =
+    let x = (write_value s v).1 in
+    rw (hit, size) ((λ ok. ((ok.0.1, omega only (ok.1, length-append x (parts_from p (suc i) vs)), ok.2), (encoded_length 4 o, omega))), refl, omega)
+
+pub header_bound : (p s : Schema) (i o : ℕ) (v : Value) (vs : List Value) → child p i ≡ some s → fixed s ≡ none →
+    LeftOk (header_left p (v ∷ vs) i o) → (write_value s v).0 × (o + length (write_value s v).1 < 2 ^ 32)
+header_bound p s i o v vs hit size =
+    let x = (write_value s v).1 in
+    rw (hit, size) (λ ok. (ok.0.0, omega only (ok.1, length-append x (parts_from p (suc i) vs))))
+
+pub parts_field : (p s : Schema) (i : ℕ) (v : Value) (vs : List Value) → child p i ≡ some s → fixed s ≡ none →
+    Halves (parts_left p (v ∷ vs) i) (parts_left p vs (suc i)) (value_left s v 0)
+parts_field p s i v vs hit size = rw (hit, size) ((λ ok. ((ok.0.1, ok.1), (ok.0.0, omega, (native_child p i s ok.1 hit).1))), refl, omega)
+
+pub parts_inline : (p s : Schema) (i w : ℕ) (v : Value) (vs : List Value) → child p i ≡ some s → fixed s ≡ some w →
+    let t = parts_left p (v ∷ vs) i in let a = parts_left p vs (suc i) in
+    (LeftOk t → LeftOk a) × (left_bytes t ≡ left_bytes a) × (left_steps a < left_steps t)
+parts_inline p s i w v vs hit size = rw (hit, size) ((λ ok. (ok.0.1, ok.1)), refl, omega)
+
+-- ---- a value with offsets, in its parts
+
+-- The type a progressive type wraps.
+abbrev pub Wraps : Schema → Type 0
+Wraps (progressive_of _ _) = Unit {0}
+Wraps _ = ⊥
+
+pub written_sequence : (p : Schema) (vs : Value) → (Wraps p → ⊥) →
+    write_value p (sequence vs) ≡ (Valid p × (write_sequence (smaller_writes p) p vs).0, (write_sequence (smaller_writes p) p vs).1)
+written_sequence (progressive_of _ _) vs plain = absurd (plain tt)
+written_sequence boolean vs plain = refl
+written_sequence (unsigned _) vs plain = refl
+written_sequence (byte_vector _) vs plain = refl
+written_sequence (byte_list _) vs plain = refl
+written_sequence (bit_vector _) vs plain = refl
+written_sequence (bit_list _) vs plain = refl
+written_sequence (vector_of _ _) vs plain = refl
+written_sequence (list_of _ _) vs plain = refl
+written_sequence (container _) vs plain = refl
+written_sequence (union_of _) vs plain = refl
+written_sequence (compatible_union _) vs plain = refl
+written_sequence no_fields vs plain = refl
+written_sequence (field _ _ _) vs plain = refl
+written_sequence none_option vs plain = refl
+
+-- What `open` puts back for a value whose encoding it takes apart: `a`, then `b`, the first to be written.
+abbrev pub Opens : Schema → Value → Left → Left → Type 0
+Opens p v a b = LeftOk a × LeftOk b × ((write_value p v).1 ≡ left_bytes b ++ left_bytes a) × (left_steps b + left_steps a < 1 + value_steps v)
+
+pub opens_sequence : (p : Schema) (vs : List Value) → (Wraps p → ⊥) → NativeSchema p → (write_value p (sequence (values vs))).0 →
+    Opens p (sequence (values vs)) (parts_left p vs 0) (header_left p vs 0 (head_size (widths (field_widths p (length vs)))))
+opens_sequence p vs plain native ok =
+    let same = written_sequence p (values vs) plain in
+    let got = sequence_left p vs (subst (λ r. r.0) same ok).1 in
+    ((got.0, native), (got.0, got.2, native), ap (λ r. r.1) same ∙ got.1, omega only (steps_twice vs))
+
+pub opens_selected : (p s : Schema) (tag : ℕ) (v : Value) → option_for p tag ≡ some s → NativeSchema p → (write_value p (selected tag v)).0 →
+    Opens p (selected tag v) (value_left s v 0) (bytes_left (0 ∷ 0 ∷ 0 ∷ tag ∷ []) 3)
+opens_selected (union_of ss) s tag v hit native ok =
+    let same = write_child (union_of ss) s (option_smaller (union_of ss) tag s hit) in
+    grind (same, hit, ok, native_option ss tag s native hit)
+opens_selected _ s tag v hit native ok = grind
+
+pub opens_compatible : (p s : Schema) (tag : ℕ) (v : Value) → option_for p tag ≡ some s → NativeSchema p → (write_value p (compat_selected tag v)).0 →
+    Opens p (compat_selected tag v) (value_left s v 0) (bytes_left (0 ∷ 0 ∷ 0 ∷ tag ∷ []) 3)
+opens_compatible (compatible_union ss) s tag v hit native ok =
+    let same = write_child (compatible_union ss) s (option_smaller (compatible_union ss) tag s hit) in
+    grind (same, hit, ok, native_option ss tag s native hit)
+opens_compatible _ s tag v hit native ok = grind
+
+pub opened : (ts : List Left) (p : Schema) (v : Value) (a b : Left) → Opens p v a b →
+    let new = (ts ++ [ a ]) ++ [ b ] in
+    (AllOk ts → AllOk new) × (all_bytes new ≡ (write_value p v).1 ++ all_bytes ts) × (all_steps new < 1 + value_steps v + all_steps ts)
+opened ts p v a b (ok_a, ok_b, bytes, fewer) =
+    ((λ ok. (all_ok_push (ts ++ [ a ]) b).1 (ok_b, (all_ok_push ts a).1 (ok_a, ok))),
+     all_bytes_push (ts ++ [ a ]) b ∙ ap (λ r. left_bytes b ++ r) (all_bytes_push ts a)
+        ∙ sym (append_assoc (left_bytes b) (left_bytes a) (all_bytes ts)) ∙ ap (λ x. x ++ all_bytes ts) (sym bytes),
+     omega only (all_steps_push (ts ++ [ a ]) b, all_steps_push ts a, fewer))
+
 -- ---- the streaming decoder: what a state holds for the bytes it has taken
 
 pub data DState : Type 0 where
@@ -298,10 +599,6 @@ ListHead (list_of t n) bs = (fixed t ≡ none) × (3 < length bs) × (0 < first_
 ListHead _ _ = ⊥
 
 -- The type a progressive type wraps.
-abbrev pub Wraps : Schema → Type 0
-Wraps (progressive_of _ _) = Unit {0}
-Wraps _ = ⊥
-
 abbrev pub body_of : Schema → Schema
 body_of (progressive_of t _) = t
 body_of s = s

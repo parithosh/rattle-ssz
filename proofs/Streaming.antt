@@ -26,6 +26,12 @@ from Rattle.ssz.specs.Streaming use whole, listed as listed_state, option, fed, 
 from RattleOwnership.Model use number, number_of, listed, unlisted
 from std.List use map
 from std.Path use refl
+from native.List use get_elem?, drop_of_length-le
+from std.Path use ap₂
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last, drop_next, has_some
+from Rattle.ssz.specs use pack_bits, sequence, selected, compat_selected
+from Rattle.ssz.specs.Streaming use value_steps
+from Rattle.ssz.specs use NativeSchema, native_child
 
 -- ---- encoded_size: a union's option is a smaller schema
 
@@ -402,57 +408,668 @@ cut : (budget left n : ℕ) (b : List ℕ) → length b ≡ left → ((budget < 
 cut budget left n b size (inl short) = grind (length-take_of_le budget b (omega only (size, short.0)))
 cut budget left n b size (inr long) = grind (take_of_length-le b {i = budget} (omega only (size, long.0)), take_of_length-le b {i = length b} (omega only))
 
-pub streaming-impl-ValueEncoder-write-returns-then-n-window {𝓁} : needs.streaming-impl-ValueEncoder-write-returns-then-n-window-goal {𝓁}
-streaming-impl-ValueEncoder-write-returns-then-n-window known =
+-- ---- emit_bits: a window of whole bytes of a run of bits
+
+pub streaming-emit_bits-returns-then-from-div {𝓁} : needs.streaming-emit_bits-returns-then-from-div-goal {𝓁}
+streaming-emit_bits-returns-then-from-div known =
+    let b = pack_bits known.args.bits.now known.args.list in
+    let past : length b ≤ known.args.from = omega only (St.pack_length known.args.bits.now known.args.list, known.len.ensures.value, known.if-from-div.is) in
+    grind (cut_past known.args.from known.args.budget b past, append-nil known.args.out.old)
+
+pub streaming-emit_bits-returns-then-budget-div {𝓁} : needs.streaming-emit_bits-returns-then-budget-div-goal {𝓁}
+streaming-emit_bits-returns-then-budget-div known =
+    let bs = known.args.bits.now in let m = known.args.list in let f = known.args.from in let k = known.args.budget in
+    let rest = drop (8 * f) bs in
+    let low : 8 * f ≤ length bs = omega only (known.if-from-div.is, known.len.ensures.value) in
+    let high : 8 * k ≤ length rest = omega only (known.if-budget-div.is, known.len-2.ensures.value, ap (λ b. length b) known.split_at-rest.ensures.rest) in
+    grind (known.pack_bits.ensures.value, known.split_at.ensures.front, known.split_at-rest.ensures.rest, St.pack_drop f bs m low, St.pack_take k rest m high)
+
+pub streaming-emit_bits-returns {𝓁} : needs.streaming-emit_bits-returns-goal {𝓁}
+streaming-emit_bits-returns known =
+    let bs = known.args.bits.now in let m = known.args.list in let f = known.args.from in let k = known.args.budget in
+    let rest = drop (8 * f) bs in
+    let low : 8 * f ≤ length bs = omega only (known.if-from-div.is, known.len.ensures.value) in
+    let short : length (pack_bits rest m) ≤ k =
+        omega only (St.pack_length rest m, known.if-budget-div.is, known.len-2.ensures.value, ap (λ b. length b) known.split_at-rest.ensures.rest) in
+    grind (known.pack_bits-2.ensures.value, known.split_at-rest.ensures.rest, St.pack_drop f bs m low, take_of_length-le (pack_bits rest m) {i = k} short)
+
+-- ---- fill: the last entry is written, or its parts take its place
+
+popped : (old new : List St.Left) (t : St.Left) → new ≡ take (length old - 1) old → get_elem? old (length old - 1) ≡ some t → old ≡ new ++ [ t ]
+popped old new t rest last = with_last old (length old - 1) omega last ∙ ap (λ l. l ++ [ t ]) (sym rest)
+
+-- What the loop knows of the entry it took.
+taken : (old new : List St.Left) (t : St.Left) → old ≡ new ++ [ t ] → St.AllOk old →
+    St.LeftOk t × St.AllOk new × (St.all_bytes old ≡ St.left_bytes t ++ St.all_bytes new) × (St.all_steps old ≡ St.left_steps t + St.all_steps new)
+taken old new t split ok =
+    let got = (St.all_ok_push new t).0 (subst St.AllOk split ok) in
+    (got.0, got.1, ap St.all_bytes split ∙ St.all_bytes_push new t, ap St.all_steps split ∙ St.all_steps_push new t)
+
+-- `out` has the first bytes of `b`, and the `k` that are to come start `left`.
+abbrev Going : List ℕ → List ℕ → ℕ → List ℕ → List ℕ → ℕ → Type 0
+Going out0 b budget out left k = (out0 ++ take budget b ≡ out ++ take k left) × (drop budget b ≡ drop k left)
+
+wrote_all : (out0 b : List ℕ) (budget : ℕ) (out x r : List ℕ) (k : ℕ) → length x ≤ k → Going out0 b budget out (x ++ r) k →
+    Going out0 b budget (out ++ take k x) r (k - length x)
+wrote_all out0 b budget out x r k le (now, after) =
+    let c = St.cut_whole k x r le in
+    (now ∙ ap (λ w. out ++ w) c.0 ∙ sym (append_assoc out (take k x) (take (k - length x) r)), after ∙ c.1)
+
+-- Every byte that was asked for is out, and the stack holds the rest.
+abbrev Done : List ℕ → List ℕ → ℕ → List ℕ → List St.Left → Type 0
+Done out0 b budget out todo = St.AllOk todo × (out ≡ out0 ++ take budget b) × (St.all_bytes todo ≡ drop budget b)
+
+put_back : (out0 b : List ℕ) (budget : ℕ) (out x : List ℕ) (k : ℕ) (ts : List St.Left) (t : St.Left) → k ≤ length x → St.AllOk ts → St.LeftOk t →
+    St.left_bytes t ≡ drop k x → Going out0 b budget out (x ++ St.all_bytes ts) k → Done out0 b budget (out ++ take k x) (ts ++ [ t ])
+put_back out0 b budget out x k ts t le ok_ts ok_t bytes (now, after) =
+    let r = St.all_bytes ts in let c = St.cut_inside k x r le in
+    ((St.all_ok_push ts t).1 (ok_t, ok_ts), sym (now ∙ ap (λ w. out ++ w) c.0),
+     St.all_bytes_push ts t ∙ ap (λ w. w ++ r) bytes ∙ sym (after ∙ c.1))
+
+-- Both, for the stack that is left.
+abbrev Stands : List ℕ → List ℕ → ℕ → List St.Left → List ℕ → ℕ → Type 0
+Stands out0 b budget todo out k =
+    St.AllOk todo × (out0 ++ take budget b ≡ out ++ take k (St.all_bytes todo)) × (drop budget b ≡ drop k (St.all_bytes todo))
+
+same_going : (old new : List St.Left) (out0 b : List ℕ) (budget : ℕ) (out : List ℕ) (k : ℕ) → St.Same old new →
+    Stands out0 b budget old out k → Stands out0 b budget new out k
+same_going old new out0 b budget out k same (ok, now, after) =
+    (same.0 ok, now ∙ ap (λ l. out ++ take k l) (sym same.1), after ∙ ap (drop k) (sym same.1))
+
+no_width : (w : Option ℕ) → elim w [ some _ ↦ true | none ↦ false ] ≡ false → w ≡ none
+no_width none _ = refl
+no_width (some n) bad = absurd (grind only bad)
+
+a_width : (w : Option ℕ) → elim w [ some _ ↦ true | none ↦ false ] ≡ true → (n : ℕ) × (w ≡ some n)
+a_width none bad = absurd (grind only bad)
+a_width (some n) _ = (n, refl)
+
+no_part_width : (w : Option ℕ) → elim w [ some _ ↦ false | none ↦ true ] ≡ true → w ≡ none
+no_part_width none _ = refl
+no_part_width (some n) bad = absurd (grind only bad)
+
+a_part_width : (w : Option ℕ) → elim w [ some _ ↦ false | none ↦ true ] ≡ false → (n : ℕ) × (w ≡ some n)
+a_part_width none bad = absurd (grind only bad)
+a_part_width (some n) _ = (n, refl)
+
+-- The items of a sequence from the field that comes next.
+from_here : (vs : List Value) (i : ℕ) (v : Value) → get_elem? vs i ≡ some v → drop i vs ≡ v ∷ drop (i + 1) vs
+from_here vs i v hit = drop_next vs i hit
+
+field_written : (p s : Schema) (vs : List Value) (i : ℕ) (v : Value) → get_elem? vs i ≡ some v → child p i ≡ some s → St.Fields p i (drop i vs) → (write_value s v).0
+field_written p s vs i v at_i hit all =
+    subst (λ c. elim c [ none ↦ ⊥ | some s1 ↦ (write_value s1 v).0 ]) hit (subst (St.Fields p i) (from_here vs i v at_i) all).0
+
+field_valid : (p s : Schema) (vs : List Value) (i : ℕ) → i < length vs → child p i ≡ some s → St.Fields p i (drop i vs) × NativeSchema p → Valid s × NativeSchema s
+field_valid p s vs i inside hit (all, native) =
+    let found = has_some vs i inside in ((field_written p s vs i found.0 found.1 hit all).0, (native_child p i s native hit).1)
+
+took_inline : (ts : List St.Left) (p s : Schema) (vs : List Value) (i o w : ℕ) (v : Value) → get_elem? vs i ≡ some v →
+    child p i ≡ some s → fixed s ≡ some w →
+    St.Same (ts ++ [ St.header_left p (drop i vs) i o ]) ((ts ++ [ St.header_left p (drop (i + 1) vs) (i + 1) o ]) ++ [ St.value_left s v 0 ])
+took_inline ts p s vs i o w v at_i hit size =
+    let next : suc i ≡ i + 1 = omega in
+    subst (λ l. St.Same (ts ++ [ St.header_left p l i o ]) ((ts ++ [ St.header_left p (drop (i + 1) vs) (i + 1) o ]) ++ [ St.value_left s v 0 ])) (sym (from_here vs i v at_i))
+        (subst (λ j. St.Same (ts ++ [ St.header_left p (v ∷ drop (i + 1) vs) i o ]) ((ts ++ [ St.header_left p (drop (i + 1) vs) j o ]) ++ [ St.value_left s v 0 ])) next
+            (St.same_halves ts _ _ _ (St.header_inline_field p s i o w v (drop (i + 1) vs) hit size)))
+
+took_offset : (ts : List St.Left) (p s : Schema) (vs : List Value) (i o : ℕ) (v : Value) → get_elem? vs i ≡ some v →
+    child p i ≡ some s → fixed s ≡ none →
+    St.Same (ts ++ [ St.header_left p (drop i vs) i o ])
+        ((ts ++ [ St.header_left p (drop (i + 1) vs) (i + 1) (o + length (write_value s v).1) ]) ++ [ St.bytes_left (little_endian 4 o) 0 ])
+took_offset ts p s vs i o v at_i hit size =
+    let next : suc i ≡ i + 1 = omega in let q = o + length (write_value s v).1 in
+    subst (λ l. St.Same (ts ++ [ St.header_left p l i o ]) ((ts ++ [ St.header_left p (drop (i + 1) vs) (i + 1) q ]) ++ [ St.bytes_left (little_endian 4 o) 0 ])) (sym (from_here vs i v at_i))
+        (subst (λ j. St.Same (ts ++ [ St.header_left p (v ∷ drop (i + 1) vs) i o ]) ((ts ++ [ St.header_left p (drop (i + 1) vs) j q ]) ++ [ St.bytes_left (little_endian 4 o) 0 ])) next
+            (St.same_halves ts _ _ _ (St.header_offset p s i o v (drop (i + 1) vs) hit size)))
+
+took_part : (ts : List St.Left) (p s : Schema) (vs : List Value) (i : ℕ) (v : Value) → get_elem? vs i ≡ some v →
+    child p i ≡ some s → fixed s ≡ none →
+    St.Same (ts ++ [ St.parts_left p (drop i vs) i ]) ((ts ++ [ St.parts_left p (drop (i + 1) vs) (i + 1) ]) ++ [ St.value_left s v 0 ])
+took_part ts p s vs i v at_i hit size =
+    let next : suc i ≡ i + 1 = omega in
+    subst (λ l. St.Same (ts ++ [ St.parts_left p l i ]) ((ts ++ [ St.parts_left p (drop (i + 1) vs) (i + 1) ]) ++ [ St.value_left s v 0 ])) (sym (from_here vs i v at_i))
+        (subst (λ j. St.Same (ts ++ [ St.parts_left p (v ∷ drop (i + 1) vs) i ]) ((ts ++ [ St.parts_left p (drop (i + 1) vs) j ]) ++ [ St.value_left s v 0 ])) next
+            (St.same_halves ts _ _ _ (St.parts_field p s i v (drop (i + 1) vs) hit size)))
+
+took_no_part : (ts : List St.Left) (p s : Schema) (vs : List Value) (i w : ℕ) → i < length vs → child p i ≡ some s → fixed s ≡ some w →
+    St.Same (ts ++ [ St.parts_left p (drop i vs) i ]) (ts ++ [ St.parts_left p (drop (i + 1) vs) (i + 1) ])
+took_no_part ts p s vs i w inside hit size =
+    let next : suc i ≡ i + 1 = omega in let found = has_some vs i inside in let v = found.0 in
+    subst (λ l. St.Same (ts ++ [ St.parts_left p l i ]) (ts ++ [ St.parts_left p (drop (i + 1) vs) (i + 1) ])) (sym (from_here vs i v found.1))
+        (subst (λ j. St.Same (ts ++ [ St.parts_left p (v ∷ drop (i + 1) vs) i ]) (ts ++ [ St.parts_left p (drop (i + 1) vs) j ])) next
+            (St.same_rest ts _ _ (St.parts_inline p s i w v (drop (i + 1) vs) hit size)))
+
+pub streaming-fill-returns-else-pop {𝓁} : needs.streaming-fill-returns-else-pop-goal {𝓁}
+streaming-fill-returns-else-pop known =
+    let none_left : known.loop-k.todo ≡ [] = (length-eq-zero_iff known.loop-k.todo).0 (known.pop-next.ensures.some known.in-None.is) in
+    grind (none_left, known.pop-next.ensures.rest, append-nil known.loop-k.out, take-nil {A = ℕ} known.loop-k.k, drop-nil {A = ℕ} known.loop-k.k, take-nil {A = St.Left} 0)
+
+pub streaming-fill-written_len-requires {𝓁} : needs.streaming-fill-written_len-requires-goal {𝓁}
+streaming-fill-written_len-requires known =
+    let s = known.in-Item.field-0.now in let v = known.in-Item.field-1.now in let f = known.in-Item.field-2 in
+    let ts = known.borrow-pop.new in let t = St.value_left s v f in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Item.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    got.0.0
+
+pub streaming-fill-sub-n-allowed {𝓁} : needs.streaming-fill-sub-n-allowed-goal {𝓁}
+streaming-fill-sub-n-allowed known =
+    let s = known.in-Item.field-0.now in let v = known.in-Item.field-1.now in let f = known.in-Item.field-2 in
+    let ts = known.borrow-pop.new in let t = St.value_left s v f in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Item.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    λ over. absurd (omega only (over, got.0.1, known.written_len.ensures.value))
+
+pub streaming-fill-open-requires {𝓁} : needs.streaming-fill-open-requires-goal {𝓁}
+streaming-fill-open-requires known =
+    let s = known.in-Item.field-0.now in let v = known.in-Item.field-1.now in let f = known.in-Item.field-2 in
+    let ts = known.borrow-pop.new in let t = St.value_left s v f in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Item.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    (got.0.0, got.0.2)
+
+pub streaming-fill-emit-requires {𝓁} : needs.streaming-fill-emit-requires-goal {𝓁}
+streaming-fill-emit-requires known =
+    let s = known.in-Item.field-0.now in let v = known.in-Item.field-1.now in let f = known.in-Item.field-2 in
+    let ts = known.borrow-pop.new in let t = St.value_left s v f in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Item.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    got.0.0
+
+pub streaming-fill-loop-k-preserved {𝓁} : needs.streaming-fill-loop-k-preserved-goal {𝓁}
+streaming-fill-loop-k-preserved known =
+    let s = known.in-Item.field-0.now in let v = known.in-Item.field-1.now in let f = known.in-Item.field-2 in
+    let ts = known.borrow-pop.new in let t = St.value_left s v f in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Item.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let made : (St.AllOk ts → St.AllOk known.borrow-open.new) × (St.all_bytes known.borrow-open.new ≡ (write_value s v).1 ++ St.all_bytes ts) ×
+        (St.all_steps known.borrow-open.new < 1 + value_steps v + St.all_steps ts) = grind only (known.open.ensures.value, known.if-open.is) in
+    let bytes : St.all_bytes known.borrow-open.new ≡ St.all_bytes known.loop-k.todo =
+        made.1 ∙ sym (got.2 ∙ ap (λ n. drop n (write_value s v).1 ++ St.all_bytes ts) known.if-from-eq0.is) in
+    let inv = known.loop-k.invariant in
+    (made.0 got.1, inv.1 ∙ ap (λ l. known.loop-k.out ++ take known.loop-k.k l) (sym bytes), inv.2 ∙ ap (drop known.loop-k.k) (sym bytes))
+
+pub streaming-fill-loop-k-smaller {𝓁} : needs.streaming-fill-loop-k-smaller-goal {𝓁}
+streaming-fill-loop-k-smaller known =
+    let s = known.in-Item.field-0.now in let v = known.in-Item.field-1.now in let f = known.in-Item.field-2 in
+    let ts = known.borrow-pop.new in let t = St.value_left s v f in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Item.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let made : St.all_steps known.borrow-open.new < 1 + value_steps v + St.all_steps ts = grind only (known.open.ensures.value, known.if-open.is) in
+    omega only (made, got.3)
+
+pub streaming-fill-returns-then-n-k {𝓁} : needs.streaming-fill-returns-then-n-k-goal {𝓁}
+streaming-fill-returns-then-n-k known =
+    let out0 = known.args.out.old in let all = St.all_bytes known.args.todo.old in let most = known.args.budget in
+    let s = known.in-Item.field-0.now in let v = known.in-Item.field-1.now in let f = known.in-Item.field-2 in
+    let ts = known.borrow-pop.new in let t = St.value_left s v f in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Item.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let x = drop f (write_value s v).1 in let k = known.loop-k.k in
+    let size : known.n.result ≡ length x = grind only (known.n.is, known.written_len.ensures.value, length-drop f (write_value s v).1) in
+    let over : k < length x = omega only (known.if-n-k-in-Item.is, size) in
+    let kept : known.not-then-n-k.todo ≡ ts = elim known.not-then-n-k.branch [ inl way ↦ way.todo-is | inr rest ↦ elim rest [
+        inl way ↦ way.todo-is | inr way ↦ way.todo-is ∙ grind only (way.open.ensures.value, way.if-open.is) ] ] in
+    let later : f + k ≤ length (write_value s v).1 = omega only (over, length-drop f (write_value s v).1) in
+    let inv = known.loop-k.invariant in
+    let done = put_back out0 all most known.loop-k.out x k ts (St.value_left s v (f + k)) (omega only over) got.1 (got.0.0, later, got.0.2)
+        (sym (drop-drop k f (write_value s v).1)) (subst (λ l. Going out0 all most known.loop-k.out l k) got.2 (inv.1, inv.2)) in
+    subst (λ o. Done out0 all most o known.args.todo.new) (sym (known.end-out ∙ known.emit.ensures.value))
+        (subst (λ t1. Done out0 all most (known.loop-k.out ++ take k x) t1) (sym (known.push.ensures.value ∙ ap (λ l. l ++ [ St.value_left s v (f + k) ]) kept)) done)
+
+pub streaming-fill-sub-allowed {𝓁} : needs.streaming-fill-sub-allowed-goal {𝓁}
+streaming-fill-sub-allowed known =
+    let b = known.in-Bytes.field-0 in let f = known.in-Bytes.field-1 in
+    let ts = known.borrow-pop.new in let t = St.bytes_left b f in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Bytes.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    λ over. absurd (omega only (over, got.0.1))
+
+pub streaming-fill-returns-then-sub-k {𝓁} : needs.streaming-fill-returns-then-sub-k-goal {𝓁}
+streaming-fill-returns-then-sub-k known =
+    let out0 = known.args.out.old in let all = St.all_bytes known.args.todo.old in let most = known.args.budget in
+    let b = known.in-Bytes.field-0 in let f = known.in-Bytes.field-1 in
+    let ts = known.borrow-pop.new in let t = St.bytes_left b f in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Bytes.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let x = drop f b in let k = known.loop-k.k in
+    let over : k < length x = omega only (known.if-sub-k.is, length-drop f b, got.0.0) in
+    let inv = known.loop-k.invariant in
+    let done = put_back out0 all most known.loop-k.out x k ts (St.bytes_left b (f + k)) (omega only over) got.1 (got.0.0, omega only (over, length-drop f b, got.0.0))
+        (sym (drop-drop k f b)) (subst (λ l. Going out0 all most known.loop-k.out l k) got.2 (inv.1, inv.2)) in
+    subst (λ o. Done out0 all most o known.args.todo.new) (sym (known.end-out ∙ known.append_window.ensures.value))
+        (subst (λ t1. Done out0 all most (known.loop-k.out ++ take k x) t1) (sym known.push-then-sub-k.ensures.value) done)
+
+pub streaming-fill-loop-k-preserved-2 {𝓁} : needs.streaming-fill-loop-k-preserved-2-goal {𝓁}
+streaming-fill-loop-k-preserved-2 known =
+    let out0 = known.args.out.old in let all = St.all_bytes known.args.todo.old in let most = known.args.budget in
+    let p = known.in-Header.field-0.now in let vs = known.in-Header.field-1.now in let i = known.in-Header.field-2 in let o = known.in-Header.field-3 in
+    let ts = known.borrow-pop.new in let t = St.header_left p (drop i vs) i o in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Header.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let none_left : drop i vs ≡ [] = drop_of_length-le vs {i = i} (omega only (known.if-index-len.is, known.len.ensures.value)) in
+    let same = St.same_none ts t (ap (λ l. St.header_from p i l o) none_left) (St.some_steps (drop i vs)) in
+    same_going known.loop-k.todo ts out0 all most known.loop-k.out known.loop-k.k (subst (λ l. St.Same l ts) (sym whole) same) known.loop-k.invariant
+
+pub streaming-fill-loop-k-smaller-2 {𝓁} : needs.streaming-fill-loop-k-smaller-2-goal {𝓁}
+streaming-fill-loop-k-smaller-2 known =
+    let p = known.in-Header.field-0.now in let vs = known.in-Header.field-1.now in let i = known.in-Header.field-2 in let o = known.in-Header.field-3 in
+    let ts = known.borrow-pop.new in let t = St.header_left p (drop i vs) i o in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Header.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    omega only (got.3, St.some_steps (drop i vs))
+
+pub streaming-fill-loop-k-preserved-3 {𝓁} : needs.streaming-fill-loop-k-preserved-3-goal {𝓁}
+streaming-fill-loop-k-preserved-3 known =
+    let out0 = known.args.out.old in let all = St.all_bytes known.args.todo.old in let most = known.args.budget in
+    let p = known.in-Parts.field-0.now in let vs = known.in-Parts.field-1.now in let i = known.in-Parts.field-2 in
+    let ts = known.borrow-pop.new in let t = St.parts_left p (drop i vs) i in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Parts.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let none_left : drop i vs ≡ [] = drop_of_length-le vs {i = i} (omega only (known.if-index-len-in-Parts.is, known.len-in-Parts.ensures.value)) in
+    let same = St.same_none ts t (ap (λ l. St.parts_from p i l) none_left) (St.some_steps (drop i vs)) in
+    same_going known.loop-k.todo ts out0 all most known.loop-k.out known.loop-k.k (subst (λ l. St.Same l ts) (sym whole) same) known.loop-k.invariant
+
+pub streaming-fill-loop-k-smaller-3 {𝓁} : needs.streaming-fill-loop-k-smaller-3-goal {𝓁}
+streaming-fill-loop-k-smaller-3 known =
+    let p = known.in-Parts.field-0.now in let vs = known.in-Parts.field-1.now in let i = known.in-Parts.field-2 in
+    let ts = known.borrow-pop.new in let t = St.parts_left p (drop i vs) i in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Parts.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    omega only (got.3, St.some_steps (drop i vs))
+
+pub streaming-fill-returns-else-child {𝓁} : needs.streaming-fill-returns-else-child-goal {𝓁}
+streaming-fill-returns-else-child known =
+    let p = known.in-Header.field-0.now in let vs = known.in-Header.field-1.now in let i = known.in-Header.field-2 in let o = known.in-Header.field-3 in
+    let ts = known.borrow-pop.new in let t = St.header_left p (drop i vs) i o in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Header.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let missing : child p i ≡ none = grind only (known.child-field.ensures.value, known.in-Err.is) in
+    let found = has_some vs i (omega only (known.if-index-len.is, known.len.ensures.value)) in
+    let fields : St.Fields p i (drop i vs) = got.0.0 in
+    let here = subst (St.Fields p i) (from_here vs i found.0 found.1) fields in
+    absurd (subst (λ c. elim c [ none ↦ ⊥ | some s ↦ (write_value s found.0).0 ]) missing here.0)
+
+pub streaming-fill-returns-else-child-2 {𝓁} : needs.streaming-fill-returns-else-child-2-goal {𝓁}
+streaming-fill-returns-else-child-2 known =
+    let p = known.in-Parts.field-0.now in let vs = known.in-Parts.field-1.now in let i = known.in-Parts.field-2 in
+    let ts = known.borrow-pop.new in let t = St.parts_left p (drop i vs) i in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Parts.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let missing : child p i ≡ none = grind only (known.child-field-in-Parts.ensures.value, known.in-Err-child.is) in
+    let found = has_some vs i (omega only (known.if-index-len-in-Parts.is, known.len-in-Parts.ensures.value)) in
+    let fields : St.Fields p i (drop i vs) = got.0.0 in
+    let here = subst (St.Fields p i) (from_here vs i found.0 found.1) fields in
+    absurd (subst (λ c. elim c [ none ↦ ⊥ | some s ↦ (write_value s found.0).0 ]) missing here.0)
+
+pub streaming-fill-width_of-requires {𝓁} : needs.streaming-fill-width_of-requires-goal {𝓁}
+streaming-fill-width_of-requires known =
+    let p = known.in-Header.field-0.now in let vs = known.in-Header.field-1.now in let i = known.in-Header.field-2 in let o = known.in-Header.field-3 in
+    let ts = known.borrow-pop.new in let t = St.header_left p (drop i vs) i o in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Header.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let s = known.in-Ok.field-0.now in
+    let hit : child p i ≡ some s = grind only (known.child-field.ensures.value, known.in-Ok.is) in
+    field_valid p s vs i (omega only (known.if-index-len.is, known.len.ensures.value)) hit (got.0.0, got.0.2)
+
+pub streaming-fill-width_of-in-Parts-requires {𝓁} : needs.streaming-fill-width_of-in-Parts-requires-goal {𝓁}
+streaming-fill-width_of-in-Parts-requires known =
+    let p = known.in-Parts.field-0.now in let vs = known.in-Parts.field-1.now in let i = known.in-Parts.field-2 in
+    let ts = known.borrow-pop.new in let t = St.parts_left p (drop i vs) i in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Parts.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let s = known.in-Ok-child.field-0.now in
+    let hit : child p i ≡ some s = grind only (known.child-field-in-Parts.ensures.value, known.in-Ok-child.is) in
+    field_valid p s vs i (omega only (known.if-index-len-in-Parts.is, known.len-in-Parts.ensures.value)) hit (got.0.0, got.0.1)
+
+pub streaming-fill-written_len-else-is_some-requires {𝓁} : needs.streaming-fill-written_len-else-is_some-requires-goal {𝓁}
+streaming-fill-written_len-else-is_some-requires known =
+    let p = known.in-Header.field-0.now in let vs = known.in-Header.field-1.now in let i = known.in-Header.field-2 in let o = known.in-Header.field-3 in
+    let ts = known.borrow-pop.new in let t = St.header_left p (drop i vs) i o in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Header.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let s = known.in-Ok.field-0.now in let v = known.element-items.value in
+    let hit : child p i ≡ some s = grind only (known.child-field.ensures.value, known.in-Ok.is) in
+    field_written p s vs i v known.element-items.is hit got.0.0
+
+pub streaming-fill-add-else-is_some-2-allowed {𝓁} : needs.streaming-fill-add-else-is_some-2-allowed-goal {𝓁}
+streaming-fill-add-else-is_some-2-allowed known =
+    let p = known.in-Header.field-0.now in let vs = known.in-Header.field-1.now in let i = known.in-Header.field-2 in let o = known.in-Header.field-3 in
+    let ts = known.borrow-pop.new in let t = St.header_left p (drop i vs) i o in
+    let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some known.in-Header.is) in
+    let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+    let s = known.in-Ok.field-0.now in let v = known.element-items.value in
+    let hit : child p i ≡ some s = grind only (known.child-field.ensures.value, known.in-Ok.is) in
+    let size : fixed s ≡ none = no_width (fixed s) (grind only (known.width_of.ensures.value, known.is_some.ensures.value, known.if-is_some.is)) in
+    let here = subst (λ l. St.LeftOk (St.header_left p l i o)) (from_here vs i v known.element-items.is) got.0 in
+    let bound = St.header_bound p s i o v (drop (i + 1) vs) hit size here in
+    λ over. absurd (grind (bound.1, over, known.written_len-else-is_some.ensures.value))
+
+pub streaming-fill-returns {𝓁} : needs.streaming-fill-returns-goal {𝓁}
+streaming-fill-returns known =
+    grind (known.loop-k.invariant, append-nil known.loop-k.out)
+
+pub streaming-fill-loop-k-preserved-4 {𝓁} : needs.streaming-fill-loop-k-preserved-4-goal {𝓁}
+streaming-fill-loop-k-preserved-4 known =
+    let out0 = known.args.out.old in let all = St.all_bytes known.args.todo.old in let most = known.args.budget in
+    elim known.match-next.branch [
+      inl way ↦
+        let s = way.in-Item.field-0.now in let v = way.in-Item.field-1.now in let f = way.in-Item.field-2 in
+        let ts = known.borrow-pop.new in let t = St.value_left s v f in
+        let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some way.in-Item.is) in
+        let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+        let kept : way.not-then-n-k.todo ≡ ts = elim way.not-then-n-k.branch [ inl w ↦ w.todo-is | inr rest ↦ elim rest [
+            inl w ↦ w.todo-is | inr w ↦ w.todo-is ∙ grind only (w.open.ensures.value, w.if-open.is) ] ] in
+        let x = drop f (write_value s v).1 in let k = known.loop-k.k in
+        let size : way.n.result ≡ length x = grind only (way.n.is, way.written_len.ensures.value, length-drop f (write_value s v).1) in
+        let less : k - length x ≡ way.k.result = grind only (way.k.is, size) in
+        let after = wrote_all out0 all most known.loop-k.out x (St.all_bytes ts) k (omega only (way.if-n-k-in-Item.is, size))
+            (subst (λ l. Going out0 all most known.loop-k.out l k) got.2 (known.loop-k.invariant.1, known.loop-k.invariant.2)) in
+        let stands : Stands out0 all most (ts) (known.loop-k.out ++ take k x) (k - length x) = (got.1, after.0, after.1) in
+        let same_todo : known.match-next.todo ≡ ts = way.todo-is ∙ kept in
+        subst (λ l. Stands out0 all most l known.match-next.out known.match-next.k) (sym same_todo)
+            (subst (λ w. Stands out0 all most (ts) w known.match-next.k) (sym (way.out-is ∙ way.emit.ensures.value))
+                (subst (λ n. Stands out0 all most (ts) (known.loop-k.out ++ take k x) n) (sym (way.k-is ∙ sym less)) stands))
+    | inr more ↦ elim more [
+      inl way ↦
+        let b = way.in-Bytes.field-0 in let f = way.in-Bytes.field-1 in
+        let ts = known.borrow-pop.new in let t = St.bytes_left b f in
+        let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some way.in-Bytes.is) in
+        let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+        let x = drop f b in let k = known.loop-k.k in
+        let size : 4 - f ≡ length x = omega only (length-drop f b, got.0.0) in
+        let less : k - length x ≡ way.k.result = grind only (way.k.is, size) in
+        let after = wrote_all out0 all most known.loop-k.out x (St.all_bytes ts) k (omega only (way.if-sub-k.is, size))
+            (subst (λ l. Going out0 all most known.loop-k.out l k) got.2 (known.loop-k.invariant.1, known.loop-k.invariant.2)) in
+        let stands : Stands out0 all most (ts) (known.loop-k.out ++ take k x) (k - length x) = (got.1, after.0, after.1) in
+        let same_todo : known.match-next.todo ≡ ts = way.todo-is in
+        subst (λ l. Stands out0 all most l known.match-next.out known.match-next.k) (sym same_todo)
+            (subst (λ w. Stands out0 all most (ts) w known.match-next.k) (sym (way.out-is ∙ way.append_window.ensures.value))
+                (subst (λ n. Stands out0 all most (ts) (known.loop-k.out ++ take k x) n) (sym (way.k-is ∙ sym less)) stands))
+    | inr more2 ↦ elim more2 [
+      inl way ↦
+        let p = way.in-Header.field-0.now in let vs = way.in-Header.field-1.now in let i = way.in-Header.field-2 in let o = way.in-Header.field-3 in
+        let ts = known.borrow-pop.new in let t = St.header_left p (drop i vs) i o in
+        let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some way.in-Header.is) in
+        let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+        let s = way.in-Ok.field-0.now in
+        let hit : child p i ≡ some s = grind only (way.child-field.ensures.value, way.in-Ok.is) in
+        elim way.if-is_some.branch [
+          inl w ↦
+            let v = w.element-items.value in
+            let sized = a_width (fixed s) (grind only (way.width_of.ensures.value, way.is_some.ensures.value, w.if-is_some.is)) in let n = sized.0 in let size = sized.1 in
+            let new = (ts ++ [ St.header_left p (drop (i + 1) vs) (i + 1) o ]) ++ [ St.value_left s v 0 ] in
+            let same : St.Same known.loop-k.todo new = subst (λ l. St.Same l new) (sym whole) (took_inline ts p s vs i o n v w.element-items.is hit size) in
+            let stands : Stands out0 all most (new) (known.loop-k.out) (known.loop-k.k) = same_going known.loop-k.todo new out0 all most known.loop-k.out known.loop-k.k same known.loop-k.invariant in
+            let same_todo : known.match-next.todo ≡ new = way.todo-is ∙ w.todo-is ∙ w.push-then-is_some-2.ensures.value ∙ ap (λ l. l ++ [ St.value_left s v 0 ]) w.push-then-is_some.ensures.value in
+            subst (λ l. Stands out0 all most l known.match-next.out known.match-next.k) (sym same_todo)
+                (subst (λ w. Stands out0 all most (new) w known.match-next.k) (sym way.out-is)
+                    (subst (λ n. Stands out0 all most (new) (known.loop-k.out) n) (sym way.k-is) stands))
+        | inr w ↦
+            let v = w.element-items.value in
+            let here = subst (λ l. St.LeftOk (St.header_left p l i o)) (from_here vs i v w.element-items.is) got.0 in
+            let size : fixed s ≡ none = no_width (fixed s) (grind only (way.width_of.ensures.value, way.is_some.ensures.value, w.if-is_some.is)) in
+            let bound = St.header_bound p s i o v (drop (i + 1) vs) hit size here in
+            let word : w.encode_uint32.result ≡ little_endian 4 o = grind (w.encode_uint32.ensures.value, bound.1) in
+            let q = o + length (write_value s v).1 in
+            let new = (ts ++ [ St.header_left p (drop (i + 1) vs) (i + 1) q ]) ++ [ St.bytes_left (little_endian 4 o) 0 ] in
+            let same : St.Same known.loop-k.todo new = subst (λ l. St.Same l new) (sym whole) (took_offset ts p s vs i o v w.element-items.is hit size) in
+            let stands : Stands out0 all most (new) (known.loop-k.out) (known.loop-k.k) = same_going known.loop-k.todo new out0 all most known.loop-k.out known.loop-k.k same known.loop-k.invariant in
+            let same_todo : known.match-next.todo ≡ new = way.todo-is ∙ w.todo-is ∙ w.push-else-is_some-2.ensures.value ∙ ap₂ (λ l b. l ++ [ St.bytes_left b 0 ]) (w.push-else-is_some.ensures.value ∙ ap (λ n. ts ++ [ St.header_left p (drop (i + 1) vs) (i + 1) (o + n) ]) w.written_len-else-is_some.ensures.value) word in
+            subst (λ l. Stands out0 all most l known.match-next.out known.match-next.k) (sym same_todo)
+                (subst (λ w. Stands out0 all most (new) w known.match-next.k) (sym way.out-is)
+                    (subst (λ n. Stands out0 all most (new) (known.loop-k.out) n) (sym way.k-is) stands))
+        ]
+    | inr way ↦
+        let p = way.in-Parts.field-0.now in let vs = way.in-Parts.field-1.now in let i = way.in-Parts.field-2 in
+        let ts = known.borrow-pop.new in let t = St.parts_left p (drop i vs) i in
+        let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some way.in-Parts.is) in
+        let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+        let s = way.in-Ok-child.field-0.now in
+        let hit : child p i ≡ some s = grind only (way.child-field-in-Parts.ensures.value, way.in-Ok-child.is) in
+        let inside : i < length vs = omega only (way.if-index-len-in-Parts.is, way.len-in-Parts.ensures.value) in
+        elim way.if-is_none.branch [
+          inl w ↦
+            let v = w.element-items.value in
+            let size : fixed s ≡ none = no_part_width (fixed s) (grind only (way.width_of-in-Parts.ensures.value, way.is_none.ensures.value, w.if-is_none.is)) in
+            let new = (ts ++ [ St.parts_left p (drop (i + 1) vs) (i + 1) ]) ++ [ St.value_left s v 0 ] in
+            let same : St.Same known.loop-k.todo new = subst (λ l. St.Same l new) (sym whole) (took_part ts p s vs i v w.element-items.is hit size) in
+            let stands : Stands out0 all most (new) (known.loop-k.out) (known.loop-k.k) = same_going known.loop-k.todo new out0 all most known.loop-k.out known.loop-k.k same known.loop-k.invariant in
+            let same_todo : known.match-next.todo ≡ new = way.todo-is ∙ w.todo-is ∙ w.push-then-is_none.ensures.value ∙ ap (λ l. l ++ [ St.value_left s v 0 ]) way.push-in-Parts.ensures.value in
+            subst (λ l. Stands out0 all most l known.match-next.out known.match-next.k) (sym same_todo)
+                (subst (λ w. Stands out0 all most (new) w known.match-next.k) (sym way.out-is)
+                    (subst (λ n. Stands out0 all most (new) (known.loop-k.out) n) (sym way.k-is) stands))
+        | inr w ↦
+            let size = a_part_width (fixed s) (grind only (way.width_of-in-Parts.ensures.value, way.is_none.ensures.value, w.if-is_none.is)) in
+            let new = ts ++ [ St.parts_left p (drop (i + 1) vs) (i + 1) ] in
+            let same : St.Same known.loop-k.todo new = subst (λ l. St.Same l new) (sym whole) (took_no_part ts p s vs i size.0 inside hit size.1) in
+            let stands : Stands out0 all most (new) (known.loop-k.out) (known.loop-k.k) = same_going known.loop-k.todo new out0 all most known.loop-k.out known.loop-k.k same known.loop-k.invariant in
+            let same_todo : known.match-next.todo ≡ new = way.todo-is ∙ w.todo-is ∙ way.push-in-Parts.ensures.value in
+            subst (λ l. Stands out0 all most l known.match-next.out known.match-next.k) (sym same_todo)
+                (subst (λ w. Stands out0 all most (new) w known.match-next.k) (sym way.out-is)
+                    (subst (λ n. Stands out0 all most (new) (known.loop-k.out) n) (sym way.k-is) stands))
+        ]
+    ] ] ]
+
+pub streaming-fill-loop-k-smaller-4 {𝓁} : needs.streaming-fill-loop-k-smaller-4-goal {𝓁}
+streaming-fill-loop-k-smaller-4 known =
+    elim known.match-next.branch [
+      inl way ↦
+        let s = way.in-Item.field-0.now in let v = way.in-Item.field-1.now in let f = way.in-Item.field-2 in
+        let ts = known.borrow-pop.new in let t = St.value_left s v f in
+        let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some way.in-Item.is) in
+        let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+        let kept : way.not-then-n-k.todo ≡ ts = elim way.not-then-n-k.branch [ inl w ↦ w.todo-is | inr rest ↦ elim rest [
+            inl w ↦ w.todo-is | inr w ↦ w.todo-is ∙ grind only (w.open.ensures.value, w.if-open.is) ] ] in
+        omega only (ap St.all_steps (way.todo-is ∙ kept), got.3)
+    | inr more ↦ elim more [
+      inl way ↦
+        let b = way.in-Bytes.field-0 in let f = way.in-Bytes.field-1 in
+        let ts = known.borrow-pop.new in let t = St.bytes_left b f in
+        let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some way.in-Bytes.is) in
+        let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+        omega only (ap St.all_steps way.todo-is, got.3)
+    | inr more2 ↦ elim more2 [
+      inl way ↦
+        let p = way.in-Header.field-0.now in let vs = way.in-Header.field-1.now in let i = way.in-Header.field-2 in let o = way.in-Header.field-3 in
+        let ts = known.borrow-pop.new in let t = St.header_left p (drop i vs) i o in
+        let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some way.in-Header.is) in
+        let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+        let s = way.in-Ok.field-0.now in
+        let hit : child p i ≡ some s = grind only (way.child-field.ensures.value, way.in-Ok.is) in
+        elim way.if-is_some.branch [
+          inl w ↦
+            let v = w.element-items.value in
+            let sized = a_width (fixed s) (grind only (way.width_of.ensures.value, way.is_some.ensures.value, w.if-is_some.is)) in let n = sized.0 in let size = sized.1 in
+            let new = (ts ++ [ St.header_left p (drop (i + 1) vs) (i + 1) o ]) ++ [ St.value_left s v 0 ] in
+            let same : St.Same known.loop-k.todo new = subst (λ l. St.Same l new) (sym whole) (took_inline ts p s vs i o n v w.element-items.is hit size) in
+            omega only (ap St.all_steps (way.todo-is ∙ w.todo-is ∙ w.push-then-is_some-2.ensures.value ∙ ap (λ l. l ++ [ St.value_left s v 0 ]) w.push-then-is_some.ensures.value), same.2)
+        | inr w ↦
+            let v = w.element-items.value in
+            let here = subst (λ l. St.LeftOk (St.header_left p l i o)) (from_here vs i v w.element-items.is) got.0 in
+            let size : fixed s ≡ none = no_width (fixed s) (grind only (way.width_of.ensures.value, way.is_some.ensures.value, w.if-is_some.is)) in
+            let bound = St.header_bound p s i o v (drop (i + 1) vs) hit size here in
+            let word : w.encode_uint32.result ≡ little_endian 4 o = grind (w.encode_uint32.ensures.value, bound.1) in
+            let q = o + length (write_value s v).1 in
+            let new = (ts ++ [ St.header_left p (drop (i + 1) vs) (i + 1) q ]) ++ [ St.bytes_left (little_endian 4 o) 0 ] in
+            let same : St.Same known.loop-k.todo new = subst (λ l. St.Same l new) (sym whole) (took_offset ts p s vs i o v w.element-items.is hit size) in
+            omega only (ap St.all_steps (way.todo-is ∙ w.todo-is ∙ w.push-else-is_some-2.ensures.value ∙ ap₂ (λ l b. l ++ [ St.bytes_left b 0 ]) (w.push-else-is_some.ensures.value ∙ ap (λ n. ts ++ [ St.header_left p (drop (i + 1) vs) (i + 1) (o + n) ]) w.written_len-else-is_some.ensures.value) word), same.2)
+        ]
+    | inr way ↦
+        let p = way.in-Parts.field-0.now in let vs = way.in-Parts.field-1.now in let i = way.in-Parts.field-2 in
+        let ts = known.borrow-pop.new in let t = St.parts_left p (drop i vs) i in
+        let whole = popped known.loop-k.todo ts t known.pop-next.ensures.rest (sym known.pop-next.ensures.last ∙ known.in-Some.is ∙ ap some way.in-Parts.is) in
+        let got = taken known.loop-k.todo ts t whole known.loop-k.invariant.0 in
+        let s = way.in-Ok-child.field-0.now in
+        let hit : child p i ≡ some s = grind only (way.child-field-in-Parts.ensures.value, way.in-Ok-child.is) in
+        let inside : i < length vs = omega only (way.if-index-len-in-Parts.is, way.len-in-Parts.ensures.value) in
+        elim way.if-is_none.branch [
+          inl w ↦
+            let v = w.element-items.value in
+            let size : fixed s ≡ none = no_part_width (fixed s) (grind only (way.width_of-in-Parts.ensures.value, way.is_none.ensures.value, w.if-is_none.is)) in
+            let new = (ts ++ [ St.parts_left p (drop (i + 1) vs) (i + 1) ]) ++ [ St.value_left s v 0 ] in
+            let same : St.Same known.loop-k.todo new = subst (λ l. St.Same l new) (sym whole) (took_part ts p s vs i v w.element-items.is hit size) in
+            omega only (ap St.all_steps (way.todo-is ∙ w.todo-is ∙ w.push-then-is_none.ensures.value ∙ ap (λ l. l ++ [ St.value_left s v 0 ]) way.push-in-Parts.ensures.value), same.2)
+        | inr w ↦
+            let size = a_part_width (fixed s) (grind only (way.width_of-in-Parts.ensures.value, way.is_none.ensures.value, w.if-is_none.is)) in
+            let new = ts ++ [ St.parts_left p (drop (i + 1) vs) (i + 1) ] in
+            let same : St.Same known.loop-k.todo new = subst (λ l. St.Same l new) (sym whole) (took_no_part ts p s vs i size.0 inside hit size.1) in
+            omega only (ap St.all_steps (way.todo-is ∙ w.todo-is ∙ way.push-in-Parts.ensures.value), same.2)
+        ]
+    ] ] ]
+
+-- ---- open: a sequence with offsets or a union goes back as two entries
+
+pub streaming-open-returns {𝓁} : needs.streaming-open-returns-goal {𝓁}
+streaming-open-returns known =
+    let p = known.args.schema.now in let ts = known.args.todo.old in
+    let plain : St.Wraps p → ⊥ = grind only (known.in_default.is) in
+    elim known.after-match-value.branch [
+      inl way ↦
+        let vs = way.in-Sequence.field-0 in
+        let ws = way.in-Ok.field-0 in
+        let start = way.in-Ok-header_size.field-0 in
+        let count : way.len.result ≡ length vs = way.len.ensures.value in
+        let table : ws ≡ field_widths p (length vs) = grind only (way.field_widths-widths.ensures.value, way.in-Ok.is, count) in
+        let begins : start ≡ head_size (widths (field_widths p (length vs))) =
+            grind only (way.header_size-start.ensures.value, way.in-Ok-header_size.is, way.deref.ensures.value, table) in
+        let a = St.parts_left p vs 0 in let b = St.header_left p vs 0 (head_size (widths (field_widths p (length vs)))) in
+        let shape : known.args.value.now ≡ sequence (values vs) = way.in-Sequence.is in
+        let made = St.opened ts p known.args.value.now a b (subst (λ v. St.Opens p v a b) (sym shape)
+            (St.opens_sequence p vs plain known.requires.1 (subst (λ v. (write_value p v).0) shape known.requires.0))) in
+        let new : known.args.todo.new ≡ (ts ++ [ a ]) ++ [ b ] =
+            grind only (way.push-in-Sequence.ensures.value, way.push.ensures.value, way.deref-in-Sequence.ensures.value, way.deref-in-Sequence-2.ensures.value, begins) in
+        grind only (way.value-is, new, made)
+    | inr more ↦ elim more [ inl way ↦ 
+        let m = way.after-match-value-in-Selected-2 in
+        let id = m.id.now in let v = way.deref-data.result.now in let o = way.in-Ok-option.field-0.now in
+        let a = St.value_left o v 0 in let b = St.bytes_left (0 ∷ 0 ∷ 0 ∷ id ∷ []) 3 in
+        let hit : option_for p id ≡ some o = grind only (way.option-option.ensures.value, way.in-Ok-option.is) in
+        let parts : St.Opens p known.args.value.now a b = elim m.branch [
+            inl w ↦ let shape : known.args.value.now ≡ selected id v = grind only (w.in-Selected-value.is, w.id-is, w.data-is, way.deref-data.ensures.value) in
+              subst (λ x. St.Opens p x a b) (sym shape) (St.opens_selected p o id v hit known.requires.1 (subst (λ x. (write_value p x).0) shape known.requires.0))
+          | inr w ↦ let shape : known.args.value.now ≡ compat_selected id v = grind only (w.in-CompatibleSelected.is, w.id-is, w.data-is, way.deref-data.ensures.value) in
+              subst (λ x. St.Opens p x a b) (sym shape) (St.opens_compatible p o id v hit known.requires.1 (subst (λ x. (write_value p x).0) shape known.requires.0)) ] in
+        let made = St.opened ts p known.args.value.now a b parts in
+        let new : known.args.todo.new ≡ (ts ++ [ a ]) ++ [ b ] = way.push-in-Selected-2.ensures.value ∙ ap (λ l. l ++ [ b ]) way.push-in-Selected.ensures.value in
+        grind only (way.value-is, new, made)
+    | inr way ↦ grind only (way.value-is, way.end-todo) ] ]
+
+-- ---- ValueEncoder::write: what is held comes first, then what is left on the stack
+
+held_then : (b : List ℕ) (h m n : ℕ) (out o1 o2 : List ℕ) → h + m ≡ n → o1 ≡ out ++ take h b → o2 ≡ o1 ++ take m (drop h b) → o2 ≡ out ++ take n b
+held_then b h m n out o1 o2 sum one two =
+    two ∙ ap (λ o. o ++ take m (drop h b)) one ∙ append_assoc out (take h b) (take m (drop h b)) ∙ ap (λ w. out ++ w) (sym (take-add h m b)) ∙ ap (λ k. out ++ take k b) sum
+
+-- After `m` bytes of a window of `w` bytes, the rest of the window and what follows it.
+window_after : (r : List ℕ) (w m : ℕ) → m < w → m ≤ length r →
+    let next = take w r in (m ≤ length next) × (take m next ≡ take m r) × (drop m next ≡ take (length next - m) (drop m r)) ×
+    (drop w r ≡ drop (m + (length next - m)) r)
+window_after r w m inside enough_left =
+    let next = take w r in
+    let fits = enough w m r inside enough_left in
+    let starts = fresh_window w r in
+    let later : drop w r ≡ drop (length next) r =
+        let split : (w ≤ length r) ⊎ (length r ≤ w) = omega only in
+        elim split [
+          inl lo ↦ ap (λ k. drop k r) (sym (length-take_of_le w r lo))
+        | inr hi ↦ drop_of_length-le r {i = w} hi ∙ sym (ap (λ k. drop k r) (ap (λ l. length l) (take_of_length-le r {i = w} hi)) ∙ drop_of_length-le r {i = length r} (omega only)) ] in
+    let sum : length next ≡ m + (length next - m) = omega only fits in
+    (fits, held_take next r m starts fits, held_drop next r m starts fits, later ∙ ap (λ k. drop k r) sum)
+
+pub streaming-impl-ValueEncoder-write-returns-then-held-n {𝓁} : needs.streaming-impl-ValueEncoder-write-returns-then-held-n-goal {𝓁}
+streaming-impl-ValueEncoder-write-returns-then-held-n known =
     let e = known.args.self.old in let b = drop e.pos (write_value e.schema.now e.value.now).1 in let n = known.if-budget-left.n in
     let held = known.ranges.self-invariant in
     let size : length b ≡ known.left.result = grind (length-drop {A = ℕ}) in
     let c = cut known.args.budget known.left.result n b size
       (elim known.if-budget-left.branch [ inl short ↦ inl (short.if-budget-left.is, short.n-is) | inr long ↦ inr (long.if-budget-left.is, long.n-is) ]) in
-    grind (known.emit.ensures.value, c)
+    let a = drop e.used e.ahead in
+    let long_enough : n ≤ length a = grind (length-drop {A = ℕ}) in
+    let start : a ≡ take (length a) b = grind (length-drop {A = ℕ}) in
+    grind (known.append_window.ensures.value, known.deref.ensures.value, held_take a b n start long_enough, c)
+
+pub streaming-impl-ValueEncoder-write-invariant_of-self {𝓁} : needs.streaming-impl-ValueEncoder-write-invariant_of-self-goal {𝓁}
+streaming-impl-ValueEncoder-write-invariant_of-self known =
+    let e = known.args.self.old in let w = (write_value e.schema.now e.value.now).1 in let b = drop e.pos w in let n = known.if-budget-left.n in
+    let held = known.ranges.self-invariant in
+    let few : n ≤ known.left.result = elim known.if-budget-left.branch [ inl short ↦ omega only (short.if-budget-left.is, short.n-is) | inr long ↦ omega only (long.n-is) ] in
+    let a = drop e.used e.ahead in
+    let long_enough : n ≤ length a = grind (length-drop {A = ℕ}) in
+    let start : a ≡ take (length a) b = grind (length-drop {A = ℕ}) in
+    let next = held_drop a b n start long_enough in
+    let one : drop (e.used + n) e.ahead ≡ drop n a = grind (drop-drop {A = ℕ}) in
+    let two : drop n b ≡ drop (e.pos + n) w = grind (drop-drop {A = ℕ}) in
+    let len : length a - n ≡ length e.ahead - (e.used + n) = grind (length-drop {A = ℕ}) in
+    let ready : drop (e.used + n) e.ahead ≡ take (length e.ahead - (e.used + n)) (drop (e.pos + n) w) =
+        one ∙ next ∙ ap (λ k. take k (drop n b)) len ∙ ap (take (length e.ahead - (e.used + n))) two in
+    let place : e.pos + (length e.ahead - e.used) ≡ e.pos + n + (length e.ahead - (e.used + n)) = omega only (long_enough, length-drop e.used e.ahead) in
+    let rest : St.all_bytes e.todo ≡ drop (e.pos + n + (length e.ahead - (e.used + n))) w = held.rest.1 ∙ ap (λ k. drop k w) place in
+    grind (ready, long_enough, length-drop {A = ℕ}, few, rest)
 
 pub streaming-impl-ValueEncoder-write-returns {𝓁} : needs.streaming-impl-ValueEncoder-write-returns-goal {𝓁}
 streaming-impl-ValueEncoder-write-returns known =
-    let e = known.args.self.old in let b = drop e.pos (write_value e.schema.now e.value.now).1 in let n = known.if-budget-left.n in
+    let e = known.args.self.old in let w = (write_value e.schema.now e.value.now).1 in let b = drop e.pos w in let n = known.if-budget-left.n in
     let held = known.ranges.self-invariant in
     let size : length b ≡ known.left.result = grind (length-drop {A = ℕ}) in
     let c = cut known.args.budget known.left.result n b size
       (elim known.if-budget-left.branch [ inl short ↦ inl (short.if-budget-left.is, short.n-is) | inr long ↦ inr (long.if-budget-left.is, long.n-is) ]) in
-    let s = known.if-sub-n in let a = drop s.self-used s.self-ahead in
     let few : n ≤ length b = elim known.if-budget-left.branch [ inl short ↦ omega only (size, short.if-budget-left.is, short.n-is) | inr long ↦ omega only (size, long.n-is) ] in
-    let start : (s.self-used ≤ length s.self-ahead) × (n ≤ length a) × (a ≡ take (length a) b) = elim s.branch
-      [ inl made ↦
-          let is_window : s.self-ahead ≡ take known.window.result b = grind in
-          let none_used : s.self-used ≡ 0 = made.self-used-is in
-          let long : n ≤ length (take known.window.result b) = enough known.window.result n b known.if-n-window.is few in
-          rw (none_used, is_window) (omega, long, fresh_window known.window.result b)
-      | inr kept ↦ grind (length-drop {A = ℕ}) ] in
-    grind (known.append_window.ensures.value, known.deref.ensures.value, held_take a b n start.2 start.1, c)
+    let h = known.held.result in let m = known.more.result in let o1 = known.borrow-append_window-2.new in
+    let gap : h ≡ length e.ahead - e.used = grind only (known.held.is, known.len.ensures.value) in
+    let sum : h + m ≡ n = omega only (known.more.is, known.sub-more.passed) in
+    let first : o1 ≡ known.args.out.old ++ take h b =
+        let a = drop e.used e.ahead in let whole_a : take h a ≡ a = take_of_length-le a {i = h} (omega only (gap, length-drop e.used e.ahead)) in
+        known.append_window-2.ensures.value ∙ ap (λ x. known.args.out.old ++ take h (drop e.used x)) known.deref-2.ensures.value
+        ∙ ap (λ x. known.args.out.old ++ x) (whole_a ∙ held.ready.1 ∙ ap (λ k. take k b) (sym gap)) in
+    let r = drop h b in
+    let left_is : St.all_bytes e.todo ≡ r = held.rest.1 ∙ sym (drop-drop h e.pos w ∙ ap (λ k. drop (e.pos + k) w) gap) in
+    let last : known.args.out.new ≡ o1 ++ take m r = elim known.if-more-window.branch [
+        inl way ↦ way.fill.ensures.value.1 ∙ ap (λ x. o1 ++ take m x) left_is
+      | inr way ↦
+          let next_is : way.borrow-fill-else-more-window-2.new ≡ take known.window.result r =
+              way.fill-else-more-window.ensures.value.1 ∙ ap₂ (λ x y. x ++ take known.window.result y) way.with_capacity-next.ensures.value left_is in
+          let win = window_after r known.window.result m way.if-more-window.is (omega only (sum, few, length-drop h b)) in
+          way.append_window-else-more-window.ensures.value ∙ ap (λ x. o1 ++ take m x) (way.deref-else-more-window.ensures.value ∙ next_is) ∙ ap (λ x. o1 ++ x) win.1 ] in
+    let all = held_then b h m n known.args.out.old o1 known.args.out.new sum first last in
+    grind (all, c, known.end-self)
 
 pub streaming-impl-ValueEncoder-write-invariant_of-self-2 {𝓁} : needs.streaming-impl-ValueEncoder-write-invariant_of-self-2-goal {𝓁}
 streaming-impl-ValueEncoder-write-invariant_of-self-2 known =
-    let e = known.args.self.old in let b = drop e.pos (write_value e.schema.now e.value.now).1 in let n = known.if-budget-left.n in
+    let e = known.args.self.old in let w = (write_value e.schema.now e.value.now).1 in let b = drop e.pos w in let n = known.if-budget-left.n in
     let held = known.ranges.self-invariant in
     let size : length b ≡ known.left.result = grind (length-drop {A = ℕ}) in
-    let c = cut known.args.budget known.left.result n b size
-      (elim known.if-budget-left.branch [ inl short ↦ inl (short.if-budget-left.is, short.n-is) | inr long ↦ inr (long.if-budget-left.is, long.n-is) ]) in
-    let s = known.if-sub-n in let a = drop s.self-used s.self-ahead in
     let few : n ≤ length b = elim known.if-budget-left.branch [ inl short ↦ omega only (size, short.if-budget-left.is, short.n-is) | inr long ↦ omega only (size, long.n-is) ] in
-    let start : (s.self-used ≤ length s.self-ahead) × (n ≤ length a) × (a ≡ take (length a) b) = elim s.branch
-      [ inl made ↦
-          let is_window : s.self-ahead ≡ take known.window.result b = grind in
-          let none_used : s.self-used ≡ 0 = made.self-used-is in
-          let long : n ≤ length (take known.window.result b) = enough known.window.result n b known.if-n-window.is few in
-          rw (none_used, is_window) (omega, long, fresh_window known.window.result b)
-      | inr kept ↦ grind (length-drop {A = ℕ}) ] in
-    let next = held_drop a b n start.2 start.1 in
-    let w = (write_value e.schema.now e.value.now).1 in
-    let one : drop (s.self-used + n) s.self-ahead ≡ drop n a = grind (drop-drop {A = ℕ}) in
-    let two : drop n b ≡ drop (e.pos + n) w = grind (drop-drop {A = ℕ}) in
-    let len : length a - n ≡ length s.self-ahead - (s.self-used + n) = grind (length-drop {A = ℕ}) in
-    let ready : drop (s.self-used + n) s.self-ahead ≡ take (length s.self-ahead - (s.self-used + n)) (drop (e.pos + n) w) =
-        one ∙ next ∙ ap (λ k. take k (drop n b)) len ∙ ap (take (length s.self-ahead - (s.self-used + n))) two in
-    grind (ready, start.0, start.1, length-drop {A = ℕ}, few, size)
+    let h = known.held.result in let m = known.more.result in
+    let gap : h ≡ length e.ahead - e.used = grind only (known.held.is, known.len.ensures.value) in
+    let sum : h + m ≡ n = omega only (known.more.is, known.sub-more.passed) in
+    let r = drop h b in
+    let left_is : St.all_bytes e.todo ≡ r = held.rest.1 ∙ sym (drop-drop h e.pos w ∙ ap (λ k. drop (e.pos + k) w) gap) in
+    let below : e.pos + n ≤ e.len = omega only (few, size, known.left.is, held.valid.2) in
+    let place : (j : ℕ) → drop (m + j) r ≡ drop (e.pos + n + j) w = λ j.
+        drop-drop (m + j) h b ∙ drop-drop (h + (m + j)) e.pos w ∙ ap (λ k. drop k w) (omega only sum) in
+    elim known.if-more-window.branch [
+      inl way ↦
+        let made = way.fill.ensures.value in
+        let empty : known.if-more-window.self-ahead ≡ [] = way.self-ahead-is ∙ way.new-ahead.ensures.value in
+        let todo_ok : St.AllOk known.if-more-window.self-todo = subst St.AllOk (sym way.self-todo-is) made.0 in
+        let rest : St.all_bytes known.if-more-window.self-todo ≡ drop (e.pos + n + 0) w =
+            ap St.all_bytes way.self-todo-is ∙ made.2 ∙ ap (drop m) left_is ∙ ap (λ k. drop k r) (omega only) ∙ place 0 in
+        grind (below, empty, way.self-used-is, todo_ok, rest, held.valid)
+    | inr way ↦
+        let made = way.fill-else-more-window.ensures.value in
+        let next_is : way.borrow-fill-else-more-window-2.new ≡ take known.window.result r =
+            made.1 ∙ ap₂ (λ x y. x ++ take known.window.result y) way.with_capacity-next.ensures.value left_is in
+        let ahead_is : known.if-more-window.self-ahead ≡ take known.window.result r = way.self-ahead-is ∙ next_is in
+        let win = window_after r known.window.result m way.if-more-window.is (omega only (sum, few, length-drop h b)) in
+        let next = take known.window.result r in
+        let todo_ok : St.AllOk known.if-more-window.self-todo = subst St.AllOk (sym way.self-todo-is) made.0 in
+        let rest : St.all_bytes known.if-more-window.self-todo ≡ drop (e.pos + n + (length next - m)) w =
+            ap St.all_bytes way.self-todo-is ∙ made.2 ∙ ap (drop known.window.result) left_is ∙ win.3 ∙ place (length next - m) in
+        let base : drop m r ≡ drop (e.pos + n) w = ap (λ k. drop k r) (omega only) ∙ place 0 ∙ ap (λ k. drop k w) (omega only) in
+        let ready : drop m next ≡ take (length next - m) (drop (e.pos + n) w) = win.2 ∙ ap (take (length next - m)) base in
+        grind (below, ahead_is, way.self-used-is, win.0, ready, todo_ok, rest, held.valid) ]
 
 -- ---- items of one fixed size: no header
 

@@ -350,6 +350,25 @@ fn value_encoder_small_budgets_do_not_walk_each_time() {
 }
 
 #[test]
+fn value_encoder_goes_on_where_it_stopped() {
+    // The bits were packed again for each of 64 windows, and the records before a window measured again, at each level.
+    let record = Schema::Container(vec![Schema::Uint64, Schema::ByteList(9)]);
+    let records = Schema::Container(vec![Schema::Uint8, Schema::List(Box::new(record), 1 << 18)]);
+    let items = (0..1u64 << 17).map(|i| Value::Sequence(vec![Value::Uint64(i), Value::Bytes(vec![i as u8; (i % 3) as usize])]));
+    let nested = Value::Sequence(vec![Value::Uint8(7), Value::Sequence(items.collect())]);
+    let bits = Value::Bits((0..1 << 24).map(|i| i % 5 == 0).collect());
+    for (schema, value) in [(records, nested), (Schema::BitList(1 << 24), bits)] {
+        let expected = schema.encode(&value).unwrap();
+        let start = std::time::Instant::now();
+        let mut writer = schema.value_encoder(&value).unwrap();
+        let mut out = Vec::new();
+        while writer.write(&mut out, 1024) > 0 {}
+        assert!(out == expected);
+        assert!(start.elapsed().as_secs() < 4, "{:?}", start.elapsed());
+    }
+}
+
+#[test]
 fn a_list_past_its_limit_is_given_up() {
     let list = |n| Schema::List(Box::new(Schema::Uint8), n);
     // 2^28 items of a list of 4 would take 12 GB.

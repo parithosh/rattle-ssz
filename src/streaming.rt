@@ -11,10 +11,10 @@ use crate::expr::copy_schema;
 use std::algebra::{Algebra, Element};
 
 /// Streams the encoding of a borrowed value in chunks, without building it.
-/// It walks down to a window of the encoding and back, which takes time for each item on the way. So a small `write`
-/// takes its bytes from a window of a 64th of the encoding, which the encoder holds: the whole encoding takes some
-/// hundred walks, whatever the budget. A walk keeps one frame per schema level, the field widths of the sequences on
-/// its path, and at most one leaf's bytes.
+/// Between writes it keeps its place, in a few entries for each schema level on the way to the next byte. So the whole
+/// encoding takes a few steps for each part at each level, whatever the budget. A step may still go over all fields of
+/// the record that it is in, so a small `write` takes its bytes from a window of a 64th of the encoding, which the
+/// encoder holds. The rest is the field widths of the sequences on the path, and at most one leaf's bytes.
 pub struct ValueEncoder<'a> {
     schema: &'a Schema,
     value: &'a Value,
@@ -23,8 +23,109 @@ pub struct ValueEncoder<'a> {
     // The bytes from `pos` on that are written already: `ahead` past its first `used`.
     ahead: Vec<u8>,
     used: usize,
+    // What comes after those.
+    todo: Vec<Left<'a>>,
     ghost valid: { (specs.write_value schema.now value.now).0 × (len ≡ length (specs.write_value schema.now value.now).1) × (pos ≤ len) },
     ghost ready: { (used ≤ length ahead) × (drop used ahead ≡ take (length ahead - used) (drop pos (specs.write_value schema.now value.now).1)) },
+    ghost rest: { Streaming.AllOk todo × (Streaming.all_bytes todo ≡ drop (pos + (length ahead - used)) (specs.write_value schema.now value.now).1) },
+}
+
+/// What an encoder has yet to write of its value.
+#[derive(Clone, Copy)]
+enum Left<'a> {
+    /// The encoding of a value from this byte on.
+    Item(&'a Schema, &'a Value, usize),
+    /// These bytes from this one on: an offset, or a union's selector.
+    Bytes([u8; 4], usize),
+    /// The header of the sequence of these items from this field on, whose next variable part starts at this offset.
+    Header(&'a Schema, &'a [Value], usize, usize),
+    /// The variable parts of the sequence of these items from this field on.
+    Parts(&'a Schema, &'a [Value], usize),
+}
+
+impl<'a> core::marker::Model for Left<'a> {
+    ghost Value = { Streaming.Left };
+    ghost Item = { λ schema value from. Streaming.value_left schema.now value.now from };
+    ghost Bytes = { Streaming.bytes_left };
+    ghost Header = { λ schema items index offset. Streaming.header_left schema.now (drop index items.now) index offset };
+    ghost Parts = { λ schema items index. Streaming.parts_left schema.now (drop index items.now) index };
+}
+
+/// Appends the next `budget` bytes of what is left, the last of `todo` first, or all of it.
+#[total]
+fn fill<'a>(todo: &mut Vec<Left<'a>>, budget: usize, out: &mut Vec<u8>)
+    requires { Streaming.AllOk todo.old }
+    ensures { let b = Streaming.all_bytes todo.old in Streaming.AllOk todo.new × (out.new ≡ out.old ++ take budget b) × (Streaming.all_bytes todo.new ≡ drop budget b) }
+{
+    let mut k = budget;
+    while k > 0 {
+        let Some(next) = todo.pop() else { return; };
+        match next {
+            Left::Item(schema, value, from) => {
+                let n = schema.written_len(value) - from;
+                if n > k && from == 0 && open(schema, value, todo) { continue; }
+                schema.emit(value, from, k, out);
+                if n > k {
+                    todo.push(Left::Item(schema, value, from + k));
+                    return;
+                }
+                k -= n;
+            }
+            Left::Bytes(bytes, from) => {
+                append_window(out, &bytes, from, k);
+                if 4 - from > k {
+                    todo.push(Left::Bytes(bytes, from + k));
+                    return;
+                }
+                k -= 4 - from;
+            }
+            Left::Header(schema, items, index, offset) => {
+                if index >= items.len() { continue; }
+                let Ok(field) = schema.child(index) else { return; };
+                if field.width_of().is_some() {
+                    todo.push(Left::Header(schema, items, index + 1, offset));
+                    todo.push(Left::Item(field, &items[index], 0));
+                } else {
+                    todo.push(Left::Header(schema, items, index + 1, offset + field.written_len(&items[index])));
+                    todo.push(Left::Bytes(encode_uint32(offset as u32), 0));
+                }
+            }
+            Left::Parts(schema, items, index) => {
+                if index >= items.len() { continue; }
+                let Ok(field) = schema.child(index) else { return; };
+                todo.push(Left::Parts(schema, items, index + 1));
+                if field.width_of().is_none() { todo.push(Left::Item(field, &items[index], 0)); }
+            }
+        }
+    }
+}
+
+/// Puts the parts of a value on `todo`, if it is a sequence with offsets, a container or a union.
+#[total]
+fn open<'a>(schema: &'a Schema, value: &'a Value, todo: &mut Vec<Left<'a>>) -> bool
+    requires { (specs.write_value schema.now value.now).0 × specs.NativeSchema schema.now }
+    ensures { elim result [ false ↦ todo.new ≡ todo.old | true ↦ (Streaming.AllOk todo.old → Streaming.AllOk todo.new) × (Streaming.all_bytes todo.new ≡ (specs.write_value schema.now value.now).1 ++ Streaming.all_bytes todo.old) × (Streaming.all_steps todo.new < 1 + Streaming.value_steps value.now + Streaming.all_steps todo.old) ] }
+{
+    if let Schema::Progressive(inner, _) = schema { return open(inner, value, todo); }
+    match value {
+        Value::Sequence(items) => {
+            if let Schema::List(item, _) | Schema::Vector(item, _) = schema {
+                if item.width_of().is_some() { return false; }
+            }
+            let Ok(widths) = schema.field_widths(items.len()) else { return false; };
+            let Ok(start) = header_size(&widths) else { return false; };
+            todo.push(Left::Parts(schema, items, 0));
+            todo.push(Left::Header(schema, items, 0, start));
+            true
+        }
+        Value::Selected(id, data) | Value::CompatibleSelected(id, data) => {
+            let Ok(option) = schema.option(*id) else { return false; };
+            todo.push(Left::Item(option, data, 0));
+            todo.push(Left::Bytes([0, 0, 0, *id], 3));
+            true
+        }
+        _ => false,
+    }
 }
 
 impl ValueEncoder<'_> {
@@ -43,21 +144,26 @@ impl ValueEncoder<'_> {
         let left = self.len - self.pos;
         let n = if budget < left { budget } else { left };
         let window = self.len / 64;
-        if n >= window {
-            self.schema.emit(self.value, self.pos, n, out);
-            self.ahead = Vec::new();
-            self.used = 0;
+        let held = self.ahead.len() - self.used;
+        if held >= n {
+            append_window(out, &self.ahead, self.used, n);
+            self.used += n;
             self.pos += n;
             return n;
         }
-        if self.ahead.len() - self.used < n {
-            let mut next = Vec::with_capacity(window);
-            self.schema.emit(self.value, self.pos, window, &mut next);
-            self.ahead = next;
+        append_window(out, &self.ahead, self.used, held);
+        let more = n - held;
+        if more >= window {
+            fill(&mut self.todo, more, out);
+            self.ahead = Vec::new();
             self.used = 0;
+        } else {
+            let mut next = Vec::with_capacity(window);
+            fill(&mut self.todo, window, &mut next);
+            append_window(out, &next, 0, more);
+            self.ahead = next;
+            self.used = more;
         }
-        append_window(out, &self.ahead, self.used, n);
-        self.used += n;
         self.pos += n;
         n
     }
@@ -69,8 +175,10 @@ impl Schema {
     pub fn value_encoder<'a>(&'a self, value: &'a Value) -> Result<ValueEncoder<'a>, Error>
         ensures { let r = specs.write_value self.now value.now in elim result [ Ok w ↦ r.0 × (w.schema.now ≡ self.now) × (w.value.now ≡ value.now) × (w.pos ≡ 0) × (w.len ≡ length r.1) | Err e ↦ (r.0 → ⊥) ] }
     {
+        // `encoded_size` checks this too, but doesn't promise it, and `width_of` needs it.
+        if let Err(e) = self.fixed() { return Err(e); }
         match self.encoded_size(value) {
-            Ok(len) => Ok(ValueEncoder { schema: self, value, pos: 0, len, ahead: Vec::new(), used: 0 }),
+            Ok(len) => Ok(ValueEncoder { schema: self, value, pos: 0, len, ahead: Vec::new(), used: 0, todo: vec![Left::Item(self, value, 0)] }),
             Err(e) => Err(e),
         }
     }
@@ -242,6 +350,7 @@ impl Schema {
                 return o.emit(data, from - 1, budget, out);
             }
             Value::Bytes(v) => return append_window(out, v, from, budget),
+            Value::Bits(bits) => return emit_bits(bits, matches!(self, Self::BitList(_)), from, budget, out),
             _ => {
                 let Ok(bytes) = self.encode_leaf(value) else { return; };
                 return append_window(out, &bytes, from, budget);
@@ -343,6 +452,17 @@ fn emit_items(item: &Schema, w: usize, items: &[Value], from: usize, budget: usi
         f = 0;
         rest = more;
     }
+}
+
+/// Appends `take budget (drop from bytes)` of the bytes that these bits pack to, and packs no others.
+#[total]
+fn emit_bits(bits: &[bool], list: bool, from: usize, budget: usize, out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ take budget (drop from (specs.pack_bits bits.now list)) }
+{
+    if from > bits.len() / 8 { return; }
+    let rest = bits.split_at(8 * from).1;
+    if budget <= rest.len() / 8 { return crate::pack_bits(rest.split_at(8 * budget).0, false, out); }
+    crate::pack_bits(rest, list, out);
 }
 
 /// Appends `take budget (drop from bytes)` to `out`.
