@@ -706,7 +706,7 @@ These need an unusual schema, or thousands of names:
 - Compatible unions or one-item vectors, nested many levels deep, in `unpack`, `hash_tree_root`, `tree`, `Rooted`, and
   `ValueDecoder` for a caller who asks `refused` very often. Vectors 70 deep around 1 MB also in the roots under
   another hash, which encode the value first.
-- `ValueEncoder` on lists or vectors nested many levels deep: 7 to 9 ms for 400 bytes at 100 levels.
+- `ValueEncoder` on lists or vectors nested many levels deep: 3 to 9 ms for 400 bytes at 100 levels.
 - Progressive containers with 256 places, in `tree`, `Rooted`, `hash_tree_root_chunked` and packed records.
 - `ExtSchema::hash_tree_root` of big integers and `Recursive::hash_tree_root` of empty lists allocate about 21 KB an item in
   all, though they don't hold it.
