@@ -5,8 +5,9 @@
 ghost { use Rattle.ssz.specs.Compressed };
 ghost { use Rattle.ssz.specs.Hashing };
 use crate::hashing::{Sha256, zero_with};
-use crate::merkle::padding;
-use crate::{MultiProof, Root};
+use crate::merkle::{padding, put, take_sibling};
+use crate::{MultiProof, Root, pair};
+use std::lang::rust::native::BTreeMap;
 
 /// A helper hash of a compressed proof.
 pub enum Helper {
@@ -24,6 +25,21 @@ impl core::marker::Model for Helper {
     ghost Value = { Compressed.Helper };
     ghost Hash = { Compressed.hash };
     ghost Zero = { Compressed.zero };
+}
+
+impl Helper {
+    /// The hash that this stands for. `kept` is the table of `hashing::zero_with`.
+    #[total]
+    fn root(&self, kept: &mut Vec<Root>) -> Root
+        requires { Hashing.Kept (Hashing.zero_with specs.pair) kept.old }
+        ensures { (Compressed.expand [ self.now ] ≡ [ result ]) × Hashing.Kept (Hashing.zero_with specs.pair) kept.new }
+    {
+        match self {
+            Helper::Hash(hash) => *hash,
+            // The table that `padding` reads ends at depth 64.
+            Helper::Zero(d) => if *d > 64 { zero_with(&Sha256, *d as u32, kept) } else { padding(*d as u32) },
+        }
+    }
 }
 
 pub struct CompressedMultiProof {
@@ -79,6 +95,32 @@ impl MultiProof {
     }
 }
 
+/// `merkle::reduce` with compressed helpers. It puts back each one only when it needs it: a proof of any size takes no room
+/// for that, and one with too many helpers costs no more than one with as many as its claims need.
+#[total]
+fn reduce(mut pending: BTreeMap<u64, Root>, mut helpers: &[Helper], expected: Root) -> bool
+    ensures { (result ≡ true) ↔ specs.Fold pending (Compressed.expand helpers.now) expected }
+{
+    let mut kept = Vec::new();
+    loop {
+        let Some((index, hash)) = pending.pop_last() else { return false; };
+        if index == 1 {
+            return pending.is_empty() && helpers.is_empty() && crate::equal_root(&hash, &expected);
+        }
+        if index == 0 { return false; }
+        let sibling = match take_sibling(&mut pending, index) {
+            Some(h) => h,
+            None => {
+                let Some((helper, rest)) = helpers.split_first() else { return false; };
+                helpers = rest;
+                helper.root(&mut kept)
+            }
+        };
+        let parent = if index % 2 == 0 { pair(hash, sibling) } else { pair(sibling, hash) };
+        if !put(&mut pending, index / 2, parent) { return false; }
+    }
+}
+
 impl CompressedMultiProof {
     /// The proof with the zero-subtree roots put back.
     #[total]
@@ -86,15 +128,11 @@ impl CompressedMultiProof {
         ensures { (result.leaves ≡ self.now.leaves) × (result.helpers ≡ Compressed.expand self.now.helpers) }
     {
         let mut helpers = Vec::new();
-        // The table that `padding` reads ends at depth 64.
         let mut kept = Vec::new();
         let mut rest = self.helpers.as_slice();
         while !rest.is_empty() {
             let (helper, more) = rest.split_first().unwrap();
-            helpers.push(match helper {
-                Helper::Hash(hash) => *hash,
-                Helper::Zero(d) => if *d > 64 { zero_with(&Sha256, *d as u32, &mut kept) } else { padding(*d as u32) },
-            });
+            helpers.push(helper.root(&mut kept));
             rest = more;
         }
         MultiProof { leaves: copy_roots(&self.leaves), helpers }
@@ -105,6 +143,16 @@ impl CompressedMultiProof {
     pub fn verify(&self, indices: &[u64], expected: Root) -> bool
         ensures { (result ≡ true) ↔ specs.Collect [] indices.now self.now.leaves (Compressed.expand self.now.helpers) expected }
     {
-        self.decompress().verify(indices, expected)
+        let mut claims = indices;
+        let mut leaves = self.leaves.as_slice();
+        let mut pending = BTreeMap::new();
+        while !claims.is_empty() {
+            let (&i, rest) = claims.split_first().unwrap();
+            let Some((&hash, more)) = leaves.split_first() else { return false; };
+            if i < 2 || !put(&mut pending, i, hash) { return false; }
+            claims = rest;
+            leaves = more;
+        }
+        leaves.is_empty() && reduce(pending, &self.helpers, expected)
     }
 }

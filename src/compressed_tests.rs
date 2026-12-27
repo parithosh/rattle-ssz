@@ -61,3 +61,23 @@ fn deep_zero_helpers_hash_each_depth_once() {
     assert!(helpers.len() == depths.len() && helpers.iter().zip(&depths).all(|(h, d)| *h == roots[*d as usize]));
     assert!(!proof.verify(&[2], [0; 32]));
 }
+
+#[test]
+fn helpers_are_put_back_as_they_are_needed() {
+    // A tree of depth 3, by the zero roots of its subtrees. The claims need three helpers.
+    let zeros = |helpers: &[u8]| CompressedMultiProof { leaves: vec![[0; 32]; 2], helpers: helpers.iter().map(|d| Helper::Zero(*d)).collect() };
+    let indices = [8u64, 10];
+    let root = crate::merkle::padding(3);
+    assert!(zeros(&[0, 0, 2]).verify(&indices, root));
+    for wrong in [&[0, 0][..], &[], &[0, 0, 2, 0], &[0, 2, 0], &[0, 0, 255]] {
+        assert!(!zeros(wrong).verify(&indices, root), "{wrong:?}");
+        assert!(!zeros(wrong).decompress().verify(&indices, root), "{wrong:?}");
+    }
+    assert!(!zeros(&[0, 0, 2]).verify(&[8, 8], root) && !zeros(&[0, 0, 2]).verify(&[8], root) && !zeros(&[0, 0, 2]).verify(&[8, 10, 12], root));
+
+    // Two million helpers too many: putting them all back takes 64 MB and some 20 ms for each of these.
+    let many = zeros(&vec![255; 1 << 21]);
+    let start = std::time::Instant::now();
+    for _ in 0..200 { assert!(!many.verify(&indices, root)); }
+    assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+}
