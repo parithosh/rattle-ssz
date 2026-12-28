@@ -1,0 +1,375 @@
+-- The goals of src/structs/flow.rt: native structs to a sink and from a source.
+from RattleGenerated.Prelude use ThisTarget
+mod Flow ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Prim.Native.Nat use ℕ, suc, zero, ◌-◌, ◌^◌, ◌<◌, ◌≤◌, ◌/◌, ◌*◌, ◌+◌, ◌%◌
+from native.Bool use ltb
+from native.Nat use mod-eq_of_lt, mul-mod_left
+from native.List use length, take, drop, replicate, set, get_or, get_elem?, get_elem?-eq-get_or, get_or-append, length-map, length-append, length-drop, length-take_of_le,
+    length-eq-zero_iff, length-set, take-append-drop, take_of_length-le, drop-drop, take-take
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌, map, map-append, append-nil, append_assoc
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some, none
+from std.Path use ◌≡◌, refl, ap, ap₂, sym, subst, ◌∙◌
+use Rattle.ssz.crate.needs as needs
+from Rattle.ssz.specs use read_value, write_value, fixed, sequence, values, list_of, little_endian, header, pointers, Countable, list_count, AcceptFields, accept_fields_ok_iff,
+    AcceptTable, parse_fields, first_start
+from Rattle.ssz.specs.Header use Cutting, cutting_start, cutting_refuse, take-suc-set, next_reads, upto_next, reads_values
+from Rattle.ssz.specs.Borrowed use at4, pass_bad, pass_step, pass_done, seen_quiet, OnePass, items_upto, parse_items
+from Rattle.ssz.specs.StructsList use joined, uniform_writes, uniform_reads, WroteRows, wrote_rows_many, wrote_rows_done, write_list_fixed, write_list_count, write_list_var,
+    write_list_var_small, offset_start, offset_step, offset_done, payload_step, payload_done, read_list_var, rows, OffsetRows, PayloadRows
+from Rattle.ssz.specs.Flow use cut, total, total_snoc, gaps_step, gaps_done, Rows, rows_piece, rows_begin, rows_end, rows_all, items_begin, item_end, item_part, whole_items, at4_take, front_two, count_same, countable, in_order
+
+pub structs-flow-spill-returns {𝓁} : needs.structs-flow-spill-returns-goal {𝓁}
+structs-flow-spill-returns generics known =
+    elim known.if-len-ge65536.branch [
+      inl way ↦ let f = way.flush.ensures.value in rw (f.0, f.1) (append-nil _)
+    | inr way ↦ rw (way.end-out, way.end-sink) refl ]
+
+-- ---- writing
+
+pub structs-flow-stream_list-loop-rest-preserved {𝓁} : needs.structs-flow-stream_list-loop-rest-preserved-goal {𝓁}
+structs-flow-stream_list-loop-rest-preserved generics known =
+    let F = generics.T-Fixed in let K = generics.S-Sink in
+    let run = known.split_at-run.result.0.now in let more = known.split_at-run.result.1.now in let rest = known.loop-rest.rest.now in
+    let k = known.if-len-most.value in let inv = known.loop-rest.invariant in
+    let halves : rest ≡ run ++ more = sym (take-append-drop k rest) ∙ sym (ap₂ (λ a b. a ++ b) known.split_at-run.ensures.front known.split_at-run.ensures.rest) in
+    let w = known.write_items.ensures.value in
+    let before = K.seen known.loop-rest.sink ++ known.loop-rest.out in
+    let wire = joined (uniform_writes F.schema (values (map F.value run))).1 in
+    let all : K.seen known.borrow-spill.new ++ known.borrow-spill-2.new ≡ before ++ wire =
+        known.spill.ensures.value ∙ ap (λ o. K.seen known.loop-rest.sink ++ o) w.2 ∙ sym (append_assoc (K.seen known.loop-rest.sink) known.loop-rest.out wire) in
+    let st = wrote_rows_many F.schema F.width (map F.value known.args.items.now) (map F.value run) (map F.value more)
+        (K.seen known.args.sink.old ++ known.args.out.old) before (rw (halves, map-append F.value run more) at inv.1) w.0 w.1 in
+    (inv.0, rw (all) st)
+
+pub structs-flow-stream_list-returns {𝓁} : needs.structs-flow-stream_list-returns-goal {𝓁}
+structs-flow-stream_list-returns generics known =
+    let F = generics.T-Fixed in let K = generics.S-Sink in let vs = map F.value known.args.items.now in let m = known.args.limit in
+    let empty : known.loop-rest.rest.now ≡ [] = grind (known.is_empty.ensures.value, known.loop-rest-test.is, length-eq-zero_iff known.loop-rest.rest.now) in
+    let fin = wrote_rows_done F.schema F.width vs (K.seen known.args.sink.old ++ known.args.out.old) (K.seen known.loop-rest.sink ++ known.loop-rest.out)
+        (rw empty at known.loop-rest.invariant.1) in
+    let l = write_list_fixed F.schema m F.width vs known.width-w.ensures.value.3 in
+    let le = write_list_count F.schema m vs known.requires in
+    rw (known.end-sink, known.end-out) (fin.2 ∙ ap (λ w. (K.seen known.args.sink.old ++ known.args.out.old) ++ w) (sym (l.0 le)))
+
+pub structs-flow-stream_var_list-loop-rest-init {𝓁} : needs.structs-flow-stream_var_list-loop-rest-init-goal {𝓁}
+structs-flow-stream_var_list-loop-rest-init generics known =
+    let V = generics.T-VariableIn in let K = generics.S-Sink in let items = known.args.items.now in let all = map V.value items in
+    let fs = known.facts.ensures.value in let m = known.args.limit in let s = V.schema known.args.on in
+    let l = write_list_var s m all fs.0 in
+    let small = write_list_var_small s m all fs.0 known.requires in
+    let off : known.match-vector_size.offset ≡ 4 * length all = elim known.match-vector_size.branch [
+        inl way ↦ let g = rw way.in-Ok.is at known.vector_size.ensures.value in
+            way.offset-is ∙ grind (g.0, known.len.ensures.value, length-map items V.value)
+      | inr way ↦ absurd (grind ((rw way.in-Err.is at known.vector_size.ensures.value).1, small, known.len.ensures.value, length-map items V.value)) ] in
+    (small, rw (off) (offset_start s all (K.seen known.args.sink.old ++ known.args.out.old) (l.1 known.requires).1))
+
+pub structs-flow-stream_var_list-loop-rest-preserved {𝓁} : needs.structs-flow-stream_var_list-loop-rest-preserved-goal {𝓁}
+structs-flow-stream_var_list-loop-rest-preserved generics known =
+    let V = generics.T-VariableIn in let K = generics.S-Sink in let items = known.args.items.now in let all = map V.value items in let s = V.schema known.args.on in
+    let x = known.unwrap-x.result.0.now in let more = known.unwrap-x.result.1.now in
+    let cons : known.loop-rest.rest.now ≡ x ∷ more = grind (known.split_first.ensures.value, known.unwrap-x.ensures.value) in
+    let inv = known.loop-rest.invariant in
+    let before = K.seen known.loop-rest.sink ++ known.loop-rest.out in
+    let rows_ = rw cons at inv.1 in
+    let off = known.loop-rest.offset in let w = (write_value s (V.value x)).1 in
+    let ok : (write_value s (V.value x)).0 = rows_.0.0 in
+    let n = known.match-size.n in
+    let size : n ≡ length w = elim known.match-size.branch [
+        inl way ↦ way.n-is ∙ (rw way.in-Ok-size.is at known.size.ensures.value).1
+      | inr way ↦ absurd ((rw way.in-Err-size.is at known.size.ensures.value) ok) ] in
+    let fits : off + n < 2 ^ 32 =
+        grind (inv.0, rows_.2, size, length-append w (joined (uniform_writes s (values (map V.value more))).1)) in
+    let next : known.match-add.value ≡ off + n = elim known.match-add.branch [
+        inl way ↦ way.value-is ∙ (rw way.in-Ok-add.is at known.add.ensures.value).0
+      | inr way ↦ absurd (grind (fits, (rw way.in-Err-add.is at known.add.ensures.value).1)) ] in
+    let below : off < 2 ^ 32 = grind (fits) in
+    let enc : known.encode_uint32.result ≡ little_endian 4 off = rw (mod-eq_of_lt below) at known.encode_uint32.ensures.value in
+    let step = offset_step s all (V.value x) (map V.value more) (K.seen known.args.sink.old ++ known.args.out.old) before off (length all) n rows_ size in
+    let grown : K.seen known.borrow-spill.new ++ known.borrow-spill-2.new ≡ before ++ little_endian 4 off =
+        known.spill.ensures.value ∙ ap (λ o. K.seen known.loop-rest.sink ++ o) (known.append_bytes.ensures.value ∙ ap (λ e. known.loop-rest.out ++ e) enc)
+            ∙ sym (append_assoc (K.seen known.loop-rest.sink) known.loop-rest.out (little_endian 4 off)) in
+    (inv.0, rw (grown, next) step.1)
+
+pub structs-flow-stream_var_list-loop-rest-2-init {𝓁} : needs.structs-flow-stream_var_list-loop-rest-2-init-goal {𝓁}
+structs-flow-stream_var_list-loop-rest-2-init generics known =
+    let V = generics.T-VariableIn in let all = map V.value known.args.items.now in
+    let l = write_list_var (V.schema known.args.on) known.args.limit all known.facts.ensures.value.0 in
+    ((l.1 known.requires).1, refl)
+
+pub structs-flow-stream_var_list-loop-rest-2-preserved {𝓁} : needs.structs-flow-stream_var_list-loop-rest-2-preserved-goal {𝓁}
+structs-flow-stream_var_list-loop-rest-2-preserved generics known =
+    let V = generics.T-VariableIn in let K = generics.S-Sink in let all = map V.value known.args.items.now in let s = V.schema known.args.on in
+    let x = known.unwrap-x-2.result.0.now in let more = known.unwrap-x-2.result.1.now in
+    let cons : known.loop-rest-2.rest.now ≡ x ∷ more = grind (known.split_first-2.ensures.value, known.unwrap-x-2.ensures.value) in
+    let inv = rw cons at known.loop-rest-2.invariant in
+    let before = K.seen known.loop-rest-2.sink ++ known.loop-rest-2.out in let w = (write_value s (V.value x)).1 in
+    let step = payload_step s all (V.value x) (map V.value more) (K.seen known.loop-rest.sink ++ known.loop-rest.out) before inv in
+    let grown : K.seen known.borrow-spill-3.new ++ known.borrow-spill-4.new ≡ before ++ w =
+        known.spill-2.ensures.value ∙ ap (λ o. K.seen known.loop-rest-2.sink ++ o) known.write.ensures.value
+            ∙ sym (append_assoc (K.seen known.loop-rest-2.sink) known.loop-rest-2.out w) in
+    rw (grown) step.1
+
+pub structs-flow-stream_var_list-returns {𝓁} : needs.structs-flow-stream_var_list-returns-goal {𝓁}
+structs-flow-stream_var_list-returns generics known =
+    let V = generics.T-VariableIn in let K = generics.S-Sink in let items = known.args.items.now in let all = map V.value items in
+    let s = V.schema known.args.on in let a = uniform_writes s (values all) in let k = length all in
+    let l = write_list_var s known.args.limit all known.facts.ensures.value.0 in
+    let le = (l.1 known.requires).0 in
+    let out0 = K.seen known.args.sink.old ++ known.args.out.old in let out1 = K.seen known.loop-rest.sink ++ known.loop-rest.out in
+    let out2 = K.seen known.loop-rest-2.sink ++ known.loop-rest-2.out in
+    let empty : known.loop-rest.rest.now ≡ [] = grind (known.is_empty.ensures.value, known.loop-rest-test.is, length-eq-zero_iff known.loop-rest.rest.now) in
+    let empty2 : known.loop-rest-2.rest.now ≡ [] = grind (known.is_empty-2.ensures.value, known.loop-rest-2-test.is, length-eq-zero_iff known.loop-rest-2.rest.now) in
+    let e1 = offset_done s all out0 out1 known.loop-rest.offset k (rw empty at known.loop-rest.invariant.1) in
+    let e2 = payload_done s all out1 out2 (rw empty2 at known.loop-rest-2.invariant) in
+    rw (known.end-sink, known.end-out) (e2 ∙ ap (λ o. o ++ joined a.1) e1 ∙ append_assoc out0 (header (pointers k) a.1 (4 * k)) (joined a.1)
+        ∙ ap (λ wire. out0 ++ wire) (sym (l.0 le)))
+
+-- ---- the lengths of a container's parts
+
+pub structs-flow-gaps-returns-then-starts-head {𝓁} : needs.structs-flow-gaps-returns-then-starts-head-goal {𝓁}
+structs-flow-gaps-returns-then-starts-head generics known =
+    λ b size table. absurd (known.if-starts-head.is (grind (table.1, known.element-starts.is, get_elem?-eq-get_or known.args.starts, get_or-append known.args.starts [ known.args.len ] 0 0)))
+
+pub structs-flow-gaps-loop-i-init {𝓁} : needs.structs-flow-gaps-loop-i-init-goal {𝓁}
+structs-flow-gaps-loop-i-init generics known =
+    let os = known.args.starts in let p = known.args.head in
+    let first : get_or os 0 0 ≡ p = grind (known.element-starts.is, known.if-starts-head.is, get_elem?-eq-get_or os) in
+    let some_ : 0 < length os = grind (known.requires, known.ranges.starts-length) in
+    (omega, grind (some_), grind (first, known.if-head-len.is), grind (first),
+     λ b size. cutting_start os b p some_ first (grind (known.if-head-len.is, size)))
+
+pub structs-flow-gaps-returns-then-next-len {𝓁} : needs.structs-flow-gaps-returns-then-next-len-goal {𝓁}
+structs-flow-gaps-returns-then-next-len generics known =
+    let os = known.args.starts in let l = known.loop-i in let inv = l.invariant in let next = known.element-starts-3.value in
+    let at : known.element-starts-2.value ≡ get_or os (l.i - 1) 0 = grind (known.element-starts-2.is, get_elem?-eq-get_or os) in
+    λ b size table.
+        let r = cutting_refuse os b known.args.head l.i _ next _ (inv.4 b size) (grind (known.loop-i-test.is, known.ranges.starts-length))
+            (grind (known.element-starts-3.is, get_elem?-eq-get_or os)) (subst (λ n. AcceptTable known.args.head (os ++ [ n ]) b) (sym size) table) in
+        elim known.after-if-next-at-2.branch [
+          inl way ↦ absurd (grind (r.0, at, way.if-next-at.is))
+        | inr way ↦ absurd (grind (r.1, size, way.if-next-len.is)) ]
+
+pub structs-flow-gaps-loop-i-preserved {𝓁} : needs.structs-flow-gaps-loop-i-preserved-goal {𝓁}
+structs-flow-gaps-loop-i-preserved generics known =
+    let os = known.args.starts in let p = known.args.head in let l = known.loop-i in let inv = l.invariant in
+    let at = get_or os (l.i - 1) 0 in let next = get_or os l.i 0 in let gs = take (l.i - 1) l.out in
+    let at_ : known.element-starts-2.value ≡ at = grind (known.element-starts-2.is, get_elem?-eq-get_or os) in
+    let to : known.element-starts-3.value ≡ next = grind (known.element-starts-3.is, get_elem?-eq-get_or os) in
+    let g = known.element-starts-3.value - known.element-starts-2.value in
+    let gap : g ≡ next - at = grind (at_, to) in
+    let lo : at < suc next = grind (at_, to, known.if-next-at.is) in
+    let hi : next < suc known.args.len = grind (to, known.if-next-len.is) in
+    let i' : suc l.i ≡ known.i.result = omega only (known.i.is) in
+    let w' : l.i ≡ known.i.result - 1 = omega only (known.i.is) in
+    let k : suc (l.i - 1) ≡ l.i = omega only (inv.0) in
+    let new = set l.out (l.i - 1) g in
+    let grown : take l.i new ≡ gs ++ [ g ] =
+        ap (λ v. take v new) {x = l.i} {y = suc (l.i - 1)} (sym k) ∙ take-suc-set l.out (l.i - 1) g (grind (known.loop-i-test.is, known.ranges-loop-i.out-length)) in
+    let sum : p + total (take l.i new) ≡ next = rw (grown, total_snoc gs g) (grind (inv.3, gap, lo)) in
+    let here : (b : List ℕ) → length b ≡ known.args.len → Cutting os b p (suc l.i) next (cut (take l.i new) (drop p b)) = λ b size.
+        rw (grown) (gaps_step os b p l.i at next g gs (inv.4 b size) inv.3 gap (grind (known.loop-i-test.is, known.ranges.starts-length)) refl lo (grind (hi, size))) in
+    (grind (i'), grind (i', known.loop-i-test.is, known.ranges.starts-length), subst (λ v. get_or os v 0 < suc known.args.len) w' hi, subst (λ v. p + total (take v new) ≡ get_or os v 0) w' sum,
+     subst (λ v. (b : List ℕ) → length b ≡ known.args.len → Cutting os b p known.i.result (get_or os v 0) (cut (take v new) (drop p b))) w'
+        (subst (λ v. (b : List ℕ) → length b ≡ known.args.len → Cutting os b p v next (cut (take l.i new) (drop p b))) i' here))
+
+pub structs-flow-gaps-sub-out-2-allowed {𝓁} : needs.structs-flow-gaps-sub-out-2-allowed-goal {𝓁}
+structs-flow-gaps-sub-out-2-allowed generics known =
+    let os = known.args.starts in let inv = known.loop-i.invariant in
+    let all : known.loop-i.i ≡ generics.K = grind (known.loop-i-test.is, inv.1, known.ranges.starts-length) in
+    λ bad. absurd (grind (bad, rw (all) at inv.2, known.element-starts-2.is, get_elem?-eq-get_or os))
+
+pub structs-flow-gaps-returns {𝓁} : needs.structs-flow-gaps-returns-goal {𝓁}
+structs-flow-gaps-returns generics known =
+    let os = known.args.starts in let p = known.args.head in let l = known.loop-i in
+    let all : l.i ≡ generics.K = grind (known.loop-i-test.is, l.invariant.1, known.ranges.starts-length) in
+    let K = generics.K in let inv = rw (all) at l.invariant in
+    let at = get_or os (K - 1) 0 in let gs = take (K - 1) l.out in
+    let at_ : known.element-starts-2.value ≡ at = grind (known.element-starts-2.is, get_elem?-eq-get_or os) in
+    let g = known.args.len - known.element-starts-2.value in
+    let k : suc (K - 1) ≡ K = omega only (inv.0) in
+    let new = set l.out (K - 1) g in
+    let whole : take (suc (K - 1)) new ≡ new = take_of_length-le new {i = suc (K - 1)} (grind (length-set l.out (K - 1) g, known.ranges-loop-i.out-length, k)) in
+    let grown : new ≡ gs ++ [ g ] = sym whole ∙ take-suc-set l.out (K - 1) g (grind (known.ranges-loop-i.out-length, k)) in
+    rw (grown) (rw (total_snoc gs g) (grind (inv.3, at_, inv.2)),
+     λ b size. let d = gaps_done os b p K at g gs (inv.4 b size) inv.3 (sym known.ranges.starts-length) (grind (at_, size)) in
+        subst (λ n. AcceptTable p (os ++ [ n ]) b × (Rattle.ssz.specs.split p (drop 1 (os ++ [ n ])) (drop p b) ≡ cut (gs ++ [ g ]) (drop p b))) size d)
+
+-- ---- reading
+
+pub structs-flow-pull_list-loop-left-init {𝓁} : needs.structs-flow-pull_list-loop-left-init-goal {𝓁}
+structs-flow-pull_list-loop-left-init generics known =
+    let F = generics.T-Fixed in let fix = known.width-w.ensures.value in let w = known.width-w.result in let n = known.args.n in
+    let r = generics.S-Source.rest known.args.source.old in
+    let most : (0 < known.if-w-lt65536.most) × (known.if-w-lt65536.most % w ≡ 0) = elim known.if-w-lt65536.branch [
+        inl way ↦ (grind (way.most-is, way.most.is, way.if-w-lt65536.is, fix.0, fix.1), rw (way.most-is, way.most.is) (mul-mod_left (65536 / w) w))
+      | inr way ↦ (grind (way.most-is, way.if-w-lt65536.is), grind (way.most-is)) ] in
+    (grind (fix.0, fix.1), most.0, most.1, known.if-rem-ne0.is, omega, omega, grind,
+     λ long. rw (known.with_capacity-out.ensures.value) (rows_begin F.schema w n r known.if-rem-ne0.is long))
+
+pub structs-flow-pull_list-returns-in-Err-2 {𝓁} : needs.structs-flow-pull_list-returns-in-Err-2-goal {𝓁}
+structs-flow-pull_list-returns-in-Err-2 generics known =
+    let F = generics.T-Fixed in let fix = known.width-w.ensures.value in let w = known.width-w.result in let n = known.args.n in
+    let r = generics.S-Source.rest known.args.source.old in let inv = known.loop-left.invariant in let left = known.loop-left.left in
+    let k = known.if-left-most.step in
+    let step : (k % w ≡ 0) × (k ≤ left) = elim known.if-left-most.branch [
+        inl way ↦ (grind (way.step-is, inv.3), grind (way.step-is)) | inr way ↦ (grind (way.step-is, inv.2), grind (way.step-is, way.if-left-most.is)) ] in
+    let got = rw known.in-Ok.is at known.part.ensures.value in
+    let x = known.deref.result.now in
+    let at : x ≡ take k (drop (n - left) r) = grind (known.deref.ensures.value, got.1, inv.6) in
+    let hit : fixed F.schema ≡ some w = grind (fix.0, fix.3) in
+    let bad = rw known.in-Err-read_list.is at known.read_list.ensures.value in
+    λ long ok.
+        let p = rows_piece F.schema 18446744073709551615 w n r left k (map F.value known.loop-left.out) x fix.4 hit inv.0 step.0 step.1 (grind (inv.4)) long
+            (grind (step.1, inv.4, known.if-n-truncating_cast.is)) (grind (known.ranges-if-left-most.step)) at (inv.7 long) in
+        bad (p.1 (rows_all F.schema known.args.limit w (take n r) fix.4 hit inv.0 ok))
+
+pub structs-flow-pull_list-loop-left-preserved {𝓁} : needs.structs-flow-pull_list-loop-left-preserved-goal {𝓁}
+structs-flow-pull_list-loop-left-preserved generics known =
+    let F = generics.T-Fixed in let fix = known.width-w.ensures.value in let w = known.width-w.result in let n = known.args.n in
+    let r = generics.S-Source.rest known.args.source.old in let inv = known.loop-left.invariant in let left = known.loop-left.left in
+    let k = known.if-left-most.step in
+    let step : (k % w ≡ 0) × (k ≤ left) = elim known.if-left-most.branch [
+        inl way ↦ (grind (way.step-is, inv.3), grind (way.step-is)) | inr way ↦ (grind (way.step-is, inv.2), grind (way.step-is, way.if-left-most.is)) ] in
+    let got = rw known.in-Ok.is at known.part.ensures.value in
+    let x = known.deref.result.now in
+    let at : x ≡ take k (drop (n - left) r) = grind (known.deref.ensures.value, got.1, inv.6) in
+    let hit : fixed F.schema ≡ some w = grind (fix.0, fix.3) in
+    let good = rw known.in-Ok-read_list.is at known.read_list.ensures.value in
+    let vs = map F.value known.in-Ok-read_list.field-0 in
+    let next : known.left.result ≡ left - k = known.left.is in
+    let out : map F.value known.borrow-append-2.new ≡ map F.value known.loop-left.out ++ vs =
+        ap (map F.value) known.append.ensures.elements ∙ map-append F.value known.loop-left.out known.in-Ok-read_list.field-0 in
+    let room : k ≤ length (drop (n - left) r) = rw (inv.6) at got.0 in
+    rw (next) (inv.0, inv.1, inv.2, whole_items left k w inv.0 inv.3 step.0, grind (inv.4), grind (room, length-drop (n - left) r, step.1, inv.4, inv.5),
+     got.2 ∙ grind (inv.6, drop-drop k (n - left) r, step.1, inv.4),
+     λ long. rw (out)
+        ((rows_piece F.schema 18446744073709551615 w n r left k (map F.value known.loop-left.out) x fix.4 hit inv.0 step.0 step.1 (grind (inv.4)) long
+            (grind (step.1, inv.4, known.if-n-truncating_cast.is)) (grind (known.ranges-if-left-most.step)) at (inv.7 long)).0 vs good.0 good.1))
+
+pub structs-flow-pull_list-returns {𝓁} : needs.structs-flow-pull_list-returns-goal {𝓁}
+structs-flow-pull_list-returns generics known =
+    let F = generics.T-Fixed in let fix = known.width-w.ensures.value in let w = known.width-w.result in let n = known.args.n in
+    let r = generics.S-Source.rest known.args.source.old in let inv = known.loop-left.invariant in
+    let none_ : known.loop-left.left ≡ 0 = grind (known.loop-left-test.is) in
+    let hit : fixed F.schema ≡ some w = grind (fix.0, fix.3) in
+    let long : n ≤ length r = grind (inv.5, none_) in
+    let fin = rows_end F.schema known.args.limit w n r (map F.value known.loop-left.out) fix.4 hit inv.0 known.if-rem-ne0.is (grind (known.if-div-limit.is))
+        (grind (known.if-n-truncating_cast.is)) long (rw (none_) at (inv.7 long)) in
+    (long, rw (known.end-source) (inv.6 ∙ grind (none_)), (fin.0, fin.1))
+
+pub structs-flow-pull_var_list-loop-i-init {𝓁} : needs.structs-flow-pull_var_list-loop-i-init-goal {𝓁}
+structs-flow-pull_var_list-loop-i-init generics known =
+    let V = generics.T-VariableIn in let s = V.schema known.args.on in let n = known.args.n in
+    let r = generics.S-Source.rest known.args.source.old in
+    let one = rw known.in-Ok-part.is at known.part-2.ensures.value in
+    let two = rw known.if-not-fetch.is at known.fetch.ensures.value in
+    let first = known.offset_at-first.result in let c = known.count.result in
+    let at : first ≡ at4 (take 4 r) 0 = grind (known.offset_at-first.ensures.value, known.deref-2.ensures.value, one.1) in
+    let four : first ≡ 4 * c = grind (known.count.is, known.if-rem-ne0.is) in
+    let pos : 0 < c = grind (four, known.if-first-lt4.is) in
+    let room : first ≤ length r = grind (rw (one.2) at two.0, length-drop 4 r, one.0, known.if-first-lt4.is) in
+    let table : known.borrow-fetch.new ≡ take (4 * c) r =
+        two.1 ∙ ap₂ (λ a b. a ++ take (first - 4) b) one.1 one.2 ∙ front_two r 4 first known.if-first-lt4.is ∙ ap (λ k. take k r) four in
+    (grind (pos), grind (known.if-first-n.is), grind (room), grind (four), table,
+     two.2 ∙ ap (drop (first - 4)) one.2 ∙ drop-drop (first - 4) 4 r ∙ ap (λ k. drop k r) {x = 4 + (first - 4)} {y = first} (omega only (known.if-first-lt4.is)),
+     inl pos,
+     λ long. let b = items_begin s known.args.limit n c r long (sym at ∙ four) pos (grind (four, known.if-first-n.is)) (grind (known.if-count-limit.is)) in
+        (rw (four) b.0, grind (known.new-out.ensures.value)))
+
+pub structs-flow-pull_var_list-returns-then-end-n {𝓁} : needs.structs-flow-pull_var_list-returns-then-end-n-goal {𝓁}
+structs-flow-pull_var_list-returns-then-end-n generics known =
+    let V = generics.T-VariableIn in let s = V.schema known.args.on in let n = known.args.n in let fs = known.facts.ensures.value in
+    let r = generics.S-Source.rest known.args.source.old in let b = take n r in let l = known.loop-i in let inv = l.invariant in
+    let c = known.count.result in let e = known.if-add-count.end in let pos : 0 < c = grind (known.loop-i-test.is) in
+    let end : e ≡ cond (ltb (l.i + 1) c) (at4 known.borrow-fetch.new (4 * (l.i + 1))) n = elim known.if-add-count.branch [
+        inl way ↦ grind (way.end-is, way.offset_at-end.ensures.value, way.deref-then-add-count.ensures.value, way.if-add-count.is)
+      | inr way ↦ grind (way.end-is, way.if-add-count.is) ] in
+    let rl = read_list_var s known.args.limit b (fs.1, fs.3) fs.0 in
+    λ long ok.
+        let here = inv.7 long in
+        let len : length b ≡ n = length-take_of_le n r long in
+        let e' = item_end c n l.i e r known.borrow-fetch.new long (grind (inv.3, inv.1)) inv.4 known.loop-i-test.is end in
+        let same : list_count none b ≡ c = count_same s known.args.limit n c r long here.0 pos in
+        let r0 = rl.0.0 ok in
+        let acc = subst (λ v. AcceptFields (pointers v) b) same r0.1 in
+        let o = in_order s c b l.i l.start e acc here.0 known.loop-i-test.is e' in
+        elim known.after-if-end-start-2.branch [
+          inl way ↦ absurd (grind (o.0, way.if-end-start.is))
+        | inr way ↦ absurd (grind (o.1, len, way.if-end-n.is)) ]
+
+pub structs-flow-pull_var_list-returns-in-Err-4 {𝓁} : needs.structs-flow-pull_var_list-returns-in-Err-4-goal {𝓁}
+structs-flow-pull_var_list-returns-in-Err-4 generics known =
+    let V = generics.T-VariableIn in let s = V.schema known.args.on in let n = known.args.n in let fs = known.facts.ensures.value in
+    let r = generics.S-Source.rest known.args.source.old in let b = take n r in let l = known.loop-i in let inv = l.invariant in
+    let c = known.count.result in let e = known.if-add-count.end in let pos : 0 < c = grind (known.loop-i-test.is) in
+    let end : e ≡ cond (ltb (l.i + 1) c) (at4 known.borrow-fetch.new (4 * (l.i + 1))) n = elim known.if-add-count.branch [
+        inl way ↦ grind (way.end-is, way.offset_at-end.ensures.value, way.deref-then-add-count.ensures.value, way.if-add-count.is)
+      | inr way ↦ grind (way.end-is, way.if-add-count.is) ] in
+    let got = rw known.in-Ok-part-2.is at known.part-3.ensures.value in
+    let part : known.deref-3.result.now ≡ take (e - l.start) (drop l.start b) =
+        grind (known.deref-3.ensures.value, got.1, inv.5) ∙ sym (item_part n l.start e r known.if-end-n.is known.if-end-start.is) in
+    let bad = rw (known.in-Err-read.is, part) at known.read.ensures.value in
+    let rl = read_list_var s known.args.limit b (fs.1, fs.3) fs.0 in
+    λ long ok.
+        let here = inv.7 long in
+        let e' = item_end c n l.i e r known.borrow-fetch.new long (grind (inv.3, inv.1)) inv.4 known.loop-i-test.is end in
+        let same : list_count none b ≡ c = count_same s known.args.limit n c r long here.0 pos in
+        let r0 = rl.0.0 ok in
+        let acc = subst (λ v. AcceptFields (pointers v) b) same r0.1 in
+        let all = subst (λ v. (uniform_reads s (parse_fields (pointers v) b)).0) same r0.2 in
+        bad (next_reads s c b l.i l.start e acc all known.loop-i-test.is here.0.3 here.0.1 e')
+
+pub structs-flow-pull_var_list-loop-i-preserved {𝓁} : needs.structs-flow-pull_var_list-loop-i-preserved-goal {𝓁}
+structs-flow-pull_var_list-loop-i-preserved generics known =
+    let V = generics.T-VariableIn in let s = V.schema known.args.on in let n = known.args.n in
+    let r = generics.S-Source.rest known.args.source.old in let b = take n r in let l = known.loop-i in let inv = l.invariant in
+    let c = known.count.result in let e = known.if-add-count.end in let pos : 0 < c = grind (known.loop-i-test.is) in
+    let end : e ≡ cond (ltb (l.i + 1) c) (at4 known.borrow-fetch.new (4 * (l.i + 1))) n = elim known.if-add-count.branch [
+        inl way ↦ grind (way.end-is, way.offset_at-end.ensures.value, way.deref-then-add-count.ensures.value, way.if-add-count.is)
+      | inr way ↦ grind (way.end-is, way.if-add-count.is) ] in
+    let last : (suc l.i < c) ⊎ (e ≡ n) = elim known.if-add-count.branch [ inl way ↦ inl (grind (way.if-add-count.is)) | inr way ↦ inr way.end-is ] in
+    let got = rw known.in-Ok-part-2.is at known.part-3.ensures.value in
+    let x = take (e - l.start) (drop l.start b) in
+    let part : known.deref-3.result.now ≡ x =
+        grind (known.deref-3.ensures.value, got.1, inv.5) ∙ sym (item_part n l.start e r known.if-end-n.is known.if-end-start.is) in
+    let good = rw (known.in-Ok-read.is, part) at known.read.ensures.value in
+    let next : known.i.result ≡ suc l.i = omega only (known.i.is) in
+    let room : e ≤ length r = grind (rw (inv.5) at got.0, length-drop l.start r, inv.2, known.if-end-start.is) in
+    let more : drop (e - l.start) (drop l.start r) ≡ drop e r = grind (drop-drop (e - l.start) l.start r, known.if-end-start.is) in
+    rw (next) (grind (known.loop-i-test.is), grind (known.if-end-n.is), grind (room), grind (inv.3, known.if-end-start.is), inv.4,
+     got.2 ∙ ap (drop (e - l.start)) inv.5 ∙ more, last,
+     λ long.
+        let here = inv.7 long in
+        let len : length b ≡ n = length-take_of_le n r long in
+        let e' = item_end c n l.i e r known.borrow-fetch.new long (grind (inv.3, inv.1)) inv.4 known.loop-i-test.is end in
+        let st = pass_step s c b l.i l.start e none none here.0 known.loop-i-test.is e' (grind (known.if-end-start.is)) (grind (known.if-end-n.is, len))
+            (seen_quiet s (items_upto c b l.i) x here.0.6 good.0) in
+        let vs : map V.value known.borrow-push.new ≡ (uniform_reads s (items_upto c b (suc l.i))).1 =
+            rw (known.push.ensures.value, map-append V.value l.out [ known.in-Ok-read.field-0 ], upto_next c b l.i l.start e known.loop-i-test.is here.0.3 here.0.1 e',
+                reads_values s (items_upto c b l.i) x, here.1, good.1) refl in
+        (st, vs))
+
+pub structs-flow-pull_var_list-returns {𝓁} : needs.structs-flow-pull_var_list-returns-goal {𝓁}
+structs-flow-pull_var_list-returns generics known =
+    let V = generics.T-VariableIn in let s = V.schema known.args.on in let n = known.args.n in let fs = known.facts.ensures.value in
+    let r = generics.S-Source.rest known.args.source.old in let b = take n r in let l = known.loop-i in let inv = l.invariant in
+    let c = known.count.result in let pos : 0 < c = grind (known.count.is, known.if-first-lt4.is) in
+    let all_ : l.i ≡ c = grind (known.loop-i-test.is, inv.0) in
+    let end : l.start ≡ n = elim inv.6 [ inl lt ↦ absurd (grind (lt, all_)) | inr e ↦ e ] in
+    let long : n ≤ length r = grind (end, inv.2) in
+    let len : length b ≡ n = length-take_of_le n r long in
+    let here = inv.7 long in
+    let done = pass_done s c b l.i l.start none here.0 (grind (all_)) in
+    let same : list_count none b ≡ c = count_same s known.args.limit n c r long here.0 pos in
+    let vs : map V.value l.out ≡ (uniform_reads s (parse_fields (pointers c) b)).1 =
+        here.1 ∙ ap (λ v. (uniform_reads s (items_upto c b v)).1) all_ ∙ ap (λ v. (uniform_reads s v).1) (sym (parse_items c b done.0)) in
+    let rl = read_list_var s known.args.limit b (fs.1, fs.3) fs.0 in
+    let small : length b < 2 ^ 32 = grind (known.if-n-truncating_cast.is, len) in
+    let count : Countable none known.args.limit b = countable s known.args.limit n c r long here.0 (grind (known.if-count-limit.is)) pos in
+    let acc = subst (λ v. AcceptFields (pointers v) b) (sym same) done.0 in
+    let all = subst (λ v. (uniform_reads s (parse_fields (pointers v) b)).0) (sym same) done.1.1 in
+    (long, rw (known.end-source) (inv.5 ∙ ap (λ k. drop k r) end), (rl.0.1 count acc small all,
+     sym (rl.1 count ∙ ap (λ v. sequence (values v)) (sym (subst (λ v. map V.value l.out ≡ (uniform_reads s (parse_fields (pointers v) b)).1) (sym same) vs)))))

@@ -1,0 +1,308 @@
+-- Native structs through a stream: what a read from a source and a write to a sink come to, and the layout of a
+-- container of which only the header has been read.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use ltb
+from native.List use length, take, drop, take-take, drop-take, drop-drop, length-drop, length-take_of_le, take_of_length-le, get_or
+from native.Nat use div-add-mod', div-le_self, mul_comm, mul-sub, mul-mod_right
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, ap, ap₂, ◌∙◌, subst, sym
+from std.Option use Option, some, none
+from package.Rattle.ssz.specs use Slot, inline_bytes, pointer, head_size, starts, starts_prefix, widths, interleave, split, parse_fields, AcceptFields,
+    AcceptTable, Schema, Value, read_value, Valid, fixed, list_of, sequence, values, Countable, list_count, first_start, of_little_endian, item_end_first, pointers, accept_fields_ok_iff
+from package.Rattle.ssz.specs.Header use Heads, Parts, header_accepts, header_parts, interleave_prefix, pass_begin, Cutting, cutting_step, cutting_done
+from package.Rattle.ssz.specs.StructsList use ReadRows, uniform_reads, rows, rows_step, read_rows_step, read_rows_done, read_list_fixed
+from package.Rattle.ssz.specs.Borrowed use at4, OnePass, pass_bad
+from package.Rattle.ssz.specs.BorrowedRoot use unvalues_values, seq_items
+
+-- A read of `n` bytes from a source that held `old` gave the value that they are, and left the source after them.
+abbrev pub Pulled : Schema → ℕ → List ℕ → List ℕ → Value → Type 0
+Pulled s n old new v = (n ≤ length old) × (new ≡ drop n old) × (let r = read_value s (take n old) in r.0 × (v ≡ r.1))
+
+-- One that gave none: the source ended early, or the bytes are no such value.
+abbrev pub Refused : Schema → ℕ → List ℕ → Type 0
+Refused s n old = n ≤ length old → (read_value s (take n old)).0 → ⊥
+
+-- Parts of the lengths `gs`, one after another from the front of `b`.
+abbrev pub cut : List ℕ → List ℕ → List (List ℕ)
+cut [] b = []
+cut (g ∷ gs) b = take g b ∷ cut gs (drop g b)
+
+abbrev pub total : List ℕ → ℕ
+total [] = 0
+total (g ∷ gs) = g + total gs
+
+-- `b` holds each of the parts.
+abbrev pub Fit : List ℕ → List ℕ → Type 0
+Fit [] b = Unit {0}
+Fit (g ∷ gs) b = (g ≤ length b) × Fit gs (drop g b)
+
+pub fit_of : (gs b : List ℕ) → total gs ≤ length b → Fit gs b
+fit_of [] b le = tt
+fit_of (g ∷ gs) b le = (omega only (le), fit_of gs (drop g b) (grind (le, length-drop g b)))
+
+pub fit_total : (gs b : List ℕ) → Fit gs b → total gs ≤ length b
+fit_total [] b fit = omega
+fit_total (g ∷ gs) b fit = grind (fit.0, fit_total gs (drop g b) fit.1, length-drop g b)
+
+pub cut_snoc : (gs : List ℕ) (g : ℕ) (b : List ℕ) → cut (gs ++ [ g ]) b ≡ cut gs b ++ [ take g (drop (total gs) b) ]
+cut_snoc [] g b = refl
+cut_snoc (x ∷ gs) g b = grind (cut_snoc gs g (drop x b), drop-drop (total gs) x b)
+
+pub total_snoc : (gs : List ℕ) (g : ℕ) → total (gs ++ [ g ]) ≡ total gs + g
+total_snoc [] g = omega
+total_snoc (x ∷ gs) g = grind (total_snoc gs g)
+
+pub cut_prefix : (gs : List ℕ) (m : ℕ) (b : List ℕ) → total gs ≤ m → cut gs (take m b) ≡ cut gs b
+cut_prefix [] m b le = refl
+cut_prefix (g ∷ gs) m b le =
+    let a : take g (take m b) ≡ take g b = grind (take-take g m b, le) in
+    let split_m : m ≡ g + (m - g) = omega only (le) in
+    let c : drop g (take m b) ≡ take (m - g) (drop g b) = grind (drop-take g m b) in
+    grind (a, c, cut_prefix gs (m - g) (drop g b) (omega only (le)))
+
+-- The lengths `gs` of the parts at the offsets `os` of a header of `p` bytes, whatever the `len` bytes of the frame are.
+abbrev pub Gaps : ℕ → List ℕ → ℕ → List ℕ → Type 0
+Gaps p os len gs = (b : List ℕ) → length b ≡ len →
+    AcceptTable p (os ++ [ len ]) b × (split p (drop 1 (os ++ [ len ])) (drop p b) ≡ cut gs (drop p b))
+
+abbrev pub NoGaps : ℕ → List ℕ → ℕ → Type 0
+NoGaps p os len = (b : List ℕ) → length b ≡ len → AcceptTable p (os ++ [ len ]) b → ⊥
+
+pub heads_take : (ws : List (Option ℕ)) (h b os : List ℕ) (p : ℕ) → p ≡ head_size (widths ws) → h ≡ take p b → Heads ws h os → Heads ws b os
+heads_take ws h b os p size front at =
+    record { is = sym (starts_prefix (widths ws) b) ∙ subst (λ v. starts (widths ws) v ≡ os) (front ∙ ap (λ n. take n b) size) at.is }
+
+pub parts_take : (ws : List (Option ℕ)) (h b : List ℕ) (vs xs : List (List ℕ)) (p : ℕ) → p ≡ head_size (widths ws) → h ≡ take p b →
+    Parts ws h vs xs → Parts ws b vs xs
+parts_take ws h b vs xs p size front at =
+    record { is = sym (interleave_prefix (widths ws) b vs) ∙ subst (λ v. interleave (widths ws) v vs ≡ xs) (front ∙ ap (λ n. take n b) size) at.is }
+
+-- A container's `len` bytes at the front of `r`, of which `h`, the header, has been read: its offsets are in order, and its
+-- parts are those in the header and those that follow one another behind it.
+pub layout : (ws : List (Option ℕ)) (r h : List ℕ) (p len : ℕ) (os gs : List ℕ) (xs : List (List ℕ)) → p ≡ head_size (widths ws) →
+    h ≡ take p r → Heads ws h os → Parts ws h (cut gs (drop p r)) xs → p + total gs ≡ len → Gaps p os len gs → len ≤ length r →
+    let b = take len r in (length b ≡ len) × AcceptFields (widths ws) b × (parse_fields (widths ws) b ≡ xs) × Fit gs (drop p r)
+layout ws r h p len os gs xs size front at parts sum gaps long =
+    let b = take len r in
+    let whole : length b ≡ len = length-take_of_le len r long in
+    let front' : h ≡ take p b = front ∙ grind (take-take p len r, sum) in
+    let ga = gaps b whole in
+    let at' = heads_take ws h b os p size front' at in
+    let parts' = parts_take ws h b (cut gs (drop p r)) xs p size front' parts in
+    let rest : drop p b ≡ take (total gs) (drop p r) = grind (drop-take p len r, sum) in
+    let same : cut gs (drop p b) ≡ cut gs (drop p r) = ap (cut gs) rest ∙ cut_prefix gs (total gs) (drop p r) omega in
+    let table = subst (λ n. AcceptTable p (os ++ [ n ]) b) (sym whole) ga.0 in
+    let split_ : cut gs (drop p r) ≡ split p (drop 1 (os ++ [ length b ])) (drop p b) =
+        sym same ∙ sym ga.1 ∙ ap (λ n. split p (drop 1 (os ++ [ n ])) (drop p b)) (sym whole) in
+    (whole, header_accepts ws b p os size at' table, header_parts ws b p os (cut gs (drop p r)) xs size at' parts' split_,
+     fit_of gs (drop p r) (grind (length-drop p r, sum, long)))
+
+-- Where the offsets are not in order, or the header is longer than the frame, the bytes are no such container.
+pub no_layout : (ws : List (Option ℕ)) (r h : List ℕ) (p len : ℕ) (os : List ℕ) → p ≡ head_size (widths ws) → h ≡ take p r →
+    p ≤ len → Heads ws h os → NoGaps p os len → len ≤ length r → AcceptFields (widths ws) (take len r) → ⊥
+no_layout ws r h p len os size front fits at none_ long accept =
+    let b = take len r in
+    let whole : length b ≡ len = length-take_of_le len r long in
+    let front' : h ≡ take p b = front ∙ grind (take-take p len r, fits) in
+    let at' = heads_take ws h b os p size front' at in
+    let table = rw (starts_prefix (widths ws) b, at'.is, sym size) at accept in
+    none_ b whole (subst (λ n. AcceptTable p (os ++ [ n ]) b) whole table)
+
+pub too_short : (ws : List (Option ℕ)) (r : List ℕ) (p len : ℕ) → p ≡ head_size (widths ws) → len < p → len ≤ length r →
+    AcceptFields (widths ws) (take len r) → ⊥
+too_short ws r p len size short long accept = absurd (grind (accept.0, size, short, length-take_of_le len r long))
+
+-- The parts in the header have their widths.
+abbrev pub Inline : List (Option ℕ) → List (List ℕ) → Type 0
+Inline [] xs = Unit {0}
+Inline (some n ∷ ws) [] = ⊥
+Inline (some n ∷ ws) (x ∷ xs) = (length x ≡ n) × Inline ws xs
+Inline (none ∷ ws) [] = Unit {0}
+Inline (none ∷ ws) (x ∷ xs) = Inline ws xs
+
+pub inline : (ws : List (Option ℕ)) (h : List ℕ) (vs xs : List (List ℕ)) → Parts ws h vs xs → head_size (widths ws) ≤ length h → Inline ws xs
+inline [] h vs xs parts fits = tt
+inline (some n ∷ ws) h vs xs parts fits =
+    let here : length (take n h) ≡ n = length-take_of_le n h (grind (fits)) in
+    subst (Inline (some n ∷ ws)) parts.is
+        (here, inline ws (drop n h) vs _ (record { is = refl }) (grind (fits, length-drop n h)))
+inline (none ∷ ws) h [] xs parts fits = subst (Inline (none ∷ ws)) parts.is tt
+inline (none ∷ ws) h (v ∷ vs) xs parts fits =
+    subst (Inline (none ∷ ws)) parts.is (inline ws (drop 4 h) vs _ (record { is = refl }) (grind (fits, length-drop 4 h)))
+
+-- The offsets in order one after another: `Cutting`, whose parts are those that the lengths so far cut.
+pub gaps_step : (os b : List ℕ) (p i at next g : ℕ) (gs : List ℕ) → Cutting os b p i at (cut gs (drop p b)) → p + total gs ≡ at →
+    g ≡ next - at → i < length os → next ≡ get_or os i 0 → at < suc next → next < suc (length b) →
+    Cutting os b p (suc i) next (cut (gs ++ [ g ]) (drop p b))
+gaps_step os b p i at next g gs inv sum gap lt end lo hi =
+    let step = cutting_step os b p i at next (cut gs (drop p b)) inv lt end lo hi in
+    let last : take g (drop (total gs) (drop p b)) ≡ take (next - at) (drop at b) = grind (gap, sum, drop-drop (total gs) p b) in
+    let out : cut (gs ++ [ g ]) (drop p b) ≡ cut gs (drop p b) ++ [ take (next - at) (drop at b) ] =
+        cut_snoc gs g (drop p b) ∙ ap (λ v. cut gs (drop p b) ++ [ v ]) last in
+    subst (λ v. Cutting os b p (suc i) next v) (sym out) step
+
+pub gaps_done : (os b : List ℕ) (p i at g : ℕ) (gs : List ℕ) → Cutting os b p i at (cut gs (drop p b)) → p + total gs ≡ at → i ≡ length os →
+    g ≡ length b - at →
+    AcceptTable p (os ++ [ length b ]) b × (split p (drop 1 (os ++ [ length b ])) (drop p b) ≡ cut (gs ++ [ g ]) (drop p b))
+gaps_done os b p i at g gs inv sum all gap =
+    let done = cutting_done os b p i at (cut gs (drop p b)) inv all in
+    let last : take g (drop (total gs) (drop p b)) ≡ drop at b =
+        grind (gap, sum, drop-drop (total gs) p b, length-drop at b, take_of_length-le (drop at b) {i = length b - at}) in
+    (done.0, sym (cut_snoc gs g (drop p b) ∙ ap (λ v. cut gs (drop p b) ++ [ v ]) last ∙ done.1))
+
+-- ---- a list of items of one width, some items at a time
+
+-- The first `k` bytes of what is left to read hold whole items: reading those is some steps of `read_rows_step`.
+pub rows_many : (s : Schema) (w : ℕ) (b : List ℕ) (done : List Value) (rest : List ℕ) (j : ℕ) → 0 < w → j * w ≤ length rest →
+    ReadRows s w b done rest → let r = uniform_reads s (rows w j (take (j * w) rest)) in
+    (r.0 → ReadRows s w b (done ++ r.1) (drop (j * w) rest)) × ((uniform_reads s (rows w (length b / w) b)).0 → r.0)
+rows_many s w b done rest zero pos fits inv =
+    let none_ : zero * w ≡ 0 = omega in
+    ((λ ok. rw (none_, append-nil done) inv), λ all. tt)
+rows_many s w b done rest (suc j) pos fits inv =
+    let n = suc j * w in let x = take n rest in
+    let more : n ≡ w + j * w = grind in
+    let first : take w x ≡ take w rest = grind (take-take w n rest, more) in
+    let after : drop w x ≡ take (j * w) (drop w rest) = grind (drop-take w n rest, more) in
+    let gone : drop (j * w) (drop w rest) ≡ drop n rest = grind (drop-drop (j * w) w rest, more) in
+    let step = read_rows_step s w b done rest pos (grind (fits, more, pos)) inv in
+    let r0 = read_value s (take w rest) in
+    let ih : r0.0 → _ = λ ok. rows_many s w b (done ++ [ r0.1 ]) (drop w rest) j pos (grind (fits, more, length-drop w rest)) (step.0 ok) in
+    ((λ ok. let hd = subst (λ v. (read_value s v).0) first ok.0 in
+        let tl = subst (λ v. (uniform_reads s (rows w j v)).0) after ok.1 in
+        let next = (ih hd).0 tl in
+        let vals : (done ++ [ r0.1 ]) ++ (uniform_reads s (rows w j (take (j * w) (drop w rest)))).1 ≡ done ++ (uniform_reads s (rows w (suc j) x)).1 =
+            grind (append_assoc done [ r0.1 ] (uniform_reads s (rows w j (take (j * w) (drop w rest)))).1, first, after) in
+        subst (λ v. ReadRows s w b (done ++ (uniform_reads s (rows w (suc j) x)).1) v) gone (subst (λ v. ReadRows s w b v (drop (j * w) (drop w rest))) vals next)),
+     λ all. let hd' = (rw ((rows_step w rest pos inv.0 (grind (fits, more, pos))).0) at (inv.1.0 all)).0 in
+        (subst (λ v. (read_value s v).0) (sym first) hd', subst (λ v. (uniform_reads s (rows w j v)).0) (sym after) ((ih hd').1 all)))
+
+-- A list read whole reads its rows, and the other way round.
+pub list_rows : (s : Schema) (m w : ℕ) (x : List ℕ) (vs : List Value) → Valid s → fixed s ≡ some w → 0 < w → length x % w ≡ 0 →
+    length x / w < suc m → length x < 2 ^ 32 → let u = uniform_reads s (rows w (length x / w) x) in let r = read_value (list_of s m) x in
+    (r.0 → u.0) × (u.0 → r.0) × (sequence (values vs) ≡ r.1 → vs ≡ u.1)
+list_rows s m w x vs valid hit pos rem count small =
+    let l = read_list_fixed s m w x valid hit pos in let c : Countable (some w) m x = (pos, rem, count) in
+    let u = uniform_reads s (rows w (length x / w) x) in
+    ((λ ok. (l.0.0 ok).1), (λ ok. l.0.1 c small ok),
+     λ eq. sym (unvalues_values vs) ∙ ap seq_items (eq ∙ l.1 c) ∙ unvalues_values u.1)
+
+-- One piece of `k` bytes, `x`, off a list of `n` bytes of which `left` are still to come: the items that it gives join
+-- the others, and where it gives none the list is refused.
+abbrev pub Rows : Schema → ℕ → ℕ → List ℕ → ℕ → List Value → Type 0
+Rows s w n r left done = ReadRows s w (take n r) done (take left (drop (n - left) r))
+
+pub rows_piece : (s : Schema) (m w n : ℕ) (r : List ℕ) (left k : ℕ) (done : List Value) (x : List ℕ) → Valid s → fixed s ≡ some w → 0 < w →
+    k % w ≡ 0 → k ≤ left → left ≤ n → n ≤ length r → k < 2 ^ 32 → k < suc m → x ≡ take k (drop (n - left) r) → Rows s w n r left done →
+    let v = read_value (list_of s m) x in
+    ((vs : List Value) → v.0 → sequence (values vs) ≡ v.1 → Rows s w n r (left - k) (done ++ vs)) ×
+    ((uniform_reads s (rows w (length (take n r) / w) (take n r))).0 → v.0)
+rows_piece s m w n r left k done x valid hit pos rem fits le long small most at inv =
+    let cur = drop (n - left) r in let rest = take left cur in let j = k / w in
+    let size : j * w ≡ k = grind (div-add-mod' k w, rem) in
+    let room : left ≤ length cur = grind (length-drop (n - left) r, le, long) in
+    let len : length rest ≡ left = length-take_of_le left cur room in
+    let here : take (j * w) rest ≡ x = grind (size, take-take k left cur, fits, at) in
+    let xlen : length x ≡ k = rw (at) (length-take_of_le k cur (grind (fits, room))) in
+    let items : length x / w ≡ j = grind (xlen) in
+    let many = rows_many s w (take n r) done rest j pos (grind (size, len, fits)) inv in
+    let below : length x / w < suc m = grind (xlen, div-le_self k w, most) in
+    let lr : (vs : List Value) → _ = λ vs. list_rows s m w x vs valid hit pos (grind (xlen, rem)) below (grind (xlen, small)) in
+    let same : rows w j (take (j * w) rest) ≡ rows w (length x / w) x = grind (here, items) in
+    let after : drop (j * w) rest ≡ take (left - k) (drop (n - (left - k)) r) =
+        grind (size, drop-take k left cur, drop-drop k (n - left) r, fits, le) in
+    ((λ vs ok eq. let u = (lr vs).0 ok in
+        let next = many.0 (subst (λ q. (uniform_reads s q).0) (sym same) u) in
+        let vals : (uniform_reads s (rows w j (take (j * w) rest))).1 ≡ vs = ap (λ q. (uniform_reads s q).1) same ∙ sym ((lr vs).2 eq) in
+        subst (λ q. ReadRows s w (take n r) q (take (left - k) (drop (n - (left - k)) r))) (ap (λ q. done ++ q) vals) (subst (λ q. ReadRows s w (take n r) (done ++ (uniform_reads s (rows w j (take (j * w) rest))).1) q) after next)),
+     λ all. (lr []).1 (subst (λ q. (uniform_reads s q).0) same (many.1 all)))
+
+pub rows_begin : (s : Schema) (w n : ℕ) (r : List ℕ) → n % w ≡ 0 → n ≤ length r → Rows s w n r n []
+rows_begin s w n r rem long =
+    let whole : take n (drop (n - n) r) ≡ take n r = grind in
+    let len = length-take_of_le n r long in
+    rw (whole) (grind (len, rem), ((λ a. a), (λ a. a)), refl)
+
+pub rows_end : (s : Schema) (m w n : ℕ) (r : List ℕ) (vs : List Value) → Valid s → fixed s ≡ some w → 0 < w → n % w ≡ 0 → n / w < suc m →
+    n < 2 ^ 32 → n ≤ length r → Rows s w n r 0 vs → let v = read_value (list_of s m) (take n r) in v.0 × (sequence (values vs) ≡ v.1)
+rows_end s m w n r vs valid hit pos rem count small long inv =
+    let b = take n r in let len = length-take_of_le n r long in
+    let fin = read_rows_done s w b vs (take 0 (drop (n - 0) r)) pos inv grind in
+    let l = read_list_fixed s m w b valid hit pos in
+    let c : Countable (some w) m b = (pos, grind (len, rem), grind (len, count)) in
+    (l.0.1 c (grind (len, small)) fin.0, sym (l.1 c ∙ ap (λ v. sequence (values v)) fin.1))
+
+pub rows_all : (s : Schema) (m w : ℕ) (b : List ℕ) → Valid s → fixed s ≡ some w → 0 < w → (read_value (list_of s m) b).0 →
+    (uniform_reads s (rows w (length b / w) b)).0
+rows_all s m w b valid hit pos ok = ((read_list_fixed s m w b valid hit pos).0.0 ok).1
+
+-- ---- a list of items at offsets, of which only the offsets are kept
+
+pub at4_take : (r : List ℕ) (m h : ℕ) → h + 4 ≤ m → at4 (take m r) h ≡ at4 r h
+at4_take r m h fits =
+    let inner : take 4 (drop h (take m r)) ≡ take 4 (drop h r) = grind (drop-take h m r, take-take 4 (m - h) (drop h r), fits) in
+    ap of_little_endian inner
+
+pub items_begin : (s : Schema) (m n k : ℕ) (r : List ℕ) → n ≤ length r → at4 (take 4 r) 0 ≡ 4 * k → 0 < k → 4 * k ≤ n →
+    k < suc m → let b = take n r in OnePass s k b 0 (4 * k) none × Countable none m b × (list_count none b ≡ k)
+items_begin s m n k r long first pos room most =
+    let b = take n r in let len : length b ≡ n = length-take_of_le n r long in
+    let f1 : at4 b 0 ≡ 4 * k = at4_take r n 0 (grind (room, pos)) ∙ sym (at4_take r 4 0 omega) ∙ first in
+    let f0 : first_start b ≡ 4 * k = f1 in
+    let r' : 4 * k < suc (length b) = grind (len, room) in
+    (pass_begin s k b r' (grind (item_end_first k b pos r', f1)), inr (grind (len, room, pos), grind (f0, pos), grind (f0, len, room), grind (f0), grind (f0, most)), grind (f0))
+
+-- What the code took for the end of item `i` is what the frame says.
+pub item_end : (k n i e : ℕ) (r t : List ℕ) → n ≤ length r → 4 * k ≤ n → t ≡ take (4 * k) r → i < k →
+    e ≡ cond (ltb (i + 1) k) (at4 t (4 * (i + 1))) n → let b = take n r in e ≡ cond (ltb (i + 1) k) (at4 b (4 * (i + 1))) (length b)
+item_end k n i e r t long room table lt end =
+    let len : length (take n r) ≡ n = length-take_of_le n r long in
+    let cases : (suc i < k) ⊎ (k ≤ suc i) = omega in
+    elim cases [
+      inl inner ↦ grind (end, table, at4_take r (4 * k) (4 * (i + 1)) (omega only (inner)), at4_take r n (4 * (i + 1)) (omega only (inner, room)))
+    | inr last ↦ grind (end, len, last) ]
+
+pub item_part : (n start e : ℕ) (r : List ℕ) → e ≤ n → start ≤ e → take (e - start) (drop start (take n r)) ≡ take (e - start) (drop start r)
+item_part n start e r hi lo = grind (drop-take start n r, take-take (e - start) (n - start) (drop start r), hi, lo)
+
+-- The first `m` bytes, then those up to `n`: the first `n`.
+pub front_two : (r : List ℕ) (m n : ℕ) → m ≤ n → take m r ++ take (n - m) (drop m r) ≡ take n r
+front_two r zero n le = grind
+front_two [] (suc m) n le = grind
+front_two (x ∷ r) (suc m) zero le = absurd (omega only (le))
+front_two (x ∷ r) (suc m) (suc n) le = grind (front_two r m n (omega only (le)))
+
+-- A pass over the items knows how many there are.
+pub count_same : (s : Schema) (m n k : ℕ) (r : List ℕ) {i start : ℕ} → n ≤ length r → OnePass s k (take n r) i start none → 0 < k → list_count none (take n r) ≡ k
+count_same s m n k r long pass pos =
+    let b = take n r in
+    let f0 : first_start b ≡ 4 * k = sym (item_end_first k b pos pass.3) ∙ pass.4 in grind (f0)
+
+pub countable : (s : Schema) (m n k : ℕ) (r : List ℕ) {i start : ℕ} → n ≤ length r → OnePass s k (take n r) i start none → k < suc m → 0 < k →
+    Countable none m (take n r)
+countable s m n k r long pass most pos =
+    let b = take n r in
+    let f0 : first_start b ≡ 4 * k = sym (item_end_first k b pos pass.3) ∙ pass.4 in
+    inr (grind (pass.3, pos), grind (f0, pos), grind (f0, pass.3), grind (f0), grind (f0, most))
+
+-- An accepted table has the next offset in order.
+pub in_order : (s : Schema) (k : ℕ) (b : List ℕ) (i start e : ℕ) → AcceptFields (pointers k) b → OnePass s k b i start none → i < k →
+    e ≡ cond (ltb (i + 1) k) (at4 b (4 * (i + 1))) (length b) → (start ≤ e) × (e ≤ length b)
+in_order s k b i start e acc pass lt end =
+    let cases : (start ≤ e) ⊎ (e < start) = omega in let cases2 : (e ≤ length b) ⊎ (length b < e) = omega in
+    let inner : (e < start) ⊎ (length b < e) → ⊥ = λ out.
+        let more : (suc i < k) ⊎ (k ≤ suc i) = omega in
+        elim more [
+          inl lt' ↦ let bad = pass_bad s k b i start e none pass (grind (lt')) (grind (end, lt')) out in
+              absurd (grind (bad, (accept_fields_ok_iff (pointers k) b).1 acc))
+        | inr last ↦ elim out [ inl a ↦ absurd (grind (end, last, a, pass.2)) | inr a ↦ absurd (grind (end, last, a)) ] ] in
+    (elim cases [ inl a ↦ a | inr a ↦ absurd (inner (inl a)) ], elim cases2 [ inl a ↦ a | inr a ↦ absurd (inner (inr a)) ])
+
+pub whole_items : (a k w : ℕ) → 0 < w → a % w ≡ 0 → k % w ≡ 0 → (a - k) % w ≡ 0
+whole_items a k w pos x y =
+    let p : a ≡ w * (a / w) = grind (div-add-mod' a w, x, mul_comm w (a / w)) in
+    let q : k ≡ w * (k / w) = grind (div-add-mod' k w, y, mul_comm w (k / w)) in
+    let e : a - k ≡ w * (a / w - k / w) = ap₂ (λ u v. u - v) p q ∙ sym (mul-sub w (a / w) (k / w)) in
+    rw (e) (mul-mod_right w (a / w - k / w))

@@ -1,0 +1,246 @@
+#![dialect(Rust)]
+
+//! Native structs to a sink and from a source, without the whole encoding in memory. A struct writes its fixed part and
+//! each variable part into a buffer that goes to the sink whenever it holds 64 KiB, and reads them from the source one
+//! after another. Lists go in pieces: at most 64 KiB of items of one width, or one item of variable size. So the buffer
+//! holds at most 64 KiB and the longest of: a fixed part, one item, a byte list, a bit list, a list of uint8.
+//!
+//! The functions here end, and never panic, only where the caller's `Sink` and `Source` do.
+
+ghost { use Rattle.ssz.specs.Flow };
+ghost { use Rattle.ssz.specs.Borrowed };
+ghost { use Rattle.ssz.specs.StructsList };
+ghost { from std.List use map };
+
+use super::{Fixed, VariableIn, read_list, read_var_list, write_items};
+use crate::borrowed::offset_at;
+use crate::{Error, append_bytes};
+
+/// Where a struct's bytes go.
+pub trait Sink {
+    ghost seen: { Self → List ℕ };
+
+    /// Takes the next bytes. A sink that can fail keeps its error for the caller to ask for after the call.
+    fn put(&mut self, bytes: &[u8])
+        ensures { seen self.new ≡ seen self.old ++ bytes.now }
+    ;
+}
+
+impl Sink for Vec<u8> {
+    ghost seen = { λ v. v };
+
+    #[total]
+    fn put(&mut self, bytes: &[u8]) {
+        append_bytes(self, bytes);
+    }
+}
+
+/// Where a struct's bytes come from.
+pub trait Source {
+    ghost rest: { Self → List ℕ };
+
+    /// Adds the next `n` bytes to the end of `out`. `false` if the source ends before that, and then nothing is promised of
+    /// `out` or of what the source gives next.
+    fn fetch(&mut self, n: usize, out: &mut Vec<u8>) -> bool
+        ensures { elim result [ true ↦ (n ≤ length (rest self.old)) × (out.new ≡ out.old ++ take n (rest self.old)) × (rest self.new ≡ drop n (rest self.old)) | false ↦ length (rest self.old) < n ] }
+    ;
+}
+
+impl<'a> Source for &'a [u8] {
+    ghost rest = { λ b. b.now };
+
+    #[total]
+    fn fetch(&mut self, n: usize, out: &mut Vec<u8>) -> bool {
+        let all: &'a [u8] = *self;
+        if n > all.len() { return false; }
+        let (front, rest) = all.split_at(n);
+        append_bytes(out, front);
+        *self = rest;
+        true
+    }
+}
+
+/// How many bytes the buffer gathers before they go to the sink, and how many bytes of items a read takes at a time.
+pub(crate) const HOLD: usize = 65536;
+
+/// Hands the buffer to the sink once it is full.
+#[inline]
+#[total]
+pub(crate) fn spill<S: Sink>(out: &mut Vec<u8>, sink: &mut S)
+    ensures { S-Sink.seen sink.new ++ out.new ≡ S-Sink.seen sink.old ++ out.old }
+{
+    if out.len() >= HOLD { flush(out, sink); }
+}
+
+/// Hands the buffer to the sink.
+#[total]
+pub(crate) fn flush<S: Sink>(out: &mut Vec<u8>, sink: &mut S)
+    ensures { (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ out.old) × (out.new ≡ []) }
+{
+    sink.put(out);
+    out.clear();
+}
+
+/// A list of items of one width that writes, to the sink through the buffer.
+#[total]
+pub(crate) fn stream_list<T: Fixed, S: Sink>(items: &[T], limit: usize, out: &mut Vec<u8>, sink: &mut S)
+    requires { (specs.write_value (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 }
+    ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (specs.list_of T-Fixed.schema limit) (specs.sequence (specs.values (map T-Fixed.value items.now)))).1 }
+{
+    let w = T::width();
+    let most = if w < HOLD { HOLD / w } else { 1 };
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (run, more) = rest.split_at(if rest.len() < most { rest.len() } else { most });
+        write_items(run, out);
+        spill(out, sink);
+        rest = more;
+    }
+}
+
+/// A progressive list of items of one width that writes, to the sink through the buffer.
+#[inline(always)]
+#[total]
+pub(crate) fn progressive_stream_list<T: Fixed, S: Sink>(items: &[T], limit: usize, out: &mut Vec<u8>, sink: &mut S)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) (specs.sequence (specs.values (map T-Fixed.value items.now)))).0 }
+    ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (specs.progressive_of (specs.list_of T-Fixed.schema limit) []) (specs.sequence (specs.values (map T-Fixed.value items.now)))).1 }
+{
+    stream_list(items, limit, out, sink);
+}
+
+/// A list of items of variable size that writes, to the sink through the buffer: the offsets, then each item.
+#[total]
+pub(crate) fn stream_var_list<C: Copy, T: VariableIn<C>, S: Sink>(items: &[T], limit: usize, on: C, out: &mut Vec<u8>, sink: &mut S)
+    requires { (specs.write_value (specs.list_of (T-VariableIn.schema on) limit) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).0 }
+    ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (specs.list_of (T-VariableIn.schema on) limit) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).1 }
+{
+    T::facts(on);
+    let mut offset = match crate::vector_size(4, items.len()) { Ok(n) => n, Err(_) => 0 };
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        append_bytes(out, &crate::encode_uint32(offset as u32));
+        let n = match x.size(on) { Ok(n) => n, Err(_) => 0 };
+        offset = match crate::add(offset, n) { Ok(t) => t, Err(_) => 0 };
+        spill(out, sink);
+        rest = more;
+    }
+    let mut rest = items;
+    while !rest.is_empty() {
+        let (x, more) = rest.split_first().unwrap();
+        x.write(on, out);
+        spill(out, sink);
+        rest = more;
+    }
+}
+
+/// A progressive list of items of variable size that writes, to the sink through the buffer.
+#[total]
+pub(crate) fn progressive_stream_var_list<C: Copy, T: VariableIn<C>, S: Sink>(items: &[T], limit: usize, on: C, out: &mut Vec<u8>, sink: &mut S)
+    requires { (specs.write_value (specs.progressive_of (specs.list_of (T-VariableIn.schema on) limit) []) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).0 }
+    ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (specs.progressive_of (specs.list_of (T-VariableIn.schema on) limit) []) (specs.sequence (specs.values (map T-VariableIn.value items.now)))).1 }
+{
+    stream_var_list(items, limit, on, out, sink);
+}
+
+/// The next `n` bytes of the source, alone in the buffer.
+#[total]
+pub(crate) fn part<S: Source>(source: &mut S, n: usize, buf: &mut Vec<u8>) -> Result<(), Error>
+    ensures { elim result [ Ok _ ↦ (n ≤ length (S-Source.rest source.old)) × (buf.new ≡ take n (S-Source.rest source.old)) × (S-Source.rest source.new ≡ drop n (S-Source.rest source.old)) | Err e ↦ length (S-Source.rest source.old) < n ] }
+{
+    buf.clear();
+    if source.fetch(n, buf) { Ok(()) } else { Err(Error::Length) }
+}
+
+/// The lengths of a container's variable parts, where its fixed part takes `head` of its `len` bytes and `starts` are the
+/// offsets there: each part goes up to the next, and the last to the end.
+#[total]
+pub(crate) fn gaps<const K: usize>(len: usize, head: usize, starts: [usize; K]) -> Result<[usize; K], Error>
+    requires { 0 < K }
+    ensures { elim result [ Ok gs ↦ (head + Flow.total gs ≡ len) × Flow.Gaps head starts len gs | Err e ↦ Flow.NoGaps head starts len ] }
+{
+    if head > len { return Err(Error::Length); }
+    if starts[0] != head { return Err(Error::Offset); }
+    let mut out = [0; K];
+    let mut i = 1;
+    while i < K {
+        let (at, next) = (starts[i - 1], starts[i]);
+        if next < at || next > len { return Err(Error::Offset); }
+        out[i - 1] = next - at;
+        i += 1;
+    }
+    out[K - 1] = len - starts[K - 1];
+    Ok(out)
+}
+
+/// A list of items of one width, read from the next `n` bytes of the source.
+#[total]
+pub(crate) fn pull_list<T: Fixed + Drop, S: Source>(source: &mut S, n: usize, limit: usize, buf: &mut Vec<u8>) -> Result<Vec<T>, Error>
+    ensures { let s = specs.list_of T-Fixed.schema limit in elim result [ Ok v ↦ Flow.Pulled s n (S-Source.rest source.old) (S-Source.rest source.new) (specs.sequence (specs.values (map T-Fixed.value v))) | Err e ↦ Flow.Refused s n (S-Source.rest source.old) ] }
+{
+    let w = T::width();
+    if w == 0 { return Err(Error::Schema); }
+    if n > u32::MAX as usize { return Err(Error::Overflow); }
+    if n % w != 0 || n / w > limit { return Err(Error::Length); }
+    let most = if w < HOLD { HOLD / w * w } else { w };
+    // No more room than one piece needs before any item has come.
+    let mut out = Vec::with_capacity(if n < most { n / w } else { most / w });
+    let mut left = n;
+    while left > 0 {
+        let step = if left < most { left } else { most };
+        match part(source, step, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let mut some = match read_list::<T>(buf, usize::MAX) { Ok(v) => v, Err(e) => return Err(e) };
+        out.append(&mut some);
+        left -= step;
+    }
+    Ok(out)
+}
+
+/// A progressive list of items of one width, read from the next `n` bytes of the source.
+#[inline(always)]
+#[total]
+pub(crate) fn progressive_pull_list<T: Fixed + Drop, S: Source>(source: &mut S, n: usize, limit: usize, buf: &mut Vec<u8>) -> Result<Vec<T>, Error>
+    ensures { let s = specs.progressive_of (specs.list_of T-Fixed.schema limit) [] in elim result [ Ok v ↦ Flow.Pulled s n (S-Source.rest source.old) (S-Source.rest source.new) (specs.sequence (specs.values (map T-Fixed.value v))) | Err e ↦ Flow.Refused s n (S-Source.rest source.old) ] }
+{
+    pull_list(source, n, limit, buf)
+}
+
+/// A list of items of variable size, read from the next `n` bytes of the source: the offsets, then each item.
+#[total]
+pub(crate) fn pull_var_list<C: Copy, T: VariableIn<C> + Drop, S: Source>(source: &mut S, n: usize, limit: usize, on: C, buf: &mut Vec<u8>) -> Result<Vec<T>, Error>
+    ensures { let s = specs.list_of (T-VariableIn.schema on) limit in elim result [ Ok v ↦ Flow.Pulled s n (S-Source.rest source.old) (S-Source.rest source.new) (specs.sequence (specs.values (map T-VariableIn.value v))) | Err e ↦ Flow.Refused s n (S-Source.rest source.old) ] }
+{
+    if n <= HOLD {
+        match part(source, n, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        return read_var_list(buf, limit, on);
+    }
+    T::facts(on);
+    if n > u32::MAX as usize { return Err(Error::Overflow); }
+    let mut table = Vec::new();
+    match part(source, 4, &mut table) { Ok(_) => {} Err(e) => return Err(e) }
+    let first = offset_at(&table, 0);
+    if first % 4 != 0 || first < 4 || first > n { return Err(Error::Offset); }
+    let count = first / 4;
+    if count > limit { return Err(Error::Length); }
+    if !source.fetch(first - 4, &mut table) { return Err(Error::Length); }
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut start = first;
+    while i < count {
+        let end = if i + 1 < count { offset_at(&table, 4 * (i + 1)) } else { n };
+        if end < start || end > n { return Err(Error::Offset); }
+        match part(source, end - start, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        match T::read(buf, on) { Ok(v) => out.push(v), Err(e) => return Err(e) }
+        start = end;
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// A progressive list of items of variable size, read from the next `n` bytes of the source.
+#[total]
+pub(crate) fn progressive_pull_var_list<C: Copy, T: VariableIn<C> + Drop, S: Source>(source: &mut S, n: usize, limit: usize, on: C, buf: &mut Vec<u8>) -> Result<Vec<T>, Error>
+    ensures { let s = specs.progressive_of (specs.list_of (T-VariableIn.schema on) limit) [] in elim result [ Ok v ↦ Flow.Pulled s n (S-Source.rest source.old) (S-Source.rest source.new) (specs.sequence (specs.values (map T-VariableIn.value v))) | Err e ↦ Flow.Refused s n (S-Source.rest source.old) ] }
+{
+    pull_var_list(source, n, limit, on, buf)
+}
