@@ -1,8 +1,10 @@
 # rattle-ssz beside dynamic-ssz
 
-We read [dynamic-ssz](https://github.com/pk910/dynamic-ssz) v1.4.0 and its main branch at `1f48646`, listed what it does, and ran both libraries on the same inputs. [features.csv](features.csv) has one row a feature, and [notes-for-dynamic-ssz.md](notes-for-dynamic-ssz.md) what its author may want to know.
+We read [dynamic-ssz](https://github.com/pk910/dynamic-ssz) v1.5.0, listed what it does, and ran both libraries on the same inputs. [features.csv](features.csv) has one row a feature, and [notes-for-dynamic-ssz.md](notes-for-dynamic-ssz.md) what its author may want to know.
 
-## They agree on 14.3 million cases
+## They agree on 15.6 million cases
+
+The table is of the first run, against dynamic-ssz's main branch at `1f48646`, shortly before v1.5.0. We repeated its first row against v1.5.0 with new seeds: 1,248,900 cases over 2,400 schemas, 802,817 of them damaged, again with no difference.
 
 [gen.py](diff/gen.py) draws random schemas as Go types with dynamic-ssz's tags and as our schemas. Testing is by swarm: each schema draws each feature with probability one half, and each kind of damage likewise, and every failure prints the chosen set. [run.sh](diff/run.sh) feeds each case to our library and to four paths through dynamic-ssz: reflection, generated code, and the generated stream reader with and without a known size. It compares verdict, value, bytes and root.
 
@@ -16,7 +18,7 @@ We read [dynamic-ssz](https://github.com/pk910/dynamic-ssz) v1.4.0 and its main 
 | Roots under another hash, and over chunks of 32 to 64 bytes | 46,100 and 184,400 | 0 |
 | Size expressions | 5,000,000 | 42,165: we refuse a numerator or denominator of 2^128 or more, dynamic-ssz computes on |
 
-The seeds of the first row are 2001 to 2060, 3001 to 3130 and 5001 to 5083, each `run.sh SEED 100 300`. Sets of features that dynamic-ssz can't state, such as a list of capacity 0, are not drawn.
+The seeds of the first row are 2001 to 2060, 3001 to 3130 and 5001 to 5083, and against v1.5.0 7001 to 7024, each `run.sh SEED 100 300`. Lists of capacity 0, which dynamic-ssz could not state before v1.5.0, are not drawn.
 
 [plant.sh](diff/plant.sh) puts one bug at a time in our library to see whether the comparison notices. All eight are caught:
 
@@ -37,7 +39,7 @@ A ninth, a list that may hold one item too many, changed nothing, because the de
 
 | Input | rattle-ssz | dynamic-ssz | The specification |
 |---|---|---|---|
-| `List[uint64, 0]`, bytes `04000000 0100000000000000` in a container | Refused | Accepted, as `ssz-max:"0"` means no limit | Refused. dynamic-ssz's pull request #313 adds a tag for it |
+| `List[uint64, 0]`, bytes `04000000 0100000000000000` in a container | Refused | Refused with `ssz-max:"empty"`, new in v1.5.0. Accepted with `ssz-max:"0"`, which means no limit | Refused |
 | A compatible union of `uint8` and `uint16` | The type is refused | Accepted: compatibility is left to the author, and its tests list it | The type is illegal (EIP-8016) |
 | `prove(1)` | None | The root, with no siblings | Not a proof of anything; EthLib refuses it |
 
@@ -45,102 +47,99 @@ A ninth, a list that may hold one item too many, changed nothing, because the de
 
 ### Our structs are faster at every block and state
 
-Against dynamic-ssz's generated code, our structs take 0.12 to 0.54 of its time to decode, 0.16 to 0.64 to encode and 0.66 to 0.95 to hash. Roots of blocks are the closest: over its main branch they take 0.91 to 0.97. Our packed record ties with it on them. Our structs have no Deneb block of the minimal preset, because the fixture has an older blob limit. The site shows another run, so its ratios differ a little from these.
+Against dynamic-ssz's generated code, our structs take 0.08 to 0.44 of its time to decode, 0.15 to 0.55 to encode and 0.60 to 0.90 to hash. Our structs have no Deneb block of the minimal preset, because the fixture has an older blob limit.
 
-**Decode**: median time, then our structs over its generated code v1.4.0, median and quartiles of the 8 rounds.
+The three tables give median times, and in the last column our structs over its generated code v1.5.0, median and quartiles of the 8 rounds. The column v1.4.0 is that version's generated code.
 
-| Input | Our structs | Its generated code | Its main | Its reflection | Ours over dynamic-ssz |
+**Decode**
+
+| Input | Our structs | Its generated code | v1.4.0 | Its reflection | Ours over dynamic-ssz |
 |---|---|---|---|---|---|
-| Gloas block 0, 7 kB | 959 ns | 4.69 µs | 4.67 µs | 13.4 µs | 0.21 (0.20 to 0.22) |
-| Gloas block 1, 11 kB | 1.37 µs | 7.01 µs | 7.31 µs | 20.7 µs | 0.20 (0.19 to 0.22) |
-| Gloas block 4, 11 kB | 1.26 µs | 6.73 µs | 7.68 µs | 20.5 µs | 0.19 (0.18 to 0.19) |
-| Gloas state, 3 MB | 210 µs | 379 µs | 400 µs | 434 µs | 0.54 (0.52 to 0.56) |
-| Gloas state, 17 MB | 1.34 ms | 11.8 ms | 11.8 ms | 34.8 ms | 0.12 (0.11 to 0.12) |
-| Deneb block, mainnet, 130 kB | 12.2 µs | 66.4 µs | 66.5 µs | 159 µs | 0.19 (0.18 to 0.19) |
-| Deneb state, mainnet, 17 MB | 1.29 ms | 6.58 ms | 5.95 ms | 25.1 ms | 0.20 (0.19 to 0.22) |
-| Deneb state, minimal, 14 MB | 1.07 ms | 6 ms | 5.6 ms | 22.3 ms | 0.18 (0.17 to 0.20) |
-| Both Deneb states, two presets | 2.44 ms | 10.4 ms | 10.2 ms | 44 ms | 0.24 (0.23 to 0.25) |
+| Gloas block 0, 7 kB | 547 ns | 6.46 µs | 6.01 µs | 17.8 µs | 0.09 (0.08 to 0.09) |
+| Gloas block 1, 11 kB | 752 ns | 9.02 µs | 8.88 µs | 27.8 µs | 0.08 (0.08 to 0.09) |
+| Gloas block 4, 11 kB | 734 ns | 8.74 µs | 8.29 µs | 25.6 µs | 0.08 (0.08 to 0.08) |
+| Gloas state, 3 MB | 195 µs | 459 µs | 458 µs | 502 µs | 0.44 (0.40 to 0.49) |
+| Gloas state, 17 MB | 2.81 ms | 15.6 ms | 14.1 ms | 41 ms | 0.20 (0.18 to 0.20) |
+| Deneb block, mainnet, 130 kB | 8.86 µs | 89.5 µs | 86.2 µs | 212 µs | 0.10 (0.10 to 0.10) |
+| Deneb state, mainnet, 17 MB | 3.1 ms | 10.1 ms | 10.2 ms | 27.6 ms | 0.29 (0.28 to 0.31) |
+| Deneb state, minimal, 14 MB | 1.97 ms | 8.28 ms | 8.01 ms | 26.4 ms | 0.24 (0.23 to 0.26) |
 
-**Encode**: median time, then our structs over its generated code v1.4.0, median and quartiles of the 8 rounds.
+**Encode**
 
-| Input | Our structs | Its generated code | Its main | Its reflection | Ours over dynamic-ssz |
+| Input | Our structs | Its generated code | v1.4.0 | Its reflection | Ours over dynamic-ssz |
 |---|---|---|---|---|---|
-| Gloas block 0, 7 kB | 312 ns | 1.91 µs | 1.93 µs | 6.83 µs | 0.16 (0.16 to 0.17) |
-| Gloas block 1, 11 kB | 526 ns | 2.21 µs | 2.19 µs | 10.7 µs | 0.23 (0.22 to 0.25) |
-| Gloas block 4, 11 kB | 512 ns | 2.23 µs | 2.14 µs | 9.75 µs | 0.22 (0.21 to 0.23) |
-| Gloas state, 3 MB | 240 µs | 373 µs | 375 µs | 396 µs | 0.64 (0.62 to 0.67) |
-| Gloas state, 17 MB | 1.32 ms | 3.99 ms | 4 ms | 17.1 ms | 0.33 (0.30 to 0.34) |
-| Deneb block, mainnet, 130 kB | 6.79 µs | 21.6 µs | 21.2 µs | 67.4 µs | 0.31 (0.30 to 0.33) |
-| Deneb state, mainnet, 17 MB | 1.28 ms | 3.45 ms | 3.62 ms | 14.2 ms | 0.37 (0.34 to 0.38) |
-| Deneb state, minimal, 14 MB | 1.08 ms | 2.69 ms | 2.67 ms | 12.1 ms | 0.40 (0.37 to 0.41) |
-| Both Deneb states, two presets | 2.42 ms | 6.59 ms | 6.67 ms | 26.5 ms | 0.35 (0.35 to 0.37) |
+| Gloas block 0, 7 kB | 358 ns | 2.26 µs | 2.24 µs | 8.85 µs | 0.15 (0.15 to 0.17) |
+| Gloas block 1, 11 kB | 536 ns | 2.73 µs | 2.69 µs | 13.1 µs | 0.20 (0.19 to 0.20) |
+| Gloas block 4, 11 kB | 484 ns | 2.6 µs | 2.56 µs | 12.3 µs | 0.19 (0.18 to 0.20) |
+| Gloas state, 3 MB | 220 µs | 407 µs | 405 µs | 480 µs | 0.55 (0.51 to 0.57) |
+| Gloas state, 17 MB | 2.57 ms | 7.69 ms | 7.54 ms | 21 ms | 0.33 (0.32 to 0.36) |
+| Deneb block, mainnet, 130 kB | 7.38 µs | 24.6 µs | 24.9 µs | 89 µs | 0.30 (0.29 to 0.30) |
+| Deneb state, mainnet, 17 MB | 2.73 ms | 6.41 ms | 6.32 ms | 18 ms | 0.43 (0.42 to 0.43) |
+| Deneb state, minimal, 14 MB | 1.78 ms | 4.96 ms | 4.99 ms | 17.4 ms | 0.36 (0.32 to 0.37) |
 
-**Root**: median time, then our structs over its generated code v1.4.0, median and quartiles of the 8 rounds.
+**Root**
 
-| Input | Our structs | Its generated code | Its main | Its reflection | Ours over dynamic-ssz |
+| Input | Our structs | Its generated code | v1.4.0 | Its reflection | Ours over dynamic-ssz |
 |---|---|---|---|---|---|
-| Gloas block 0, 7 kB | 34.3 µs | 36.1 µs | 35.9 µs | 42.9 µs | 0.93 (0.93 to 0.98) |
-| Gloas block 1, 11 kB | 50.3 µs | 53.6 µs | 55.1 µs | 65.2 µs | 0.94 (0.93 to 0.95) |
-| Gloas block 4, 11 kB | 50.1 µs | 53.6 µs | 55.7 µs | 63.3 µs | 0.95 (0.90 to 0.97) |
-| Gloas state, 3 MB | 5.46 ms | 6.7 ms | 6.66 ms | 6.35 ms | 0.81 (0.79 to 0.86) |
-| Gloas state, 17 MB | 50.3 ms | 76.7 ms | 71.1 ms | 88.1 ms | 0.67 (0.65 to 0.67) |
-| Deneb block, mainnet, 130 kB | 583 µs | 652 µs | 601 µs | 717 µs | 0.90 (0.87 to 0.92) |
-| Deneb state, mainnet, 17 MB | 49 ms | 72.7 ms | 70.8 ms | 84.3 ms | 0.66 (0.65 to 0.67) |
-| Deneb state, minimal, 14 MB | 43.6 ms | 66 ms | 63.4 ms | 77.5 ms | 0.66 (0.65 to 0.67) |
-| Both Deneb states, two presets | 91.7 ms | 137 ms | 134 ms | 160 ms | 0.67 (0.65 to 0.67) |
+| Gloas block 0, 7 kB | 38.9 µs | 44.1 µs | 43.6 µs | 49.7 µs | 0.87 (0.87 to 0.89) |
+| Gloas block 1, 11 kB | 56.5 µs | 68.7 µs | 67.8 µs | 77.8 µs | 0.83 (0.81 to 0.85) |
+| Gloas block 4, 11 kB | 53.1 µs | 64.6 µs | 63.6 µs | 72.8 µs | 0.83 (0.81 to 0.83) |
+| Gloas state, 3 MB | 5.87 ms | 8.06 ms | 8.95 ms | 7.59 ms | 0.72 (0.70 to 0.73) |
+| Gloas state, 17 MB | 58.5 ms | 87.4 ms | 90.3 ms | 98.2 ms | 0.65 (0.64 to 0.67) |
+| Deneb block, mainnet, 130 kB | 673 µs | 753 µs | 782 µs | 808 µs | 0.90 (0.86 to 0.91) |
+| Deneb state, mainnet, 17 MB | 54 ms | 87 ms | 86.6 ms | 93.6 ms | 0.62 (0.61 to 0.64) |
+| Deneb state, minimal, 14 MB | 47.4 ms | 80.3 ms | 79.2 ms | 88.3 ms | 0.60 (0.58 to 0.60) |
 
 Our packed record, whose schema is chosen at run time, has rows of its own. Its unpacking and encoding are other work than decoding to a struct, so only the root has a ratio.
 
-| Input | Unpack | Encode | Root | Its root | Root, ours over dynamic-ssz | Over its main |
-|---|---|---|---|---|---|---|
-| Gloas block 0, 7 kB | 3.89 µs | 206 ns | 37.2 µs | 36.1 µs | 1.02 (1.00 to 1.03) | 1.02 (0.99 to 1.05) |
-| Gloas block 1, 11 kB | 3.96 µs | 291 ns | 52.4 µs | 53.6 µs | 0.99 (0.96 to 1.01) | 0.96 (0.95 to 0.99) |
-| Gloas block 4, 11 kB | 3.91 µs | 276 ns | 52.9 µs | 53.6 µs | 0.97 (0.94 to 1.01) | 0.95 (0.87 to 0.99) |
-| Gloas state, 3 MB | 221 µs | 214 µs | 5.39 ms | 6.7 ms | 0.82 (0.77 to 0.84) | 0.80 (0.80 to 0.83) |
-| Gloas state, 17 MB | 1.58 ms | 1.21 ms | 49.2 ms | 76.7 ms | 0.62 (0.61 to 0.66) | 0.68 (0.65 to 0.69) |
-| Deneb block, mainnet, 130 kB | 9.61 µs | 5.47 µs | 604 µs | 652 µs | 0.92 (0.90 to 0.94) | 0.99 (0.97 to 1.02) |
-| Deneb block, minimal | 9.89 µs | 5.39 µs | 595 µs | 639 µs | 0.93 (0.92 to 0.95) | 1.00 (0.98 to 1.02) |
-| Deneb state, mainnet, 17 MB | 1.57 ms | 1.2 ms | 46.2 ms | 72.7 ms | 0.64 (0.63 to 0.64) | 0.67 (0.65 to 0.67) |
-| Deneb state, minimal, 14 MB | 1.31 ms | 946 µs | 40.6 ms | 66 ms | 0.62 (0.61 to 0.63) | 0.64 (0.63 to 0.67) |
-| Both Deneb blocks, two presets | 20.4 µs | 11.2 µs | 1.22 ms | 1.3 ms | 0.94 (0.91 to 0.95) | 1.02 (0.99 to 1.05) |
-| Both Deneb states, two presets | 2.95 ms | 2.15 ms | 89.3 ms | 137 ms | 0.63 (0.62 to 0.66) | 0.67 (0.65 to 0.68) |
+| Input | Unpack | Encode | Root | Its root | Root, ours over dynamic-ssz |
+|---|---|---|---|---|---|
+| Gloas block 0, 7 kB | 4.41 µs | 266 ns | 40.9 µs | 44.1 µs | 0.94 (0.92 to 0.96) |
+| Gloas block 1, 11 kB | 4.38 µs | 350 ns | 59.3 µs | 68.7 µs | 0.87 (0.84 to 0.90) |
+| Gloas block 4, 11 kB | 4.14 µs | 328 ns | 57.4 µs | 64.6 µs | 0.89 (0.88 to 0.92) |
+| Gloas state, 3 MB | 199 µs | 188 µs | 5.94 ms | 8.06 ms | 0.72 (0.70 to 0.74) |
+| Gloas state, 17 MB | 2.95 ms | 3.06 ms | 58.7 ms | 87.4 ms | 0.65 (0.64 to 0.68) |
+| Deneb block, mainnet, 130 kB | 10.8 µs | 5.87 µs | 691 µs | 753 µs | 0.92 (0.91 to 0.94) |
+| Deneb block, minimal | 11 µs | 5.73 µs | 687 µs | 743 µs | 0.92 (0.91 to 0.93) |
+| Deneb state, mainnet, 17 MB | 3.74 ms | 2.97 ms | 55.8 ms | 87 ms | 0.64 (0.63 to 0.66) |
+| Deneb state, minimal, 14 MB | 2.2 ms | 2.04 ms | 49.5 ms | 80.3 ms | 0.62 (0.59 to 0.65) |
 
 ### dynamic-ssz is faster at trees, multiproofs, verifying and streaming
 
 | Input | Work | Ours | Its generated code | Ours over dynamic-ssz |
 |---|---|---|---|---|
-| Deneb block, mainnet, 130 kB | Build a tree | 5.26 ms | 1.61 ms | 3.28 (3.19 to 3.33) |
-| Deneb block, mainnet, 130 kB | One proof | 59 ns | 436 ns | 0.13 (0.13 to 0.14) |
-| Deneb block, mainnet, 130 kB | A multiproof of 3 | 4.64 µs | 685 ns | 6.85 (6.74 to 7.05) |
-| Deneb block, mainnet, 130 kB | Verify one | 3.33 µs | 958 ns | 3.49 (3.48 to 3.57) |
-| Deneb block, mainnet, 130 kB | Verify a multiproof | 4.31 µs | 2.67 µs | 1.65 (1.62 to 1.67) |
-| Gloas block 1, 11 kB | Build a tree | 550 µs | 129 µs | 4.26 (4.21 to 4.35) |
-| Gloas block 1, 11 kB | One proof | 64 ns | 436 ns | 0.14 (0.14 to 0.15) |
-| Gloas block 1, 11 kB | A multiproof of 3 | 5.22 µs | 674 ns | 7.69 (7.58 to 7.88) |
-| Gloas block 1, 11 kB | Verify one | 3.91 µs | 1.07 µs | 3.71 (3.62 to 3.90) |
-| Gloas block 1, 11 kB | Verify a multiproof | 4.69 µs | 2.81 µs | 1.65 (1.60 to 1.68) |
-| Deneb state, minimal, 14 MB | Build a tree | 659 ms | 293 ms | 2.24 (2.02 to 2.47) |
-| Deneb state, minimal, 14 MB | One proof | 915 ns | 2.95 µs | 0.31 (0.30 to 0.31) |
-| Deneb state, minimal, 14 MB | A multiproof of 3 | 75.4 µs | 7.99 µs | 9.48 (9.04 to 9.95) |
-| Deneb state, minimal, 14 MB | Verify one | 22.5 µs | 6.09 µs | 3.67 (3.64 to 3.72) |
-| Deneb state, minimal, 14 MB | Verify a multiproof | 39.2 µs | 22 µs | 1.78 (1.71 to 1.86) |
+| Deneb block, mainnet, 130 kB | Build a tree | 6.16 ms | 2.07 ms | 2.93 (2.83 to 3.21) |
+| Deneb block, mainnet, 130 kB | One proof | 59 ns | 614 ns | 0.10 (0.08 to 0.10) |
+| Deneb block, mainnet, 130 kB | A multiproof of 3 | 5.13 µs | 988 ns | 5.21 (5.09 to 5.29) |
+| Deneb block, mainnet, 130 kB | Verify one | 3.98 µs | 1.08 µs | 3.60 (3.56 to 3.74) |
+| Deneb block, mainnet, 130 kB | Verify a multiproof | 4.67 µs | 3.89 µs | 1.22 (1.18 to 1.26) |
+| Gloas block 1, 11 kB | Build a tree | 615 µs | 167 µs | 3.79 (3.67 to 4.00) |
+| Gloas block 1, 11 kB | One proof | 64 ns | 545 ns | 0.12 (0.11 to 0.12) |
+| Gloas block 1, 11 kB | A multiproof of 3 | 5.78 µs | 867 ns | 6.61 (5.93 to 6.72) |
+| Gloas block 1, 11 kB | Verify one | 4.38 µs | 1.23 µs | 3.57 (3.41 to 3.66) |
+| Gloas block 1, 11 kB | Verify a multiproof | 5.01 µs | 4.03 µs | 1.24 (1.21 to 1.25) |
+| Deneb state, minimal, 14 MB | Build a tree | 758 ms | 278 ms | 2.76 (2.73 to 2.79) |
+| Deneb state, minimal, 14 MB | One proof | 599 ns | 3.87 µs | 0.15 (0.15 to 0.16) |
+| Deneb state, minimal, 14 MB | A multiproof of 3 | 68.1 µs | 10.5 µs | 6.51 (6.35 to 6.61) |
+| Deneb state, minimal, 14 MB | Verify one | 24.9 µs | 6.96 µs | 3.56 (3.55 to 3.63) |
+| Deneb state, minimal, 14 MB | Verify a multiproof | 42.3 µs | 30.1 µs | 1.41 (1.27 to 1.44) |
 
-Only a single proof is faster with us. Our proved code hashes one pair at a time without the processor's SHA instructions, about 0.47 µs a pair here where dynamic-ssz takes about 0.13 µs. With 7 to 46 siblings in these proofs, that explains the gap in verifying one. Building a tree also hashes pair by pair with us, and in batches with dynamic-ssz. Our `prove_many` hashes from the leaves to the root again to check itself, and its copies the hashes that the tree keeps.
+Only making a single proof is faster with us. Our proved code hashes one pair at a time without the processor's SHA instructions, about 0.55 µs a pair here where dynamic-ssz takes about 0.15 µs. With 7 to 46 siblings in these proofs, that explains the gap in verifying one. Building a tree also hashes pair by pair with us, and in batches with dynamic-ssz. Our `prove_many` hashes from the leaves to the root again to check itself, and its copies the hashes that the tree keeps.
 
-| Input | Work | Ours | Its generated code | Its reflection |
-|---|---|---|---|---|
-| Deneb block, mainnet, 130 kB | Read, ours to a tree of values | 255 µs | 86.5 µs | 174 µs |
-| Deneb block, mainnet, 130 kB | Write, ours from a tree of values | 2.99 ms | 17.1 µs | 75.5 µs |
-| Gloas block 1, 11 kB | Read, ours to a tree of values | 46.6 µs | 9.81 µs | 22.5 µs |
-| Gloas block 1, 11 kB | Write, ours from a tree of values | 77.1 µs | 2.93 µs | 10.2 µs |
-| Deneb state, mainnet, 17 MB | Read, ours to a tree of values | 69.9 ms | 10.4 ms | 25 ms |
-| Deneb state, mainnet, 17 MB | Write, ours from a tree of values | 54.1 ms | 3.05 ms | 10.7 ms |
+| Input | Work | Ours | Its generated code | Its reflection | Ours over its generated code |
+|---|---|---|---|---|---|
+| Deneb block, mainnet, 130 kB | Read, ours to a tree of values | 278 µs | 112 µs | 231 µs | 2.55 (2.48 to 2.66) |
+| Deneb block, mainnet, 130 kB | Write, ours from a tree of values | 425 µs | 19.2 µs | 86.7 µs | 22.18 (21.97 to 22.59) |
+| Gloas block 1, 11 kB | Read, ours to a tree of values | 53.4 µs | 10.6 µs | 31.7 µs | 5.09 (4.95 to 5.12) |
+| Gloas block 1, 11 kB | Write, ours from a tree of values | 68 µs | 2.79 µs | 11.9 µs | 24.48 (24.12 to 24.70) |
+| Deneb state, mainnet, 17 MB | Read, ours to a tree of values | 76.5 ms | 15 ms | 32.4 ms | 5.21 (5.00 to 5.47) |
+| Deneb state, mainnet, 17 MB | Write, ours from a tree of values | 61.7 ms | 3.89 ms | 13.7 ms | 15.78 (14.72 to 16.82) |
 
-Our streams read and write generic trees of values, and dynamic-ssz's work on structs. The two columns end with different things, so take the gap as what each library offers today.
+Our streams read and write generic trees of values, and dynamic-ssz's work on structs. The two columns end with different things, so take the gap as what each library offers today. Writing a Deneb block took 3 ms at `feb643e` and takes 0.4 ms now, because our encoder no longer walks a value once for each level above it.
 
 ### Two presets in one process
 
-Both libraries hold mainnet and minimal side by side, and neither slows down: the rows of two presets above take about what their two parts take, or less. To make a new one:
+Both libraries hold mainnet and minimal side by side, and neither slows down: in the rows `two-blocks` and `two-states` each takes about what the two parts take alone, or less. These rows and the table below are from an earlier run, of our `feb643e` against v1.4.0. To make a new preset:
 
 | Type | Ours, resolve the schema | Its instance, generated code | Its instance, reflection |
 |---|---|---|---|
@@ -151,7 +150,7 @@ Both libraries hold mainnet and minimal side by side, and neither slows down: th
 
 Every sample is one process on CPU 1 of a 16-core orb (Intel Xeon at 2.60 GHz with AVX-512 F, VBMI2, VNNI and VPOPCNTDQ), with no build and no other work on the machine. A round runs every contestant once, in an order that rotates, and there are 8 rounds. The batch in a process doubles until it takes a second. Each process checks bytes and root before it times, and its result after. [pair.py](bench/pair.py) runs the rounds and [summary.py](bench/summary.py) writes the medians, quartiles and ratios, each ratio taken within one round.
 
-The contestants are dynamic-ssz v1.4.0 with generated code and with reflection, its main at `1f48646` with generated code (Go 1.26.4, [build.sh](bench/build.sh)), and rattle-ssz at `feb643e`, compiled by Rattle for AVX-512. The Deneb blocks and states are the fixtures of [pk910/ssz-benchmark](https://github.com/pk910/ssz-benchmark). The Gloas inputs are those of `docs/bench-final` on the branch `bench-final`.
+The contestants are dynamic-ssz v1.5.0 with generated code and with reflection, v1.4.0 with generated code (Go 1.26.4, [build.sh](bench/build.sh)), and rattle-ssz at `f7a950d`, compiled by Rattle for AVX-512. The Deneb blocks and states are the fixtures of [pk910/ssz-benchmark](https://github.com/pk910/ssz-benchmark). The Gloas inputs are those of `docs/bench-final` on the branch `bench-final`.
 
 Each row of [timings.csv](timings.csv) names its `kind` of work, and kinds are not to be compared with each other:
 

@@ -1,7 +1,18 @@
 """The page next to dynamic-ssz: what each can do, how fast, and how far each proof reaches."""
-from build import REL, SRC, US, CASES, OPS, CNAME, ONAME, LIBSSZ, esc, raw, ratio, time_of, hbars, panels, fmt_ns, css_vars
+import csv, os
+from collections import defaultdict
+from build import US, OPS, CNAME, ONAME, esc, ratio, time_of, hbars, panels, fmt_ns
 
-O = REL + '-structs'
+PARITY = os.path.join(os.path.dirname(__file__), '../../docs/evidence/parity/')
+OURS, V = 'f7a950d', 'v1.5.0'  # what docs/evidence/parity/timings.csv timed
+O, GEN, REFL = f'structs@{OURS}', f'generated@{V}', f'reflection@{V}'
+
+def timings():
+    """{(case, op): {variant: {round: ns}}}"""
+    d = defaultdict(lambda: defaultdict(dict))
+    for x in csv.DictReader(open(PARITY + 'timings.csv')): d[(x['case'], x['op'])][x['variant']][x['round']] = float(x['sample_ns'])
+    return d
+
 # (what, ours, how ours works, theirs, how theirs works); ours: proved | tested | no, theirs: yes | part | no
 FEATURES = [
     ('Types', [
@@ -29,8 +40,8 @@ FEATURES = [
     ('Merkle trees', [
         ('Proofs and multiproofs, overlapping ones too', 'proved', '', 'yes', ''),
         ('A field’s generalized index from its path', 'proved', '', 'no', ''),
-        ('Choose the hash function', 'proved', 'per call, on run-time values', 'yes', 'per call on main; v1.4.0 needs your own hasher'),
-        ('A hash for one type only', 'no', '', 'part', 'on main, not released'),
+        ('Choose the hash function', 'proved', 'per call, on run-time values', 'yes', 'per instance, call or type'),
+        ('A hash for one type only', 'no', '', 'yes', ''),
         ('Cached states that rehash what changed', 'proved', '', 'part', 'a type can supply its own cached root'),
         ('Hash on several cores', 'proved', 'states, right whenever it returns', 'yes', ''),
     ]),
@@ -67,8 +78,7 @@ def counts():
 
 def slower():
     """Everything beside decode, encode and root, from docs/evidence/parity/summary.csv: our time over its generated code."""
-    import csv, os
-    rs = {(r['op'], r['case']): r for r in csv.DictReader(open(os.path.join(os.path.dirname(__file__), '../../docs/evidence/parity/summary.csv'))) if r['library'] == 'rattle-ssz' and r['against'] == 'generated@v1.4.0'}
+    rs = {(r['op'], r['case']): r for r in csv.DictReader(open(PARITY + 'summary.csv')) if r['library'] == 'rattle-ssz' and r['against'] == GEN}
     ops = [('Prove', 'Make one proof, tree at hand'), ('VerifyMany', 'Check a multiproof of three'), ('Tree', 'Build the tree for proofs'), ('Verify', 'Check one proof'), ('ProveMany', 'Make a multiproof of three'), ('UnmarshalReader', 'Decode from a stream'), ('MarshalWriter', 'Encode to a stream')]
     cols = [('Deneb block', ('block-mainnet',)), ('Gloas block', ('gloas-block-1',)), ('Deneb state', ('state-mainnet', 'state-minimal'))]
     out = '<tr><th></th>' + ''.join(f'<th colspan="2">{c}</th>' for c, _ in cols) + '</tr>'
@@ -83,32 +93,33 @@ def slower():
 
 def page(t):
     from content import GH
-    g = raw(SRC[0])
-    rs = [ratio(g[k], O, ('dynamic-ssz',)) for k in g if 'dynamic-ssz' in g[k]]
-    by = {o: [ratio(g[k], O, ('dynamic-ssz',)) for k in g if 'dynamic-ssz' in g[k] and k[1] == o] for o in OPS}
-    items = []
-    for name, case in (('block', 'gloas-block-1'), ('17 MB state', 'gloas-state-big')):
-        for o in OPS:
-            items.append((f'{ONAME[o]}: Gloas {name}', '', hbars([(US, time_of(g[(case, o)], O)), ('dynamic-ssz', time_of(g[(case, o)], 'dynamic-ssz'))])))
-    den = [(f'{ONAME[o]}: {CNAME[c].lower()}', '', hbars([(US, t[(US, c, o)]), ('generated code', t[('dynamicssz-codegen', c, o)]), ('reflection', t[('dynamicssz-reflection', c, o)])])) for c in ('block-mainnet', 'state-mainnet') for o in OPS]
+    g = timings()
+    glo = [k for k in g if k[0].startswith('gloas') and O in g[k]]
+    rs = [ratio(g[k], O, (GEN,)) for k in glo]
+    by = {o: [ratio(g[k], O, (GEN,)) for k in glo if k[1] == o] for o in OPS}
+    def bars(case, o):
+        x = g[(case, o)]
+        return hbars([(US, time_of(x, O)), ('generated code', time_of(x, GEN)), ('reflection', time_of(x, REFL))])
+    items = [(f'{ONAME[o]}: Gloas {name}', '', bars(case, o)) for name, case in (('block', 'gloas-block-1'), ('17 MB state', 'gloas-state-big')) for o in OPS]
+    den = [(f'{ONAME[o]}: {CNAME[c].lower()}', '', bars(c, o)) for c in ('block-mainnet', 'state-mainnet') for o in OPS]
     n, nt, missing = counts()
     band = lambda o: f'{min(by[o]):.2f} to {max(by[o]):.2f}'
     return f"""{CSS}<h1>We do most of what dynamic-ssz does, and prove it</h1>
 <p class="lede">dynamic-ssz takes any type and any preset at run time, and is the most complete SSZ library we know. We used it as the list of what to build. It has {nt} of the {n} features below, some in part. We have {nt - len(missing)} of those {nt}, and {n - nt} more.</p>
 <div class="fig">{matrix()}<div class="cap">“Proved” means that a theorem ties the code to our model. The library features that EthLib doesn’t define, such as views and streaming, are proved against our own definitions. “Tested” code isn’t proved, but calls code that is.</div></div>
 
-<h2 id="agree">On 14.3 million inputs, the two libraries never disagreed</h2>
-<p>We drew 27,300 random schemas and gave both libraries the same values and damaged bytes, through its generated code, its reflection and both of its stream readers. Verdict, value, bytes and root were the same each time. Neither crashed. <a href="{GH}/docs/evidence/parity/README.md">How it was run</a>.</p>
+<h2 id="agree">On 15.6 million inputs, the two libraries never disagreed</h2>
+<p>We drew 29,700 random schemas and gave both libraries the same values and damaged bytes, through its generated code, its reflection and both of its stream readers. Verdict, value, bytes and root were the same each time. Neither crashed. The last 1.2 million ran against v1.5.0, the rest just before it came out. <a href="{GH}/docs/evidence/parity/README.md">How it was run</a>.</p>
 
 <h2 id="speed">On one core we take {min(rs):.2f} to {max(rs):.2f} of its time on Gloas</h2>
-<p>Decoding takes {band('Unmarshal')} of its time, encoding {band('Marshal')} and roots {band('HashTreeRoot')}. These are the ranges over all {len(rs)} comparisons, against its generated code, the faster of its two paths. Go collects garbage and Rust doesn’t, so part of this is the language.</p>
+<p>Decoding takes {band('Unmarshal')} of its time, encoding {band('Marshal')} and roots {band('HashTreeRoot')}. These are the ranges over all {len(rs)} comparisons, against the generated code of v1.5.0, released on 27 December. Go collects garbage and Rust doesn’t, so part of this is the language.</p>
 <div class="fig">{panels(items, 280)}</div>
-<h3>Its own benchmark, on Deneb</h3>
+<h3>The Deneb block and state of pk910’s benchmark</h3>
 <div class="fig">{panels(den, 280)}<div class="cap">Its reflection path needs no generated code and takes any struct.</div></div>
 
-<h2 id="slower">It is faster at making and checking proofs, and at streaming</h2>
-<p>Each cell is our time over dynamic-ssz’s, with our own time beside it. Below 1 we are faster. Our proved code hashes a single pair in about 0.47 µs, against 0.13, because it can’t use the CPU’s SHA instructions. That makes checking a proof slow. Our streams go through a tree of run-time values, and its streams work on structs.</p>
-<div class="fig">{slower()}<div class="cap">Against its generated code, v1.4.0, on one core. Our build here is feb643e, a few merges before the release.</div></div>
+<h2 id="slower">It is faster at streaming and at most work with proofs</h2>
+<p>Each cell is our time over dynamic-ssz’s, with our own time beside it. Below 1 we are faster. Our proved code hashes a single pair in about 0.55 µs, against 0.15, because it can’t use the CPU’s SHA instructions. That makes checking a proof slow. Our streams go through a tree of run-time values, and its streams work on structs. Our own structs can’t stream yet.</p>
+<div class="fig">{slower()}<div class="cap">Against the generated code of v1.5.0, on one core. All timings on this page are of our commit f7a950d, newer than the one below.</div></div>
 
 <h2 id="proofs">It proves models of its code, and we prove the code</h2>
 <p>dynamic-ssz’s author has a <a href="https://github.com/pk910/dynamic-ssz/pull/272">draft pull request</a> that proves Lean models of its codecs and its hasher right, against the same EthLib. Go has no verifier that could read the code, so tests hold the code to the models. Ours is written in a language with a proof checker, so the code itself is what is proved.</p>

@@ -14,9 +14,9 @@ WHO = {
     'structs': ('rattle-ssz', f'structs@{VERSION}', OURS, {'SSZ_STRUCTS': '1'}),
     'packed': ('rattle-ssz', f'packed@{VERSION}', OURS, {}),
     'values': ('rattle-ssz', f'values@{VERSION}', OURS, {}),
-    'generated': ('dynamic-ssz', 'generated@v1.4.0', B + '/dz140', {}),
-    'reflection': ('dynamic-ssz', 'reflection@v1.4.0', B + '/dz140', {'MODE': 'reflection'}),
-    'generated-main': ('dynamic-ssz', 'generated@1f48646', B + '/dzmain', {}),
+    'generated': ('dynamic-ssz', 'generated@v1.5.0', B + '/dz150', {}),
+    'reflection': ('dynamic-ssz', 'reflection@v1.5.0', B + '/dz150', {'MODE': 'reflection'}),
+    'generated-140': ('dynamic-ssz', 'generated@v1.4.0', B + '/dz140', {}),
 }
 KIND = {'Unmarshal': 'decode', 'Marshal': 'encode', 'HashTreeRoot': 'root', 'UnmarshalReader': 'stream decode', 'MarshalWriter': 'stream encode',
         'Tree': 'build a tree', 'Prove': 'prove', 'ProveMany': 'prove many', 'Verify': 'verify', 'VerifyMany': 'verify many', 'PresetSchema': 'new preset'}
@@ -32,9 +32,9 @@ def kind(who, op):
 
 DENEB = ['block-mainnet', 'block-minimal', 'state-mainnet', 'state-minimal']
 GLOAS = ['gloas-block-0', 'gloas-block-1', 'gloas-block-4', 'gloas-state-0', 'gloas-state-big']
-CORE = [(w, o) for o in ('Unmarshal', 'Marshal', 'HashTreeRoot') for w in ('structs', 'packed', 'generated', 'generated-main', 'reflection')]
-STREAM = [(w, o) for o in ('UnmarshalReader', 'MarshalWriter') for w in ('values', 'generated', 'generated-main', 'reflection')]
-PROOFS = [(w, o) for o in ('Tree', 'Prove', 'ProveMany', 'Verify', 'VerifyMany') for w in ('values', 'generated', 'generated-main')]
+CORE = [(w, o) for o in ('Unmarshal', 'Marshal', 'HashTreeRoot') for w in ('structs', 'packed', 'generated', 'generated-140', 'reflection')]
+STREAM = [(w, o) for o in ('UnmarshalReader', 'MarshalWriter') for w in ('values', 'generated', 'generated-140', 'reflection')]
+PROOFS = [(w, o) for o in ('Tree', 'Prove', 'ProveMany', 'Verify', 'VerifyMany') for w in ('values', 'generated', 'generated-140')]
 TWO = CORE + [(w, 'PresetSchema') for w in ('packed', 'generated', 'reflection')]
 PLANS = {'deneb': (DENEB, CORE), 'gloas': (GLOAS, CORE), 'stream': (['block-mainnet', 'state-mainnet', 'gloas-block-1'], STREAM),
          'proofs': (['block-mainnet', 'state-minimal', 'gloas-block-1'], PROOFS), 'presets': (['two-blocks', 'two-states'], TWO)}
