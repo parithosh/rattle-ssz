@@ -15,6 +15,8 @@ use super::{list_size, write_list, read_list, list_root, basic_list_root, vector
 use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
 use super::{checked_list_size, write_checked_list, read_checked_list, checked_list_root, native_checked_items};
 use super::{native_items, native_var_items};
+use super::flow::{HOLD, Sink, Source, spill, flush, piece, gaps, stream_list, stream_var_list, pull_list, pull_var_list};
+ghost { use Rattle.ssz.specs.Flow };
 use crate::sha256::pair;
 use super::{uint64_root, NoneValue};
 use super::{checked_vector_size, write_checked_vector, read_checked_vector, checked_vector_root, plan_checked_vector};
@@ -721,6 +723,31 @@ impl Polygon {
         write_list(&self.points, 64, out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<S: Sink>(&self, minimal: bool, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (ExamplesTypes.examples_Polygon minimal) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (ExamplesTypes.examples_Polygon minimal) self.now).1 }
+    {
+        crate::append_offsets(out, &[crate::encode_uint32(39)]);
+        self.closed.write(out);
+        write_vector(&self.corners, 4, out);
+        self.mask.write(12, out);
+        stream_list(&self.points, 64, out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<S: Sink>(&self, minimal: bool, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (ExamplesTypes.examples_Polygon minimal) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(minimal, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<Polygon, Error>
         ensures { let r = specs.read_value (ExamplesTypes.examples_Polygon minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -737,6 +764,46 @@ impl Polygon {
         let corners = match read_vector(x2, 4) { Ok(v) => v, Err(e) => return Err(e) };
         let mask = match Bitvector::read(x3, 12) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (ExamplesTypes.examples_Polygon minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. x) points)), specs.truth closed, specs.sequence (specs.values (map (λ x. specs.number 8 x) corners)), mask ]) ≡ r.1) };
+        Ok(Polygon { points, closed, corners, mask })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<S: Source>(source: &mut S, len: usize, minimal: bool) -> Result<Polygon, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Polygon minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Polygon minimal) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        Polygon::pull_at(source, len, minimal, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<S: Source>(source: &mut S, len: usize, minimal: bool, buf: &mut Vec<u8>) -> Result<Polygon, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Polygon minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Polygon minimal) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return Polygon::pull_parts_at(source, len, minimal, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        Polygon::read_at(buf, minimal)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<S: Source>(source: &mut S, len: usize, minimal: bool, buf: &mut Vec<u8>) -> Result<Polygon, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Polygon minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Polygon minimal) len (S-Source.rest source.old) ] }
+    {
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        if len < 39 { return Err(Error::Length); }
+        match piece(source, 39, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (o0, h) = crate::front_offset(buf);
+        let (x1, h) = crate::front(h, 1);
+        let (x2, h) = crate::front(h, 32);
+        let (x3, _) = crate::front(h, 2);
+        let [g0] = match gaps(len, 39, [o0]) { Ok(p) => p, Err(e) => return Err(e) };
+        prove! { (drop g0 (S-Source.rest source.old) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (ExamplesTypes.examples_Polygon minimal) (take len (S-Source.rest args.source.old))).0 → (g0 ≤ length (S-Source.rest source.old)) × (specs.read_value (specs.list_of (ExamplesTypes.examples_Point minimal) 64) (take g0 (S-Source.rest source.old))).0 × (specs.read_value (specs.boolean) x1.now).0 × (specs.read_value (specs.vector_of (specs.unsigned 8) 4) x2.now).0 × (specs.read_value (specs.bit_vector 12) x3.now).0) };
+        let closed = match <bool as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let corners = match read_vector(x2, 4) { Ok(v) => v, Err(e) => return Err(e) };
+        let mask = match Bitvector::read(x3, 12) { Ok(v) => v, Err(e) => return Err(e) };
+        let points = match pull_list(source, g0, 64, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (ExamplesTypes.examples_Polygon minimal) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ specs.sequence (specs.values (map (λ x. x) points)), specs.truth closed, specs.sequence (specs.values (map (λ x. specs.number 8 x) corners)), mask ]) ≡ r.1)) };
         Ok(Polygon { points, closed, corners, mask })
     }
 
@@ -813,6 +880,24 @@ impl Polygon {
         let r = self.plan_at(false, &mut plan);
         Ok(finish(plan, r, crate::lanes::WIDE))
     }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (ExamplesTypes.examples_Polygon false) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(false, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize) -> Result<Polygon, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Polygon false) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Polygon false) len (S-Source.rest source.old) ] }
+    {
+        Polygon::source_at(source, len, false)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -856,6 +941,35 @@ impl Note {
         self.seen.write(2048, out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<S: Sink>(&self, minimal: bool, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (ExamplesTypes.examples_Note minimal) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (ExamplesTypes.examples_Note minimal) self.now).1 }
+    {
+        self.author.write(out);
+        let s1 = match bytelist_size(&self.text, 256) { Ok(n) => n, Err(_) => 0 };
+        let o1 = match crate::add(88, s1) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(88), crate::encode_uint32(o1 as u32)]);
+        self.digest.write(out);
+        write_bytelist(&self.text, 256, out);
+        spill(out, sink);
+        self.seen.write(2048, out);
+        spill(out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<S: Sink>(&self, minimal: bool, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (ExamplesTypes.examples_Note minimal) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(minimal, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<Note, Error>
         ensures { let r = specs.read_value (ExamplesTypes.examples_Note minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -872,6 +986,48 @@ impl Note {
         let seen = match Bitlist::read(x2, 2048) { Ok(v) => v, Err(e) => return Err(e) };
         let digest = match <[u8; 64] as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (ExamplesTypes.examples_Note minimal) bytes.now in r.0 × (specs.sequence (specs.values [ author, specs.octets text, seen, specs.octets digest ]) ≡ r.1) };
+        Ok(Note { author, text, seen, digest })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<S: Source>(source: &mut S, len: usize, minimal: bool) -> Result<Note, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Note minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Note minimal) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        Note::pull_at(source, len, minimal, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<S: Source>(source: &mut S, len: usize, minimal: bool, buf: &mut Vec<u8>) -> Result<Note, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Note minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Note minimal) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return Note::pull_parts_at(source, len, minimal, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        Note::read_at(buf, minimal)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<S: Source>(source: &mut S, len: usize, minimal: bool, buf: &mut Vec<u8>) -> Result<Note, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Note minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Note minimal) len (S-Source.rest source.old) ] }
+    {
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        if len < 88 { return Err(Error::Length); }
+        match piece(source, 88, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (x0, h) = crate::front(buf, 16);
+        let (o1, h) = crate::front_offset(h);
+        let (o2, h) = crate::front_offset(h);
+        let (x3, _) = crate::front(h, 64);
+        let [g1, g2] = match gaps(len, 88, [o1, o2]) { Ok(p) => p, Err(e) => return Err(e) };
+        prove! { (drop g2 (drop g1 (S-Source.rest source.old)) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (ExamplesTypes.examples_Note minimal) (take len (S-Source.rest args.source.old))).0 → (g1 ≤ length (S-Source.rest source.old)) × (g2 ≤ length (drop g1 (S-Source.rest source.old))) × (specs.read_value (ExamplesTypes.examples_Point minimal) x0.now).0 × (specs.read_value (specs.byte_list 256) (take g1 (S-Source.rest source.old))).0 × (specs.read_value (specs.bit_list 2048) (take g2 (drop g1 (S-Source.rest source.old)))).0 × (specs.read_value (specs.byte_vector 64) x3.now).0) };
+        let author = match <Point as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let digest = match <[u8; 64] as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g1, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let text = match read_bytelist(buf, 256) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g2, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let seen = match Bitlist::read(buf, 2048) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (ExamplesTypes.examples_Note minimal) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ author, specs.octets text, seen, specs.octets digest ]) ≡ r.1)) };
         Ok(Note { author, text, seen, digest })
     }
 
@@ -946,6 +1102,24 @@ impl Note {
         let mut plan = start(n);
         let r = self.plan_at(false, &mut plan);
         Ok(finish(plan, r, crate::lanes::WIDE))
+    }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (ExamplesTypes.examples_Note false) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(false, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize) -> Result<Note, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Note false) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Note false) len (S-Source.rest source.old) ] }
+    {
+        Note::source_at(source, len, false)
     }
 }
 
@@ -1051,6 +1225,47 @@ impl Album {
         self.flags.write(pick(minimal, 8, 512), out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<S: Sink>(&self, minimal: bool, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (ExamplesTypes.examples_Album minimal) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (ExamplesTypes.examples_Album minimal) self.now).1 }
+    {
+        let s1 = match bytelist_size(&self.title, 64) { Ok(n) => n, Err(_) => 0 };
+        let o1 = match crate::add(56, s1) { Ok(t) => t, Err(_) => 0 };
+        let s2 = match list_size(&self.pixels, 1024) { Ok(n) => n, Err(_) => 0 };
+        let o2 = match crate::add(o1, s2) { Ok(t) => t, Err(_) => 0 };
+        let s3 = match var_list_size(&self.notes, 16, minimal) { Ok(n) => n, Err(_) => 0 };
+        let o3 = match crate::add(o2, s3) { Ok(t) => t, Err(_) => 0 };
+        let s4 = match list_size(&self.items, pick(minimal, 8, 128)) { Ok(n) => n, Err(_) => 0 };
+        let o4 = match crate::add(o3, s4) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(56), crate::encode_uint32(o1 as u32), crate::encode_uint32(o2 as u32), crate::encode_uint32(o3 as u32), crate::encode_uint32(o4 as u32)]);
+        write_vector(&self.cover, 2, out);
+        let s5 = match list_size(&self.scores, 1024) { Ok(n) => n, Err(_) => 0 };
+        let o5 = match crate::add(o4, s5) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o5 as u32)]);
+        write_bytelist(&self.title, 64, out);
+        spill(out, sink);
+        stream_list(&self.pixels, 1024, out, sink);
+        stream_var_list(&self.notes, 16, minimal, out, sink);
+        stream_list(&self.items, pick(minimal, 8, 128), out, sink);
+        stream_list(&self.scores, 1024, out, sink);
+        self.flags.write(pick(minimal, 8, 512), out);
+        spill(out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<S: Sink>(&self, minimal: bool, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (ExamplesTypes.examples_Album minimal) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(minimal, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<Album, Error>
         ensures { let r = specs.read_value (ExamplesTypes.examples_Album minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -1075,6 +1290,56 @@ impl Album {
         let cover = match read_vector(x5, 2) { Ok(v) => v, Err(e) => return Err(e) };
         let flags = match Bitlist::read(x6, lim6) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (ExamplesTypes.examples_Album minimal) bytes.now in r.0 × (specs.sequence (specs.values [ specs.octets title, specs.sequence (specs.values (map (λ x. x) pixels)), specs.sequence (specs.values (map (λ x. x) notes)), specs.sequence (specs.values (map (λ x. x) items)), specs.sequence (specs.values (map (λ x. specs.number 8 x) scores)), specs.sequence (specs.values (map (λ x. x) cover)), flags ]) ≡ r.1) };
+        Ok(Album { title, pixels, notes, items, scores, cover, flags })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<S: Source>(source: &mut S, len: usize, minimal: bool) -> Result<Album, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Album minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Album minimal) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        Album::pull_at(source, len, minimal, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<S: Source>(source: &mut S, len: usize, minimal: bool, buf: &mut Vec<u8>) -> Result<Album, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Album minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Album minimal) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return Album::pull_parts_at(source, len, minimal, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        Album::read_at(buf, minimal)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<S: Source>(source: &mut S, len: usize, minimal: bool, buf: &mut Vec<u8>) -> Result<Album, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Album minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Album minimal) len (S-Source.rest source.old) ] }
+    {
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        if len < 56 { return Err(Error::Length); }
+        match piece(source, 56, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (o0, h) = crate::front_offset(buf);
+        let (o1, h) = crate::front_offset(h);
+        let (o2, h) = crate::front_offset(h);
+        let (o3, h) = crate::front_offset(h);
+        let (o4, h) = crate::front_offset(h);
+        let (x5, h) = crate::front(h, 32);
+        let (o6, _) = crate::front_offset(h);
+        let [g0, g1, g2, g3, g4, g6] = match gaps(len, 56, [o0, o1, o2, o3, o4, o6]) { Ok(p) => p, Err(e) => return Err(e) };
+        let lim3 = pick(minimal, 8, 128);
+        let lim6 = pick(minimal, 8, 512);
+        prove! { (drop g6 (drop g4 (drop g3 (drop g2 (drop g1 (drop g0 (S-Source.rest source.old)))))) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (ExamplesTypes.examples_Album minimal) (take len (S-Source.rest args.source.old))).0 → (g0 ≤ length (S-Source.rest source.old)) × (g1 ≤ length (drop g0 (S-Source.rest source.old))) × (g2 ≤ length (drop g1 (drop g0 (S-Source.rest source.old)))) × (g3 ≤ length (drop g2 (drop g1 (drop g0 (S-Source.rest source.old))))) × (g4 ≤ length (drop g3 (drop g2 (drop g1 (drop g0 (S-Source.rest source.old)))))) × (g6 ≤ length (drop g4 (drop g3 (drop g2 (drop g1 (drop g0 (S-Source.rest source.old))))))) × (specs.read_value (specs.byte_list 64) (take g0 (S-Source.rest source.old))).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Pixel minimal) 1024) (take g1 (drop g0 (S-Source.rest source.old)))).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Note minimal) 16) (take g2 (drop g1 (drop g0 (S-Source.rest source.old))))).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Item minimal) lim3) (take g3 (drop g2 (drop g1 (drop g0 (S-Source.rest source.old)))))).0 × (specs.read_value (specs.list_of (specs.unsigned 8) 1024) (take g4 (drop g3 (drop g2 (drop g1 (drop g0 (S-Source.rest source.old))))))).0 × (specs.read_value (specs.vector_of (ExamplesTypes.examples_Point minimal) 2) x5.now).0 × (specs.read_value (specs.bit_list lim6) (take g6 (drop g4 (drop g3 (drop g2 (drop g1 (drop g0 (S-Source.rest source.old)))))))).0) };
+        let cover = match read_vector(x5, 2) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g0, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let title = match read_bytelist(buf, 64) { Ok(v) => v, Err(e) => return Err(e) };
+        let pixels = match pull_list(source, g1, 1024, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let notes = match pull_var_list(source, g2, 16, minimal, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let items = match pull_list(source, g3, lim3, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let scores = match pull_list(source, g4, 1024, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g6, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let flags = match Bitlist::read(buf, lim6) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (ExamplesTypes.examples_Album minimal) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ specs.octets title, specs.sequence (specs.values (map (λ x. x) pixels)), specs.sequence (specs.values (map (λ x. x) notes)), specs.sequence (specs.values (map (λ x. x) items)), specs.sequence (specs.values (map (λ x. specs.number 8 x) scores)), specs.sequence (specs.values (map (λ x. x) cover)), flags ]) ≡ r.1)) };
         Ok(Album { title, pixels, notes, items, scores, cover, flags })
     }
 
@@ -1155,6 +1420,24 @@ impl Album {
         let mut plan = start(n);
         let r = self.plan_at(minimal, &mut plan);
         Ok(finish(plan, r, crate::lanes::WIDE))
+    }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, minimal: bool, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (ExamplesTypes.examples_Album minimal) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(minimal, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize, minimal: bool) -> Result<Album, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Album minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Album minimal) len (S-Source.rest source.old) ] }
+    {
+        Album::source_at(source, len, minimal)
     }
 }
 
@@ -1447,6 +1730,82 @@ impl Scene {
         write_checked_list(&self.tagged, 8, minimal, out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<S: Sink>(&self, minimal: bool, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (ExamplesTypes.examples_Scene minimal) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (ExamplesTypes.examples_Scene minimal) self.now).1 }
+    {
+        let o0 = pick(minimal, 378, 380);
+        let s1 = match self.shape.size_at(minimal) { Ok(n) => n, Err(_) => 0 };
+        let o1 = match crate::add(o0, s1) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o0 as u32), crate::encode_uint32(o1 as u32)]);
+        self.record.write_at(minimal, out);
+        let s2 = match self.path.size_at(minimal) { Ok(n) => n, Err(_) => 0 };
+        let o2 = match crate::add(o1, s2) { Ok(t) => t, Err(_) => 0 };
+        let s3 = match var_list_size(&self.figures, 8, minimal) { Ok(n) => n, Err(_) => 0 };
+        let o3 = match crate::add(o2, s3) { Ok(t) => t, Err(_) => 0 };
+        let s4 = match self.album.size_at(minimal) { Ok(n) => n, Err(_) => 0 };
+        let o4 = match crate::add(o3, s4) { Ok(t) => t, Err(_) => 0 };
+        let s5 = match list_size(&self.readings, 16) { Ok(n) => n, Err(_) => 0 };
+        let o5 = match crate::add(o4, s5) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o2 as u32), crate::encode_uint32(o3 as u32), crate::encode_uint32(o4 as u32), crate::encode_uint32(o5 as u32)]);
+        write_vector(&self.peaks, 3, out);
+        let s6 = match list_size(&self.levels, 64) { Ok(n) => n, Err(_) => 0 };
+        let o6 = match crate::add(o5, s6) { Ok(t) => t, Err(_) => 0 };
+        let s7 = match self.only.size_at(minimal) { Ok(n) => n, Err(_) => 0 };
+        let o7 = match crate::add(o6, s7) { Ok(t) => t, Err(_) => 0 };
+        let s8 = match var_list_size(&self.maybes, 4, minimal) { Ok(n) => n, Err(_) => 0 };
+        let o8 = match crate::add(o7, s8) { Ok(t) => t, Err(_) => 0 };
+        let s9 = match self.lone.size_at(minimal) { Ok(n) => n, Err(_) => 0 };
+        let o9 = match crate::add(o8, s9) { Ok(t) => t, Err(_) => 0 };
+        let s10 = match self.first.size_at(minimal) { Ok(n) => n, Err(_) => 0 };
+        let o10 = match crate::add(o9, s10) { Ok(t) => t, Err(_) => 0 };
+        let s11 = match var_list_size(&self.numbers, 4, minimal) { Ok(n) => n, Err(_) => 0 };
+        let o11 = match crate::add(o10, s11) { Ok(t) => t, Err(_) => 0 };
+        let s12 = match self.mixed.size_at(minimal) { Ok(n) => n, Err(_) => 0 };
+        let o12 = match crate::add(o11, s12) { Ok(t) => t, Err(_) => 0 };
+        let s13 = match checked_list_size(&self.records, 32, minimal) { Ok(n) => n, Err(_) => 0 };
+        let o13 = match crate::add(o12, s13) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o6 as u32), crate::encode_uint32(o7 as u32), crate::encode_uint32(o8 as u32), crate::encode_uint32(o9 as u32), crate::encode_uint32(o10 as u32), crate::encode_uint32(o11 as u32), crate::encode_uint32(o12 as u32), crate::encode_uint32(o13 as u32)]);
+        write_checked_vector(&self.corners, 4, minimal, out);
+        write_checked_vector(&self.flags, 2, minimal, out);
+        self.shape.write_at(minimal, out);
+        spill(out, sink);
+        self.path.write_at(minimal, out);
+        spill(out, sink);
+        stream_var_list(&self.figures, 8, minimal, out, sink);
+        self.album.stream_at(minimal, out, sink);
+        stream_list(&self.readings, 16, out, sink);
+        stream_list(&self.levels, 64, out, sink);
+        self.only.write_at(minimal, out);
+        spill(out, sink);
+        stream_var_list(&self.maybes, 4, minimal, out, sink);
+        self.lone.write_at(minimal, out);
+        spill(out, sink);
+        self.first.write_at(minimal, out);
+        spill(out, sink);
+        stream_var_list(&self.numbers, 4, minimal, out, sink);
+        self.mixed.write_at(minimal, out);
+        spill(out, sink);
+        write_checked_list(&self.records, 32, minimal, out);
+        spill(out, sink);
+        write_checked_list(&self.tagged, 8, minimal, out);
+        spill(out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<S: Sink>(&self, minimal: bool, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (ExamplesTypes.examples_Scene minimal) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(minimal) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(minimal, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at(bytes: &[u8], minimal: bool) -> Result<Scene, Error>
         ensures { let r = specs.read_value (ExamplesTypes.examples_Scene minimal) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -1491,6 +1850,83 @@ impl Scene {
         let corners = match read_checked_vector(x16, 4, minimal) { Ok(v) => v, Err(e) => return Err(e) };
         let flags = match read_checked_vector(x17, 2, minimal) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (ExamplesTypes.examples_Scene minimal) bytes.now in r.0 × (specs.sequence (specs.values [ shape, path, «record», specs.sequence (specs.values (map (λ x. x) figures)), album, specs.sequence (specs.values (map (λ x. x) readings)), specs.sequence (specs.values (map (λ x. specs.number 2 x) levels)), specs.sequence (specs.values (map (λ x. specs.number 4 x) peaks)), only, specs.sequence (specs.values (map (λ x. x) maybes)), lone, first, specs.sequence (specs.values (map (λ x. x) numbers)), mixed, specs.sequence (specs.values (map (λ x. x) records)), specs.sequence (specs.values (map (λ x. x) tagged)), specs.sequence (specs.values (map (λ x. x) corners)), specs.sequence (specs.values (map (λ x. x) flags)) ]) ≡ r.1) };
+        Ok(Scene { shape, path, record, figures, album, readings, levels, peaks, only, maybes, lone, first, numbers, mixed, records, tagged, corners, flags })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<S: Source>(source: &mut S, len: usize, minimal: bool) -> Result<Scene, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Scene minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Scene minimal) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        Scene::pull_at(source, len, minimal, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<S: Source>(source: &mut S, len: usize, minimal: bool, buf: &mut Vec<u8>) -> Result<Scene, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Scene minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Scene minimal) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return Scene::pull_parts_at(source, len, minimal, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        Scene::read_at(buf, minimal)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<S: Source>(source: &mut S, len: usize, minimal: bool, buf: &mut Vec<u8>) -> Result<Scene, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Scene minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Scene minimal) len (S-Source.rest source.old) ] }
+    {
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        let head = pick(minimal, 378, 380);
+        if len < head { return Err(Error::Length); }
+        match piece(source, head, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (o0, h) = crate::front_offset(buf);
+        let (o1, h) = crate::front_offset(h);
+        let (x2, h) = crate::front(h, 60);
+        let (o3, h) = crate::front_offset(h);
+        let (o4, h) = crate::front_offset(h);
+        let (o5, h) = crate::front_offset(h);
+        let (o6, h) = crate::front_offset(h);
+        let (x7, h) = crate::front(h, 12);
+        let (o8, h) = crate::front_offset(h);
+        let (o9, h) = crate::front_offset(h);
+        let (o10, h) = crate::front_offset(h);
+        let (o11, h) = crate::front_offset(h);
+        let (o12, h) = crate::front_offset(h);
+        let (o13, h) = crate::front_offset(h);
+        let (o14, h) = crate::front_offset(h);
+        let (o15, h) = crate::front_offset(h);
+        let (x16, h) = crate::front(h, 240);
+        let (x17, _) = crate::front(h, pick(minimal, 10, 12));
+        let [g0, g1, g3, g4, g5, g6, g8, g9, g10, g11, g12, g13, g14, g15] = match gaps(len, head, [o0, o1, o3, o4, o5, o6, o8, o9, o10, o11, o12, o13, o14, o15]) { Ok(p) => p, Err(e) => return Err(e) };
+        prove! { (drop g15 (drop g14 (drop g13 (drop g12 (drop g11 (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))))))))))) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (ExamplesTypes.examples_Scene minimal) (take len (S-Source.rest args.source.old))).0 → (g0 ≤ length (S-Source.rest source.old)) × (g1 ≤ length (drop g0 (S-Source.rest source.old))) × (g3 ≤ length (drop g1 (drop g0 (S-Source.rest source.old)))) × (g4 ≤ length (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))) × (g5 ≤ length (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))) × (g6 ≤ length (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))))) × (g8 ≤ length (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))))) × (g9 ≤ length (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))))))) × (g10 ≤ length (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))))))) × (g11 ≤ length (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))))))))) × (g12 ≤ length (drop g11 (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))))))))) × (g13 ≤ length (drop g12 (drop g11 (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))))))))))) × (g14 ≤ length (drop g13 (drop g12 (drop g11 (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))))))))))) × (g15 ≤ length (drop g14 (drop g13 (drop g12 (drop g11 (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))))))))))))) × (specs.read_value (ExamplesTypes.examples_Shape minimal) (take g0 (S-Source.rest source.old))).0 × (specs.read_value (ExamplesTypes.examples_Path minimal) (take g1 (drop g0 (S-Source.rest source.old)))).0 × (specs.read_value (ExamplesTypes.examples_Record minimal) x2.now).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Figure minimal) 8) (take g3 (drop g1 (drop g0 (S-Source.rest source.old))))).0 × (specs.read_value (ExamplesTypes.examples_Album minimal) (take g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Reading minimal) 16) (take g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))))).0 × (specs.read_value (specs.list_of (specs.unsigned 2) 64) (take g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))))).0 × (specs.read_value (specs.vector_of (specs.unsigned 4) 3) x7.now).0 × (specs.read_value (ExamplesTypes.examples_Only minimal) (take g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))))))).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Maybe minimal) 4) (take g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))))))).0 × (specs.read_value (ExamplesTypes.examples_Lone minimal) (take g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))))))))).0 × (specs.read_value (ExamplesTypes.examples_First minimal) (take g11 (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))))))))).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Number minimal) 4) (take g12 (drop g11 (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))))))))))).0 × (specs.read_value (ExamplesTypes.examples_Mixed minimal) (take g13 (drop g12 (drop g11 (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))))))))))).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Record minimal) 32) (take g14 (drop g13 (drop g12 (drop g11 (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old))))))))))))))).0 × (specs.read_value (specs.list_of (ExamplesTypes.examples_Tagged minimal) 8) (take g15 (drop g14 (drop g13 (drop g12 (drop g11 (drop g10 (drop g9 (drop g8 (drop g6 (drop g5 (drop g4 (drop g3 (drop g1 (drop g0 (S-Source.rest source.old)))))))))))))))).0 × (specs.read_value (specs.vector_of (ExamplesTypes.examples_Record minimal) 4) x16.now).0 × (specs.read_value (specs.vector_of (ExamplesTypes.examples_Tagged minimal) 2) x17.now).0) };
+        let record = match Record::read_at(x2, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let peaks = match read_vector(x7, 3) { Ok(v) => v, Err(e) => return Err(e) };
+        let corners = match read_checked_vector(x16, 4, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let flags = match read_checked_vector(x17, 2, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g0, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let shape = match Shape::read_at(buf, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g1, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let path = match Path::read_at(buf, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let figures = match pull_var_list(source, g3, 8, minimal, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let album = match Album::pull_at(source, g4, minimal, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let readings = match pull_list(source, g5, 16, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let levels = match pull_list(source, g6, 64, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g8, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let only = match Only::read_at(buf, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let maybes = match pull_var_list(source, g9, 4, minimal, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g10, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let lone = match Lone::read_at(buf, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g11, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let first = match First::read_at(buf, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        let numbers = match pull_var_list(source, g12, 4, minimal, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g13, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let mixed = match Mixed::read_at(buf, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g14, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let records = match read_checked_list(buf, 32, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g15, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let tagged = match read_checked_list(buf, 8, minimal) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (ExamplesTypes.examples_Scene minimal) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ shape, path, «record», specs.sequence (specs.values (map (λ x. x) figures)), album, specs.sequence (specs.values (map (λ x. x) readings)), specs.sequence (specs.values (map (λ x. specs.number 2 x) levels)), specs.sequence (specs.values (map (λ x. specs.number 4 x) peaks)), only, specs.sequence (specs.values (map (λ x. x) maybes)), lone, first, specs.sequence (specs.values (map (λ x. x) numbers)), mixed, specs.sequence (specs.values (map (λ x. x) records)), specs.sequence (specs.values (map (λ x. x) tagged)), specs.sequence (specs.values (map (λ x. x) corners)), specs.sequence (specs.values (map (λ x. x) flags)) ]) ≡ r.1)) };
         Ok(Scene { shape, path, record, figures, album, readings, levels, peaks, only, maybes, lone, first, numbers, mixed, records, tagged, corners, flags })
     }
 
@@ -1594,6 +2030,24 @@ impl Scene {
         let mut plan = start(n);
         let r = self.plan_at(minimal, &mut plan);
         Ok(finish(plan, r, crate::lanes::WIDE))
+    }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, minimal: bool, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (ExamplesTypes.examples_Scene minimal) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(minimal, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize, minimal: bool) -> Result<Scene, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (ExamplesTypes.examples_Scene minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (ExamplesTypes.examples_Scene minimal) len (S-Source.rest source.old) ] }
+    {
+        Scene::source_at(source, len, minimal)
     }
 }
 

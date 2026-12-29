@@ -37,6 +37,17 @@ let root = block.message.hash_tree_root_with(&devnet)?;
 
 Cached states and reading without decoding, below, know mainnet and minimal only.
 
+Or read a struct from a stream and write it to one, without its whole encoding in memory:
+
+```rust
+use rattle_ssz::io::{FromReader, ToWriter};
+
+let block = SignedBeaconBlock::ssz_read_from(&mut FromReader::new(reader), length, false)?;
+let mut sink = ToWriter::new(writer);
+block.ssz_write_to(false, &mut sink)?;
+sink.finish()?;
+```
+
 Or check a block and read it where it lies, without decoding it:
 
 ```rust

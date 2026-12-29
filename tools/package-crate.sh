@@ -17,7 +17,7 @@ find . -name '*.rt' | while read -r f; do
 done
 cp ./*.rs "$out/src/"
 mkdir -p "$out/src/sha256"
-cp "$here/tools/crate/"{lanes,lane8,pool,glue,errors}.rs "$out/src/"
+cp "$here/tools/crate/"{lanes,lane8,pool,glue,errors,io}.rs "$out/src/"
 rm -rf "$out/client" "$out/derive"
 cp -r "$here/tools/crate/client" "$here/tools/crate/derive" "$out/"
 for d in "$out" "$out/client" "$out/derive"; do cp "$here/LICENSE" "$here/NOTICE" "$d/"; done

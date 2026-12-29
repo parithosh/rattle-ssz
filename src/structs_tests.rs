@@ -613,3 +613,67 @@ fn a_state_has_one_root_on_any_number_of_threads() {
     threaded_state!(gloas, forks::gloas_beacon_state(false), false, [21846, 87381, 5, 131073, 700000]);
     threaded_state!(gloas, forks::gloas_beacon_state(true), true, [1, 0, 85, 1, 341]);
 }
+
+use flow_toy::Pieces;
+
+/// A value through a sink and a source: the bytes of `ssz_encode`, no piece longer than `$most`, and for good, short, long and
+/// damaged bytes what `ssz_decode` says.
+macro_rules! streams {
+    ($t:ty, $value:expr, $minimal:expr, $most:expr) => {{
+        let value: $t = $value;
+        let bytes = value.ssz_encode($minimal).unwrap();
+        assert!(bytes.len() > 3 * 65536, "{} bytes go whole", bytes.len());
+        let mut sink = Pieces { seen: vec![42], longest: 0 };
+        value.ssz_write_to($minimal, &mut sink).unwrap();
+        assert_eq!(sink.seen[1..], bytes);
+        assert!(sink.longest <= $most, "a piece of {}", sink.longest);
+        let mut more = bytes.clone();
+        more.extend_from_slice(&[7; 5]);
+        let mut source = &more[..];
+        assert_eq!(<$t>::ssz_read_from(&mut source, bytes.len(), $minimal), Ok(value));
+        assert_eq!(source, [7; 5]);
+        assert!(<$t>::ssz_read_from(&mut &bytes[..bytes.len() - 1], bytes.len(), $minimal).is_err());
+        for len in [0, 3, 70000, bytes.len() - 1, bytes.len() + 1] {
+            assert_eq!(<$t>::ssz_read_from(&mut &more[..], len, $minimal).ok(), <$t>::ssz_decode(&more[..len], $minimal).ok());
+        }
+        // Damage in the header, where the offsets are, and then all over.
+        for i in 0..160 {
+            let at = if i < 120 { i * 5 } else { i * 7919 % bytes.len() };
+            let kept = more[at];
+            more[at] = if i % 3 == 0 { kept ^ 1 } else { kept.wrapping_add(4 + i as u8) };
+            let whole = <$t>::ssz_decode(&more[..bytes.len()], $minimal).ok();
+            assert_eq!(<$t>::ssz_read_from(&mut &more[..], bytes.len(), $minimal).ok(), whole, "byte {}", at);
+            more[at] = kept;
+        }
+    }};
+}
+
+#[test]
+fn structs_stream_as_they_encode() {
+    for minimal in [false, true] {
+        let mut block = busy_block(minimal);
+        let deposit = block.message.body.deposits[0].clone();
+        block.message.body.deposits = vec![deposit; 16];
+        block.message.body.execution_payload.transactions = (0..900).map(|i| Transaction(vec![i as u8; i % 700])).collect();
+        streams!(SignedBeaconBlock, block, minimal, 65536 + 1240);
+        let (_, mut envelope) = gloas_block_and_envelope(minimal);
+        envelope.message.payload.transactions = (0..40).map(|i| ProgressiveBytes(vec![i as u8; 50 + 160 * i * i])).collect();
+        streams!(gloas::SignedExecutionPayloadEnvelope, envelope, minimal, 65536 + 50 + 160 * 39 * 39);
+    }
+    let schema = deneb::state(true);
+    let mut state = structs::deneb::BeaconState::ssz_decode(&schema.encode(&schema.default_value().unwrap()).unwrap(), true).unwrap();
+    state.validators = (0..2000u64).map(|i| structs::deneb::Validator {
+        pubkey: [i as u8; 48], withdrawal_credentials: [1; 32], effective_balance: i, slashed: i % 2 == 0,
+        activation_eligibility_epoch: 1, activation_epoch: 2, exit_epoch: i, withdrawable_epoch: u64::MAX,
+    }).collect();
+    state.balances = (0..2000).collect();
+    state.inactivity_scores = (0..1999).collect();
+    state.previous_epoch_participation = (0..2000).map(|i| i as u8).collect();
+    let mut broken = state.clone();
+    streams!(structs::deneb::BeaconState, state, true, 2 * 65536);
+    // A value without an encoding leaves the sink alone.
+    broken.randao_mixes.pop();
+    let mut sink = Pieces { seen: vec![42], longest: 0 };
+    assert!(broken.ssz_write_to(true, &mut sink).is_err());
+    assert_eq!((sink.seen, sink.longest), (vec![42], 0));
+}

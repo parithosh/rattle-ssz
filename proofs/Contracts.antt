@@ -4,13 +4,15 @@ from RattleGenerated.Prelude use ThisTarget
 mod Contracts ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 use Rattle.ssz.crate.needs as needs
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌≤◌
 from std.List use List, ◌++◌, []
-from std.Path use ◌≡◌
-from std.Bool use false
-from native.List use length
+from std.Path use ◌≡◌, ◌∙◌, sym
+from std.Bool use Bool, false
+from native.List use length, take, drop
 from RattleGenerated.Prelude use Result, Ok, Err
-from Rattle.ssz.specs use Schema, Value, write_value, read_value, build_tree, root, Schedule, Id, Builds, Sound
+from Rattle.ssz.specs use Schema, Value, write_value, read_value, build_tree, root, Schedule, Id, Builds, Sound, Valid, progressive_of
+from Rattle.ssz.specs.Flow use progressive_read
+from Rattle.ssz.specs.Flow use Pulled, Refused
 
 abbrev pub Encodes : {E : Type 0} → Schema → Value → Result (List ℕ) E → Type 0
 Encodes s v r = let w = write_value s v in elim r [ Ok b ↦ w.0 × (b ≡ w.1) | Err e ↦ (w.0 → ⊥) ]
@@ -42,3 +44,19 @@ RootsTo s v result = elim result [ Ok r ↦ r ≡ root (build_tree s v false [])
 
 abbrev pub Planned : Schema → Value → Schedule → Schedule → Id → Type 0
 Planned s v old new i = Builds old new i (root (build_tree s v false []))
+
+abbrev pub Pulls : {E : Type 0} → Schema → ℕ → List ℕ → List ℕ → Result Value E → Type 0
+Pulls s n old new r = elim r [ Ok v ↦ Pulled s n old new v | Err e ↦ Refused s n old ]
+
+-- A read of the next `n` bytes, then of the value that they are.
+pub pulls_whole : {E : Type 0} (s : Schema) (n : ℕ) (old new b : List ℕ) (r : Result Value E) → n ≤ length old → b ≡ take n old → new ≡ drop n old →
+    Decodes s b r → Pulls s n old new r
+pulls_whole s n old new b (Ok v) long part rest d = (long, rest, rw part at d)
+pulls_whole s n old new b (Err e) long part rest d = λ l. rw part at d
+
+-- A progressive container reads what the container inside it reads.
+pub pulls_progressive : {E : Type 0} (s : Schema) (m : List Bool) → Valid (progressive_of s m) → (n : ℕ) (old new : List ℕ) (r : Result Value E) →
+    Pulls s n old new r → Pulls (progressive_of s m) n old new r
+pulls_progressive s m valid n old new (Ok v) p =
+    let q = progressive_read s m (take n old) in (p.0, p.1, (q.2 valid p.2.0, p.2.1 ∙ sym q.0))
+pulls_progressive s m valid n old new (Err e) p = λ long ok. p long ((progressive_read s m (take n old)).1 ok)

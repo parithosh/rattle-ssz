@@ -106,6 +106,11 @@ def over():
 NUMBERS = '(P-Sizes.numbers preset)'
 
 
+def over_with(more):
+    """`over`, with one more type parameter."""
+    return f'<P: Sizes, {more}>' if over() else f'<{more}>'
+
+
 def at_known():
     return 'generics.P-Sizes.numbers known.args.preset' if WITH else 'known.args.minimal'
 
@@ -935,6 +940,91 @@ def read_call(s, x):
     return f'{s[1]}::read_at({x}, {arg()})', 'read_at'
 
 
+def in_pieces(s):
+    """How a variable part goes through a stream: 'list' or 'var_list' item by item, 'at' field by field, or None for whole."""
+    field = inside(s)
+    k = kind(field)
+    if k in LISTS and field[1] != ('uint', 1):
+        return 'list'
+    if k in ('txs', 'ptxs', 'list_var'):
+        return 'var_list'
+    if k == 'checked' and SCHEMAS[field[1]][0] in ('container', 'pcontainer'):
+        return 'at'
+    return None
+
+
+def stream_call(s, f):
+    """`write_call` for a part that goes to the sink in pieces, or None."""
+    how, field = in_pieces(s), inside(s)
+    if how is None:
+        return None
+    if how == 'at':
+        return f'self.{f}.stream_at({arg()}, out, sink)', 'stream_at', False, False
+    on = f', {ref()}' if how == 'var_list' else ''
+    call = f'stream_{how}(&self.{f}, {num_rt(field[2])}{on}, out, sink)', f'stream_{how}', True, False
+    return progressive(call) if s[0] == 'prog' else call
+
+
+def pull_call(s, n, lim):
+    """The call that reads a variable part of `n` bytes from the source in pieces, or None: (code, callee)."""
+    how, field = in_pieces(s), inside(s)
+    if how is None:
+        return None
+    if how == 'at':
+        return f'{field[1]}::pull_at(source, {n}, {arg()}, buf)', 'pull_at'
+    on = f', {ref()}' if how == 'var_list' else ''
+    call = f'pull_{how}(source, {n}, {lim}{on}, buf)', f'pull_{how}'
+    return progressive(call) if s[0] == 'prog' else call
+
+
+def sink_method(S):
+    """`sink_at` of a type that `stream_at` writes, at schema `S`."""
+    return f'''    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at{over_with("S: Sink")}(&self, {param()}, sink: &mut S) -> Result<(), Error>
+        ensures {{ let w = specs.write_value ({S}) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }}
+    {{
+        let n = match self.size_at({arg()}) {{ Ok(n) => n, Err(e) => return Err(e) }};
+        let mut out = Vec::with_capacity(if n < HOLD {{ n }} else {{ HOLD }});
+        self.stream_at({arg()}, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }}
+'''
+
+
+def sink_proof(p, T):
+    """The proof of `sink_at`, for the type of the prefix `p` with schema `T`."""
+    return f'''pub {p}-sink_at-returns {{𝓁}} : needs.{p}-sink_at-returns-goal {{𝓁}}
+{p}-sink_at-returns generics known =
+    let m = {at_known()} in let e = rw known.in-Ok.is at known.size_at.ensures.value in let w = (write_value ({T}) known.args.self.now).1 in
+    let k = generics.S-Sink.seen known.args.sink.old in
+    (e.0, known.flush.ensures.value.0 ∙ known.stream_at.ensures.value ∙ ap (λ o. (k ++ o) ++ w) known.with_capacity-out.ensures.value ∙ ap (λ o. o ++ w) (append-nil k))
+'''
+
+
+def pull_promise(S):
+    return (f'        ensures {{ elim result [ Ok v ↦ Flow.Pulled ({S}) len (S-Source.rest source.old) (S-Source.rest source.new) v '
+            f'| Err e ↦ Flow.Refused ({S}) len (S-Source.rest source.old) ] }}\n    {{')
+
+
+def source_method(name, S):
+    """`source_at` of a type that `pull_at` reads, at schema `S`."""
+    return f'''    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at{over_with("S: Source")}(source: &mut S, len: usize, {param()}) -> Result<{name}, Error>
+{pull_promise(S)}
+        let mut buf = Vec::new();
+        {name}::pull_at(source, len, {arg()}, &mut buf)
+    }}
+'''
+
+
+def streams(name):
+    """Whether a type goes to a sink and from a source in parts: a container with variable parts."""
+    return SCHEMAS[name][0] in ('container', 'pcontainer') and width(('struct', name)) is None
+
+
 def root_call(s, f):
     """(code, callee base, returns a Result, takes a slice)."""
     k = kind(s)
@@ -1112,6 +1202,30 @@ def good_counts():
     return out
 
 
+def stream_methods(name, S, param_, x, with_=''):
+    """The public methods that a type with variable parts has for sinks and sources, at the preset `x`."""
+    P = f', {param_}' if param_ else ''
+    about = ' The preset says how long its vectors and lists may be.' if with_ else ''
+    return f"""
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.{about}
+    #[total]
+    pub fn ssz_write_to{with_}<S: Sink>(&self{P}, sink: &mut S) -> Result<(), Error>
+        ensures {{ let w = specs.write_value ({S}) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }}
+    {{
+        self.sink_at({x}, sink)
+    }}
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from{with_}<S: Source>(source: &mut S, len: usize{P}) -> Result<{name}, Error>
+{pull_promise(S)}
+        {name}::source_at(source, len, {x})
+    }}
+"""
+
+
 def codec_methods(name, S, param_, call, with_=''):
     """The public methods of a type that may refuse: the contract at schema `S`, and the bodies that `call` gives."""
     P = f', {param_}' if param_ else ''
@@ -1161,19 +1275,27 @@ def public_codec(name, root_, threaded):
     pre = known_varies(name)
     if not WITH:
         text = codec_methods(name, f'{schema} {"minimal" if pre else "false"}', 'minimal: bool' if pre else '', bodies('minimal' if pre else 'false'))
+        if streams(name):
+            text += stream_methods(name, f'{schema} {"minimal" if pre else "false"}', 'minimal: bool' if pre else '', 'minimal' if pre else 'false')
         return text + (threaded_root(name, f'{schema} minimal', 'minimal', 'minimal: bool') if threaded else ''), ''
     if not varies:
-        return codec_methods(name, f'{schema} false', '', bodies('Known(false)')), ''
+        return codec_methods(name, f'{schema} false', '', bodies('Known(false)')) + (stream_methods(name, f'{schema} false', '', 'Known(false)') if streams(name) else ''), ''
     k = 'Known(minimal)' if pre else 'Known(false)'
     # Each method's body is once, over any `Sizes`: `minimal` takes it at `Known`, and `_with` at a `Preset`.
     calls = lambda x: {'encode': f'        self.encode_at({x})\n', 'append': f'        self.append_at({x}, out)\n',
                        'decode': f'        {name}::read_at(bytes, {x})\n', 'root': f'        self.hash_at({x})\n'}.get
     text = codec_methods(name, f'{schema} {"minimal" if pre else "false"}', 'minimal: bool' if pre else '', calls(k))
+    if streams(name):
+        text += stream_methods(name, f'{schema} {"minimal" if pre else "false"}', 'minimal: bool' if pre else '', k)
     methods = [('ssz_encode', 'encode_at', 'encode'), ('ssz_append', 'append_at', 'append'), ('ssz_decode', 'read_at', 'decode'), ('hash_tree_root', 'hash_at', 'root')]
+    if streams(name):
+        methods += [('ssz_write_to', 'sink_at', 'sink'), ('ssz_read_from', 'source_at', 'source')]
     if threaded:
         text += threaded_root(name, f'{schema} minimal', 'minimal', 'minimal: bool', f'        self.threads_at({k}, threads)\n')
         methods.append(('hash_tree_root_threads', 'threads_at', 'root'))
     text += '\n' + codec_methods(name, schema_at(name, True, 'preset.now'), 'preset: &Preset', calls('preset'), '_with')
+    if streams(name):
+        text += stream_methods(name, schema_at(name, True, 'preset.now'), 'preset: &Preset', 'preset', '_with')
     if threaded:
         text += threaded_root(name, schema_at(name, True, 'preset.now'), 'preset', 'preset: &Preset', '        self.threads_at(preset, threads)\n', '_with')
     inner = codec_methods(name, schema_at(name, True), 'preset: P', bodies('preset'))
@@ -1239,6 +1361,8 @@ CONTRACTS = {
     'decode': 'Decodes s known.args.bytes.now', 'root': 'Roots s known.args.self.now', 'size_at': 'Sizes s known.args.self.now',
     'read_at': 'Decodes s known.args.bytes.now', 'root_at': 'RootsTo s known.args.self.now',
     'hash_tree_root': 'Roots s known.args.self.now',
+    'sink': 'Appends s known.args.self.now (generics.S-Sink.seen known.args.sink.old) (generics.S-Sink.seen known.args.sink.new)',
+    'source': 'Pulls s known.args.len (generics.S-Source.rest known.args.source.old) (generics.S-Source.rest known.args.source.new)',
 }
 
 
@@ -1256,7 +1380,8 @@ def passed(q, name, method, callee, contract, minimal='known.args.minimal'):
         says = 'P.Planned s known.args.self.now known.args.plan.old known.args.plan.new known.plan_at.result'
     else:
         says = f'P.{CONTRACTS[contract]} known.{callee}.result'
-    return (f'pub {q}-{method}-returns {{𝓁}} : needs.{q}-{method}-returns-goal {{𝓁}}\n{q}-{method}-returns known =\n'
+    gen = ' generics' if contract in ('sink', 'source') else ''
+    return (f'pub {q}-{method}-returns {{𝓁}} : needs.{q}-{method}-returns-goal {{𝓁}}\n{q}-{method}-returns{gen} known =\n'
             f'    subst (λ s. {says}) {same_schema(name, minimal)} {e}\n')
 
 
@@ -1455,59 +1580,87 @@ def checked_type(name, variable_item, fixed_item=False):
         hpick = zn.call(picks_in(prev)[0])
     rt.append(f'        Ok({prev})\n    }}\n')
 
-    # write
-    wn = Names()
-    rt.append(f'    #[total]\n    pub(crate) fn write_at{over()}(&self, {P}, out: &mut Vec<u8>)\n'
-              f'        requires {{ (specs.write_value ({S}) self.now).0 }}\n'
-              f'        ensures {{ out.new ≡ out.old ++ (specs.write_value ({S}) self.now).1 }}\n    {{')
-    wfacts = []    # (kind, known name, field index)
-    offs = []      # per pointer j: the known facts that give its offset
-    run = []       # offsets that stand next to each other, to append at once
-
-    def flush():
-        if run:
-            rt.append(f'        crate::append_offsets(out, &[{", ".join(f"crate::encode_uint32({o})" for o in run)}]);')
-            wfacts.append(('append', wn.call('append_offsets'), None))
-            run.clear()
-    if WITH:
-        rt.append('        preset.good();')
-    for i, (f, s) in enumerate(zip(names, fields)):
-        if ws[i] is None:
-            j = ptrs.index(i)
-            if j == 0:
-                if steady:
-                    run.append(num_rt(head))
-                    enc = wn.call('encode_uint32')
-                    offs.append(('const', enc))
-                else:
-                    pk = f'{picks_in(num_rt(head))[0]}-o0'
-                    rt.append(f'        let o0 = {num_rt(head)};')
-                    run.append('o0 as u32')
-                    enc = wn.call('encode_uint32')
-                    offs.append(('pick', enc, pk))
-            else:
-                q = ptrs[j - 1]
-                c = size_call(fields[q], names[q], None)
-                spk = []
-                for x in picks_in(c[0]):
-                    spk.append(wn.call(x))
-                    wfacts.append(('pick', spk[-1], q))
-                sc = wn.call(c[1])
-                sd = wn.call('deref') if c[2] else None
-                okn, errn = wn.ok(c[1])
-                mn = wn.call('match-' + c[1])
-                rt.append(f'        let s{j} = match {c[0]} {{ Ok(n) => n, Err(_) => 0 }};')
-                prevo = 'o0' if j == 1 and not steady else (num_rt(head) if j == 1 else f'o{j - 1}')
-                ad = wn.call('add')
-                aokn, aerrn = wn.ok('add')
-                amn = wn.call('match-add')
-                rt.append(f'        let o{j} = match crate::add({prevo}, s{j}) {{ Ok(t) => t, Err(_) => 0 }};')
-                run.append(f'o{j} as u32')
-                enc = wn.call('encode_uint32')
-                offs.append(('add', enc, q, sc, okn, errn, mn, ad, aokn, aerrn, amn, j, sd, spk))
+    # write: `write_at` into a buffer, and `stream_at` through one to a sink
+    def write_code(stream):
+        wn = Names()
+        if stream:
+            both = lambda t: f'S-Sink.seen sink.{t} ++ out.{t}'
+            rt.append(f'    /// `write_at`, with the buffer handed to the sink whenever it is full.\n'
+                      f'    #[total]\n    pub(crate) fn stream_at{over_with("S: Sink")}(&self, {P}, out: &mut Vec<u8>, sink: &mut S)\n'
+                      f'        requires {{ (specs.write_value ({S}) self.now).0 }}\n'
+                      f'        ensures {{ {both("new")} ≡ ({both("old")}) ++ (specs.write_value ({S}) self.now).1 }}\n    {{')
         else:
-            flush()
-            c = write_call(s, f)
+            rt.append(f'    #[total]\n    pub(crate) fn write_at{over()}(&self, {P}, out: &mut Vec<u8>)\n'
+                      f'        requires {{ (specs.write_value ({S}) self.now).0 }}\n'
+                      f'        ensures {{ out.new ≡ out.old ++ (specs.write_value ({S}) self.now).1 }}\n    {{')
+        wfacts = []    # (kind, known name, field index)
+        offs = []      # per pointer j: the known facts that give its offset
+        run = []       # offsets that stand next to each other, to append at once
+        held_ = ['known.args.out.old']   # what the buffer holds
+        steps_ = []    # stream_at: each write of the header, the fields it writes, and what the buffer holds after it
+
+        def flush():
+            if run:
+                rt.append(f'        crate::append_offsets(out, &[{", ".join(f"crate::encode_uint32({o})" for o in run)}]);')
+                wfacts.append(('append', wn.call('append_offsets'), None))
+                held_[0] = f'known.{wn.call("borrow-append_offsets")}.new'
+                steps_.append((wfacts[-1][1], [], ptrs[len(offs) - len(run):len(offs)], held_[0]))
+                run.clear()
+        if WITH:
+            rt.append('        preset.good();')
+        for i, (f, s) in enumerate(zip(names, fields)):
+            if ws[i] is None:
+                j = ptrs.index(i)
+                if j == 0:
+                    if steady:
+                        run.append(num_rt(head))
+                        enc = wn.call('encode_uint32')
+                        offs.append(('const', enc))
+                    else:
+                        pk = f'{picks_in(num_rt(head))[0]}-o0'
+                        rt.append(f'        let o0 = {num_rt(head)};')
+                        run.append('o0 as u32')
+                        enc = wn.call('encode_uint32')
+                        offs.append(('pick', enc, pk))
+                else:
+                    q = ptrs[j - 1]
+                    c = size_call(fields[q], names[q], None)
+                    spk = []
+                    for x in picks_in(c[0]):
+                        spk.append(wn.call(x))
+                        wfacts.append(('pick', spk[-1], q))
+                    sc = wn.call(c[1])
+                    sd = wn.call('deref') if c[2] else None
+                    okn, errn = wn.ok(c[1])
+                    mn = wn.call('match-' + c[1])
+                    rt.append(f'        let s{j} = match {c[0]} {{ Ok(n) => n, Err(_) => 0 }};')
+                    prevo = 'o0' if j == 1 and not steady else (num_rt(head) if j == 1 else f'o{j - 1}')
+                    ad = wn.call('add')
+                    aokn, aerrn = wn.ok('add')
+                    amn = wn.call('match-add')
+                    rt.append(f'        let o{j} = match crate::add({prevo}, s{j}) {{ Ok(t) => t, Err(_) => 0 }};')
+                    run.append(f'o{j} as u32')
+                    enc = wn.call('encode_uint32')
+                    offs.append(('add', enc, q, sc, okn, errn, mn, ad, aokn, aerrn, amn, j, sd, spk))
+            else:
+                flush()
+                c = write_call(s, f)
+                ex = []
+                for x in picks_in(c[0]):
+                    ex.append(wn.call(x))
+                    wfacts.append(('pick', ex[-1], i))
+                if c[2]:
+                    ex.append(wn.call('deref'))
+                    wfacts.append(('deref', ex[-1], i))
+                wfacts.append(('fixed' if c[3] else 'write', wn.call(c[1]), i, ex))
+                held_[0] = f'known.{wn.call("borrow-" + c[1])}.new'
+                steps_.append((wfacts[-1][1], ex, [i], held_[0]))
+                rt.append(f'        {c[0]};')
+        flush()
+        went = 'known.args.sink.old'
+        tail_ = []     # stream_at: each variable part, and what the buffer and the sink hold before and after it
+        for i in ptrs:
+            c = (stream_call(fields[i], names[i]) if stream else None) or write_call(fields[i], names[i])
             ex = []
             for x in picks_in(c[0]):
                 ex.append(wn.call(x))
@@ -1517,19 +1670,27 @@ def checked_type(name, variable_item, fixed_item=False):
                 wfacts.append(('deref', ex[-1], i))
             wfacts.append(('fixed' if c[3] else 'write', wn.call(c[1]), i, ex))
             rt.append(f'        {c[0]};')
-    flush()
-    for i in ptrs:
-        c = write_call(fields[i], names[i])
-        ex = []
-        for x in picks_in(c[0]):
-            ex.append(wn.call(x))
-            wfacts.append(('pick', ex[-1], i))
-        if c[2]:
-            ex.append(wn.call('deref'))
-            wfacts.append(('deref', ex[-1], i))
-        wfacts.append(('fixed' if c[3] else 'write', wn.call(c[1]), i, ex))
-        rt.append(f'        {c[0]};')
-    rt.append('    }\n')
+            if stream:
+                name_, before = wfacts[-1][1], (held_[0], went)
+                call_ = 'borrow-' + c[1]
+                if 'sink' in c[0]:
+                    went, held_[0] = (f'known.{wn.call(call_)}.new' for _ in range(2))
+                    tail_.append((i, name_, ex, before, None, None, (held_[0], went)))
+                else:
+                    rt.append('        spill(out, sink);')
+                    mid = f'known.{wn.call(call_)}.new'
+                    went, held_[0] = (f'known.{wn.call("borrow-spill")}.new' for _ in range(2))
+                    tail_.append((i, name_, ex, before, mid, wn.call('spill'), (held_[0], went)))
+        if stream:
+            tail_[-1] = (*tail_[-1][:-1], ('known.args.out.new', 'known.args.sink.new'))
+        rt.append('    }\n')
+        return wfacts, offs, (steps_, tail_)
+    wfacts, offs, _ = write_code(False)
+    STREAMED = not CACHED and ptrs
+    if STREAMED:
+        sfacts_, soffs, tails_ = write_code(True)
+        if not direct:
+            rt.append(sink_method(S))
 
     # read
     dn = Names()
@@ -1577,6 +1738,81 @@ def checked_type(name, variable_item, fixed_item=False):
     vmods = ', '.join(cmodel(s, an(f)) for f, s in zip(names, fields))
     rt.append(f'        prove! {{ let r = specs.read_value ({S}) bytes.now in r.0 × (specs.sequence (specs.values [ {vmods} ]) ≡ r.1) }};')
     rt.append(f'        Ok({name} {{ {", ".join(names)} }})\n    }}\n')
+
+    # pull_at: `read_at`, with the bytes from a source, one part after another
+    if STREAMED:
+        ln = Names()
+        wf = [i for i in range(n) if ws[i] is not None]
+        PE = pull_promise(S)
+        if not direct:
+            rt.append(source_method(name, S))
+        rt.append(f'''    #[total]
+    pub(crate) fn pull_at{over_with("S: Source")}(source: &mut S, len: usize, {P}, buf: &mut Vec<u8>) -> Result<{name}, Error>
+{PE}
+        if len > HOLD {{ return {name}::pull_parts_{'fields' if direct else 'at'}(source, len, {X}, buf); }}
+        match piece(source, len, buf) {{ Ok(_) => {{}} Err(e) => return Err(e) }}
+        {name}::read_{'fields' if direct else 'at'}(buf, {X})
+    }}
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at{over_with("S: Source")}(source: &mut S, len: usize, {P}, buf: &mut Vec<u8>) -> Result<{name}, Error>
+{PE}''')
+        if WITH:
+            rt.append('        preset.good();')
+        rt.append('        if len > u32::MAX as usize { return Err(Error::Overflow); }')
+        ht = num_rt(head, f'{F}_{snake(name)}_head')
+        lpick = None
+        if picks_in(ht):
+            lpick = f'{picks_in(ht)[0]}-head'
+            rt.append(f'        let head = {ht};')
+            ht = 'head'
+        rt.append(f'        if len < {ht} {{ return Err(Error::Length); }}')
+        rt.append(f'        match piece(source, {ht}, buf) {{ Ok(_) => {{}} Err(e) => return Err(e) }}')
+        ln.ok('piece')
+        lfronts = []
+        for i, w in enumerate(ws):
+            src, nxt = 'buf' if i == 0 else 'h', '_' if i == n - 1 else 'h'
+            lfronts.append([ln.call(x) for x in picks_in(num_rt(w))] if w is not None else [])
+            rt.append(f'        let (o{i}, {nxt}) = crate::front_offset({src});' if w is None else f'        let (x{i}, {nxt}) = crate::front({src}, {num_rt(w)});')
+        rt.append(f'        let [{", ".join(f"g{i}" for i in ptrs)}] = match gaps(len, {ht}, [{", ".join(f"o{i}" for i in ptrs)}]) {{ Ok(p) => p, Err(e) => return Err(e) }};')
+        ln.ok('gaps')
+        ln.call('deref')
+        ln.call('piece')
+        ln.call('borrow-piece')
+        ln.call('borrow-piece')
+        lreads = {}   # field: what its read is called, and for a part taken whole what that is called
+        rt.extend(f'        let lim{i} = {lims[i][0]};' for i in wf + ptrs if i in lims)
+        # Where each part at an offset starts, in the source behind the header.
+        behind = ['(S-Source.rest source.old)']
+        for i in ptrs[:-1]:
+            behind.append(f'(drop g{i} {behind[-1]})')
+        part_of = {i: f'(take g{i} {behind[j]})' for j, i in enumerate(ptrs)}
+        fits_claim = ' × '.join(f'(g{i} ≤ length {behind[j]})' for j, i in enumerate(ptrs))
+        rt.append(f'        prove! {{ (drop g{ptrs[-1]} {behind[-1]} ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value ({S}) (take len (S-Source.rest args.source.old))).0 → {fits_claim} × '
+                  + ' × '.join(f"(specs.read_value ({rs_(i)}) {part_of.get(i, f'x{i}.now')}).0" for i in range(n)) + ') };')
+        for i in wf + ptrs:
+            f, s = names[i], fields[i]
+            lim = f'lim{i}' if i in lims else ''
+            picks = [f'{lims[i][2]}-lim{i}'] if i in lims else []
+            c = pull_call(s, f'g{i}', lim or (num_rt(inside(s)[2]) if inside(s)[0] == 'list_of' else '')) if ws[i] is None else None
+            whole = None
+            if c is None:
+                if ws[i] is None:
+                    pn_ = ln.call('piece')
+                    whole = (pn_, ln.call('borrow-piece'), ln.call('borrow-piece'), *ln.ok('piece'), ln.matches, ln.call('deref'))
+                    rt.append(f'        match piece(source, g{i}, buf) {{ Ok(_) => {{}} Err(e) => return Err(e) }}')
+                c = read_call(s, f'x{i}' if ws[i] is not None else 'buf')
+                if i in lims:
+                    c = (c[0].replace(lims[i][0], f'lim{i}'), *c[1:])
+                bor = None
+            else:
+                bor = [f'known.{ln.call("borrow-" + c[1])}.new' for _ in range(2)]
+            cn = ln.call(c[1])
+            lreads[i] = (cn, *ln.ok(c[1]), picks, ln.matches, whole, bor)
+            rt.append(f'        let {f} = match {c[0]} {{ Ok(v) => v, Err(e) => return Err(e) }};')
+        rt.append(f'        prove! {{ (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value ({S}) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ {vmods} ]) ≡ r.1)) }};')
+        rt.append(f'        Ok({name} {{ {", ".join(names)} }})\n    }}\n')
 
     # root: only what a list, a vector or a union holds needs one; the public root starts its own plan
     if (variable_item or fixed_item or SM not in ('specs.', 'Forks.')) and not direct and not CACHED:
@@ -1791,42 +2027,95 @@ def checked_type(name, variable_item, fixed_item=False):
     for i in range(n):
         upos[i] = k
         k += 2 if W[i] is not None else 1
-    lines = [f'pub {p}-write_at-returns {{𝓁}} : needs.{p}-write_at-returns-goal {{𝓁}}\n{p}-write_at-returns known =',
-             '    let s = known.fields_of-self in @M@',
-             f'    let u = {L}_unwrite {MG} {mv} (rw s.is at known.requires) in',
-             f'    let w = {L}_write {MG} {mv} {" ".join(f"u.{k}" for k in range(nu))} in']
-    facts = ['w.1', 'append_assoc']
-    hp = None
-    for o in offs:
-        if o[0] == 'const':
-            facts.append(f'known.{o[1]}.ensures.value')
-        elif o[0] == 'pick':
-            hp = f'known.{o[2]}.ensures.value'
-            lines.append(f'    let below0 : known.{o[2]}.result < 2 ^ 32 = grind ({hp}, u.{nu - 1}) in')
-            lines.append(f'    let enc0 = rw (mod-eq_of_lt below0, {hp}) at known.{o[1]}.ensures.value in')
-            facts.append('enc0')
+    def write_proofs(fn, wfacts, offs, tails=None):
+        gen = ' generics' if fn == 'stream_at' else ''
+        lines = [f'pub {p}-{fn}-returns {{𝓁}} : needs.{p}-{fn}-returns-goal {{𝓁}}\n{p}-{fn}-returns{gen} known =',
+                 '    let s = known.fields_of-self in @M@',
+                 f'    let u = {L}_unwrite {MG} {mv} (rw s.is at known.requires) in',
+                 f'    let w = {L}_write {MG} {mv} {" ".join(f"u.{k}" for k in range(nu))} in']
+        facts = ['w.1', 'append_assoc']
+        hp = None
+        for o in offs:
+            if o[0] == 'const':
+                facts.append(f'known.{o[1]}.ensures.value')
+            elif o[0] == 'pick':
+                hp = f'known.{o[2]}.ensures.value'
+                lines.append(f'    let below0 : known.{o[2]}.result < 2 ^ 32 = grind ({hp}, u.{nu - 1}) in')
+                lines.append(f'    let enc0 = rw (mod-eq_of_lt below0, {hp}) at known.{o[1]}.ensures.value in')
+                facts.append('enc0')
+            else:
+                _, enc, q, sc, okn, errn, mn, ad, aokn, aerrn, amn, j, sd, spk = o
+                sdf = ''.join(f', known.{x}.ensures.value' for x in ([sd] if sd else []) + spk)
+                closed = plus([H] + [f'length {wp(r)}.1' for r in ptrs[:j]])
+                prev = 'known.' + offs[j - 1][10] + f'.o{j - 1}' if j > 1 else (f'known.{offs[0][2]}.result' if offs[0][0] == 'pick' else H)
+                prevfact = f'off{j - 1}' if j > 1 else (hp if hp else 'refl')
+                lines.append(f'    let size{j} : known.{mn}.s{j} ≡ length {wp(q)}.1 = elim known.{mn}.branch [\n'
+                             f'        inl way ↦ grind (way.s{j}-is, (rw way.{okn}.is at known.{sc}.ensures.value).1{sdf})\n'
+                             f'      | inr way ↦ absurd ((rw way.{errn}.is at known.{sc}.ensures.value) (grind (u.{upos[q]}{sdf}))) ] in')
+                lines.append(f'    let off{j} : known.{amn}.o{j} ≡ {closed} = elim known.{amn}.branch [\n'
+                             f'        inl way ↦ grind (way.o{j}-is, (rw way.{aokn}.is at known.{ad}.ensures.value).0, size{j}, {prevfact})\n'
+                             f'      | inr way ↦ absurd (grind ((rw way.{aerrn}.is at known.{ad}.ensures.value).1, size{j}, {prevfact}, u.{nu - 1})) ] in')
+                lines.append(f'    let below{j} : known.{amn}.o{j} < 2 ^ 32 = grind (off{j}, u.{nu - 1}) in')
+                lines.append(f'    let enc{j} = rw (mod-eq_of_lt below{j}, off{j}) at known.{enc}.ensures.value in')
+                facts.append(f'enc{j}')
+        for kd, nm, i, *_ in wfacts:
+            if kd == 'fixed':
+                facts.append(f'known.{nm}.ensures.value.1')
+            else:
+                facts.append(f'known.{nm}.ensures.value')
+        if tails:
+            # One write after another: the wire's pieces `a`, and `z`, what is still to come after each.
+            K, T0 = 'generics.S-Sink.seen', '(generics.S-Sink.seen known.args.sink.old ++ known.args.out.old)'
+            closed = lambda j: plus([H] + [f'length {wp(r_)}.1' for r_ in ptrs[:j]])
+            pieces = [f'little_endian 4 ({closed(ptrs.index(i))})' if ws[i] is None else f'{wp(i)}.1' for i in range(n)] + [f'{wp(i)}.1' for i in ptrs]
+            m_ = len(pieces)
+            lines.append(f'    let wire = (write_value ({T}) (sequence (values [ {", ".join(fm(i) for i in range(n))} ]))).1 in')
+            wire = 'wire'
+            lines += [f'    let a{j} = {x} in' for j, x in enumerate(pieces)]
+            lines += [f'    let z{j} = {f"a{j} ++ z{j + 1}" if j < m_ - 1 else f"a{j}"} in' for j in reversed(range(m_))]
+            off_facts = {i: ('enc%d' % j if f'enc{j}' in facts else f'known.{offs[j][1]}.ensures.value') for j, i in enumerate(ptrs)}
+            now, at_ = 'known.args.out.old', 0
+            chain_ = f'ap (λ o. known.args.out.old ++ o) (sym w.1)'
+            for k, (nm, ex, group, to) in enumerate(tails[0]):
+                fx = ', '.join([f'known.{nm}.ensures.value' + ('' if ws[group[0]] is None or kind(fields[group[0]]) != 'fixed' else '.1')] + [f'known.{x}.ensures.value' for x in ex] + [off_facts[i] for i in group if ws[i] is None])
+                some_ = [f'a{at_ + g}' for g in range(len(group))]
+                block = ' ++ ('.join(some_) + ')' * (len(some_) - 1)
+                lines.append(f'    let q{k} : {to} ≡ {now} ++ ({block}) = grind only ({fx}) in')
+                def regroup(gs, o, z):
+                    """`(o ++ (g0 ++ (g1 ++ …))) ++ z ≡ o ++ (g0 ++ (g1 ++ (… ++ z)))`"""
+                    inside_ = ' ++ ('.join(gs) + ')' * (len(gs) - 1)
+                    first = f'append_assoc {o} ({inside_}) {z}'
+                    return f'({first})' if len(gs) == 1 else f'({first} ∙ ap (λ o. {o} ++ o) {regroup(gs[1:], gs[0], z)})'
+                at_ += len(group)
+                lines.append(f'    let h{k + 1} : {to} ++ z{at_} ≡ known.args.out.old ++ {wire} = ap (λ o. o ++ z{at_}) q{k} ∙ {regroup(some_, now, f"z{at_}")} ∙ {f"h{k}" if k else chain_} in')
+                now = to
+            both = lambda at: f'({K} {at[1]} ++ {at[0]})'
+            first = tails[1][0][3]
+            lines.append(f'    let j0 : {both(first)} ++ z{n} ≡ {T0} ++ {wire} = append_assoc ({K} known.args.sink.old) {first[0]} z{n} ∙ ap (λ o. {K} known.args.sink.old ++ o) h{len(tails[0])} ∙ sym (append_assoc ({K} known.args.sink.old) known.args.out.old {wire}) in')
+            for k, (i, nm, ex, at, mid, sp_, to) in enumerate(tails[1]):
+                fx, j = ', '.join(f'known.{x}.ensures.value' for x in [nm, *ex]), n + k
+                if mid is None:
+                    lines.append(f'    let t{k} : {both(to)} ≡ {both(at)} ++ a{j} = grind only ({fx}) in')
+                else:
+                    lines.append(f'    let p{k} : {mid} ≡ {at[0]} ++ a{j} = grind only ({fx}) in')
+                    lines.append(f'    let t{k} : {both(to)} ≡ {both(at)} ++ a{j} = known.{sp_}.ensures.value ∙ ap (λ o. {K} {at[1]} ++ o) p{k} ∙ sym (append_assoc ({K} {at[1]}) {at[0]} a{j}) in')
+                if j < m_ - 1:
+                    lines.append(f'    let j{k + 1} : {both(to)} ++ z{j + 1} ≡ {T0} ++ {wire} = ap (λ t. t ++ z{j + 1}) t{k} ∙ append_assoc {both(at)} a{j} z{j + 1} ∙ j{k} in')
+            lines.append(f'    rw (s.is) (t{len(ptrs) - 1} ∙ j{len(ptrs) - 1})')
         else:
-            _, enc, q, sc, okn, errn, mn, ad, aokn, aerrn, amn, j, sd, spk = o
-            sdf = ''.join(f', known.{x}.ensures.value' for x in ([sd] if sd else []) + spk)
-            closed = plus([H] + [f'length {wp(r)}.1' for r in ptrs[:j]])
-            prev = 'known.' + offs[j - 1][10] + f'.o{j - 1}' if j > 1 else (f'known.{offs[0][2]}.result' if offs[0][0] == 'pick' else H)
-            prevfact = f'off{j - 1}' if j > 1 else (hp if hp else 'refl')
-            lines.append(f'    let size{j} : known.{mn}.s{j} ≡ length {wp(q)}.1 = elim known.{mn}.branch [\n'
-                         f'        inl way ↦ grind (way.s{j}-is, (rw way.{okn}.is at known.{sc}.ensures.value).1{sdf})\n'
-                         f'      | inr way ↦ absurd ((rw way.{errn}.is at known.{sc}.ensures.value) (grind (u.{upos[q]}{sdf}))) ] in')
-            lines.append(f'    let off{j} : known.{amn}.o{j} ≡ {closed} = elim known.{amn}.branch [\n'
-                         f'        inl way ↦ grind (way.o{j}-is, (rw way.{aokn}.is at known.{ad}.ensures.value).0, size{j}, {prevfact})\n'
-                         f'      | inr way ↦ absurd (grind ((rw way.{aerrn}.is at known.{ad}.ensures.value).1, size{j}, {prevfact}, u.{nu - 1})) ] in')
-            lines.append(f'    let below{j} : known.{amn}.o{j} < 2 ^ 32 = grind (off{j}, u.{nu - 1}) in')
-            lines.append(f'    let enc{j} = rw (mod-eq_of_lt below{j}, off{j}) at known.{enc}.ensures.value in')
-            facts.append(f'enc{j}')
-    for kd, nm, i, *_ in wfacts:
-        if kd == 'fixed':
-            facts.append(f'known.{nm}.ensures.value.1')
-        else:
-            facts.append(f'known.{nm}.ensures.value')
-    lines.append(f'    rw (s.is) (grind ({", ".join(facts)}))')
-    pf.append('\n'.join(lines) + '\n')
+            lines.append(f'    rw (s.is) (grind ({", ".join(facts)}))')
+        pf.append('\n'.join(lines) + '\n')
+        later = []
+        # each field's write has what it requires
+        for kd, nm, i, *rest in wfacts:
+            if kd != 'write':
+                continue
+            ex = ''.join(f', known.{x}.ensures.value' for x in rest[0])
+            later.append(f'pub {p}-{fn}-{nm}-requires {{𝓁}} : needs.{p}-{fn}-{nm}-requires-goal {{𝓁}}\n{p}-{fn}-{nm}-requires{gen} known =\n'
+                      '    let s = known.fields_of-self in @M@\n'
+                      f'    let u = {L}_unwrite {MG} {mv} (rw s.is at known.requires) in grind (u.{upos[i]}{ex})\n')
+        return later
+    needs_ = write_proofs('write_at', wfacts, offs)
 
     # size_at: the value writes, at the size the adds reach
     lines = [f'pub {p}-size_at-returns {{𝓁}} : needs.{p}-size_at-returns-goal {{𝓁}}\n{p}-size_at-returns known =',
@@ -1896,14 +2185,11 @@ def checked_type(name, variable_item, fixed_item=False):
                       f'        absurd (grind ((rw known.{aerr}.is at known.{an_}.ensures.value).1, u.{nu - 1}{prev}{hf_}'
                       f'{"".join(f", e{q}.1" for q in seen_e)})))\n')
 
-    # write_at: each field's write has what it requires
-    for kd, nm, i, *rest in wfacts:
-        if kd != 'write':
-            continue
-        ex = ''.join(f', known.{x}.ensures.value' for x in rest[0])
-        pf.append(f'pub {p}-write_at-{nm}-requires {{𝓁}} : needs.{p}-write_at-{nm}-requires-goal {{𝓁}}\n{p}-write_at-{nm}-requires known =\n'
-                  '    let s = known.fields_of-self in @M@\n'
-                  f'    let u = {L}_unwrite {MG} {mv} (rw s.is at known.requires) in grind (u.{upos[i]}{ex})\n')
+    pf.extend(needs_)
+    if STREAMED:
+        pf.extend(write_proofs('stream_at', sfacts_, soffs, tails_))
+        if not direct:
+            pf.append(sink_proof(p, T))
 
     # read_at: the header's parts one after another, and what they make of the bytes
     hd = [f'known.front-x{i}' if W[i] is not None else f'known.front_offset-o{i}' for i in range(n)]
@@ -1968,6 +2254,125 @@ def checked_type(name, variable_item, fixed_item=False):
     pf.append(f'pub {p}-read_at-prove {{𝓁}} : needs.{p}-read_at-prove-goal {{𝓁}}\n{p}-read_at-prove known =\n' + '\n'.join(after) + '\n'
               + (f'    rw ({", ".join(f"known.{lims[i][2]}-lim{i}.ensures.value" for i in sorted(lims))}) (λ ok. {L}_fields {MG} b {" ".join(X)} all ok)\n'
                  if lims else f'    λ ok. {L}_fields {MG} b {" ".join(X)} all ok\n'))
+
+    # pull_parts_at: the header's parts from the buffer, and those at its offsets from the source, one after another
+    if STREAMED:
+        g_ = f'{p}-pull_parts_at'
+        rest = lambda x: f'generics.S-Source.rest {x}'
+        bodies = []
+        goal_ = lambda q, lines_: bodies.append(f'pub {g_}-{q} {{𝓁}} : needs.{g_}-{q}-goal {{𝓁}}\n{g_}-{q} generics known =\n' + '\n'.join(lines_) + '\n')
+        hv = f'known.{lpick}.result' if lpick else num_rt(head)
+        hf_ = f' (known.{lpick}.ensures.value)' if lpick else ''
+        after_h = lambda i: 'h' if i == 0 else f'{hd[i - 1]}.result.1.now'
+
+        def along(fixed, pointer, t):
+            for i in reversed(range(n)):
+                ex = ''.join(f', known.{x}.ensures.value' for x in lfronts[i])
+                t = (fixed if W[i] is not None else pointer)(i, ex, t)
+            return t
+        heads_ = along(lambda i, ex, t: f'(at_fixed ({W[i]}) _ {after_h(i)} {after_h(i + 1)} _ (grind only ({hd[i]}.ensures.value{ex})) {t})',
+                       lambda i, ex, t: f'(at_offset _ _ {after_h(i)} {after_h(i + 1)} _ ({hd[i]}.ensures.value.0) ({hd[i]}.ensures.value.1) {t})', '(at_end _)')
+        parts_h = along(lambda i, ex, t: f'(part_fixed ({W[i]}) _ {after_h(i)} {after_h(i + 1)} _ _ _ (grind only ({hd[i]}.ensures.value{ex})) (grind only ({hd[i]}.ensures.value{ex})) {t})',
+                        lambda i, ex, t: f'(part_offset _ {after_h(i)} {after_h(i + 1)} _ _ _ ({hd[i]}.ensures.value.1) {t})', '(part_end _ _)')
+        G = [f'known.element-value{"" if k == 0 else f"-{k + 1}"}.value' for k in range(len(ptrs))]
+        XP = [f'{hd[i]}.result.0.now' if W[i] is not None else f'(take {G[ptrs.index(i)]} d{ptrs.index(i)})' for i in range(n)]
+        xl_p = '[ ' + ', '.join(XP) + ' ]'
+        sizes_ = ['    @M@ let r = ' + rest('known.args.source.old') + ' in let len = known.args.len in', f'    let ws = {wd} in',
+                  f'    let size : {hv} ≡ head_size (widths ws) = grind{hf_} in']
+        first_ = sizes_ + ['    let h = known.deref.result.now in', '    let got = rw known.in-Ok.is at known.piece.ensures.value in',
+                           f'    let front : h ≡ take {hv} r = grind only (known.deref.ensures.value, got.1) in',
+                           f'    let hs : Heads ws h {os_k} = {heads_} in']
+        elems = f'(elements_end known.in-Ok-gaps.field-0 {len(ptrs)} (grind only (known.ranges-p.p-length)))'
+        for k in reversed(range(len(ptrs))):
+            elems = f'(elements_step known.in-Ok-gaps.field-0 {k} _ _ {G[k][:-6]}.is {elems})'
+        mid_ = first_ + [f'    let cut_ : known.in-Ok-gaps.field-0 ≡ {several(G)} = {elems} in',
+                         '    let gp = rw (known.in-Ok-gaps.is, cut_) at known.gaps.ensures.value in',
+                         f'    let d0 = drop {hv} r in', *[f'    let d{k + 1} = drop {G[k]} d{k} in' for k in range(len(ptrs))],
+                         f'    let laid : Parts ws h (F.cut {several(G)} d0) {xl_p} = {parts_h} in',
+                         f'    let all = λ (long : len ≤ length r). F.layout ws r h {hv} len {os_k} {several(G)} {xl_p} size front hs laid gp.0 gp.1 long in']
+        lt_ = 'if-len-head' if lpick else f'if-len-lt{num_rt(head)}'
+        goal_(f'returns-then-{lt_[3:]}', sizes_ + [f'    λ long ok. F.too_short ws r {hv} len size (known.{lt_}.is) long ({L}_reject {MG} (take len r) ok)'])
+        goal_('returns-in-Err-2', first_ + [f'    let bad = rw known.in-Err-gaps.is at known.gaps.ensures.value in',
+                                            f'    λ long ok. F.no_layout ws r h {hv} len _ size front (known.{lt_}.is) hs bad long ({L}_reject {MG} (take len r) ok)'])
+        inl_ = lambda i: ('inl' + '.1' * wf.index(i) + '.0')
+        for i in wf:
+            cn, okn, errn, picks, k, whole, bor = lreads[i]
+            if kind(fields[i]) == 'fixed':
+                goal_(f'{cn}-requires', mid_ + [f'    let inl = F.inline ws h _ _ laid (grind only (front, got.0, size, length-take_of_le {hv} r)) in {inl_(i)}'])
+        sfx = 'fields' if direct else 'at'
+        pf.append(f'pub {p}-pull_at-returns {{𝓁}} : needs.{p}-pull_at-returns-goal {{𝓁}}\n{p}-pull_at-returns generics known =\n'
+                  f'    let m = {at_known()} in let r = {rest("known.args.source.old")} in let got = rw known.in-Ok.is at known.piece.ensures.value in\n'
+                  f'    P.pulls_whole ({T}) known.args.len r ({rest("known.args.source.new")}) known.deref.result.now known.read_{sfx}.result\n'
+                  '        got.0 (grind only (known.deref.ensures.value, got.1)) got.2 known.' + f'read_{sfx}.ensures.value\n')
+        # A nested container's schema is too long for `grind` to look into: its refusal refuses the whole by the claim.
+        r_ = rest('known.borrow-piece-2.new')
+        steps = []
+        for j, i in enumerate(ptrs):
+            cn, okn, errn, picks, k, whole, bor = lreads[i]
+            at = 'let r0 = ' + r_ + ' in' if j == 0 else ''
+            if cn.startswith('pull_at') and (F, name) not in LONG:
+                goal_(f'returns-in-Err-{k}', [f'    let q = known.prove.1 in {" ".join(steps)}',
+                                              f'    let bad = rw (known.{errn}.is{", s" + str(j) if j else ""}) at known.{cn}.ensures.value in λ long ok. bad ((q long ok).{j}) ((q long ok).{len(ptrs) + i})'])
+            if whole:
+                pn_, _, _, pok, _, _, _ = whole
+                steps.append(f'let s{j + 1} = (rw (known.{pok}.is{", s" + str(j) if j else ""}) at known.{pn_}.ensures.value).2 in')
+            else:
+                steps.append(f'let s{j + 1} = (rw (known.{okn}.is{", s" + str(j) if j else ""}) at known.{cn}.ensures.value).1 in')
+        if LONG.get((F, name)):
+            # The refusals one by one, along the joins inside one another.
+            before_, joins = LONG[(F, name)]
+            refused = iter([j for j in range(before_, len(ptrs)) for _ in range(2 if lreads[ptrs[j]][5] else 1)])   # each one's part
+
+            at0 = lreads[ptrs[before_]]
+            start_ = f'known.{at0[5][0] if at0[5] else at0[0]}.ensures.value'   # the call that the first join follows
+
+            def ways(level, seen):
+                count, w = joins[level], f'w{level + 2}'
+                last = level == len(joins) - 1
+                arm = lambda j: 'inr (' * j + (f'inl {w}' if j < count - (1 if last else 0) else w) + ')' * j
+                pad = '    ' * (level + 1)
+                def close():
+                    j, at = next(refused), [*seen, w]
+                    return (f'rw ({", ".join(f"{x}.value-is" for x in at)}) (λ long ok. let q = known.prove.1 long ok in '
+                            f'grind only (q.{j}, q.{len(ptrs) + ptrs[j]}, {", ".join([*(f"s{k + 1}" for k in range(before_)), start_, *at])}))')
+                arms = [f'{arm(j)} ↦ ' + (close() if last or j < count else ways(level + 1, [*seen, w])) for j in range(count + (0 if last else 1))]
+                return f'elim {(seen or ["known"])[-1]}.after-if-len-truncating_cast-{level + 2}.branch [\n{pad}  ' + f'\n{pad}| '.join(arms) + ' ]'
+            bodies.append(f'pub {g_}-returns {{𝓁}} : needs.{g_}-returns-goal {{𝓁}}\n{g_}-returns generics known =\n    {" ".join(steps[:before_])}\n    {ways(0, [])}\n')
+        lims_ = ', '.join(f'known.{lims[i][2]}-lim{i}.ensures.value' for i in sorted(lims))
+        reads_all = f'{L}_fields {MG} (take len r) {" ".join(XP)} (all long).2 ok'
+        goal_('prove', mid_ + [f'    rw ({lims_ + ", " if lims_ else ""}got.2) (F.after {hv} len {several(G)} r gp.0, λ long ok. {"let fs = " + reads_all + " in let ft = (all long).3 in"} '
+                               f'({", ".join([f"ft{".1" * j}.0" for j in range(len(ptrs))] + ([f"fs.{i}" for i in range(n)] if n > 1 else ["fs"]))}))'])
+        # Where the source stands before each part: `s` at `d`.
+        srcs = ['    let s0 = got.2 in']
+        reads_ = {}
+        for i in wf + ptrs:
+            cn, okn, errn, picks, k, whole, bor = lreads[i]
+            ex = ''.join(f', known.{x}.ensures.value' for x in picks)
+            mvi = cmodel(fields[i], f'known.{okn}.field-0').replace('specs.', '')
+            if ws[i] is not None:
+                reads_[i] = f'    let e{i} : {rd(i)[:-len(f"x{i})")]}{XP[i]}).0 × ({mvi} ≡ {rd(i)[:-len(f"x{i})")]}{XP[i]}).1) = grind only (rw known.{okn}.is at known.{cn}.ensures.value{ex}) in'
+                continue
+            j = ptrs.index(i)
+            sch_ = sch[i]
+            if whole:
+                pn_, _, _, pok, _, _, dn_ = whole
+                srcs += [f'    let p{j} = rw (known.{pok}.is, s{j}) at known.{pn_}.ensures.value in',
+                         f'    let b{j} : known.{dn_}.result.now ≡ take {G[j]} d{j} = grind only (known.{dn_}.ensures.value, p{j}.1) in',
+                         f'    let e{i} : (read_value ({sch_}) {XP[i]}).0 × ({mvi} ≡ (read_value ({sch_}) {XP[i]}).1) = grind only (rw (known.{okn}.is, b{j}) at known.{cn}.ensures.value{ex}) in',
+                         f'    let f{j} = p{j}.0 in', *([f'    let s{j + 1} = p{j}.2 in'] if j < len(ptrs) - 1 else [])]
+            else:
+                lim_ = f'rw ({", ".join(f"known.{x}.ensures.value" for x in picks)}) at ' if picks else ''
+                srcs += [f'    let p{j} = rw (known.{okn}.is, s{j}) at ({lim_}known.{cn}.ensures.value) in', f'    let f{j} = p{j}.0 in', *([f'    let s{j + 1} = p{j}.1 in'] if j < len(ptrs) - 1 else []), f'    let e{i} = p{j}.2 in']
+        fit_all = nest([f'f{j}' for j in range(len(ptrs))])
+        rargs_ = ' '.join(f'e{i}.0 e{i}.1' for i in range(n))
+        vm_ = ' '.join('(' + cmodel(fields[i], f'known.{lreads[i][1]}.field-0').replace('specs.', '') + ')' for i in range(n))
+        goal_('prove-2', mid_ + [reads_[i] for i in wf] + srcs + [
+            f'    let long : len ≤ length r = F.long_enough {hv} len {several(G)} r gp.0 got.0 {fit_all} in',
+            '    let al = all long in',
+            f'    let small : length (take len r) < 2 ^ 32 = grind only (al.0, known.if-len-truncating_cast.is) in',
+            f'    let v = {L}_read {MG} (take len r) {" ".join(XP)} {vm_} al.2 al.1 small {rargs_} in',
+            '    (long, v)'])
+        pf.append('\n'.join(bodies))
 
     # read_at: a nested container that refuses its part refuses the whole; prove! states that every field reads.
     for i in range(n):
@@ -2076,8 +2481,8 @@ def checked_type(name, variable_item, fixed_item=False):
 
     if direct:
         at_ = re.escape(p)
-        own = lambda ls: [re.sub(rf'({at_}-(?:size|write|read))_at-', r'\1_fields-', l) for l in ls]
-        rt = [re.sub(r'fn (size|write|read)_at\b', r'fn \1_fields', l) for l in rt]
+        own = lambda ls: [re.sub(rf'({at_}-(?:size|write|read|stream|pull|pull_parts))_at-', r'\1_fields-', l) for l in ls]
+        rt = [re.sub(r'fn (size|write|read|stream|pull|pull_parts)_at\b', r'fn \1_fields', l) for l in rt]
         return '\n'.join(rt), '\n'.join(sp), known_preset('\n'.join(own(pf)))
     return '\n'.join(rt), '\n'.join(sp), known_preset('\n'.join(pf + ([] if CACHED else [p_])))
 
@@ -2556,6 +2961,25 @@ def exotic_type(name, variable_item, fixed_item=False):
             rt.append(f'        match {t[1][1]}::read_at(bytes, {X}) {{ Ok(v) => Ok({name}(v)), Err(e) => Err(e) }}\n    }}\n')
         else:
             rt.append(f'        match {read_call(t[1], "bytes")[0]} {{ Ok(v) => Ok({name}(v)), Err(e) => Err(e) }}\n    }}\n')
+    # stream_at and pull_at
+    if direct and streams(name):
+        rt.append(f'''    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at{over_with("S: Sink")}(&self, {P}, out: &mut Vec<u8>, sink: &mut S)
+        requires {{ ({W(S)}).0 }}
+        ensures {{ S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ ({W(S)}).1 }}
+    {{
+        self.stream_fields({X}, out, sink);
+    }}
+
+{sink_method(S)}
+{source_method(name, S)}
+    #[total]
+    pub(crate) fn pull_at{over_with("S: Source")}(source: &mut S, len: usize, {P}, buf: &mut Vec<u8>) -> Result<{name}, Error>
+{pull_promise(S)}
+{"        preset.good();" + chr(10) if WITH else ""}        {name}::pull_fields(source, len, {X}, buf)
+    }}
+''')
     # root_at and plan_at
     rt.append(f'    /// The hash tree root of the value, if it writes.\n    #[total]\n    pub(crate) fn root_at{over()}(&self, {P}) -> Result<Root, Error>\n'
               f'        ensures {{ elim result [ Ok r ↦ r ≡ specs.root (specs.build_tree ({S}) self.now false []) | Err e ↦ (({W(S)}).0 → ⊥) ] }}\n    {{')
@@ -2724,6 +3148,13 @@ def exotic_type(name, variable_item, fixed_item=False):
              f'    let wire : known.in-Ok-unpack.field-0.wire ≡ (write_value ({T} m) v).1 = grind (u.2, b_eq) in\n'
              f'    let h2 : known.hash_tree_root.result ≡ root (build_tree ({T} m) (read_value ({T} m) (write_value ({T} m) v).1).1 false []) = rw (kind, wire) at h.3 in\n'
              f'    h2 ∙ ap (λ x. root (build_tree ({T} m) x false [])) rt.1')
+    if direct and streams(name):
+        pf.append(sink_proof(p, T_))
+        inner_s = (f'{T}Fields_with m' if pre else f'{T}Fields false') if WITH else f'{T}Fields m'
+        pf.append(f'pub {p}-pull_at-returns {{𝓁}} : needs.{p}-pull_at-returns-goal {{𝓁}}\n{p}-pull_at-returns generics known =\n'
+                  f'    let m = {at_known()} in{" let g = known.good.ensures.value in" if WITH else ""}\n'
+                  f'    P.pulls_progressive ({inner_s}) [ {", ".join(["true"] * len(t[1]))} ] ({L}_valid {MG}) known.args.len '
+                  '(generics.S-Source.rest known.args.source.old) (generics.S-Source.rest known.args.source.new) known.pull_fields.result known.pull_fields.ensures.value\n')
     if p_:
         pf.append(p_)
     if variable_item and WITH:
@@ -2814,6 +3245,8 @@ use super::{{list_size, write_list, read_list, list_root, basic_list_root, vecto
 use super::{{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root}};
 use super::{{checked_list_size, write_checked_list, read_checked_list, checked_list_root, native_checked_items}};
 use super::{{native_items, native_var_items}};
+use super::flow::{{HOLD, Sink, Source, spill, flush, piece, gaps, stream_list, stream_var_list, pull_list, pull_var_list}};
+ghost {{ use Rattle.ssz.specs.Flow }};
 '''
 
 PROGRESSIVE_HEAD = '''use super::{progressive_list_size, progressive_write_list, progressive_read_list, progressive_write_list_bytes, progressive_read_list_bytes};
@@ -2823,6 +3256,7 @@ use super::{progressive_plan_list, progressive_plan_rows, progressive_plan_basic
 use super::{progressive_plan_checked_list, progressive_plan_list_u8};
 use super::{progressive_bytelist_size, progressive_write_bytelist, progressive_read_bytelist, check_items};
 use super::{checked_vector_size, write_checked_vector, read_checked_vector, checked_vector_root, plan_checked_vector};
+use super::flow::{progressive_stream_list, progressive_stream_var_list, progressive_pull_list, progressive_pull_var_list};
 '''
 
 SPEC_HEAD = '''-- Generated by tools/structs.py from the {Fork} schemas in {schema_file}. Do not edit.
@@ -2874,6 +3308,11 @@ from Rattle.ssz.{spec_module} use {imports}
 from Rattle.ssz.specs.Structs use split_cat, split_len, grown_start, grown_step, grown_struct, field_trees
 from Rattle.ssz.specs.StructsList use write_list_count, write_vector_count
 from Rattle.ssz.specs.Structs{Fork} use {lemmas}
+use Rattle.ssz.specs.Flow as F
+use Rattle.ssz.crate.proofs.Contracts as P
+from std.List use append-nil
+from native.List use take, length-take_of_le
+from Prim.Native.Nat use ◌≤◌
 '''
 
 
@@ -3029,8 +3468,7 @@ def packed_root(name):
     return f'crate::forks::{F}_' + {'SignedBeaconBlock': 'signed_beacon_block', 'BeaconBlock': 'beacon_block', 'BeaconState': 'beacon_state'}[name]
 
 
-PASSING = '''use Rattle.ssz.crate.proofs.Contracts as P
-from std.Path use subst
+PASSING = '''from std.Path use subst
 from Rattle.ssz.specs.Presets use Good
 from Rattle.ssz.specs use fixed, Valid, basic
 '''
@@ -3176,6 +3614,12 @@ def needed(lemmas, users):
 
 
 PACKED_ROOT = {}
+
+# Types whose `pull_parts_at` drops so many values on a refusal that the compiler joins the refusals into one goal: how many
+# there are at each join, the next of which lies in the last way of the one before, or None where `grind` answers it.
+# Before those stands how many parts at offsets are read ahead of the first join.
+LONG = {(f, 'BeaconState'): None for f in ('phase0', 'altair', 'bellatrix', 'capella', 'deneb', 'electra', 'fulu', 'gloas')} | {('examples', 'Scene'): (1, [2, 1, 1, 1, 1, 3, 11])}
+
 
 
 def byte_widths():

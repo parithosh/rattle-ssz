@@ -22,6 +22,14 @@ fn typed_root(schema: &Schema, value: &Value, block: bool) -> Root {
     schema.hash_tree_root(value).unwrap()
 }
 
+/// A sink that keeps only how many bytes it got.
+struct Counter(usize);
+
+impl ssz::structs::flow::Sink for Counter {
+    ghost seen = { λ c. [] };
+    fn put(&mut self, bytes: &[u8]) { self.0 += black_box(bytes).len(); }
+}
+
 fn measure<T, F: FnMut() -> T>(name: &str, mut run: F) -> T {
     let mut count = 1u64;
     loop {
@@ -322,6 +330,8 @@ fn main() {
     let preset = black_box(preset);
     let operation = args.next().map(|o| match (structs, o.as_str()) {
         (true, "Unmarshal") => "StructUnmarshal".to_string(),
+        (true, "UnmarshalReader") => "StructUnmarshalReader".to_string(),
+        (true, "MarshalWriter") => "StructMarshalWriter".to_string(),
         (true, "Marshal") => "StructMarshal".to_string(),
         (true, "HashTreeRoot") => "StructHashTreeRoot".to_string(),
         // Decode and encode, each call alone: with no root, or right after the root of another copy.
@@ -375,6 +385,18 @@ fn main() {
                 Some("StructMarshal") => {
                     let r = measure("Marshal", || black_box(&v).ssz_encode(minimal).unwrap());
                     assert_eq!(r, input);
+                }
+                // To a sink that counts, and from a source of known length, as dynamic-ssz's writer and reader do.
+                Some("StructMarshalWriter") => {
+                    let mut all: Vec<u8> = Vec::new();
+                    v.ssz_write_to(minimal, &mut all).unwrap();
+                    assert_eq!(all, input);
+                    let sent = measure("MarshalWriter", || { let mut c = Counter(0); black_box(&v).ssz_write_to(minimal, &mut c).unwrap(); c.0 });
+                    assert_eq!(sent, input.len());
+                }
+                Some("StructUnmarshalReader") => {
+                    let r = measure("UnmarshalReader", || <$t>::ssz_read_from(&mut black_box(&input[..]), input.len(), minimal).unwrap());
+                    assert_eq!(r, v);
                 }
                 Some("ViewCheck") => {
                     let r = measure("ViewCheck", || ssz::borrowed::View::<$f>::check(black_box(&input), minimal).is_ok());
@@ -440,7 +462,7 @@ fn main() {
     }
     if let Some(operation) = operation {
         match operation.as_str() {
-            "StructUnmarshal" | "StructMarshal" | "StructHashTreeRoot" | "ViewCheck" | "ViewRoot" | "DecodeRoot" => {}
+            "StructUnmarshal" | "StructMarshal" | "StructMarshalWriter" | "StructUnmarshalReader" | "StructHashTreeRoot" | "ViewCheck" | "ViewRoot" | "DecodeRoot" => {}
             "ViewFuzz" => view_fuzz(&schema, &input, 200_000),
             "StructUnmarshalNoRoot" | "StructUnmarshalAfterRoot" | "StructMarshalNoRoot" | "StructMarshalAfterRoot" => {}
             // Where a Deneb state's encode goes: its biggest lists, item by item, and one copy of the whole.

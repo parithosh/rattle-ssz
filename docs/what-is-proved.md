@@ -187,6 +187,14 @@ the loops to the mathematical recurrences.
   has variable-size ones, and a union's unknown selector, both until `finish`, and a list's
   bad offset until the stream gets to it. `ValueDecoder` takes the schema at each call, so it goes on
   storing: a caller with one schema can ask its `refused`.
+- [Native structs through a stream](../src/structs/flow.rt): `ssz_write_to` writes a struct to any `Sink` and
+  `ssz_read_from` reads one from any `Source`, for every container with variable-size parts, with a `_with`
+  form over a `Preset`. The sink gets exactly the bytes of `ssz_encode`, or none if the value has no
+  encoding. A read takes the next `len` bytes of the source and gives what `ssz_decode` gives of them,
+  or refuses where that refuses or the source ends early. After a refusal nothing is promised of where the source stands. Both hold for any sink
+  and source that keep the contract of their trait. Neither has the whole encoding in memory: they buffer
+  64 KiB, or a fixed part, one item, a byte list or a bit list if that is longer. That bound is tested, not proved. The
+  packaged crate's `io::ToWriter` and `io::FromReader` put these traits on `std::io`; they are tested, not proved.
 - Progressive types (EIP-7916, EIP-7495): progressive lists, bit lists and
   byte lists, and progressive containers. An unbounded progressive type is a
   limit of `usize::MAX`; `unbounded_list`, `unbounded_bit_list` and

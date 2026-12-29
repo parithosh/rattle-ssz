@@ -15,6 +15,8 @@ use super::{list_size, write_list, read_list, list_root, basic_list_root, vector
 use super::{var_list_size, write_var_list, read_var_list, var_list_root, bytelist_size, write_bytelist, read_bytelist, bytelist_root};
 use super::{checked_list_size, write_checked_list, read_checked_list, checked_list_root, native_checked_items};
 use super::{native_items, native_var_items};
+use super::flow::{HOLD, Sink, Source, spill, flush, piece, gaps, stream_list, stream_var_list, pull_list, pull_var_list};
+ghost { use Rattle.ssz.specs.Flow };
 pub use super::deneb::{Eth1Data, BeaconBlockHeader, SignedBeaconBlockHeader, ProposerSlashing, Checkpoint, AttestationData, IndexedAttestation, AttesterSlashing, Attestation, DepositData, Deposit, VoluntaryExit, SignedVoluntaryExit, SyncAggregate, Fork, Validator, SyncCommittee, ForkData, SigningData, DepositMessage, Eth1Block, PowBlock, AggregateAndProof, SignedAggregateAndProof, SyncCommitteeMessage, SyncCommitteeContribution, ContributionAndProof, SignedContributionAndProof, SyncAggregatorSelectionData};
 use crate::preset::Preset;
 use super::widths::{Known, Sizes};
@@ -190,6 +192,46 @@ impl ExecutionPayload {
         write_var_list(&self.transactions, preset.max_transactions_per_payload(), preset, out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<P: Sizes, S: Sink>(&self, preset: P, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) self.now).1 }
+    {
+        preset.good();
+        self.parent_hash.write(out);
+        self.fee_recipient.write(out);
+        self.state_root.write(out);
+        self.receipts_root.write(out);
+        self.logs_bloom.write(out);
+        self.prev_randao.write(out);
+        self.block_number.write(out);
+        self.gas_limit.write(out);
+        self.gas_used.write(out);
+        self.timestamp.write(out);
+        crate::append_offsets(out, &[crate::encode_uint32(508)]);
+        self.base_fee_per_gas.write(out);
+        self.block_hash.write(out);
+        let s1 = match bytelist_size(&self.extra_data, preset.max_extra_data_bytes()) { Ok(n) => n, Err(_) => 0 };
+        let o1 = match crate::add(508, s1) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o1 as u32)]);
+        write_bytelist(&self.extra_data, preset.max_extra_data_bytes(), out);
+        spill(out, sink);
+        stream_var_list(&self.transactions, preset.max_transactions_per_payload(), preset, out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<P: Sizes, S: Sink>(&self, preset: P, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(preset) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(preset, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at<P: Sizes>(bytes: &[u8], preset: P) -> Result<ExecutionPayload, Error>
         ensures { let r = specs.read_value (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -229,6 +271,70 @@ impl ExecutionPayload {
         let block_hash = match <[u8; 32] as Fixed>::read(x12) { Ok(v) => v, Err(e) => return Err(e) };
         let transactions = match read_var_list(x13, lim13, preset) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) bytes.now in r.0 × (specs.sequence (specs.values [ specs.octets parent_hash, specs.octets fee_recipient, specs.octets state_root, specs.octets receipts_root, specs.octets logs_bloom, specs.octets prev_randao, specs.number 8 block_number, specs.number 8 gas_limit, specs.number 8 gas_used, specs.number 8 timestamp, specs.octets extra_data, base_fee_per_gas, specs.octets block_hash, specs.sequence (specs.values (map (λ x. x) transactions)) ]) ≡ r.1) };
+        Ok(ExecutionPayload { parent_hash, fee_recipient, state_root, receipts_root, logs_bloom, prev_randao, block_number, gas_limit, gas_used, timestamp, extra_data, base_fee_per_gas, block_hash, transactions })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P) -> Result<ExecutionPayload, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        ExecutionPayload::pull_at(source, len, preset, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<ExecutionPayload, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return ExecutionPayload::pull_parts_at(source, len, preset, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        ExecutionPayload::read_at(buf, preset)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<ExecutionPayload, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        preset.good();
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        if len < 508 { return Err(Error::Length); }
+        match piece(source, 508, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (x0, h) = crate::front(buf, 32);
+        let (x1, h) = crate::front(h, 20);
+        let (x2, h) = crate::front(h, 32);
+        let (x3, h) = crate::front(h, 32);
+        let (x4, h) = crate::front(h, 256);
+        let (x5, h) = crate::front(h, 32);
+        let (x6, h) = crate::front(h, 8);
+        let (x7, h) = crate::front(h, 8);
+        let (x8, h) = crate::front(h, 8);
+        let (x9, h) = crate::front(h, 8);
+        let (o10, h) = crate::front_offset(h);
+        let (x11, h) = crate::front(h, 32);
+        let (x12, h) = crate::front(h, 32);
+        let (o13, _) = crate::front_offset(h);
+        let [g10, g13] = match gaps(len, 508, [o10, o13]) { Ok(p) => p, Err(e) => return Err(e) };
+        let lim10 = preset.max_extra_data_bytes();
+        let lim13 = preset.max_transactions_per_payload();
+        prove! { (drop g13 (drop g10 (S-Source.rest source.old)) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old))).0 → (g10 ≤ length (S-Source.rest source.old)) × (g13 ≤ length (drop g10 (S-Source.rest source.old))) × (specs.read_value (specs.byte_vector 32) x0.now).0 × (specs.read_value (specs.byte_vector 20) x1.now).0 × (specs.read_value (specs.byte_vector 32) x2.now).0 × (specs.read_value (specs.byte_vector 32) x3.now).0 × (specs.read_value (specs.byte_vector 256) x4.now).0 × (specs.read_value (specs.byte_vector 32) x5.now).0 × (specs.read_value (specs.unsigned 8) x6.now).0 × (specs.read_value (specs.unsigned 8) x7.now).0 × (specs.read_value (specs.unsigned 8) x8.now).0 × (specs.read_value (specs.unsigned 8) x9.now).0 × (specs.read_value (specs.byte_list lim10) (take g10 (S-Source.rest source.old))).0 × (specs.read_value (specs.unsigned 32) x11.now).0 × (specs.read_value (specs.byte_vector 32) x12.now).0 × (specs.read_value (specs.list_of (specs.byte_list (P-Sizes.numbers preset).max_bytes_per_transaction) lim13) (take g13 (drop g10 (S-Source.rest source.old)))).0) };
+        let parent_hash = match <[u8; 32] as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let fee_recipient = match <[u8; 20] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let state_root = match <[u8; 32] as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
+        let receipts_root = match <[u8; 32] as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
+        let logs_bloom = match <[u8; 256] as Fixed>::read(x4) { Ok(v) => v, Err(e) => return Err(e) };
+        let prev_randao = match <[u8; 32] as Fixed>::read(x5) { Ok(v) => v, Err(e) => return Err(e) };
+        let block_number = match <u64 as Fixed>::read(x6) { Ok(v) => v, Err(e) => return Err(e) };
+        let gas_limit = match <u64 as Fixed>::read(x7) { Ok(v) => v, Err(e) => return Err(e) };
+        let gas_used = match <u64 as Fixed>::read(x8) { Ok(v) => v, Err(e) => return Err(e) };
+        let timestamp = match <u64 as Fixed>::read(x9) { Ok(v) => v, Err(e) => return Err(e) };
+        let base_fee_per_gas = match <U256 as Fixed>::read(x11) { Ok(v) => v, Err(e) => return Err(e) };
+        let block_hash = match <[u8; 32] as Fixed>::read(x12) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g10, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let extra_data = match read_bytelist(buf, lim10) { Ok(v) => v, Err(e) => return Err(e) };
+        let transactions = match pull_var_list(source, g13, lim13, preset, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ specs.octets parent_hash, specs.octets fee_recipient, specs.octets state_root, specs.octets receipts_root, specs.octets logs_bloom, specs.octets prev_randao, specs.number 8 block_number, specs.number 8 gas_limit, specs.number 8 gas_used, specs.number 8 timestamp, specs.octets extra_data, base_fee_per_gas, specs.octets block_hash, specs.sequence (specs.values (map (λ x. x) transactions)) ]) ≡ r.1)) };
         Ok(ExecutionPayload { parent_hash, fee_recipient, state_root, receipts_root, logs_bloom, prev_randao, block_number, gas_limit, gas_used, timestamp, extra_data, base_fee_per_gas, block_hash, transactions })
     }
 
@@ -308,6 +414,24 @@ impl ExecutionPayload {
         self.hash_at(Known(false))
     }
 
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.bellatrix_ExecutionPayload false) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(Known(false), sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize) -> Result<ExecutionPayload, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Forks.bellatrix_ExecutionPayload false) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Forks.bellatrix_ExecutionPayload false) len (S-Source.rest source.old) ] }
+    {
+        ExecutionPayload::source_at(source, len, Known(false))
+    }
+
     /// The SSZ bytes of the value, if it has them. The preset says how long its vectors and lists may be.
     #[total]
     pub fn ssz_encode_with(&self, preset: &Preset) -> Result<Vec<u8>, Error>
@@ -338,6 +462,24 @@ impl ExecutionPayload {
         ensures { let writes = (specs.write_value (Presets.bellatrix_ExecutionPayload_with preset.now) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Presets.bellatrix_ExecutionPayload_with preset.now) self.now false [])) | Err e ↦ (writes → ⊥) ] }
     {
         self.hash_at(preset)
+    }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was. The preset says how long its vectors and lists may be.
+    #[total]
+    pub fn ssz_write_to_with<S: Sink>(&self, preset: &Preset, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_ExecutionPayload_with preset.now) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(preset, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from_with<S: Source>(source: &mut S, len: usize, preset: &Preset) -> Result<ExecutionPayload, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_ExecutionPayload_with preset.now) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_ExecutionPayload_with preset.now) len (S-Source.rest source.old) ] }
+    {
+        ExecutionPayload::source_at(source, len, preset)
     }
 
     #[total]
@@ -446,6 +588,50 @@ impl BeaconBlockBody {
         self.execution_payload.write_at(preset, out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<P: Sizes, S: Sink>(&self, preset: P, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) self.now).1 }
+    {
+        preset.good();
+        self.randao_reveal.write(out);
+        self.eth1_data.write(out);
+        self.graffiti.write(out);
+        let o0 = preset.bellatrix_beacon_block_body_head();
+        let s1 = match list_size(&self.proposer_slashings, preset.max_proposer_slashings()) { Ok(n) => n, Err(_) => 0 };
+        let o1 = match crate::add(o0, s1) { Ok(t) => t, Err(_) => 0 };
+        let s2 = match var_list_size(&self.attester_slashings, preset.max_attester_slashings(), preset) { Ok(n) => n, Err(_) => 0 };
+        let o2 = match crate::add(o1, s2) { Ok(t) => t, Err(_) => 0 };
+        let s3 = match var_list_size(&self.attestations, preset.max_attestations(), preset) { Ok(n) => n, Err(_) => 0 };
+        let o3 = match crate::add(o2, s3) { Ok(t) => t, Err(_) => 0 };
+        let s4 = match list_size(&self.deposits, preset.max_deposits()) { Ok(n) => n, Err(_) => 0 };
+        let o4 = match crate::add(o3, s4) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o0 as u32), crate::encode_uint32(o1 as u32), crate::encode_uint32(o2 as u32), crate::encode_uint32(o3 as u32), crate::encode_uint32(o4 as u32)]);
+        self.sync_aggregate.write_at(preset, out);
+        let s5 = match list_size(&self.voluntary_exits, preset.max_voluntary_exits()) { Ok(n) => n, Err(_) => 0 };
+        let o5 = match crate::add(o4, s5) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o5 as u32)]);
+        stream_list(&self.proposer_slashings, preset.max_proposer_slashings(), out, sink);
+        stream_var_list(&self.attester_slashings, preset.max_attester_slashings(), preset, out, sink);
+        stream_var_list(&self.attestations, preset.max_attestations(), preset, out, sink);
+        stream_list(&self.deposits, preset.max_deposits(), out, sink);
+        stream_list(&self.voluntary_exits, preset.max_voluntary_exits(), out, sink);
+        self.execution_payload.stream_at(preset, out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<P: Sizes, S: Sink>(&self, preset: P, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(preset) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(preset, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at<P: Sizes>(bytes: &[u8], preset: P) -> Result<BeaconBlockBody, Error>
         ensures { let r = specs.read_value (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -480,6 +666,65 @@ impl BeaconBlockBody {
         let sync_aggregate = match SyncAggregate::read_at(x8, preset) { Ok(v) => v, Err(e) => return Err(e) };
         let execution_payload = match ExecutionPayload::read_at(x9, preset) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) bytes.now in r.0 × (specs.sequence (specs.values [ specs.octets randao_reveal, eth1_data, specs.octets graffiti, specs.sequence (specs.values (map (λ x. x) proposer_slashings)), specs.sequence (specs.values (map (λ x. x) attester_slashings)), specs.sequence (specs.values (map (λ x. x) attestations)), specs.sequence (specs.values (map (λ x. x) deposits)), specs.sequence (specs.values (map (λ x. x) voluntary_exits)), sync_aggregate, execution_payload ]) ≡ r.1) };
+        Ok(BeaconBlockBody { randao_reveal, eth1_data, graffiti, proposer_slashings, attester_slashings, attestations, deposits, voluntary_exits, sync_aggregate, execution_payload })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P) -> Result<BeaconBlockBody, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        BeaconBlockBody::pull_at(source, len, preset, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<BeaconBlockBody, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return BeaconBlockBody::pull_parts_at(source, len, preset, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        BeaconBlockBody::read_at(buf, preset)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<BeaconBlockBody, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        preset.good();
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        let head = preset.bellatrix_beacon_block_body_head();
+        if len < head { return Err(Error::Length); }
+        match piece(source, head, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (x0, h) = crate::front(buf, 96);
+        let (x1, h) = crate::front(h, 72);
+        let (x2, h) = crate::front(h, 32);
+        let (o3, h) = crate::front_offset(h);
+        let (o4, h) = crate::front_offset(h);
+        let (o5, h) = crate::front_offset(h);
+        let (o6, h) = crate::front_offset(h);
+        let (o7, h) = crate::front_offset(h);
+        let (x8, h) = crate::front(h, preset.sync_aggregate_width());
+        let (o9, _) = crate::front_offset(h);
+        let [g3, g4, g5, g6, g7, g9] = match gaps(len, head, [o3, o4, o5, o6, o7, o9]) { Ok(p) => p, Err(e) => return Err(e) };
+        let lim3 = preset.max_proposer_slashings();
+        let lim4 = preset.max_attester_slashings();
+        let lim5 = preset.max_attestations();
+        let lim6 = preset.max_deposits();
+        let lim7 = preset.max_voluntary_exits();
+        prove! { (drop g9 (drop g7 (drop g6 (drop g5 (drop g4 (drop g3 (S-Source.rest source.old)))))) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old))).0 → (g3 ≤ length (S-Source.rest source.old)) × (g4 ≤ length (drop g3 (S-Source.rest source.old))) × (g5 ≤ length (drop g4 (drop g3 (S-Source.rest source.old)))) × (g6 ≤ length (drop g5 (drop g4 (drop g3 (S-Source.rest source.old))))) × (g7 ≤ length (drop g6 (drop g5 (drop g4 (drop g3 (S-Source.rest source.old)))))) × (g9 ≤ length (drop g7 (drop g6 (drop g5 (drop g4 (drop g3 (S-Source.rest source.old))))))) × (specs.read_value (specs.byte_vector 96) x0.now).0 × (specs.read_value (specs.deneb_Eth1Data false) x1.now).0 × (specs.read_value (specs.byte_vector 32) x2.now).0 × (specs.read_value (specs.list_of (specs.deneb_ProposerSlashing false) lim3) (take g3 (S-Source.rest source.old))).0 × (specs.read_value (specs.list_of (Presets.deneb_AttesterSlashing_with (P-Sizes.numbers preset)) lim4) (take g4 (drop g3 (S-Source.rest source.old)))).0 × (specs.read_value (specs.list_of (Presets.deneb_Attestation_with (P-Sizes.numbers preset)) lim5) (take g5 (drop g4 (drop g3 (S-Source.rest source.old))))).0 × (specs.read_value (specs.list_of (specs.deneb_Deposit false) lim6) (take g6 (drop g5 (drop g4 (drop g3 (S-Source.rest source.old)))))).0 × (specs.read_value (specs.list_of (specs.deneb_SignedVoluntaryExit false) lim7) (take g7 (drop g6 (drop g5 (drop g4 (drop g3 (S-Source.rest source.old))))))).0 × (specs.read_value (Presets.deneb_SyncAggregate_with (P-Sizes.numbers preset)) x8.now).0 × (specs.read_value (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) (take g9 (drop g7 (drop g6 (drop g5 (drop g4 (drop g3 (S-Source.rest source.old)))))))).0) };
+        let randao_reveal = match <[u8; 96] as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let eth1_data = match <Eth1Data as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let graffiti = match <[u8; 32] as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
+        let sync_aggregate = match SyncAggregate::read_at(x8, preset) { Ok(v) => v, Err(e) => return Err(e) };
+        let proposer_slashings = match pull_list(source, g3, lim3, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let attester_slashings = match pull_var_list(source, g4, lim4, preset, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let attestations = match pull_var_list(source, g5, lim5, preset, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let deposits = match pull_list(source, g6, lim6, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let voluntary_exits = match pull_list(source, g7, lim7, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let execution_payload = match ExecutionPayload::pull_at(source, g9, preset, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ specs.octets randao_reveal, eth1_data, specs.octets graffiti, specs.sequence (specs.values (map (λ x. x) proposer_slashings)), specs.sequence (specs.values (map (λ x. x) attester_slashings)), specs.sequence (specs.values (map (λ x. x) attestations)), specs.sequence (specs.values (map (λ x. x) deposits)), specs.sequence (specs.values (map (λ x. x) voluntary_exits)), sync_aggregate, execution_payload ]) ≡ r.1)) };
         Ok(BeaconBlockBody { randao_reveal, eth1_data, graffiti, proposer_slashings, attester_slashings, attestations, deposits, voluntary_exits, sync_aggregate, execution_payload })
     }
 
@@ -552,6 +797,24 @@ impl BeaconBlockBody {
         self.hash_at(Known(minimal))
     }
 
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, minimal: bool, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.bellatrix_BeaconBlockBody minimal) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(Known(minimal), sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize, minimal: bool) -> Result<BeaconBlockBody, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Forks.bellatrix_BeaconBlockBody minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Forks.bellatrix_BeaconBlockBody minimal) len (S-Source.rest source.old) ] }
+    {
+        BeaconBlockBody::source_at(source, len, Known(minimal))
+    }
+
     /// The SSZ bytes of the value, if it has them. The preset says how long its vectors and lists may be.
     #[total]
     pub fn ssz_encode_with(&self, preset: &Preset) -> Result<Vec<u8>, Error>
@@ -582,6 +845,24 @@ impl BeaconBlockBody {
         ensures { let writes = (specs.write_value (Presets.bellatrix_BeaconBlockBody_with preset.now) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Presets.bellatrix_BeaconBlockBody_with preset.now) self.now false [])) | Err e ↦ (writes → ⊥) ] }
     {
         self.hash_at(preset)
+    }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was. The preset says how long its vectors and lists may be.
+    #[total]
+    pub fn ssz_write_to_with<S: Sink>(&self, preset: &Preset, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_BeaconBlockBody_with preset.now) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(preset, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from_with<S: Source>(source: &mut S, len: usize, preset: &Preset) -> Result<BeaconBlockBody, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconBlockBody_with preset.now) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconBlockBody_with preset.now) len (S-Source.rest source.old) ] }
+    {
+        BeaconBlockBody::source_at(source, len, preset)
     }
 
     #[total]
@@ -657,6 +938,33 @@ impl BeaconBlock {
         self.body.write_at(preset, out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<P: Sizes, S: Sink>(&self, preset: P, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) self.now).1 }
+    {
+        preset.good();
+        self.slot.write(out);
+        self.proposer_index.write(out);
+        self.parent_root.write(out);
+        self.state_root.write(out);
+        crate::append_offsets(out, &[crate::encode_uint32(84)]);
+        self.body.stream_at(preset, out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<P: Sizes, S: Sink>(&self, preset: P, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(preset) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(preset, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at<P: Sizes>(bytes: &[u8], preset: P) -> Result<BeaconBlock, Error>
         ensures { let r = specs.read_value (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -676,6 +984,49 @@ impl BeaconBlock {
         let state_root = match <[u8; 32] as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
         let body = match BeaconBlockBody::read_at(x4, preset) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) bytes.now in r.0 × (specs.sequence (specs.values [ specs.number 8 slot, specs.number 8 proposer_index, specs.octets parent_root, specs.octets state_root, body ]) ≡ r.1) };
+        Ok(BeaconBlock { slot, proposer_index, parent_root, state_root, body })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P) -> Result<BeaconBlock, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        BeaconBlock::pull_at(source, len, preset, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<BeaconBlock, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return BeaconBlock::pull_parts_at(source, len, preset, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        BeaconBlock::read_at(buf, preset)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<BeaconBlock, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        preset.good();
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        if len < 84 { return Err(Error::Length); }
+        match piece(source, 84, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (x0, h) = crate::front(buf, 8);
+        let (x1, h) = crate::front(h, 8);
+        let (x2, h) = crate::front(h, 32);
+        let (x3, h) = crate::front(h, 32);
+        let (o4, _) = crate::front_offset(h);
+        let [g4] = match gaps(len, 84, [o4]) { Ok(p) => p, Err(e) => return Err(e) };
+        prove! { (drop g4 (S-Source.rest source.old) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old))).0 → (g4 ≤ length (S-Source.rest source.old)) × (specs.read_value (specs.unsigned 8) x0.now).0 × (specs.read_value (specs.unsigned 8) x1.now).0 × (specs.read_value (specs.byte_vector 32) x2.now).0 × (specs.read_value (specs.byte_vector 32) x3.now).0 × (specs.read_value (Presets.bellatrix_BeaconBlockBody_with (P-Sizes.numbers preset)) (take g4 (S-Source.rest source.old))).0) };
+        let slot = match <u64 as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let proposer_index = match <u64 as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let parent_root = match <[u8; 32] as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
+        let state_root = match <[u8; 32] as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
+        let body = match BeaconBlockBody::pull_at(source, g4, preset, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ specs.number 8 slot, specs.number 8 proposer_index, specs.octets parent_root, specs.octets state_root, body ]) ≡ r.1)) };
         Ok(BeaconBlock { slot, proposer_index, parent_root, state_root, body })
     }
 
@@ -738,6 +1089,24 @@ impl BeaconBlock {
         self.hash_at(Known(minimal))
     }
 
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, minimal: bool, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.bellatrix_BeaconBlock minimal) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(Known(minimal), sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize, minimal: bool) -> Result<BeaconBlock, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Forks.bellatrix_BeaconBlock minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Forks.bellatrix_BeaconBlock minimal) len (S-Source.rest source.old) ] }
+    {
+        BeaconBlock::source_at(source, len, Known(minimal))
+    }
+
     /// The SSZ bytes of the value, if it has them. The preset says how long its vectors and lists may be.
     #[total]
     pub fn ssz_encode_with(&self, preset: &Preset) -> Result<Vec<u8>, Error>
@@ -768,6 +1137,24 @@ impl BeaconBlock {
         ensures { let writes = (specs.write_value (Presets.bellatrix_BeaconBlock_with preset.now) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Presets.bellatrix_BeaconBlock_with preset.now) self.now false [])) | Err e ↦ (writes → ⊥) ] }
     {
         self.hash_at(preset)
+    }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was. The preset says how long its vectors and lists may be.
+    #[total]
+    pub fn ssz_write_to_with<S: Sink>(&self, preset: &Preset, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_BeaconBlock_with preset.now) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(preset, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from_with<S: Source>(source: &mut S, len: usize, preset: &Preset) -> Result<BeaconBlock, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconBlock_with preset.now) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconBlock_with preset.now) len (S-Source.rest source.old) ] }
+    {
+        BeaconBlock::source_at(source, len, preset)
     }
 
     #[total]
@@ -834,6 +1221,30 @@ impl SignedBeaconBlock {
         self.message.write_at(preset, out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<P: Sizes, S: Sink>(&self, preset: P, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) self.now).1 }
+    {
+        preset.good();
+        crate::append_offsets(out, &[crate::encode_uint32(100)]);
+        self.signature.write(out);
+        self.message.stream_at(preset, out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<P: Sizes, S: Sink>(&self, preset: P, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(preset) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(preset, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at<P: Sizes>(bytes: &[u8], preset: P) -> Result<SignedBeaconBlock, Error>
         ensures { let r = specs.read_value (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -847,6 +1258,43 @@ impl SignedBeaconBlock {
         let message = match BeaconBlock::read_at(x0, preset) { Ok(v) => v, Err(e) => return Err(e) };
         let signature = match <[u8; 96] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) bytes.now in r.0 × (specs.sequence (specs.values [ message, specs.octets signature ]) ≡ r.1) };
+        Ok(SignedBeaconBlock { message, signature })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P) -> Result<SignedBeaconBlock, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        SignedBeaconBlock::pull_at(source, len, preset, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<SignedBeaconBlock, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return SignedBeaconBlock::pull_parts_at(source, len, preset, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        SignedBeaconBlock::read_at(buf, preset)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<SignedBeaconBlock, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        preset.good();
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        if len < 100 { return Err(Error::Length); }
+        match piece(source, 100, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (o0, h) = crate::front_offset(buf);
+        let (x1, _) = crate::front(h, 96);
+        let [g0] = match gaps(len, 100, [o0]) { Ok(p) => p, Err(e) => return Err(e) };
+        prove! { (drop g0 (S-Source.rest source.old) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old))).0 → (g0 ≤ length (S-Source.rest source.old)) × (specs.read_value (Presets.bellatrix_BeaconBlock_with (P-Sizes.numbers preset)) (take g0 (S-Source.rest source.old))).0 × (specs.read_value (specs.byte_vector 96) x1.now).0) };
+        let signature = match <[u8; 96] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let message = match BeaconBlock::pull_at(source, g0, preset, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (Presets.bellatrix_SignedBeaconBlock_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ message, specs.octets signature ]) ≡ r.1)) };
         Ok(SignedBeaconBlock { message, signature })
     }
 
@@ -903,6 +1351,24 @@ impl SignedBeaconBlock {
         self.hash_at(Known(minimal))
     }
 
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, minimal: bool, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.bellatrix_SignedBeaconBlock minimal) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(Known(minimal), sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize, minimal: bool) -> Result<SignedBeaconBlock, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Forks.bellatrix_SignedBeaconBlock minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Forks.bellatrix_SignedBeaconBlock minimal) len (S-Source.rest source.old) ] }
+    {
+        SignedBeaconBlock::source_at(source, len, Known(minimal))
+    }
+
     /// The SSZ bytes of the value, if it has them. The preset says how long its vectors and lists may be.
     #[total]
     pub fn ssz_encode_with(&self, preset: &Preset) -> Result<Vec<u8>, Error>
@@ -933,6 +1399,24 @@ impl SignedBeaconBlock {
         ensures { let writes = (specs.write_value (Presets.bellatrix_SignedBeaconBlock_with preset.now) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Presets.bellatrix_SignedBeaconBlock_with preset.now) self.now false [])) | Err e ↦ (writes → ⊥) ] }
     {
         self.hash_at(preset)
+    }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was. The preset says how long its vectors and lists may be.
+    #[total]
+    pub fn ssz_write_to_with<S: Sink>(&self, preset: &Preset, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_SignedBeaconBlock_with preset.now) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(preset, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from_with<S: Source>(source: &mut S, len: usize, preset: &Preset) -> Result<SignedBeaconBlock, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_SignedBeaconBlock_with preset.now) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_SignedBeaconBlock_with preset.now) len (S-Source.rest source.old) ] }
+    {
+        SignedBeaconBlock::source_at(source, len, preset)
     }
 
     #[total]
@@ -1035,6 +1519,43 @@ impl ExecutionPayloadHeader {
         write_bytelist(&self.extra_data, preset.max_extra_data_bytes(), out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<P: Sizes, S: Sink>(&self, preset: P, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) self.now).1 }
+    {
+        preset.good();
+        self.parent_hash.write(out);
+        self.fee_recipient.write(out);
+        self.state_root.write(out);
+        self.receipts_root.write(out);
+        self.logs_bloom.write(out);
+        self.prev_randao.write(out);
+        self.block_number.write(out);
+        self.gas_limit.write(out);
+        self.gas_used.write(out);
+        self.timestamp.write(out);
+        crate::append_offsets(out, &[crate::encode_uint32(536)]);
+        self.base_fee_per_gas.write(out);
+        self.block_hash.write(out);
+        self.transactions_root.write(out);
+        write_bytelist(&self.extra_data, preset.max_extra_data_bytes(), out);
+        spill(out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<P: Sizes, S: Sink>(&self, preset: P, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(preset) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(preset, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at<P: Sizes>(bytes: &[u8], preset: P) -> Result<ExecutionPayloadHeader, Error>
         ensures { let r = specs.read_value (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -1073,6 +1594,69 @@ impl ExecutionPayloadHeader {
         let block_hash = match <[u8; 32] as Fixed>::read(x12) { Ok(v) => v, Err(e) => return Err(e) };
         let transactions_root = match <[u8; 32] as Fixed>::read(x13) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) bytes.now in r.0 × (specs.sequence (specs.values [ specs.octets parent_hash, specs.octets fee_recipient, specs.octets state_root, specs.octets receipts_root, specs.octets logs_bloom, specs.octets prev_randao, specs.number 8 block_number, specs.number 8 gas_limit, specs.number 8 gas_used, specs.number 8 timestamp, specs.octets extra_data, base_fee_per_gas, specs.octets block_hash, specs.octets transactions_root ]) ≡ r.1) };
+        Ok(ExecutionPayloadHeader { parent_hash, fee_recipient, state_root, receipts_root, logs_bloom, prev_randao, block_number, gas_limit, gas_used, timestamp, extra_data, base_fee_per_gas, block_hash, transactions_root })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P) -> Result<ExecutionPayloadHeader, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        ExecutionPayloadHeader::pull_at(source, len, preset, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<ExecutionPayloadHeader, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return ExecutionPayloadHeader::pull_parts_at(source, len, preset, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        ExecutionPayloadHeader::read_at(buf, preset)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<ExecutionPayloadHeader, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        preset.good();
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        if len < 536 { return Err(Error::Length); }
+        match piece(source, 536, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (x0, h) = crate::front(buf, 32);
+        let (x1, h) = crate::front(h, 20);
+        let (x2, h) = crate::front(h, 32);
+        let (x3, h) = crate::front(h, 32);
+        let (x4, h) = crate::front(h, 256);
+        let (x5, h) = crate::front(h, 32);
+        let (x6, h) = crate::front(h, 8);
+        let (x7, h) = crate::front(h, 8);
+        let (x8, h) = crate::front(h, 8);
+        let (x9, h) = crate::front(h, 8);
+        let (o10, h) = crate::front_offset(h);
+        let (x11, h) = crate::front(h, 32);
+        let (x12, h) = crate::front(h, 32);
+        let (x13, _) = crate::front(h, 32);
+        let [g10] = match gaps(len, 536, [o10]) { Ok(p) => p, Err(e) => return Err(e) };
+        let lim10 = preset.max_extra_data_bytes();
+        prove! { (drop g10 (S-Source.rest source.old) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old))).0 → (g10 ≤ length (S-Source.rest source.old)) × (specs.read_value (specs.byte_vector 32) x0.now).0 × (specs.read_value (specs.byte_vector 20) x1.now).0 × (specs.read_value (specs.byte_vector 32) x2.now).0 × (specs.read_value (specs.byte_vector 32) x3.now).0 × (specs.read_value (specs.byte_vector 256) x4.now).0 × (specs.read_value (specs.byte_vector 32) x5.now).0 × (specs.read_value (specs.unsigned 8) x6.now).0 × (specs.read_value (specs.unsigned 8) x7.now).0 × (specs.read_value (specs.unsigned 8) x8.now).0 × (specs.read_value (specs.unsigned 8) x9.now).0 × (specs.read_value (specs.byte_list lim10) (take g10 (S-Source.rest source.old))).0 × (specs.read_value (specs.unsigned 32) x11.now).0 × (specs.read_value (specs.byte_vector 32) x12.now).0 × (specs.read_value (specs.byte_vector 32) x13.now).0) };
+        let parent_hash = match <[u8; 32] as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let fee_recipient = match <[u8; 20] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let state_root = match <[u8; 32] as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
+        let receipts_root = match <[u8; 32] as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
+        let logs_bloom = match <[u8; 256] as Fixed>::read(x4) { Ok(v) => v, Err(e) => return Err(e) };
+        let prev_randao = match <[u8; 32] as Fixed>::read(x5) { Ok(v) => v, Err(e) => return Err(e) };
+        let block_number = match <u64 as Fixed>::read(x6) { Ok(v) => v, Err(e) => return Err(e) };
+        let gas_limit = match <u64 as Fixed>::read(x7) { Ok(v) => v, Err(e) => return Err(e) };
+        let gas_used = match <u64 as Fixed>::read(x8) { Ok(v) => v, Err(e) => return Err(e) };
+        let timestamp = match <u64 as Fixed>::read(x9) { Ok(v) => v, Err(e) => return Err(e) };
+        let base_fee_per_gas = match <U256 as Fixed>::read(x11) { Ok(v) => v, Err(e) => return Err(e) };
+        let block_hash = match <[u8; 32] as Fixed>::read(x12) { Ok(v) => v, Err(e) => return Err(e) };
+        let transactions_root = match <[u8; 32] as Fixed>::read(x13) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g10, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let extra_data = match read_bytelist(buf, lim10) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ specs.octets parent_hash, specs.octets fee_recipient, specs.octets state_root, specs.octets receipts_root, specs.octets logs_bloom, specs.octets prev_randao, specs.number 8 block_number, specs.number 8 gas_limit, specs.number 8 gas_used, specs.number 8 timestamp, specs.octets extra_data, base_fee_per_gas, specs.octets block_hash, specs.octets transactions_root ]) ≡ r.1)) };
         Ok(ExecutionPayloadHeader { parent_hash, fee_recipient, state_root, receipts_root, logs_bloom, prev_randao, block_number, gas_limit, gas_used, timestamp, extra_data, base_fee_per_gas, block_hash, transactions_root })
     }
 
@@ -1152,6 +1736,24 @@ impl ExecutionPayloadHeader {
         self.hash_at(Known(false))
     }
 
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.bellatrix_ExecutionPayloadHeader false) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(Known(false), sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize) -> Result<ExecutionPayloadHeader, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Forks.bellatrix_ExecutionPayloadHeader false) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Forks.bellatrix_ExecutionPayloadHeader false) len (S-Source.rest source.old) ] }
+    {
+        ExecutionPayloadHeader::source_at(source, len, Known(false))
+    }
+
     /// The SSZ bytes of the value, if it has them. The preset says how long its vectors and lists may be.
     #[total]
     pub fn ssz_encode_with(&self, preset: &Preset) -> Result<Vec<u8>, Error>
@@ -1182,6 +1784,24 @@ impl ExecutionPayloadHeader {
         ensures { let writes = (specs.write_value (Presets.bellatrix_ExecutionPayloadHeader_with preset.now) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Presets.bellatrix_ExecutionPayloadHeader_with preset.now) self.now false [])) | Err e ↦ (writes → ⊥) ] }
     {
         self.hash_at(preset)
+    }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was. The preset says how long its vectors and lists may be.
+    #[total]
+    pub fn ssz_write_to_with<S: Sink>(&self, preset: &Preset, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_ExecutionPayloadHeader_with preset.now) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(preset, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from_with<S: Source>(source: &mut S, len: usize, preset: &Preset) -> Result<ExecutionPayloadHeader, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_ExecutionPayloadHeader_with preset.now) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_ExecutionPayloadHeader_with preset.now) len (S-Source.rest source.old) ] }
+    {
+        ExecutionPayloadHeader::source_at(source, len, preset)
     }
 
     #[total]
@@ -1351,6 +1971,75 @@ impl BeaconState {
         self.latest_execution_payload_header.write_at(preset, out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<P: Sizes, S: Sink>(&self, preset: P, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) self.now).1 }
+    {
+        preset.good();
+        self.genesis_time.write(out);
+        self.genesis_validators_root.write(out);
+        self.slot.write(out);
+        self.fork.write(out);
+        self.latest_block_header.write(out);
+        write_vector_bytes(&self.block_roots, preset.slots_per_historical_root(), out);
+        write_vector_bytes(&self.state_roots, preset.slots_per_historical_root(), out);
+        let o0 = preset.bellatrix_beacon_state_head();
+        crate::append_offsets(out, &[crate::encode_uint32(o0 as u32)]);
+        self.eth1_data.write(out);
+        let s1 = match list_size(&self.historical_roots, preset.historical_roots_limit()) { Ok(n) => n, Err(_) => 0 };
+        let o1 = match crate::add(o0, s1) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o1 as u32)]);
+        self.eth1_deposit_index.write(out);
+        let s2 = match list_size(&self.eth1_data_votes, preset.eth1_votes()) { Ok(n) => n, Err(_) => 0 };
+        let o2 = match crate::add(o1, s2) { Ok(t) => t, Err(_) => 0 };
+        let s3 = match list_size(&self.validators, preset.validator_registry_limit()) { Ok(n) => n, Err(_) => 0 };
+        let o3 = match crate::add(o2, s3) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o2 as u32), crate::encode_uint32(o3 as u32)]);
+        write_vector_bytes(&self.randao_mixes, preset.epochs_per_historical_vector(), out);
+        write_vector(&self.slashings, preset.epochs_per_slashings_vector(), out);
+        let s4 = match list_size(&self.balances, preset.validator_registry_limit()) { Ok(n) => n, Err(_) => 0 };
+        let o4 = match crate::add(o3, s4) { Ok(t) => t, Err(_) => 0 };
+        let s5 = match bytelist_size(&self.previous_epoch_participation, preset.validator_registry_limit()) { Ok(n) => n, Err(_) => 0 };
+        let o5 = match crate::add(o4, s5) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o4 as u32), crate::encode_uint32(o5 as u32)]);
+        self.justification_bits.write(4, out);
+        self.previous_justified_checkpoint.write(out);
+        self.current_justified_checkpoint.write(out);
+        self.finalized_checkpoint.write(out);
+        let s6 = match bytelist_size(&self.current_epoch_participation, preset.validator_registry_limit()) { Ok(n) => n, Err(_) => 0 };
+        let o6 = match crate::add(o5, s6) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o6 as u32)]);
+        self.current_sync_committee.write_at(preset, out);
+        self.next_sync_committee.write_at(preset, out);
+        let s7 = match list_size(&self.inactivity_scores, preset.validator_registry_limit()) { Ok(n) => n, Err(_) => 0 };
+        let o7 = match crate::add(o6, s7) { Ok(t) => t, Err(_) => 0 };
+        crate::append_offsets(out, &[crate::encode_uint32(o7 as u32)]);
+        stream_list(&self.historical_roots, preset.historical_roots_limit(), out, sink);
+        stream_list(&self.eth1_data_votes, preset.eth1_votes(), out, sink);
+        stream_list(&self.validators, preset.validator_registry_limit(), out, sink);
+        stream_list(&self.balances, preset.validator_registry_limit(), out, sink);
+        write_bytelist(&self.previous_epoch_participation, preset.validator_registry_limit(), out);
+        spill(out, sink);
+        write_bytelist(&self.current_epoch_participation, preset.validator_registry_limit(), out);
+        spill(out, sink);
+        stream_list(&self.inactivity_scores, preset.validator_registry_limit(), out, sink);
+        self.latest_execution_payload_header.stream_at(preset, out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<P: Sizes, S: Sink>(&self, preset: P, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(preset) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(preset, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at<P: Sizes>(bytes: &[u8], preset: P) -> Result<BeaconState, Error>
         ensures { let r = specs.read_value (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -1421,6 +2110,103 @@ impl BeaconState {
         let next_sync_committee = match SyncCommittee::read_at(x23, preset) { Ok(v) => v, Err(e) => return Err(e) };
         let latest_execution_payload_header = match ExecutionPayloadHeader::read_at(x24, preset) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) bytes.now in r.0 × (specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_header ]) ≡ r.1) };
+        Ok(BeaconState { genesis_time, genesis_validators_root, slot, fork, latest_block_header, block_roots, state_roots, historical_roots, eth1_data, eth1_data_votes, eth1_deposit_index, validators, balances, randao_mixes, slashings, previous_epoch_participation, current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, inactivity_scores, current_sync_committee, next_sync_committee, latest_execution_payload_header })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P) -> Result<BeaconState, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        BeaconState::pull_at(source, len, preset, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<BeaconState, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return BeaconState::pull_parts_at(source, len, preset, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        BeaconState::read_at(buf, preset)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<BeaconState, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        preset.good();
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        let head = preset.bellatrix_beacon_state_head();
+        if len < head { return Err(Error::Length); }
+        match piece(source, head, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (x0, h) = crate::front(buf, 8);
+        let (x1, h) = crate::front(h, 32);
+        let (x2, h) = crate::front(h, 8);
+        let (x3, h) = crate::front(h, 16);
+        let (x4, h) = crate::front(h, 112);
+        let (x5, h) = crate::front(h, preset.block_roots_width());
+        let (x6, h) = crate::front(h, preset.block_roots_width());
+        let (o7, h) = crate::front_offset(h);
+        let (x8, h) = crate::front(h, 72);
+        let (o9, h) = crate::front_offset(h);
+        let (x10, h) = crate::front(h, 8);
+        let (o11, h) = crate::front_offset(h);
+        let (o12, h) = crate::front_offset(h);
+        let (x13, h) = crate::front(h, preset.randao_mixes_width());
+        let (x14, h) = crate::front(h, preset.slashings_width());
+        let (o15, h) = crate::front_offset(h);
+        let (o16, h) = crate::front_offset(h);
+        let (x17, h) = crate::front(h, 1);
+        let (x18, h) = crate::front(h, 40);
+        let (x19, h) = crate::front(h, 40);
+        let (x20, h) = crate::front(h, 40);
+        let (o21, h) = crate::front_offset(h);
+        let (x22, h) = crate::front(h, preset.sync_committee_width());
+        let (x23, h) = crate::front(h, preset.sync_committee_width());
+        let (o24, _) = crate::front_offset(h);
+        let [g7, g9, g11, g12, g15, g16, g21, g24] = match gaps(len, head, [o7, o9, o11, o12, o15, o16, o21, o24]) { Ok(p) => p, Err(e) => return Err(e) };
+        let lim5 = preset.slots_per_historical_root();
+        let lim6 = preset.slots_per_historical_root();
+        let lim13 = preset.epochs_per_historical_vector();
+        let lim14 = preset.epochs_per_slashings_vector();
+        let lim7 = preset.historical_roots_limit();
+        let lim9 = preset.eth1_votes();
+        let lim11 = preset.validator_registry_limit();
+        let lim12 = preset.validator_registry_limit();
+        let lim15 = preset.validator_registry_limit();
+        let lim16 = preset.validator_registry_limit();
+        let lim21 = preset.validator_registry_limit();
+        prove! { (drop g24 (drop g21 (drop g16 (drop g15 (drop g12 (drop g11 (drop g9 (drop g7 (S-Source.rest source.old)))))))) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old))).0 → (g7 ≤ length (S-Source.rest source.old)) × (g9 ≤ length (drop g7 (S-Source.rest source.old))) × (g11 ≤ length (drop g9 (drop g7 (S-Source.rest source.old)))) × (g12 ≤ length (drop g11 (drop g9 (drop g7 (S-Source.rest source.old))))) × (g15 ≤ length (drop g12 (drop g11 (drop g9 (drop g7 (S-Source.rest source.old)))))) × (g16 ≤ length (drop g15 (drop g12 (drop g11 (drop g9 (drop g7 (S-Source.rest source.old))))))) × (g21 ≤ length (drop g16 (drop g15 (drop g12 (drop g11 (drop g9 (drop g7 (S-Source.rest source.old)))))))) × (g24 ≤ length (drop g21 (drop g16 (drop g15 (drop g12 (drop g11 (drop g9 (drop g7 (S-Source.rest source.old))))))))) × (specs.read_value (specs.unsigned 8) x0.now).0 × (specs.read_value (specs.byte_vector 32) x1.now).0 × (specs.read_value (specs.unsigned 8) x2.now).0 × (specs.read_value (specs.deneb_Fork false) x3.now).0 × (specs.read_value (specs.deneb_BeaconBlockHeader false) x4.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) lim5) x5.now).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) lim6) x6.now).0 × (specs.read_value (specs.list_of (specs.byte_vector 32) lim7) (take g7 (S-Source.rest source.old))).0 × (specs.read_value (specs.deneb_Eth1Data false) x8.now).0 × (specs.read_value (specs.list_of (specs.deneb_Eth1Data false) lim9) (take g9 (drop g7 (S-Source.rest source.old)))).0 × (specs.read_value (specs.unsigned 8) x10.now).0 × (specs.read_value (specs.list_of (specs.deneb_Validator false) lim11) (take g11 (drop g9 (drop g7 (S-Source.rest source.old))))).0 × (specs.read_value (specs.list_of (specs.unsigned 8) lim12) (take g12 (drop g11 (drop g9 (drop g7 (S-Source.rest source.old)))))).0 × (specs.read_value (specs.vector_of (specs.byte_vector 32) lim13) x13.now).0 × (specs.read_value (specs.vector_of (specs.unsigned 8) lim14) x14.now).0 × (specs.read_value (specs.byte_list lim15) (take g15 (drop g12 (drop g11 (drop g9 (drop g7 (S-Source.rest source.old))))))).0 × (specs.read_value (specs.byte_list lim16) (take g16 (drop g15 (drop g12 (drop g11 (drop g9 (drop g7 (S-Source.rest source.old)))))))).0 × (specs.read_value (specs.bit_vector 4) x17.now).0 × (specs.read_value (specs.deneb_Checkpoint false) x18.now).0 × (specs.read_value (specs.deneb_Checkpoint false) x19.now).0 × (specs.read_value (specs.deneb_Checkpoint false) x20.now).0 × (specs.read_value (specs.list_of (specs.unsigned 8) lim21) (take g21 (drop g16 (drop g15 (drop g12 (drop g11 (drop g9 (drop g7 (S-Source.rest source.old))))))))).0 × (specs.read_value (Presets.deneb_SyncCommittee_with (P-Sizes.numbers preset)) x22.now).0 × (specs.read_value (Presets.deneb_SyncCommittee_with (P-Sizes.numbers preset)) x23.now).0 × (specs.read_value (Presets.bellatrix_ExecutionPayloadHeader_with (P-Sizes.numbers preset)) (take g24 (drop g21 (drop g16 (drop g15 (drop g12 (drop g11 (drop g9 (drop g7 (S-Source.rest source.old)))))))))).0) };
+        let genesis_time = match <u64 as Fixed>::read(x0) { Ok(v) => v, Err(e) => return Err(e) };
+        let genesis_validators_root = match <[u8; 32] as Fixed>::read(x1) { Ok(v) => v, Err(e) => return Err(e) };
+        let slot = match <u64 as Fixed>::read(x2) { Ok(v) => v, Err(e) => return Err(e) };
+        let fork = match <Fork as Fixed>::read(x3) { Ok(v) => v, Err(e) => return Err(e) };
+        let latest_block_header = match <BeaconBlockHeader as Fixed>::read(x4) { Ok(v) => v, Err(e) => return Err(e) };
+        let block_roots = match read_vector_bytes(x5, lim5) { Ok(v) => v, Err(e) => return Err(e) };
+        let state_roots = match read_vector_bytes(x6, lim6) { Ok(v) => v, Err(e) => return Err(e) };
+        let eth1_data = match <Eth1Data as Fixed>::read(x8) { Ok(v) => v, Err(e) => return Err(e) };
+        let eth1_deposit_index = match <u64 as Fixed>::read(x10) { Ok(v) => v, Err(e) => return Err(e) };
+        let randao_mixes = match read_vector_bytes(x13, lim13) { Ok(v) => v, Err(e) => return Err(e) };
+        let slashings = match read_vector(x14, lim14) { Ok(v) => v, Err(e) => return Err(e) };
+        let justification_bits = match Bitvector::read(x17, 4) { Ok(v) => v, Err(e) => return Err(e) };
+        let previous_justified_checkpoint = match <Checkpoint as Fixed>::read(x18) { Ok(v) => v, Err(e) => return Err(e) };
+        let current_justified_checkpoint = match <Checkpoint as Fixed>::read(x19) { Ok(v) => v, Err(e) => return Err(e) };
+        let finalized_checkpoint = match <Checkpoint as Fixed>::read(x20) { Ok(v) => v, Err(e) => return Err(e) };
+        let current_sync_committee = match SyncCommittee::read_at(x22, preset) { Ok(v) => v, Err(e) => return Err(e) };
+        let next_sync_committee = match SyncCommittee::read_at(x23, preset) { Ok(v) => v, Err(e) => return Err(e) };
+        let historical_roots = match pull_list(source, g7, lim7, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let eth1_data_votes = match pull_list(source, g9, lim9, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let validators = match pull_list(source, g11, lim11, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let balances = match pull_list(source, g12, lim12, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g15, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let previous_epoch_participation = match read_bytelist(buf, lim15) { Ok(v) => v, Err(e) => return Err(e) };
+        match piece(source, g16, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let current_epoch_participation = match read_bytelist(buf, lim16) { Ok(v) => v, Err(e) => return Err(e) };
+        let inactivity_scores = match pull_list(source, g21, lim21, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        let latest_execution_payload_header = match ExecutionPayloadHeader::pull_at(source, g24, preset, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (Presets.bellatrix_BeaconState_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ specs.number 8 genesis_time, specs.octets genesis_validators_root, specs.number 8 slot, fork, latest_block_header, specs.sequence (specs.values (map (λ x. specs.octets x) block_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) state_roots)), specs.sequence (specs.values (map (λ x. specs.octets x) historical_roots)), eth1_data, specs.sequence (specs.values (map (λ x. x) eth1_data_votes)), specs.number 8 eth1_deposit_index, specs.sequence (specs.values (map (λ x. x) validators)), specs.sequence (specs.values (map (λ x. specs.number 8 x) balances)), specs.sequence (specs.values (map (λ x. specs.octets x) randao_mixes)), specs.sequence (specs.values (map (λ x. specs.number 8 x) slashings)), specs.octets previous_epoch_participation, specs.octets current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, specs.sequence (specs.values (map (λ x. specs.number 8 x) inactivity_scores)), current_sync_committee, next_sync_committee, latest_execution_payload_header ]) ≡ r.1)) };
         Ok(BeaconState { genesis_time, genesis_validators_root, slot, fork, latest_block_header, block_roots, state_roots, historical_roots, eth1_data, eth1_data_votes, eth1_deposit_index, validators, balances, randao_mixes, slashings, previous_epoch_participation, current_epoch_participation, justification_bits, previous_justified_checkpoint, current_justified_checkpoint, finalized_checkpoint, inactivity_scores, current_sync_committee, next_sync_committee, latest_execution_payload_header })
     }
 
@@ -1521,6 +2307,24 @@ impl BeaconState {
         self.hash_at(Known(minimal))
     }
 
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, minimal: bool, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.bellatrix_BeaconState minimal) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(Known(minimal), sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize, minimal: bool) -> Result<BeaconState, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Forks.bellatrix_BeaconState minimal) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Forks.bellatrix_BeaconState minimal) len (S-Source.rest source.old) ] }
+    {
+        BeaconState::source_at(source, len, Known(minimal))
+    }
+
     /// The SSZ bytes of the value, if it has them. The preset says how long its vectors and lists may be.
     #[total]
     pub fn ssz_encode_with(&self, preset: &Preset) -> Result<Vec<u8>, Error>
@@ -1551,6 +2355,24 @@ impl BeaconState {
         ensures { let writes = (specs.write_value (Presets.bellatrix_BeaconState_with preset.now) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Presets.bellatrix_BeaconState_with preset.now) self.now false [])) | Err e ↦ (writes → ⊥) ] }
     {
         self.hash_at(preset)
+    }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was. The preset says how long its vectors and lists may be.
+    #[total]
+    pub fn ssz_write_to_with<S: Sink>(&self, preset: &Preset, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_BeaconState_with preset.now) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(preset, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from_with<S: Source>(source: &mut S, len: usize, preset: &Preset) -> Result<BeaconState, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_BeaconState_with preset.now) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_BeaconState_with preset.now) len (S-Source.rest source.old) ] }
+    {
+        BeaconState::source_at(source, len, preset)
     }
 
     #[total]
@@ -2512,6 +3334,29 @@ impl NewPayloadRequest {
         self.execution_payload.write_at(preset, out);
     }
 
+    /// `write_at`, with the buffer handed to the sink whenever it is full.
+    #[total]
+    pub(crate) fn stream_at<P: Sizes, S: Sink>(&self, preset: P, out: &mut Vec<u8>, sink: &mut S)
+        requires { (specs.write_value (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) self.now).0 }
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ (specs.write_value (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) self.now).1 }
+    {
+        preset.good();
+        crate::append_offsets(out, &[crate::encode_uint32(4)]);
+        self.execution_payload.stream_at(preset, out, sink);
+    }
+
+    /// The value's bytes to a sink, if it has them.
+    #[total]
+    pub(crate) fn sink_at<P: Sizes, S: Sink>(&self, preset: P, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        let n = match self.size_at(preset) { Ok(n) => n, Err(e) => return Err(e) };
+        let mut out = Vec::with_capacity(if n < HOLD { n } else { HOLD });
+        self.stream_at(preset, &mut out, sink);
+        flush(&mut out, sink);
+        Ok(())
+    }
+
     #[total]
     pub(crate) fn read_at<P: Sizes>(bytes: &[u8], preset: P) -> Result<NewPayloadRequest, Error>
         ensures { let r = specs.read_value (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) bytes.now in elim result [ Ok v ↦ r.0 × (v ≡ r.1) | Err e ↦ (r.0 → ⊥) ] }
@@ -2523,6 +3368,41 @@ impl NewPayloadRequest {
         prove! { (specs.read_value (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) bytes.now).0 → (specs.read_value (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) x0.now).0 };
         let execution_payload = match ExecutionPayload::read_at(x0, preset) { Ok(v) => v, Err(e) => return Err(e) };
         prove! { let r = specs.read_value (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) bytes.now in r.0 × (specs.sequence (specs.values [ execution_payload ]) ≡ r.1) };
+        Ok(NewPayloadRequest { execution_payload })
+    }
+
+    /// The value that the next `len` bytes of the source are, if they are one.
+    #[total]
+    pub(crate) fn source_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P) -> Result<NewPayloadRequest, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        let mut buf = Vec::new();
+        NewPayloadRequest::pull_at(source, len, preset, &mut buf)
+    }
+
+    #[total]
+    pub(crate) fn pull_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<NewPayloadRequest, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        if len > HOLD { return NewPayloadRequest::pull_parts_at(source, len, preset, buf); }
+        match piece(source, len, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        NewPayloadRequest::read_at(buf, preset)
+    }
+
+    // The fixed part, then each variable part in turn.
+    #[total]
+    fn pull_parts_at<P: Sizes, S: Source>(source: &mut S, len: usize, preset: P, buf: &mut Vec<u8>) -> Result<NewPayloadRequest, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) len (S-Source.rest source.old) ] }
+    {
+        preset.good();
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        if len < 4 { return Err(Error::Length); }
+        match piece(source, 4, buf) { Ok(_) => {} Err(e) => return Err(e) }
+        let (o0, _) = crate::front_offset(buf);
+        let [g0] = match gaps(len, 4, [o0]) { Ok(p) => p, Err(e) => return Err(e) };
+        prove! { (drop g0 (S-Source.rest source.old) ≡ drop len (S-Source.rest args.source.old)) × (len ≤ length (S-Source.rest args.source.old) → (specs.read_value (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old))).0 → (g0 ≤ length (S-Source.rest source.old)) × (specs.read_value (Presets.bellatrix_ExecutionPayload_with (P-Sizes.numbers preset)) (take g0 (S-Source.rest source.old))).0) };
+        let execution_payload = match ExecutionPayload::pull_at(source, g0, preset, buf) { Ok(v) => v, Err(e) => return Err(e) };
+        prove! { (len ≤ length (S-Source.rest args.source.old)) × (let r = specs.read_value (Presets.bellatrix_NewPayloadRequest_with (P-Sizes.numbers preset)) (take len (S-Source.rest args.source.old)) in r.0 × (specs.sequence (specs.values [ execution_payload ]) ≡ r.1)) };
         Ok(NewPayloadRequest { execution_payload })
     }
 
@@ -2577,6 +3457,24 @@ impl NewPayloadRequest {
         self.hash_at(Known(false))
     }
 
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was.
+    #[total]
+    pub fn ssz_write_to<S: Sink>(&self, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Forks.bellatrix_NewPayloadRequest false) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(Known(false), sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from<S: Source>(source: &mut S, len: usize) -> Result<NewPayloadRequest, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Forks.bellatrix_NewPayloadRequest false) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Forks.bellatrix_NewPayloadRequest false) len (S-Source.rest source.old) ] }
+    {
+        NewPayloadRequest::source_at(source, len, Known(false))
+    }
+
     /// The SSZ bytes of the value, if it has them. The preset says how long its vectors and lists may be.
     #[total]
     pub fn ssz_encode_with(&self, preset: &Preset) -> Result<Vec<u8>, Error>
@@ -2607,6 +3505,24 @@ impl NewPayloadRequest {
         ensures { let writes = (specs.write_value (Presets.bellatrix_NewPayloadRequest_with preset.now) self.now).0 in elim result [ Ok r ↦ writes × (r ≡ specs.root (specs.build_tree (Presets.bellatrix_NewPayloadRequest_with preset.now) self.now false [])) | Err e ↦ (writes → ⊥) ] }
     {
         self.hash_at(preset)
+    }
+
+    /// The value's SSZ bytes to a sink, if it has them, without the whole of them in memory (see `structs::flow`). An error
+    /// leaves the sink as it was. The preset says how long its vectors and lists may be.
+    #[total]
+    pub fn ssz_write_to_with<S: Sink>(&self, preset: &Preset, sink: &mut S) -> Result<(), Error>
+        ensures { let w = specs.write_value (Presets.bellatrix_NewPayloadRequest_with preset.now) self.now in elim result [ Ok _ ↦ w.0 × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ w.1) | Err e ↦ (w.0 → ⊥) × (S-Sink.seen sink.new ≡ S-Sink.seen sink.old) ] }
+    {
+        self.sink_at(preset, sink)
+    }
+
+    /// The value whose SSZ bytes the next `len` bytes of a source are, if they are one, without the whole of them in memory.
+    /// It takes those bytes and no more. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn ssz_read_from_with<S: Source>(source: &mut S, len: usize, preset: &Preset) -> Result<NewPayloadRequest, Error>
+        ensures { elim result [ Ok v ↦ Flow.Pulled (Presets.bellatrix_NewPayloadRequest_with preset.now) len (S-Source.rest source.old) (S-Source.rest source.new) v | Err e ↦ Flow.Refused (Presets.bellatrix_NewPayloadRequest_with preset.now) len (S-Source.rest source.old) ] }
+    {
+        NewPayloadRequest::source_at(source, len, preset)
     }
 
     #[total]
