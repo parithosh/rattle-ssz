@@ -22,13 +22,6 @@ fn typed_root(schema: &Schema, value: &Value, block: bool) -> Root {
     schema.hash_tree_root(value).unwrap()
 }
 
-/// A sink that keeps only how many bytes it got.
-struct Counter(usize);
-
-impl ssz::structs::flow::Sink for Counter {
-    fn put(&mut self, bytes: &[u8]) { self.0 += black_box(bytes).len(); }
-}
-
 fn measure<T, F: FnMut() -> T>(name: &str, mut run: F) -> T {
     let mut count = 1u64;
     loop {
@@ -385,13 +378,17 @@ fn main() {
                     let r = measure("Marshal", || black_box(&v).ssz_encode(minimal).unwrap());
                     assert_eq!(r, input);
                 }
-                // To a sink that counts, and from a source of known length, as dynamic-ssz's writer and reader do.
+                // To a buffer that every write reuses, and from a source of known length. dynamic-ssz's writer only counts, so
+                // ours makes one more copy of the bytes.
                 Some("StructMarshalWriter") => {
-                    let mut all: Vec<u8> = Vec::new();
-                    v.ssz_write_to(minimal, &mut all).unwrap();
-                    assert_eq!(all, input);
-                    let sent = measure("MarshalWriter", || { let mut c = Counter(0); black_box(&v).ssz_write_to(minimal, &mut c).unwrap(); c.0 });
+                    let mut all: Vec<u8> = Vec::with_capacity(input.len());
+                    let sent = measure("MarshalWriter", || {
+                        all.clear();
+                        black_box(&v).ssz_write_to(minimal, &mut all).unwrap();
+                        black_box(&all).len()
+                    });
                     assert_eq!(sent, input.len());
+                    assert_eq!(all, input);
                 }
                 Some("StructUnmarshalReader") => {
                     let r = measure("UnmarshalReader", || <$t>::ssz_read_from(&mut black_box(&input[..]), input.len(), minimal).unwrap());

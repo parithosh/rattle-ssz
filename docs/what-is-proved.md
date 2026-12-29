@@ -195,6 +195,7 @@ the loops to the mathematical recurrences.
   and source that keep the contract of their trait. Neither has the whole encoding in memory: they buffer
   64 KiB, or a fixed part, one item, a byte list or a bit list if that is longer. That bound is tested, not proved. The
   packaged crate's `io::ToWriter` and `io::FromReader` put these traits on `std::io`; they are tested, not proved.
+  Cached states and structs with our derive macros don't stream.
 - Progressive types (EIP-7916, EIP-7495): progressive lists, bit lists and
   byte lists, and progressive containers. An unbounded progressive type is a
   limit of `usize::MAX`; `unbounded_list`, `unbounded_bit_list` and

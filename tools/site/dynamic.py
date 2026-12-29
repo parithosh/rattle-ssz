@@ -31,7 +31,7 @@ FEATURES = [
         ('Several schemas over one value', 'proved', 'on run-time values', 'yes', ''),
     ]),
     ('Reading and writing', [
-        ('Streaming in and out', 'proved', 'on run-time values', 'yes', ''),
+        ('Streaming in and out', 'proved', 'native structs and run-time values', 'yes', ''),
         ('Read fields without decoding', 'proved', '', 'no', ''),
         ('JSON as the specification maps it', 'proved', 'participation flags before Gloas are hex, as in EthLib, unless you ask for numbers', 'no', ''),
         ('Decode into a value you already have', 'no', '', 'yes', 'reuses its memory'),
