@@ -26,7 +26,6 @@ fn typed_root(schema: &Schema, value: &Value, block: bool) -> Root {
 struct Counter(usize);
 
 impl ssz::structs::flow::Sink for Counter {
-    ghost seen = { λ c. [] };
     fn put(&mut self, bytes: &[u8]) { self.0 += black_box(bytes).len(); }
 }
 
