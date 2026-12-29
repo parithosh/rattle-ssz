@@ -378,8 +378,7 @@ fn main() {
                     let r = measure("Marshal", || black_box(&v).ssz_encode(minimal).unwrap());
                     assert_eq!(r, input);
                 }
-                // To a buffer that every write reuses, and from a source of known length. dynamic-ssz's writer only counts, so
-                // ours makes one more copy of the bytes.
+                // To a buffer that every write reuses, and from a source of known length, as in dynamic-ssz's main.go.
                 Some("StructMarshalWriter") => {
                     let mut all: Vec<u8> = Vec::with_capacity(input.len());
                     let sent = measure("MarshalWriter", || {

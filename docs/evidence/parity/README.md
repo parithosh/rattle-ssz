@@ -104,7 +104,7 @@ Our packed record, whose schema is chosen at run time, has rows of its own. Its 
 | Deneb state, mainnet, 17 MB | 3.74 ms | 2.97 ms | 55.8 ms | 87 ms | 0.64 (0.63 to 0.66) |
 | Deneb state, minimal, 14 MB | 2.2 ms | 2.04 ms | 49.5 ms | 80.3 ms | 0.62 (0.59 to 0.65) |
 
-### dynamic-ssz is faster at trees, multiproofs, verifying and streaming
+### dynamic-ssz is faster at trees, multiproofs and verifying
 
 | Input | Work | Ours | Its generated code | Ours over dynamic-ssz |
 |---|---|---|---|---|
@@ -126,16 +126,31 @@ Our packed record, whose schema is chosen at run time, has rows of its own. Its 
 
 Only making a single proof is faster with us. Our proved code hashes one pair at a time without the processor's SHA instructions, about 0.55 µs a pair here where dynamic-ssz takes about 0.15 µs. With 7 to 46 siblings in these proofs, that explains the gap in verifying one. Building a tree also hashes pair by pair with us, and in batches with dynamic-ssz. Our `prove_many` hashes from the leaves to the root again to check itself, and its copies the hashes that the tree keeps.
 
-| Input | Work | Ours | Its generated code | Its reflection | Ours over its generated code |
-|---|---|---|---|---|---|
-| Deneb block, mainnet, 130 kB | Read, ours to a tree of values | 278 µs | 112 µs | 231 µs | 2.55 (2.48 to 2.66) |
-| Deneb block, mainnet, 130 kB | Write, ours from a tree of values | 425 µs | 19.2 µs | 86.7 µs | 22.18 (21.97 to 22.59) |
-| Gloas block 1, 11 kB | Read, ours to a tree of values | 53.4 µs | 10.6 µs | 31.7 µs | 5.09 (4.95 to 5.12) |
-| Gloas block 1, 11 kB | Write, ours from a tree of values | 68 µs | 2.79 µs | 11.9 µs | 24.48 (24.12 to 24.70) |
-| Deneb state, mainnet, 17 MB | Read, ours to a tree of values | 76.5 ms | 15 ms | 32.4 ms | 5.21 (5.00 to 5.47) |
-| Deneb state, mainnet, 17 MB | Write, ours from a tree of values | 61.7 ms | 3.89 ms | 13.7 ms | 15.78 (14.72 to 16.82) |
+### Our structs stream faster, our run-time values slower
 
-Our streams read and write generic trees of values, and dynamic-ssz's work on structs. The two columns end with different things, so take the gap as what each library offers today. Writing a Deneb block took 3 ms at `feb643e` and takes 0.4 ms now, because our encoder no longer walks a value once for each level above it.
+| Input | Work | Our structs | Its generated code | Its reflection | Ours over dynamic-ssz | Our run-time values |
+|---|---|---|---|---|---|---|
+| Deneb block, mainnet, 130 kB | Read | 12.5 µs | 106 µs | 211 µs | 0.12 (0.12 to 0.12) | 274 µs |
+| Gloas block 1, 11 kB | Read | 909 ns | 10.4 µs | 28.7 µs | 0.09 (0.09 to 0.09) | 53.1 µs |
+| Deneb state, mainnet, 17 MB | Read | 6.61 ms | 14.6 ms | 29.9 ms | 0.46 (0.44 to 0.47) | 73.9 ms |
+| Gloas state, 17 MB | Read | 7.06 ms | 18.5 ms | 42 ms | 0.38 (0.37 to 0.39) | 86.2 ms |
+| Deneb block, mainnet, 130 kB | Write | 11.8 µs | 21.4 µs | 87.6 µs | 0.54 (0.53 to 0.56) | 418 µs |
+| Gloas block 1, 11 kB | Write | 690 ns | 2.92 µs | 12.1 µs | 0.23 (0.23 to 0.24) | 64.5 µs |
+| Deneb state, mainnet, 17 MB | Write | 3.84 ms | 5.69 ms | 15.2 ms | 0.69 (0.66 to 0.72) | 56.5 ms |
+| Gloas state, 17 MB | Write | 4.06 ms | 5.81 ms | 17.5 ms | 0.70 (0.68 to 0.71) | 65.3 ms |
+
+The source holds the bytes in memory behind an interface and says how many there are. Both libraries write to a buffer in memory that every write reuses, so both copy the encoding once more. The last column reads to a generic tree of values and writes from one, which is what a type known only at run time gets from us. dynamic-ssz fills a struct in both its columns.
+
+We put six bugs in the streaming code, one at a time, to see whether the checker notices. It refuses all six and accepts the code without them:
+
+| Planted bug | Where the proof breaks |
+|---|---|
+| The buffer is emptied without reaching the sink | `flush` |
+| Offsets of a container may go backwards | `gaps` |
+| The last part is taken too long | `gaps` |
+| A list may be longer than its limit | `pull_list` |
+| A source that ends early passes for a whole one | `fetch` of `&[u8]` |
+| Two parts of a block body are written in the wrong order | The writer of `BeaconBlockBody` |
 
 ### Two presets in one process
 
@@ -150,13 +165,13 @@ Both libraries hold mainnet and minimal side by side, and neither slows down: in
 
 Every sample is one process on CPU 1 of a 16-core orb (Intel Xeon at 2.60 GHz with AVX-512 F, VBMI2, VNNI and VPOPCNTDQ), with no build and no other work on the machine. A round runs every contestant once, in an order that rotates, and there are 8 rounds. The batch in a process doubles until it takes a second. Each process checks bytes and root before it times, and its result after. [pair.py](bench/pair.py) runs the rounds and [summary.py](bench/summary.py) writes the medians, quartiles and ratios, each ratio taken within one round.
 
-The contestants are dynamic-ssz v1.5.0 with generated code and with reflection, v1.4.0 with generated code (Go 1.26.4, [build.sh](bench/build.sh)), and rattle-ssz at `f7a950d`, compiled by Rattle for AVX-512. The Deneb blocks and states are the fixtures of [pk910/ssz-benchmark](https://github.com/pk910/ssz-benchmark). The Gloas inputs are those of `docs/bench-final` on the branch `bench-final`.
+The contestants are dynamic-ssz v1.5.0 with generated code and with reflection, v1.4.0 with generated code (Go 1.26.4, [build.sh](bench/build.sh)), and rattle-ssz at `f7a950d`, compiled by Rattle for AVX-512. The streams are from a later run of the same kind, with rattle-ssz at `8660409`. The Deneb blocks and states are the fixtures of [pk910/ssz-benchmark](https://github.com/pk910/ssz-benchmark). The Gloas inputs are those of `docs/bench-final` on the branch `bench-final`.
 
 Each row of [timings.csv](timings.csv) names its `kind` of work, and kinds are not to be compared with each other:
 
 - `decode` builds a native value with every field: our structs, and dynamic-ssz's two ways.
 - `packed unpack` checks the bytes against a schema chosen at run time and copies them, with no named fields. `packed encode` returns those bytes.
-- `decode, tree of values` is our stream decoder, whose result is a generic tree of values, where dynamic-ssz fills a struct.
+- `stream decode` and `stream encode` read and write a struct through a stream. `stream decode, tree of values` is our stream decoder for run-time schemas, whose result is a generic tree of values.
 - `root`, `build a tree`, `prove` and `verify` do the same work in both libraries. A tree of ours comes from a tree of values and dynamic-ssz's from a struct.
 - `new preset` makes a schema for the minimal preset from constants already read. Ours resolves the size expressions of one type. dynamic-ssz makes an instance and checks one type.
 

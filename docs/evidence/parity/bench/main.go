@@ -62,11 +62,6 @@ func measure(op string, run func()) {
 	}
 }
 
-// counter takes the encoding as a socket would, and keeps nothing.
-type counter struct{ n int }
-
-func (c *counter) Write(p []byte) (int, error) { c.n += len(p); return len(p), nil }
-
 // source hides that the bytes are in memory.
 type source struct{ r io.Reader }
 
@@ -117,12 +112,12 @@ func bench(ds *ssz.DynSsz, make func() any, input []byte, want [32]byte, op stri
 			check(ds.UnmarshalSSZReader(last, source{bytes.NewReader(input)}, len(input)))
 		})
 		verify(last)
-	case "MarshalWriter":
+	case "MarshalWriter": // to a buffer that every write reuses, as ours does
 		var all bytes.Buffer
 		check(ds.MarshalSSZWriter(value, &all))
 		assert(bytes.Equal(all.Bytes(), input), "stream differs")
 		sent := 0
-		measure(op, func() { var c counter; check(ds.MarshalSSZWriter(value, &c)); sent = c.n })
+		measure(op, func() { all.Reset(); check(ds.MarshalSSZWriter(value, &all)); sent = all.Len() })
 		assert(sent == len(input), "sent another length")
 	case "Tree", "Prove", "ProveMany", "Verify", "VerifyMany":
 		var indices []int
