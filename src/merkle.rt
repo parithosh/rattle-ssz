@@ -1,11 +1,14 @@
 #![dialect(Rust)]
 
 use crate::{Error, Schema, Value, sha256::pair};
+use crate::flat::{Flat, Table, ZEROS};
 use std::lang::rust::native::BTreeMap;
+use std::sync::Arc;
 
 ghost { from std.List use map, reverse };
 ghost { use Rattle.ssz.specs.MerkleNodes as MN };
-ghost { use Rattle.ssz.specs.Chains };
+ghost { use Rattle.ssz.specs.Flat };
+ghost { use Rattle.ssz.specs.Room };
 ghost { use Rattle.ssz.specs.Hashing };
 ghost { use Rattle.ssz.specs.Defaults };
 ghost { use Rattle.ssz.specs.Roots };
@@ -41,72 +44,79 @@ pub struct Proof {
     pub siblings: Vec<Root>,
 }
 
-/// A node's two children, or in place of them the chain that has the node on top.
+/// A node's two children.
 enum Kids {
     Pair(Node, Node),
-    Chain(Chain),
+    Rows(Rows),
 }
 
 impl core::marker::Model for Kids {
     ghost Value = { specs.Tree × specs.Tree };
     ghost Pair = { λ left right. (left, right) };
-    ghost Chain = { λ chain. chain };
+    ghost Rows = { λ rows. rows };
     ghost any = { (specs.padded 0, specs.padded 0) };
 }
 
-/// Levels that each have a zero subtree on the right, such as those of a short list with a large limit: `above` of them
-/// over `low`, which sits at depth `base`, and one more on top. Nodes would take 100 bytes a level. This keeps the level's
-/// root alone, in `kept` from the bottom up, for the zeros' roots are in a table.
-struct Chain {
-    low: Node,
-    base: u32,
-    above: u32,
-    kept: Vec<Root>,
-    ghost held: { Chains.Held low base above kept },
-    ghost well: { specs.WellTree low },
+/// Two places in a table that many nodes share.
+struct Rows {
+    table: Arc<Table>,
+    left: usize,
+    right: usize,
+    ghost held: { (left < length table.0) × (right < length table.0) },
 }
 
-impl core::marker::Model for Chain {
+impl core::marker::Model for Rows {
     ghost Value = { specs.Tree × specs.Tree };
-    ghost Chain = { λ low base above kept. (Chains.chain low base above, specs.padded (base + above)) };
+    ghost Rows = { λ table left right. (Flat.tree_at table left, Flat.tree_at table right) };
     ghost any = { (specs.padded 0, specs.padded 0) };
 }
 
-/// A subtree, which may have no `Node` of its own: `levels` of a chain over `node`, or zeros of depth `base` without one.
-pub(crate) struct Spot<'a> {
-    node: Option<&'a Node>,
-    base: u32,
-    levels: u32,
-    kept: &'a [Root],
-    ghost held: { elim node [ Some n ↦ Chains.Held n.now base levels kept.now | None ↦ levels ≡ 0 ] },
+/// A node of a table.
+pub(crate) struct Row<'a> {
+    table: &'a Table,
+    i: usize,
+    ghost held: { (64 < i) × (i < length table.now.0) },
+}
+
+impl<'a> core::marker::Model for Row<'a> {
+    ghost Value = { specs.Tree };
+    ghost Row = { λ table i. Flat.tree_at table.now i };
+    ghost any = { specs.padded 0 };
+}
+
+/// A subtree, which may have no `Node` of its own: it lies in a table, or is zeros of a depth.
+pub(crate) enum Spot<'a> {
+    Node(&'a Node),
+    Row(Row<'a>),
+    Zeros(u32),
 }
 
 impl<'a> core::marker::Model for Spot<'a> {
     ghost Value = { specs.Tree };
-    ghost Spot = { λ node base levels kept. elim node [ Some n ↦ Chains.chain n.now base levels | None ↦ specs.padded base ] };
+    ghost Node = { λ node. node.now };
+    ghost Row = { λ row. row };
+    ghost Zeros = { λ depth. specs.padded depth };
 }
 
 impl<'a> Spot<'a> {
+    /// The tree at a place in a table.
     #[total]
-    pub(crate) fn of(node: &'a Node) -> Spot<'a>
-        ensures { result ≡ node.now }
+    fn at(table: &'a Table, i: usize) -> Spot<'a>
+        requires { i < length table.now.0 }
+        ensures { result ≡ Flat.tree_at table.now i }
     {
-        Spot { node: Some(node), base: 0, levels: 0, kept: &[] }
-    }
-
-    #[total]
-    fn zeros(depth: u32) -> Spot<'a>
-        ensures { result ≡ specs.padded depth }
-    {
-        Spot { node: None, base: depth, levels: 0, kept: &[] }
+        if i < ZEROS { Spot::Zeros(i as u32) } else { Spot::Row(Row { table, i }) }
     }
 
     #[total]
     fn root(&self) -> Root
         ensures { result ≡ specs.root self.now }
     {
-        let Some(node) = self.node else { return padding(self.base); };
-        if self.levels == 0 { node.root } else { self.kept[self.levels as usize - 1] }
+        match self {
+            Spot::Node(node) => node.root,
+            Spot::Row(row) => row.table.root(row.i),
+            Spot::Zeros(depth) => padding(*depth),
+        }
     }
 
     /// The root under another hash, with the roots of zero subtrees in `kept`, as `hashing::zero_with` has them.
@@ -115,9 +125,11 @@ impl<'a> Spot<'a> {
         requires { Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
         ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) self.now) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
     {
-        let Some(node) = self.node else { return crate::hashing::zero_with(hasher, self.base, kept); };
-        let low = node.root_kept(hasher, kept);
-        climb(low, self.base, self.levels, hasher, kept)
+        match self {
+            Spot::Node(node) => node.root_kept(hasher, kept),
+            Spot::Row(row) => row.table.root_kept(row.i, hasher, kept),
+            Spot::Zeros(depth) => crate::hashing::zero_with(hasher, *depth, kept),
+        }
     }
 
     /// The left and the right child; none below a leaf.
@@ -125,42 +137,23 @@ impl<'a> Spot<'a> {
     pub(crate) fn kids(&self) -> Option<(Spot<'a>, Spot<'a>)>
         ensures { elim result [ Some p ↦ ((i : ℕ) → specs.descend (some self.now) i ≡ some (cond (eqb (i % 2) 0) p.0 p.1)) × (specs.root self.now ≡ specs.pair (specs.root p.0) (specs.root p.1)) | None ↦ (i : ℕ) → specs.descend (some self.now) i ≡ none ] }
     {
-        let zeros = match self.node {
-            None => self.base,
-            Some(node) if self.levels > 0 => {
-                let above = self.levels - 1;
-                return Some((Spot { node: Some(node), base: self.base, levels: above, kept: self.kept }, Spot::zeros(self.base + above)));
+        let zeros = match self {
+            Spot::Row(row) => {
+                let Some((left, right)) = row.table.kids(row.i) else { return None; };
+                return Some((Spot::at(row.table, left), Spot::at(row.table, right)));
             }
-            Some(node) => match &node.children {
+            Spot::Node(node) => match &node.children {
                 Some(kids) => match &**kids {
-                    Kids::Pair(left, right) => return Some((Spot::of(left), Spot::of(right))),
-                    Kids::Chain(chain) => return Some((
-                        Spot { node: Some(&chain.low), base: chain.base, levels: chain.above, kept: &chain.kept },
-                        Spot::zeros(chain.base + chain.above),
-                    )),
+                    Kids::Pair(left, right) => return Some((Spot::Node(left), Spot::Node(right))),
+                    Kids::Rows(rows) => return Some((Spot::at(&rows.table, rows.left), Spot::at(&rows.table, rows.right))),
                 },
                 None => node.padding_depth,
             },
+            Spot::Zeros(depth) => *depth,
         };
         if zeros == 0 { return None; }
-        Some((Spot::zeros(zeros - 1), Spot::zeros(zeros - 1)))
+        Some((Spot::Zeros(zeros - 1), Spot::Zeros(zeros - 1)))
     }
-}
-
-/// The root of `levels` of a chain over a tree of root `low`, under the hash.
-#[total]
-fn climb<H: crate::hashing::PairHash>(low: Root, base: u32, levels: u32, hasher: &H, kept: &mut Vec<Root>) -> Root
-    requires { (base + levels ≤ 64) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
-    ensures { (result ≡ Chains.over (H-PairHash.digest hasher.now) low base levels) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
-{
-    let mut root = low;
-    let mut i = 0;
-    while i < levels {
-        let zeros = crate::hashing::zero_with(hasher, base + i, kept);
-        root = hasher.pair(root, zeros);
-        i += 1;
-    }
-    root
 }
 
 impl Kids {
@@ -171,13 +164,9 @@ impl Kids {
     {
         match self {
             Self::Pair(left, right) => (left, right),
-            Self::Chain(chain) => {
-                let Chain { low, base, above, kept } = chain;
-                let right = Node { root: padding(base + above), children: None, padding_depth: base + above };
-                if above == 0 { return (low, right); }
-                let root = Spot { node: Some(&low), base, levels: above, kept: &kept }.root();
-                let chain = Chain { low, base, above: above - 1, kept };
-                (Node { root, children: Some(Box::new(Self::Chain(chain))), padding_depth: 0 }, right)
+            Self::Rows(Rows { table, left, right }) => {
+                let other = table.clone();
+                (Node::at(table, left), Node::at(other, right))
             }
         }
     }
@@ -296,9 +285,10 @@ impl Node {
                     let right = right.root_kept(hasher, kept);
                     hasher.pair(left, right)
                 }
-                Kids::Chain(chain) => {
-                    let low = chain.low.root_kept(hasher, kept);
-                    climb(low, chain.base, chain.above + 1, hasher, kept)
+                Kids::Rows(rows) => {
+                    let left = rows.table.root_kept(rows.left, hasher, kept);
+                    let right = rows.table.root_kept(rows.right, hasher, kept);
+                    hasher.pair(left, right)
                 }
             },
             None => if self.padding_depth == 0 { self.root } else { crate::hashing::zero_with(hasher, self.padding_depth, kept) },
@@ -387,12 +377,24 @@ impl Node {
         requires { (0 < index) × (siblings.old ≡ []) }
         ensures { elim result [ Some at ↦ specs.Present self.now index at × specs.Branch index (specs.root at) (reverse siblings.new) (specs.root self.now) × MN.Beside self.now index (reverse siblings.new) | None ↦ specs.Absent self.now index ] }
     {
-        if index == 1 { return Some(Spot::of(self)); }
+        if index == 1 { return Some(Spot::Node(self)); }
         let Some(parent) = self.locate(index / 2, siblings) else { return None; };
         let Some((left, right)) = parent.kids() else { return None; };
         let (at, sibling) = if index % 2 == 0 { (left, right) } else { (right, left) };
         siblings.push(sibling.root());
         Some(at)
+    }
+
+    /// The tree at a place in a table.
+    #[total]
+    fn at(table: Arc<Table>, i: usize) -> Node
+        requires { i < length table.0 }
+        ensures { result ≡ Flat.tree_at table i }
+    {
+        if i < ZEROS { return Node { root: padding(i as u32), children: None, padding_depth: i as u32 }; }
+        let root = table.root(i);
+        let Some((left, right)) = table.kids(i) else { return Self::leaf(root); };
+        Node { root, children: Some(Box::new(Kids::Rows(Rows { table, left, right }))), padding_depth: 0 }
     }
 
     #[total]
@@ -404,35 +406,6 @@ impl Node {
             children: None,
             padding_depth: 0,
         }
-    }
-
-    #[total]
-    fn join(left: Node, right: Node) -> Node
-        ensures { result ≡ specs.fork left right }
-    {
-        Node {
-            root: pair(left.root(), right.root()),
-            children: Some(Box::new(Kids::Pair(left, right))),
-            padding_depth: 0,
-        }
-    }
-
-    /// `levels` of a chain over a node at depth `base`.
-    #[total]
-    fn chain(low: Node, base: u32, levels: u32) -> Node
-        requires { (0 < levels) × (base + levels ≤ 64) }
-        ensures { result ≡ Chains.chain low base levels }
-    {
-        let mut root = low.root;
-        let mut kept = Vec::with_capacity(levels as usize - 1);
-        let mut i = 0;
-        while i < levels {
-            if i > 0 { kept.push(root); }
-            root = pair(root, padding(base + i));
-            i += 1;
-        }
-        let chain = Chain { low, base, above: levels - 1, kept };
-        Node { root, children: Some(Box::new(Kids::Chain(chain))), padding_depth: 0 }
     }
 
     /// Puts `fresh` at the end of a path that follows the top `height` bits of `index` down, and hashes the path again.
@@ -471,17 +444,10 @@ impl Node {
         }
         pair(left.root(), right.root())
     }
-
-    #[total]
-    fn mix(self, len: usize) -> Node
-        ensures { result ≡ specs.fork self (specs.tip (specs.length_chunk len) 0) }
-    {
-        Self::join(self, Self::leaf(length_chunk(len)))
-    }
 }
 
 #[total]
-fn length_chunk(len: usize) -> Root
+pub(crate) fn length_chunk(len: usize) -> Root
     ensures { result ≡ specs.length_chunk len }
 {
     let mut chunk = [0; 32];
@@ -577,48 +543,7 @@ pub(crate) fn depth_for(leaves: usize) -> u32
 }
 
 #[total]
-fn balanced(mut nodes: Vec<Node>, depth: u32) -> Node
-    requires { (depth ≤ 64) × (length nodes ≤ 2 ^ depth) }
-    ensures { result ≡ specs.tree_root depth nodes }
-{
-    if nodes.is_empty() {
-        return Node { root: padding(depth), children: None, padding_depth: depth };
-    }
-    let low = depth_for(nodes.len());
-    // A chain of one level saves nothing over two nodes.
-    if low + 1 < depth { return Node::chain(balanced(nodes, low), low, depth - low); }
-    if depth == 0 { return nodes.remove(0); }
-    let half = 1u64 << (depth - 1);
-    let right = if nodes.len() as u64 > half { nodes.split_off(half as usize) } else { Vec::new() };
-    Node::join(balanced(nodes, depth - 1), balanced(right, depth - 1))
-}
-
-#[total]
-fn merkleize(nodes: Vec<Node>, limit: usize) -> Node
-    ensures { result ≡ specs.tree_root (specs.depth (specs.capacity limit nodes)) nodes }
-{
-    let limit = if nodes.len() > limit { nodes.len() } else { limit };
-    balanced(nodes, depth_for(limit))
-}
-
-#[total]
-fn progressive(mut nodes: Vec<Node>, depth: u32) -> Node
-    requires { (depth ≤ 64) × (depth % 2 ≡ 0) }
-    ensures { result ≡ specs.progressive depth nodes }
-{
-    if nodes.is_empty() {
-        return Node::leaf([0; 32]);
-    }
-    if depth == 64 {
-        return Node::join(balanced(nodes, depth), Node::leaf([0; 32]));
-    }
-    let width = 1u64 << depth;
-    let rest = if nodes.len() as u64 > width { nodes.split_off(width as usize) } else { Vec::new() };
-    Node::join(balanced(nodes, depth), progressive(rest, depth + 2))
-}
-
-#[total]
-fn chunk_at(bytes: &[u8], i: usize) -> Root
+pub(crate) fn chunk_at(bytes: &[u8], i: usize) -> Root
     requires { 32 * i ≤ length bytes.now }
     ensures { result ≡ specs.chunk_at bytes.now i }
 {
@@ -630,27 +555,6 @@ fn chunk_at(bytes: &[u8], i: usize) -> Root
 }
 
 #[total]
-fn chunks(bytes: &[u8]) -> Vec<Node>
-    ensures { result ≡ specs.chunk_roots bytes.now }
-{
-    let count = chunks_for(bytes.len(), 32);
-    let mut out = Vec::with_capacity(count);
-    let mut i = 0;
-    while i < count {
-        out.push(Node::leaf(chunk_at(bytes, i)));
-        i += 1;
-    }
-    out
-}
-
-#[total]
-fn packed(bytes: &[u8], limit: usize) -> Node
-    ensures { let roots = specs.chunk_roots bytes.now in result ≡ specs.tree_root (specs.depth (specs.capacity limit roots)) roots }
-{
-    merkleize(chunks(bytes), limit)
-}
-
-#[total]
 pub(crate) fn chunks_for(count: usize, per_chunk: usize) -> usize
     requires { 0 < per_chunk }
     ensures { result ≡ (count + (per_chunk - 1)) / per_chunk }
@@ -659,7 +563,7 @@ pub(crate) fn chunks_for(count: usize, per_chunk: usize) -> usize
 }
 
 #[total]
-fn mask_word(mask: &[bool]) -> Root
+pub(crate) fn mask_word(mask: &[bool]) -> Root
     requires { length mask.now ≤ 256 }
     ensures { result ≡ specs.chunk_at (specs.pack_bits mask.now false) 0 }
 {
@@ -668,25 +572,6 @@ fn mask_word(mask: &[bool]) -> Root
     let mut word = [0; 32];
     word.split_at_mut(bytes.len()).0.copy_from_slice(&bytes);
     word
-}
-
-#[total]
-fn masked_tree(mut mask: &[bool], mut nodes: Vec<Node>) -> Node
-    requires { (length mask.now ≤ 256) × (specs.active mask.now ≡ length nodes) }
-    ensures { result ≡ specs.masked_tree mask.now nodes }
-{
-    let word = mask_word(mask);
-    let mut positions = Vec::new();
-    while !mask.is_empty() {
-        let (&active, rest) = mask.split_first().unwrap();
-        if active {
-            positions.push(nodes.remove(0));
-        } else {
-            positions.push(Node::leaf([0; 32]));
-        }
-        mask = rest;
-    }
-    Node::join(progressive(positions, 0), Node::leaf(word))
 }
 
 // ---- Roots of the same trees without the trees: a node is only its root, and `kept` holds zero subtrees' as in `root_kept`.
@@ -792,72 +677,15 @@ impl Schema {
     pub fn tree(&self, value: &Value) -> Result<Node, Error>
         ensures { let ok = (specs.write_value self.now value.now).0 in elim result [ Ok t ↦ ok × (t ≡ specs.build_tree self.now value.now false []) | Err e ↦ (ok → ⊥) ] }
     {
-        self.build(value, false, &[])
-    }
-
-    #[total]
-    fn build(&self, value: &Value, prog: bool, mask: &[bool]) -> Result<Node, Error>
-        requires { prog ≡ true → specs.Progressive self.now mask.now }
-        ensures { let ok = (specs.write_value self.now value.now).0 in elim result [ Ok t ↦ ok × (t ≡ specs.build_tree self.now value.now prog mask.now) | Err e ↦ (ok → ⊥) ] }
-    {
-        let encoded = match self.encode(value) { Ok(b) => b, Err(e) => return Err(e) };
-        match (self, value) {
-            (Self::Progressive(inner, layout), _) => inner.build(value, true, layout),
-            (Self::Union(_), Value::Selected(id, data)) => {
-                let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
-                match option.build(data, false, &[]) {
-                    Ok(t) => Ok(t.mix(*id as usize)),
-                    Err(e) => Err(e),
-                }
-            }
-            (Self::CompatibleUnion(_), Value::CompatibleSelected(id, data)) => {
-                let option = match self.option(*id) { Ok(s) => s, Err(e) => return Err(e) };
-                match option.build(data, false, &[]) {
-                    Ok(t) => Ok(t.mix(*id as usize)),
-                    Err(e) => Err(e),
-                }
-            }
-            (Self::BitVector(n), _) => Ok(packed(&encoded, chunks_for(*n, 256))),
-            (Self::BitList(n), Value::Bits(bits)) => {
-                // The delimiter belongs to the wire format only.
-                let mut raw = Vec::new();
-                crate::pack_bits(bits, false, &mut raw);
-                let tree = if prog {
-                    progressive(chunks(&raw), 0)
-                } else {
-                    packed(&raw, chunks_for(*n, 256))
-                };
-                Ok(tree.mix(bits.len()))
-            }
-            (Self::ByteVector(n), _) => Ok(packed(&encoded, chunks_for(*n, 32))),
-            (Self::ByteList(n), _) => {
-                let tree = if prog { progressive(chunks(&encoded), 0) } else { packed(&encoded, chunks_for(*n, 32)) };
-                Ok(tree.mix(encoded.len()))
-            }
-            (_, Value::Sequence(items)) => {
-                let limit = match self {
-                    Self::List(_, n) | Self::Vector(_, n) => *n,
-                    _ => items.len(),
-                };
-                let (nodes, capacity) = match self.basic_width() {
-                    Some(width) => (chunks(&encoded), chunks_for(limit, 32 / width)),
-                    None => (self.tree_nodes(items), limit),
-                };
-                if prog {
-                    if mask.is_empty() {
-                        return Ok(progressive(nodes, 0).mix(items.len()));
-                    }
-                    return Ok(masked_tree(mask, nodes));
-                }
-                let node = merkleize(nodes, capacity);
-                if matches!(self, Self::List(_, _)) {
-                    Ok(node.mix(items.len()))
-                } else {
-                    Ok(node)
-                }
-            }
-            _ => Ok(packed(&encoded, 1)),
+        if let Err(e) = self.fixed() { return Err(e); }
+        let size = value.room();
+        // Too long for its offsets, perhaps, or of another type: `encode` knows, and why.
+        if size >= 1 << 31 || !self.fits(value) {
+            if let Err(e) = self.encode(value) { return Err(e); }
         }
+        let mut flat = Flat::new(size);
+        let top = flat.grow(self, value, false, &[]);
+        Ok(Node::at(Arc::new(flat.hashed()), top))
     }
 
     #[total]
@@ -876,21 +704,6 @@ impl Schema {
             },
             _ => None,
         }
-    }
-
-    #[total]
-    fn tree_nodes(&self, mut items: &[Value]) -> Vec<Node>
-        requires { (specs.write_parts (specs.smaller_writes self.now) self.now 0 (specs.values items.now)).0 }
-        ensures { (result ≡ specs.child_nodes (specs.smaller_trees self.now) self.now 0 (specs.values items.now)) × (length result ≡ length items.now) }
-    {
-        let mut nodes = Vec::new();
-        while !items.is_empty() {
-            let (v, rest) = items.split_first().unwrap();
-            let field = self.child(nodes.len()).unwrap();
-            nodes.push(field.build(v, false, &[]).unwrap());
-            items = rest;
-        }
-        nodes
     }
 
     /// The hash tree root of a value that need not be short enough to serialize: offsets reach 4 GiB, and a root reads
@@ -977,27 +790,35 @@ pub(crate) fn basic_bytes(value: &Value) -> Vec<u8>
     ensures { result ≡ Roots.basic_bytes value.now }
 {
     let mut out = Vec::new();
+    push_basic(value, &mut out);
+    out
+}
+
+#[inline(always)]
+#[total]
+fn push_basic(value: &Value, out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ Roots.basic_bytes value.now }
+{
     match value {
         Value::Bool(b) => out.push(crate::encode_bool(*b)),
-        Value::Uint8(n) => crate::append_bytes(&mut out, &crate::encode_uint8(*n)),
-        Value::Uint16(n) => crate::append_bytes(&mut out, &crate::encode_uint16(*n)),
-        Value::Uint32(n) => crate::append_bytes(&mut out, &crate::encode_uint32(*n)),
-        Value::Uint64(n) => crate::append_bytes(&mut out, &crate::encode_uint64(*n)),
-        Value::Uint128(n) => crate::append_bytes(&mut out, &crate::encode_uint128(*n)),
-        Value::Uint256(bytes) => crate::append_bytes(&mut out, bytes),
+        Value::Uint8(n) => crate::append_bytes(out, &crate::encode_uint8(*n)),
+        Value::Uint16(n) => crate::append_bytes(out, &crate::encode_uint16(*n)),
+        Value::Uint32(n) => crate::append_bytes(out, &crate::encode_uint32(*n)),
+        Value::Uint64(n) => crate::append_bytes(out, &crate::encode_uint64(*n)),
+        Value::Uint128(n) => crate::append_bytes(out, &crate::encode_uint128(*n)),
+        Value::Uint256(bytes) => crate::append_bytes(out, bytes),
         _ => {}
     }
-    out
 }
 
 #[total]
 pub(crate) fn run(mut items: &[Value]) -> Vec<u8>
     ensures { result ≡ Roots.basic_run items.now }
 {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(items.len());
     while !items.is_empty() {
         let (item, rest) = items.split_first().unwrap();
-        crate::append_bytes(&mut out, &basic_bytes(item));
+        push_basic(item, &mut out);
         items = rest;
     }
     out

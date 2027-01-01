@@ -1,0 +1,472 @@
+#![dialect(Rust)]
+
+//! The tree of a value in one table: a row for each node, with its hash and where its children are. Building it only
+//! appends rows. The hashes come last, sixteen pairs at a time, and a `Node` is then a place in the shared table.
+
+ghost { from std.List use map };
+ghost { use Rattle.ssz.specs.Flat };
+ghost { use Rattle.ssz.specs.Room };
+ghost { use Rattle.ssz.specs.Roots };
+ghost { use Rattle.ssz.specs.Defaults };
+ghost { use Rattle.ssz.specs.Hashing };
+ghost { from native.List use get_or };
+use crate::hashing::{PairHash, zero_with};
+use crate::merkle::{Root, ZERO_ROOTS, chunk_at, chunks_for, depth_for, length_chunk, mask_word, run};
+use crate::packed::hash::{Job, Order, hash_rows};
+use crate::{Schema, Value};
+
+/// The first rows are the roots of zero subtrees of depth 0 to 64.
+pub(crate) const ZEROS: usize = 65;
+
+/// The places of the nodes that the last item of a list took, in order, and those of this item so far. A node that is the
+/// same as the one in its place in the last item needs no row of its own. Nothing here has to be right: `Flat` looks at
+/// the place before it takes it.
+struct Echo {
+    on: bool,
+    before: Vec<usize>,
+    now: Vec<usize>,
+}
+
+impl core::marker::Model for Echo {
+    ghost Value = { Unit };
+    ghost Echo = { λ on before now. tt };
+}
+
+impl Echo {
+    #[total]
+    fn new(on: bool) -> Echo {
+        Echo { on, before: Vec::new(), now: Vec::new() }
+    }
+
+    #[inline(always)]
+    #[total]
+    fn guess(&self) -> usize {
+        let k = self.now.len();
+        if self.on && k < self.before.len() { self.before[k] } else { 0 }
+    }
+
+    #[inline(always)]
+    #[total]
+    fn note(&mut self, i: usize) {
+        if self.on { self.now.push(i); }
+    }
+
+    /// The next item starts.
+    #[total]
+    fn turn(&mut self) {
+        core::mem::swap(&mut self.before, &mut self.now);
+        self.now.clear();
+    }
+}
+
+/// A table that grows. The row of a node with children is zero until `hashed`.
+pub(crate) struct Flat {
+    rows: Vec<Root>,
+    // A node's children lie before it. A leaf has itself.
+    kids: Vec<(usize, usize)>,
+    echo: Echo,
+}
+
+impl core::marker::Model for Flat {
+    ghost Value = { Flat.Plot };
+    ghost Flat = { λ rows kids echo. (rows, kids) };
+}
+
+impl Flat {
+    #[total]
+    pub(crate) fn new(size: usize) -> Flat
+        ensures { Flat.Sound result }
+    {
+        let room = if size < (1 << 30) { size / 11 } else { 0 };
+        let mut rows = Vec::with_capacity(room + 128);
+        let mut kids = Vec::with_capacity(room + 128);
+        let mut i = 0;
+        while i < ZEROS {
+            rows.push(ZERO_ROOTS[i]);
+            kids.push((i, i));
+            i += 1;
+        }
+        Flat { rows, kids, echo: Echo::new(false) }
+    }
+
+    /// Whether the node at `i` is a leaf of this root.
+    #[inline(always)]
+    #[total]
+    fn is_leaf(&self, i: usize, root: &Root) -> bool
+        ensures { result ≡ true → (i < length self.now.0) × (Flat.tree_at self.now i ≡ specs.tip root.now 0) }
+    {
+        i >= ZEROS && i < self.rows.len() && i < self.kids.len() && self.kids[i].0 >= i && crate::equal_root(&self.rows[i], root)
+    }
+
+    /// Whether the node at `i` has these children.
+    #[inline(always)]
+    #[total]
+    fn is_pair(&self, i: usize, left: usize, right: usize) -> bool
+        ensures { result ≡ true → (i < length self.now.0) × (Flat.tree_at self.now i ≡ specs.fork (Flat.tree_at self.now left) (Flat.tree_at self.now right)) }
+    {
+        i >= ZEROS && i < self.rows.len() && i < self.kids.len() && left < i && right < i && self.kids[i].0 == left && self.kids[i].1 == right
+    }
+
+    #[inline(always)]
+    #[total]
+    fn leaf(&mut self, root: Root) -> usize
+        requires { Flat.Sound self.old }
+        ensures { Flat.Steps self.old self.new result (specs.tip root 0) }
+    {
+        let old = self.echo.guess();
+        if self.is_leaf(old, &root) {
+            self.echo.note(old);
+            return old;
+        }
+        let i = self.rows.len();
+        self.rows.push(root);
+        self.kids.push((i, i));
+        self.echo.note(i);
+        i
+    }
+
+    #[inline(always)]
+    #[total]
+    fn join(&mut self, left: usize, right: usize) -> usize
+        requires { Flat.Sound self.old × (left < length self.old.0) × (right < length self.old.0) }
+        ensures { Flat.Steps self.old self.new result (specs.fork (Flat.tree_at self.old left) (Flat.tree_at self.old right)) }
+    {
+        let old = self.echo.guess();
+        if self.is_pair(old, left, right) {
+            self.echo.note(old);
+            return old;
+        }
+        let i = self.rows.len();
+        self.rows.push([0; 32]);
+        self.kids.push((left, right));
+        self.echo.note(i);
+        i
+    }
+
+    #[total]
+    fn mix(&mut self, at: usize, len: usize) -> usize
+        requires { Flat.Sound self.old × (at < length self.old.0) }
+        ensures { Flat.Steps self.old self.new result (specs.mix_node (Flat.tree_at self.old at) len) }
+    {
+        let right = self.leaf(length_chunk(len));
+        self.join(at, right)
+    }
+
+    #[total]
+    fn balanced(&mut self, ids: &[usize], depth: u32) -> usize
+        requires { Flat.Sound self.old × (depth ≤ 64) × (length ids.now ≤ 2 ^ depth) × ((ts : List specs.Tree) × Flat.Stand self.old ids.now ts) }
+        ensures { (ts : List specs.Tree) → Flat.Stand self.old ids.now ts → Flat.Steps self.old self.new result (specs.tree_root depth ts) }
+    {
+        if ids.is_empty() { return depth as usize; }
+        if depth == 0 { return ids[0]; }
+        let half = 1u64 << (depth - 1);
+        let (front, back) = ids.split_at(if ids.len() as u64 > half { half as usize } else { ids.len() });
+        let left = self.balanced(front, depth - 1);
+        // Two halves of the same nodes, such as those of many equal chunks.
+        let right = if same(front, back) { left } else { self.balanced(back, depth - 1) };
+        self.join(left, right)
+    }
+
+    #[total]
+    fn merkleize(&mut self, ids: &[usize], limit: usize) -> usize
+        requires { Flat.Sound self.old × ((ts : List specs.Tree) × Flat.Stand self.old ids.now ts) }
+        ensures { (ts : List specs.Tree) → Flat.Stand self.old ids.now ts → Flat.Steps self.old self.new result (specs.reduce_nodes ts limit) }
+    {
+        let limit = if ids.len() > limit { ids.len() } else { limit };
+        self.balanced(ids, depth_for(limit))
+    }
+
+    #[total]
+    fn progressive(&mut self, ids: &[usize], depth: u32) -> usize
+        requires { Flat.Sound self.old × (depth ≤ 64) × (depth % 2 ≡ 0) × ((ts : List specs.Tree) × Flat.Stand self.old ids.now ts) }
+        ensures { (ts : List specs.Tree) → Flat.Stand self.old ids.now ts → Flat.Steps self.old self.new result (specs.progressive depth ts) }
+    {
+        if ids.is_empty() { return 0; }
+        if depth == 64 {
+            let left = self.balanced(ids, depth);
+            return self.join(left, 0);
+        }
+        let width = 1u64 << depth;
+        let (front, back) = ids.split_at(if ids.len() as u64 > width { width as usize } else { ids.len() });
+        let left = self.balanced(front, depth);
+        let right = self.progressive(back, depth + 2);
+        self.join(left, right)
+    }
+
+    #[total]
+    fn masked(&mut self, mut mask: &[bool], mut ids: &[usize]) -> usize
+        requires { Flat.Sound self.old × (length mask.now ≤ 256) × (specs.active mask.now ≡ length ids.now) × ((ts : List specs.Tree) × Flat.Stand self.old ids.now ts) }
+        ensures { (ts : List specs.Tree) → Flat.Stand self.old ids.now ts → Flat.Steps self.old self.new result (specs.masked_tree mask.now ts) }
+    {
+        let word = mask_word(mask);
+        let mut positions = Vec::with_capacity(mask.len());
+        while !mask.is_empty() {
+            let (&active, rest) = mask.split_first().unwrap();
+            if active {
+                let (&id, more) = ids.split_first().unwrap();
+                positions.push(id);
+                ids = more;
+            } else {
+                positions.push(0);
+            }
+            mask = rest;
+        }
+        let fields = self.progressive(&positions, 0);
+        let word = self.leaf(word);
+        self.join(fields, word)
+    }
+
+    #[total]
+    fn chunks(&mut self, bytes: &[u8]) -> Vec<usize>
+        requires { Flat.Sound self.old }
+        ensures { Flat.Grew self.old self.new × Flat.Stand self.new result (specs.chunk_roots bytes.now) }
+    {
+        let count = chunks_for(bytes.len(), 32);
+        let mut out = Vec::with_capacity(count);
+        let mut i = 0;
+        // The leaf of the chunk before, and its root. Equal chunks in a row are one leaf.
+        let mut last = 0;
+        let mut root = [0; 32];
+        while i < count {
+            let chunk = chunk_at(bytes, i);
+            if !crate::equal_root(&root, &chunk) {
+                last = self.leaf(chunk);
+                root = chunk;
+            }
+            out.push(last);
+            i += 1;
+        }
+        out
+    }
+
+    #[total]
+    fn packed(&mut self, bytes: &[u8], limit: usize) -> usize
+        requires { Flat.Sound self.old }
+        ensures { Flat.Steps self.old self.new result (specs.reduce_nodes (specs.chunk_roots bytes.now) limit) }
+    {
+        let ids = self.chunks(bytes);
+        self.merkleize(&ids, limit)
+    }
+
+    /// Puts the tree of a value that fits its type in the table, and returns the place of its top.
+    #[total]
+    pub(crate) fn grow(&mut self, schema: &Schema, value: &Value, prog: bool, mask: &[bool]) -> usize
+        requires { Flat.Sound self.old × specs.Valid schema.now × (Defaults.fits schema.now value.now ≡ true) × (prog ≡ true → specs.Progressive schema.now mask.now) }
+        ensures { Flat.Steps self.old self.new result (specs.build_tree schema.now value.now prog mask.now) }
+    {
+        let (ids, limit, len) = match (schema, value) {
+            (Schema::Progressive(inner, layout), _) => return self.grow(inner, value, true, layout),
+            (Schema::Union(_), Value::Selected(id, data)) => {
+                let at = self.grow(schema.option(*id).unwrap(), data, false, &[]);
+                return self.mix(at, *id as usize);
+            }
+            (Schema::CompatibleUnion(_), Value::CompatibleSelected(id, data)) => {
+                let at = self.grow(schema.option(*id).unwrap(), data, false, &[]);
+                return self.mix(at, *id as usize);
+            }
+            (Schema::BitVector(n), Value::Bits(bits)) => {
+                let mut raw = Vec::new();
+                crate::pack_bits(bits, false, &mut raw);
+                return self.packed(&raw, chunks_for(*n, 256));
+            }
+            (Schema::BitList(n), Value::Bits(bits)) => {
+                let mut raw = Vec::new();
+                crate::pack_bits(bits, false, &mut raw);
+                (self.chunks(&raw), chunks_for(*n, 256), bits.len())
+            }
+            (Schema::ByteVector(n), Value::Bytes(bytes)) => {
+                if bytes.len() <= 32 { return self.leaf(chunk_at(bytes, 0)); }
+                return self.packed(bytes, chunks_for(*n, 32));
+            }
+            (Schema::ByteList(n), Value::Bytes(bytes)) => (self.chunks(bytes), chunks_for(*n, 32), bytes.len()),
+            (Schema::Vector(_, n), Value::Sequence(items)) => {
+                let Some(width) = schema.basic_width() else {
+                    let ids = self.items(schema, items);
+                    return self.merkleize(&ids, *n);
+                };
+                return self.packed(&run(items), chunks_for(*n, 32 / width));
+            }
+            (Schema::List(_, n), Value::Sequence(items)) => match schema.basic_width() {
+                Some(width) => (self.chunks(&run(items)), chunks_for(*n, 32 / width), items.len()),
+                None => (self.items(schema, items), *n, items.len()),
+            },
+            (Schema::Container(_), Value::Sequence(items)) => {
+                let ids = self.parts(schema, items);
+                if prog { return self.masked(mask, &ids); }
+                return self.merkleize(&ids, items.len());
+            }
+            _ => return self.leaf(basic_chunk(value)),
+        };
+        let at = if prog { self.progressive(&ids, 0) } else { self.merkleize(&ids, limit) };
+        self.mix(at, len)
+    }
+
+    /// `parts` of a list or a vector, each of whose items likely repeats much of the one before it.
+    #[total]
+    fn items(&mut self, schema: &Schema, items: &[Value]) -> Vec<usize>
+        requires { Flat.Sound self.old × Roots.Placed schema.now 0 (specs.values items.now) }
+        ensures { Flat.Grew self.old self.new × Flat.Stand self.new result (specs.child_nodes (specs.smaller_trees schema.now) schema.now 0 (specs.values items.now)) × (length result ≡ length items.now) }
+    {
+        let mut echo = Echo::new(true);
+        core::mem::swap(&mut self.echo, &mut echo);
+        let ids = self.parts(schema, items);
+        self.echo = echo;
+        ids
+    }
+
+    /// The places of a container's, vector's or list's parts.
+    #[total]
+    fn parts(&mut self, schema: &Schema, mut items: &[Value]) -> Vec<usize>
+        requires { Flat.Sound self.old × Roots.Placed schema.now 0 (specs.values items.now) }
+        ensures { Flat.Grew self.old self.new × Flat.Stand self.new result (specs.child_nodes (specs.smaller_trees schema.now) schema.now 0 (specs.values items.now)) × (length result ≡ length items.now) }
+    {
+        let list = !matches!(schema, Schema::Container(_));
+        let mut ids = Vec::with_capacity(items.len());
+        while !items.is_empty() {
+            let (v, rest) = items.split_first().unwrap();
+            let field = schema.child(ids.len()).unwrap();
+            ids.push(self.grow(field, v, false, &[]));
+            if list { self.echo.turn(); }
+            items = rest;
+        }
+        ids
+    }
+
+    /// The table with every pair hashed.
+    #[total]
+    pub(crate) fn hashed(self) -> Table
+        requires { Flat.Sound self }
+        ensures { (length result.0 ≡ length self.0) × ((i : ℕ) → i < length self.0 → Flat.tree_at result i ≡ Flat.tree_at self i) }
+    {
+        let Flat { rows, kids, echo: _ } = self;
+        let n = rows.len();
+        let mut jobs = Vec::with_capacity(n);
+        let mut levels = vec![0; n];
+        let mut order = Order::new(n.saturating_mul(32));
+        let mut i = 0;
+        while i < n {
+            let (left, right) = kids[i];
+            if i >= ZEROS && left < i && right < i {
+                levels[i] = order.place(jobs.len(), levels[left], levels[right]);
+                jobs.push(Job { left, right, out: i });
+            }
+            i += 1;
+        }
+        let rows = hash_rows(rows, &jobs, order);
+        Table { rows, kids }
+    }
+}
+
+/// A table whose every row holds its node's hash.
+pub(crate) struct Table {
+    rows: Vec<Root>,
+    kids: Vec<(usize, usize)>,
+    ghost rooted: { Flat.Rooted (rows, kids) },
+}
+
+impl core::marker::Model for Table {
+    ghost Value = { Flat.Plot };
+    ghost Table = { λ rows kids. (rows, kids) };
+}
+
+impl Table {
+    #[inline(always)]
+    #[total]
+    pub(crate) fn root(&self, i: usize) -> Root
+        requires { i < length self.now.0 }
+        ensures { result ≡ specs.root (Flat.tree_at self.now i) }
+    {
+        self.rows[i]
+    }
+
+    /// The places of a node's children, or none for a leaf.
+    #[inline(always)]
+    #[total]
+    pub(crate) fn kids(&self, i: usize) -> Option<(usize, usize)>
+        requires { (64 < i) × (i < length self.now.0) }
+        ensures { elim result [ Some p ↦ (p.0 < i) × (p.1 < i) × (Flat.tree_at self.now i ≡ specs.fork (Flat.tree_at self.now p.0) (Flat.tree_at self.now p.1)) | None ↦ Flat.tree_at self.now i ≡ specs.tip (specs.root (Flat.tree_at self.now i)) 0 ] }
+    {
+        let (left, right) = self.kids[i];
+        if left < i && right < i { Some((left, right)) } else { None }
+    }
+
+    /// `Node::root_kept` of the node at a place.
+    #[total]
+    pub(crate) fn root_kept<H: PairHash>(&self, i: usize, hasher: &H, kept: &mut Vec<Root>) -> Root
+        requires { (i < length self.now.0) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.old }
+        ensures { (result ≡ Hashing.root_with (H-PairHash.digest hasher.now) (Flat.tree_at self.now i)) × Hashing.Kept (Hashing.zero_with (H-PairHash.digest hasher.now)) kept.new }
+    {
+        if i < ZEROS { return zero_with(hasher, i as u32, kept); }
+        let Some((left, right)) = self.kids(i) else { return self.rows[i]; };
+        let left = self.root_kept(left, hasher, kept);
+        let right = self.root_kept(right, hasher, kept);
+        hasher.pair(left, right)
+    }
+}
+
+#[total]
+fn same(a: &[usize], b: &[usize]) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    if a.len() != b.len() { return false; }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// The one chunk of a boolean or an integer.
+#[total]
+fn basic_chunk(value: &Value) -> Root
+    ensures { (result ≡ specs.chunk_at (Roots.basic_bytes value.now) 0) × (length (Roots.basic_bytes value.now) ≤ 32) }
+{
+    match value {
+        Value::Bool(b) => chunk_at(&[crate::encode_bool(*b)], 0),
+        Value::Uint8(n) => chunk_at(&crate::encode_uint8(*n), 0),
+        Value::Uint16(n) => chunk_at(&crate::encode_uint16(*n), 0),
+        Value::Uint32(n) => chunk_at(&crate::encode_uint32(*n), 0),
+        Value::Uint64(n) => chunk_at(&crate::encode_uint64(*n), 0),
+        Value::Uint128(n) => chunk_at(&crate::encode_uint128(*n), 0),
+        Value::Uint256(bytes) => chunk_at(bytes, 0),
+        _ => [0; 32],
+    }
+}
+
+impl Value {
+    /// At least the length of the value's encoding, whatever its type.
+    #[total]
+    pub(crate) fn room(&self) -> usize
+        ensures { specs.NativeValue self.now × (result < 2 ^ 31 → result ≡ Room.room self.now) }
+    {
+        match self {
+            Value::Bool(_) => 1,
+            Value::Uint8(_n) => 1,
+            Value::Uint16(_n) => 2,
+            Value::Uint32(_n) => 4,
+            Value::Uint64(_n) => 8,
+            Value::Uint128(_n) => 16,
+            Value::Uint256(_n) => 32,
+            Value::Bytes(b) => b.len(),
+            Value::Bits(b) => b.len().saturating_add(1),
+            Value::Sequence(items) => room_of(items),
+            Value::Selected(_, v) => v.room().saturating_add(1),
+            Value::CompatibleSelected(_, v) => v.room().saturating_add(1),
+            Value::None => 0,
+        }
+    }
+}
+
+#[total]
+fn room_of(mut items: &[Value]) -> usize
+    ensures { specs.NativeValue (specs.values items.now) × (result < 2 ^ 31 → result ≡ Room.room (specs.values items.now)) }
+{
+    let mut all: usize = 0;
+    while !items.is_empty() {
+        let (v, rest) = items.split_first().unwrap();
+        all = all.saturating_add(v.room()).saturating_add(4);
+        items = rest;
+    }
+    all
+}

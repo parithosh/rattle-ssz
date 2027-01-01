@@ -1,0 +1,294 @@
+-- A tree in a table: for each node a row, and where its two children are. `src/flat.rt` builds one for a value and hashes
+-- its rows sixteen pairs at a time. The first 65 rows are the zero subtrees of depth 0 to 64. A node whose children lie
+-- before it is a fork, and any other a leaf that holds its row.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use ltb, eqb
+from native.List use length, length-append, length-set, take, drop, get_or, get_or-append, get_or-append_right, get_or-set_same, get_or-set-ne, set, take_of_length-le
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌, append-nil
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ap₂, ◌∙◌, subst, sym
+from package.Rattle.ssz.specs use mix_node, reduce_nodes, chunk_roots, chunks, chunk_at, Tree, fork, tip, padded, root, zero_root, pair, tree_root, spine, progressive, WellTree, descend, Table, Jobs, Job, job, hashed, runs, row, InOrder
+
+abbrev pub Kids : Type 0
+Kids = List (ℕ × ℕ)
+
+abbrev pub Plot : Type 0
+Plot = Table × Kids
+
+abbrev pub kid : Kids → ℕ → ℕ × ℕ
+kid ks i = get_or ks i (i, i)
+
+abbrev pub forked : Kids → ℕ → Bool
+forked ks i = ltb 64 i && (ltb (kid ks i).0 i && ltb (kid ks i).1 i)
+
+unfoldable pub grown : ℕ → Table → Kids → ℕ → Tree
+grown zero vs ks i = padded 0
+grown (suc f) vs ks i = cond (ltb i 65) (padded i)
+    (cond (forked ks i) (fork (grown f vs ks (kid ks i).0) (grown f vs ks (kid ks i).1)) (tip (row vs i) 0))
+
+-- The tree of a node.
+abbrev pub tree_at : Plot → ℕ → Tree
+tree_at p i = grown (suc i) p.0 p.1 i
+
+pub stable : (f g : ℕ) (vs : Table) (ks : Kids) (i : ℕ) → i < f → i < g → grown f vs ks i ≡ grown g vs ks i
+unfolding grown
+stable zero g vs ks i lf lg = absurd omega
+stable (suc f) zero vs ks i lf lg = absurd omega
+stable (suc f) (suc g) vs ks i lf lg =
+    let a : (kid ks i).0 < i → grown f vs ks (kid ks i).0 ≡ grown g vs ks (kid ks i).0 = λ lt. stable f g vs ks (kid ks i).0 omega omega in
+    let b : (kid ks i).1 < i → grown f vs ks (kid ks i).1 ≡ grown g vs ks (kid ks i).1 = λ lt. stable f g vs ks (kid ks i).1 omega omega in
+    grind (a, b)
+
+pub at_zero : (p : Plot) (i : ℕ) → i < 65 → tree_at p i ≡ padded i
+unfolding grown
+at_zero p i lt = grind (lt)
+
+pub at_fork : (p : Plot) (i : ℕ) → forked p.1 i ≡ true → tree_at p i ≡ fork (tree_at p (kid p.1 i).0) (tree_at p (kid p.1 i).1)
+unfolding grown
+at_fork p i is =
+    let a : (kid p.1 i).0 < i = grind (is) in let b : (kid p.1 i).1 < i = grind (is) in
+    grind (is, stable i (suc (kid p.1 i).0) p.0 p.1 (kid p.1 i).0 a omega, stable i (suc (kid p.1 i).1) p.0 p.1 (kid p.1 i).1 b omega)
+
+pub at_leaf : (p : Plot) (i : ℕ) → 64 < i → forked p.1 i ≡ false → tree_at p i ≡ tip (row p.0 i) 0
+unfolding grown
+at_leaf p i past is = grind (past, is)
+
+-- Two tables with the same children and the same leaves have the same trees.
+pub same_grown : (f n : ℕ) (p q : Plot) (i : ℕ) → ((j : ℕ) → j < n → kid p.1 j ≡ kid q.1 j) →
+    ((j : ℕ) → j < n → 64 < j → forked p.1 j ≡ false → row p.0 j ≡ row q.0 j) → i < n → grown f p.0 p.1 i ≡ grown f q.0 q.1 i
+unfolding grown
+same_grown zero n p q i ks vs lt = refl
+same_grown (suc f) n p q i ks vs lt =
+    let k = ks i lt in let v = vs i lt in
+    let a : (kid p.1 i).0 < i → grown f p.0 p.1 (kid p.1 i).0 ≡ grown f q.0 q.1 (kid p.1 i).0 = λ less. same_grown f n p q (kid p.1 i).0 ks vs omega in
+    let b : (kid p.1 i).1 < i → grown f p.0 p.1 (kid p.1 i).1 ≡ grown f q.0 q.1 (kid p.1 i).1 = λ less. same_grown f n p q (kid p.1 i).1 ks vs omega in
+    grind (k, v, a, b)
+
+-- ---- a table that grows
+
+abbrev pub Sound : Plot → Type 0
+Sound p = (64 < length p.0) × (length p.1 ≡ length p.0) × ((i : ℕ) → i < 65 → row p.0 i ≡ zero_root i)
+
+abbrev pub Grew : Plot → Plot → Type 0
+Grew p q = Sound q × (length p.0 ≤ length q.0) × ((i : ℕ) → i < length p.0 → tree_at q i ≡ tree_at p i)
+
+abbrev pub Steps : Plot → Plot → ℕ → Tree → Type 0
+Steps p q i t = Grew p q × (i < length q.0) × (tree_at q i ≡ t)
+
+pub grew_same : (p : Plot) → Sound p → Grew p p
+grew_same p ok = (ok, omega, λ i lt. refl)
+
+pub grew_on : (p q r : Plot) → Grew p q → Grew q r → Grew p r
+grew_on p q r a b = (b.0, omega only (a.1, b.1), λ i lt. b.2 i (omega only (lt, a.1)) ∙ a.2 i lt)
+
+abbrev pub more : Plot → List ℕ → ℕ × ℕ → Plot
+more p r k = (p.0 ++ [ r ], p.1 ++ [ k ])
+
+pub grew_more : (p : Plot) (r : List ℕ) (k : ℕ × ℕ) → Sound p → Grew p (more p r k)
+grew_more p r k ok =
+    let n = length p.0 in let q = more p r k in
+    let lv = length-append p.0 [ r ] in let lk = length-append p.1 [ k ] in
+    let old : (j : ℕ) → j < n → row q.0 j ≡ row p.0 j = λ j lt. get_or-append p.0 [ r ] [] j lt in
+    let oldk : (j : ℕ) → j < n → kid q.1 j ≡ kid p.1 j = λ j lt. get_or-append p.1 [ k ] (j, j) j (omega only (lt, ok.1)) in
+    ((omega only (ok.0, lv), omega only (ok.1, lv, lk), λ i lt. old i (omega only (lt, ok.0)) ∙ ok.2 i lt), omega only (lv),
+     λ i lt. sym (same_grown (suc i) n p q i (λ j less. sym (oldk j less)) (λ j less past leaf. sym (old j less)) lt))
+
+pub last_kid : (p : Plot) (r : List ℕ) (k : ℕ × ℕ) → length p.1 ≡ length p.0 → kid (more p r k).1 (length p.0) ≡ k
+last_kid p r k len =
+    let n = length p.0 in
+    rw (← len) (get_or-append_right p.1 [ k ] (length p.1, length p.1) (length p.1) omega ∙ grind)
+
+pub more_leaf : (p : Plot) (r : List ℕ) → Sound p → let n = length p.0 in Steps p (more p r (n, n)) n (tip r 0)
+more_leaf p r ok =
+    let n = length p.0 in let q = more p r (n, n) in
+    let k : kid q.1 n ≡ (n, n) = last_kid p r (n, n) ok.1 in
+    let v : row q.0 n ≡ r = get_or-append_right p.0 [ r ] [] n omega ∙ grind in
+    (grew_more p r (n, n) ok, omega only (length-append p.0 [ r ]), at_leaf q n ok.0 (grind (k)) ∙ ap (λ x. tip x 0) v)
+
+pub more_fork : (p : Plot) (r : List ℕ) (a b : ℕ) → Sound p → a < length p.0 → b < length p.0 →
+    Steps p (more p r (a, b)) (length p.0) (fork (tree_at p a) (tree_at p b))
+more_fork p r a b ok la lb =
+    let n = length p.0 in let q = more p r (a, b) in
+    let k : kid q.1 n ≡ (a, b) = last_kid p r (a, b) ok.1 in
+    let g = grew_more p r (a, b) ok in
+    (g, omega only (length-append p.0 [ r ]), at_fork q n (grind (k, ok.0, la, lb)) ∙ ap₂ fork (ap (λ x. tree_at q x.0) k ∙ g.2 a la) (ap (λ x. tree_at q x.1) k ∙ g.2 b lb))
+
+-- The nodes `ids` have the trees `ts`.
+abbrev pub Stand : Plot → List ℕ → List Tree → Type 0
+Stand p [] ts = ts ≡ []
+Stand p (i ∷ ids) [] = ⊥
+Stand p (i ∷ ids) (t ∷ ts) = (i < length p.0) × (tree_at p i ≡ t) × Stand p ids ts
+
+pub stand_length : (p : Plot) (ids : List ℕ) (ts : List Tree) → Stand p ids ts → length ids ≡ length ts
+stand_length p [] ts ok = grind
+stand_length p (i ∷ ids) [] ok = absurd ok
+stand_length p (i ∷ ids) (t ∷ ts) ok = ap suc (stand_length p ids ts ok.2)
+
+pub stand_keep : (p q : Plot) (ids : List ℕ) (ts : List Tree) → Grew p q → Stand p ids ts → Stand q ids ts
+stand_keep p q [] ts g ok = ok
+stand_keep p q (i ∷ ids) [] g ok = absurd ok
+stand_keep p q (i ∷ ids) (t ∷ ts) g ok = (omega only (ok.0, g.1), g.2 i ok.0 ∙ ok.1, stand_keep p q ids ts g ok.2)
+
+pub stand_cut : (p : Plot) (ids : List ℕ) (ts : List Tree) (n : ℕ) → Stand p ids ts → Stand p (take n ids) (take n ts) × Stand p (drop n ids) (drop n ts)
+stand_cut p ids ts zero ok = (refl, ok)
+stand_cut p [] ts (suc n) ok = grind
+stand_cut p (i ∷ ids) [] (suc n) ok = absurd ok
+stand_cut p (i ∷ ids) (t ∷ ts) (suc n) ok = let r = stand_cut p ids ts n ok.2 in ((ok.0, ok.1, r.0), r.1)
+
+pub stand_push : (p : Plot) (ids : List ℕ) (ts : List Tree) (i : ℕ) (t : Tree) → Stand p ids ts → i < length p.0 → tree_at p i ≡ t →
+    Stand p (ids ++ [ i ]) (ts ++ [ t ])
+stand_push p [] ts i t ok lt is = rw (ok) (lt, is, refl)
+stand_push p (j ∷ ids) [] i t ok lt is = absurd ok
+stand_push p (j ∷ ids) (u ∷ ts) i t ok lt is = (ok.0, ok.1, stand_push p ids ts i t ok.2 lt is)
+
+pub stand_first : (p : Plot) (ids : List ℕ) (ts : List Tree) → Stand p ids ts → 0 < length ids →
+    (get_or ids 0 0 < length p.0) × (tree_at p (get_or ids 0 0) ≡ tree_root 0 ts)
+unfolding tree_root
+stand_first p [] ts ok lt = absurd omega
+stand_first p (i ∷ ids) [] ok lt = absurd ok
+stand_first p (i ∷ ids) (t ∷ ts) ok lt = (ok.0, ok.1)
+
+-- The same nodes have the same trees.
+pub stand_one : (p : Plot) (ids : List ℕ) (ts us : List Tree) → Stand p ids ts → Stand p ids us → ts ≡ us
+stand_one p [] ts us a b = a ∙ sym b
+stand_one p (i ∷ ids) [] us a b = absurd a
+stand_one p (i ∷ ids) (t ∷ ts) [] a b = absurd b
+stand_one p (i ∷ ids) (t ∷ ts) (u ∷ us) a b = ap₂ (◌∷◌) (sym a.1 ∙ b.1) (stand_one p ids ts us a.2 b.2)
+
+-- ---- hashing
+
+-- The pairs to hash among the first `n` nodes.
+abbrev pub jobs_to : Kids → ℕ → Jobs
+jobs_to ks zero = []
+jobs_to ks (suc i) = jobs_to ks i ++ cond (forked ks i) [ ((kid ks i).0, (kid ks i).1, i) ] []
+
+ordered_more : (lo n m : ℕ) (js : Jobs) (j : Job) → InOrder lo n js → lo ≤ j.2 → n ≤ j.2 → j.2 < m → j.0 < j.2 → j.1 < j.2 → InOrder lo m (js ++ [ j ])
+ordered_more lo n m [] j ok a b c d e = (a, d, e, c, tt)
+ordered_more lo n m (i ∷ js) j ok a b c d e = (ok.0, ok.1, ok.2, omega only (ok.3, b, c), ordered_more (suc i.2) n m js j ok.4 (omega only (ok.3, b)) b c d e)
+
+ordered_wider : (lo n m : ℕ) (js : Jobs) → InOrder lo n js → n ≤ m → InOrder lo m js
+ordered_wider lo n m [] ok le = tt
+ordered_wider lo n m (i ∷ js) ok le = (ok.0, ok.1, ok.2, omega only (ok.3, le), ordered_wider (suc i.2) n m js ok.4 le)
+
+pub jobs_ordered : (ks : Kids) (n : ℕ) → InOrder 0 n (jobs_to ks n)
+jobs_ordered ks zero = tt
+jobs_ordered ks (suc i) = at (jobs_ordered ks i) (forked ks i) refl
+  where
+    at : InOrder 0 i (jobs_to ks i) → (b : Bool) → forked ks i ≡ b → InOrder 0 (suc i) (jobs_to ks i ++ cond b [ ((kid ks i).0, (kid ks i).1, i) ] [])
+    at prev true is = ordered_more 0 i (suc i) (jobs_to ks i) ((kid ks i).0, (kid ks i).1, i) prev omega omega omega (grind (is)) (grind (is))
+    at prev false is = rw (append-nil (jobs_to ks i)) (ordered_wider 0 i (suc i) (jobs_to ks i) prev omega)
+
+pub jobs_within : (ks : Kids) (n m : ℕ) → n ≤ m → InOrder 0 m (jobs_to ks n)
+jobs_within ks n m le = ordered_wider 0 n m (jobs_to ks n) (jobs_ordered ks n) le
+
+pub runs_more : (vs : Table) (js : Jobs) (j : Job) → runs vs (js ++ [ j ]) ≡ set (runs vs js) j.2 (hashed (runs vs js) j)
+runs_more vs [] j = refl
+runs_more vs (i ∷ js) j = runs_more (set vs i.2 (hashed vs i)) js j
+
+abbrev pub Hashed : Plot → ℕ → Table → Type 0
+Hashed p m ws = (length ws ≡ length p.0) × ((i : ℕ) → i < m → row ws i ≡ root (tree_at p i)) × ((i : ℕ) → m ≤ i → row ws i ≡ row p.0 i)
+
+pub runs_hash : (p : Plot) → Sound p → (m : ℕ) → m ≤ length p.0 → Hashed p m (runs p.0 (jobs_to p.1 m))
+runs_hash p ok zero le = (refl, (λ i lt. absurd omega), λ i ge. refl)
+runs_hash p ok (suc m) le = at (runs_hash p ok m omega) (forked p.1 m) refl
+  where
+    at : Hashed p m (runs p.0 (jobs_to p.1 m)) → (b : Bool) → forked p.1 m ≡ b → Hashed p (suc m) (runs p.0 (jobs_to p.1 m ++ cond b [ ((kid p.1 m).0, (kid p.1 m).1, m) ] []))
+    at prev true is =
+        let ws = runs p.0 (jobs_to p.1 m) in let j : Job = ((kid p.1 m).0, (kid p.1 m).1, m) in
+        let la : j.0 < m = grind (is) in let lb : j.1 < m = grind (is) in
+        let h : hashed ws j ≡ root (tree_at p m) = ap₂ pair (prev.1 j.0 la) (prev.1 j.1 lb) ∙ sym (ap root (at_fork p m is)) in
+        rw (runs_more p.0 (jobs_to p.1 m) j)
+          (length-set ws m (hashed ws j) ∙ prev.0,
+           (λ i lt. let split : (i ≡ m) ⊎ (i < m) = omega in elim split [
+              inl same ↦ rw (same) (get_or-set_same ws m (hashed ws j) [] (omega only (prev.0, le)) ∙ h)
+            | inr less ↦ get_or-set-ne ws m i (hashed ws j) [] (omega only (less)) ∙ prev.1 i less ]),
+           λ i ge. get_or-set-ne ws m i (hashed ws j) [] (omega only (ge)) ∙ prev.2 i (omega only (ge)))
+    at prev false is =
+        let side : (m < 65) ⊎ (64 < m) = omega in
+        let own : row p.0 m ≡ root (tree_at p m) = elim side [
+            inl low ↦ ok.2 m low ∙ sym (ap root (at_zero p m low))
+          | inr high ↦ sym (ap root (at_leaf p m high is)) ] in
+        rw (append-nil (jobs_to p.1 m))
+          (prev.0,
+           (λ i lt. let split : (i ≡ m) ⊎ (i < m) = omega in elim split [
+              inl same ↦ rw (same) (prev.2 m omega ∙ own)
+            | inr less ↦ prev.1 i less ]),
+           λ i ge. prev.2 i (omega only (ge)))
+
+-- A table whose rows are all its trees' roots.
+abbrev pub Rooted : Plot → Type 0
+Rooted p = Sound p × ((i : ℕ) → i < length p.0 → row p.0 i ≡ root (tree_at p i))
+
+pub hashed_table : (p : Plot) → Sound p → let q : Plot = (runs p.0 (jobs_to p.1 (length p.0)), p.1) in
+    Rooted q × (length q.0 ≡ length p.0) × ((i : ℕ) → i < length p.0 → tree_at q i ≡ tree_at p i)
+hashed_table p ok =
+    let n = length p.0 in let ws = runs p.0 (jobs_to p.1 n) in let q : Plot = (ws, p.1) in
+    let all = runs_hash p ok n omega in
+    let same : (i : ℕ) → i < n → tree_at q i ≡ tree_at p i = λ i lt.
+        same_grown (suc i) n q p i (λ j less. refl) (λ j less past leaf. all.1 j less ∙ ap root (at_leaf p j past leaf)) lt in
+    (((omega only (all.0, ok.0), ok.1 ∙ sym all.0, λ i lt. all.1 i (omega only (lt, ok.0)) ∙ ap root (at_zero p i lt)),
+      λ i lt. let low : i < n = omega only (lt, all.0) in all.1 i low ∙ sym (ap root (same i low))), all.0, same)
+
+-- ---- reading one
+
+pub grown_well : (f : ℕ) (vs : Table) (ks : Kids) (i : ℕ) → WellTree (grown f vs ks i)
+unfolding grown
+grown_well zero vs ks i = inl refl
+grown_well (suc f) vs ks i = grind (grown_well f vs ks (kid ks i).0, grown_well f vs ks (kid ks i).1)
+
+pub well_at : (p : Plot) (i : ℕ) → WellTree (tree_at p i)
+well_at p i = grown_well (suc i) p.0 p.1 i
+
+pub fork_kids : (l r : Tree) (i : ℕ) → descend (some (fork l r)) i ≡ some (cond (eqb (i % 2) 0) l r)
+fork_kids l r i = refl
+
+-- ---- what the builders add up to
+
+-- A fork over two nodes added one after the other.
+pub steps_pair : (p q r s : Plot) (i j k : ℕ) (t u : Tree) → Steps p q i t → Steps q r j u →
+    Steps r s k (fork (tree_at r i) (tree_at r j)) → Steps p s k (fork t u)
+steps_pair p q r s i j k t u a b c =
+    (grew_on p q s a.0 (grew_on q r s b.0 c.0), c.1, c.2 ∙ ap₂ fork (b.0.2 i a.1 ∙ a.2) b.2)
+
+pub steps_on : (p q r : Plot) (i : ℕ) (t : Tree) → Grew p q → Steps q r i t → Steps p r i t
+steps_on p q r i t a b = (grew_on p q r a b.0, b.1, b.2)
+
+pub steps_zero : (p : Plot) (d : ℕ) → Sound p → d < 65 → Steps p p d (padded d)
+steps_zero p d ok lt = (grew_same p ok, omega only (lt, ok.0), at_zero p d lt)
+
+pub tree_fork : (d : ℕ) (ts : List Tree) → 0 < length ts →
+    tree_root (suc d) ts ≡ fork (tree_root d (take (2 ^ d) ts)) (tree_root d (drop (2 ^ d) ts))
+unfolding tree_root
+tree_fork d [] lt = absurd omega
+tree_fork d (t ∷ ts) lt = grind
+
+spine_more : (fuel d : ℕ) (ts : List Tree) → 0 < length ts →
+    spine (suc fuel) d ts ≡ fork (tree_root d (take (2 ^ d) ts)) (spine fuel (d + 2) (drop (2 ^ d) ts))
+unfolding spine
+spine_more fuel d [] lt = absurd omega
+spine_more fuel d (t ∷ ts) lt = grind
+
+pub progressive_none : (d : ℕ) → progressive d [] ≡ padded 0
+unfolding spine
+progressive_none d = ap (λ f. spine f d []) {x = (64 - d) / 2 + 1} {y = suc ((64 - d) / 2)} omega
+
+pub progressive_fork : (d : ℕ) (ts : List Tree) → d < 64 → d % 2 ≡ 0 → 0 < length ts →
+    progressive d ts ≡ fork (tree_root d (take (2 ^ d) ts)) (progressive (d + 2) (drop (2 ^ d) ts))
+progressive_fork d ts lt even some_ =
+    ap (λ f. spine f d ts) {x = (64 - d) / 2 + 1} {y = suc ((64 - (d + 2)) / 2 + 1)} omega ∙ spine_more ((64 - (d + 2)) / 2 + 1) d ts some_
+
+pub progressive_last : (ts : List Tree) → 0 < length ts → length ts ≤ 2 ^ 64 → progressive 64 ts ≡ fork (tree_root 64 ts) (padded 0)
+unfolding spine
+progressive_last ts some_ few = spine_more 0 64 ts some_ ∙ ap (λ us. fork (tree_root 64 us) (padded 0)) (take_of_length-le ts {i = 2 ^ 64} few)
+
+-- A node over one that was added before it, and its length.
+pub then_mix : (p q r : Plot) (i j n : ℕ) (t u : Tree) → Steps p q i t → Steps q r j (mix_node (tree_at q i) n) → mix_node t n ≡ u → Steps p r j u
+then_mix p q r i j n t u a b eq = (grew_on p q r a.0 b.0, b.1, b.2 ∙ ap (λ x. mix_node x n) a.2 ∙ eq)
+
+-- Up to 32 bytes are one chunk.
+pub one_chunk : (b : List ℕ) (n : ℕ) → length b ≤ 32 → n ≤ 1 → reduce_nodes (chunk_roots b) n ≡ tip (chunk_at b 0) 0
+unfolding tree_root chunks native.List.replicate zero_root
+one_chunk [] n le few = grind
+one_chunk (x ∷ b) n le few = grind

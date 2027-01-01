@@ -1,0 +1,113 @@
+-- A bound on a value's encoding that reads the value alone. A value that fits its type and has no more room than 2^32
+-- bytes encodes, so `Schema::tree` can tell without writing the encoding.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌
+from native.Bool use ltb, leb, eqb
+from native.List use length, length-append
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ap₂, ◌∙◌, subst, sym
+from package.Rattle.ssz.specs use Schema, Value, Writer, sequence, values, empty_values, more_values, selected, compat_selected, octets, bits_value, number, wide, truth, none_value,
+    write_value, write_parts, smaller_writes, write_child, schema_size, child, child_smaller, Valid, fixed, value_count, widths, field_widths, serialize_fields,
+    progressive_of, union_of, compatible_union, container, list_of, vector_of, bit_list, bit_vector, byte_list, byte_vector, boolean, unsigned, none_option,
+    select, selected_smaller, pack_bits, Slot, inline_bytes, pointer, head_size, Sized, NativeSchema, NativeValue, native_child, native_option, SlotsAt, slots_all, write_sequence,
+    sequence_size, serialized_size, widths_count, field_count_exact, leaf_wire, encoded_length, vector_wire_length, bitlist_length_inverse, bounded_wire, Arity, field_count, member_at
+from package.Rattle.ssz.specs.Streaming use InlineOk, tail_size, tail_payload, inline_fits
+from package.Rattle.ssz.specs.Progressive use children_of_valid
+from package.Rattle.ssz.specs.Defaults use fits
+from package.Rattle.ssz.specs.Roots use Placed, sequence_placed, option_picks, fields_counted, parts_next
+
+abbrev pub room : Value → ℕ
+room (octets b) = length b
+room (bits_value b) = length b + 1
+room (number k _) = k
+room (wide b) = length b
+room (truth _) = 1
+room (sequence vs) = room vs
+room (more_values v vs) = room v + 4 + room vs
+room (selected _ v) = room v + 1
+room (compat_selected _ v) = room v + 1
+room _ = 0
+
+-- What a value that fits has: it encodes if there is room, and takes no more than that.
+abbrev pub Roomy : Schema → Type 0
+Roomy s = NativeSchema s → Valid s → (v : Value) → NativeValue v → fits s v ≡ true → room v < 2 ^ 32 →
+    (write_value s v).0 × (length (write_value s v).1 ≤ room v) × Sized s (write_value s v).1
+
+pub parts_room : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Roomy s) → NativeSchema p → (i : ℕ) (vs : Value) (ss : List Slot) →
+    SlotsAt p i ss → length ss ≡ value_count vs → NativeValue vs → Placed p i vs → room vs < 2 ^ 32 → let r = write_parts (smaller_writes p) p i vs in
+    r.0 × InlineOk ss r.1 × (head_size ss + tail_size ss r.1 ≤ room vs)
+parts_room p ih native i empty_values [] at len nat ok small = (tt, tt, omega)
+parts_room p ih native i empty_values (a ∷ ss) at len nat ok small = absurd (omega only (len))
+parts_room p ih native i (more_values v vs) [] at len nat ok small = absurd (omega only (len))
+parts_room p ih native i (more_values v vs) (a ∷ ss) at len nat ok small =
+    let found : (s : Schema) × (child p i ≡ some s) = grind (ok.0) in
+    let s = found.0 in let lt = child_smaller p i s found.1 in
+    let fit : Valid s × (fits s v ≡ true) = grind (ok.0, found.1) in
+    let head = ih s lt (native_child p i s native found.1).1 fit.0 v nat.0 fit.1 (omega only (small)) in
+    let rest = parts_room p ih native (suc i) vs ss at.1 (omega only (len)) nat.1 ok.1 (omega only (small)) in
+    let w = write_child p s lt in
+    rw (parts_next (smaller_writes p) p s i v vs found.1, w)
+      (elim (fixed s) as (λ o. fixed s ≡ o → ((write_value s v).0 × (write_parts (smaller_writes p) p (suc i) vs).0) ×
+            InlineOk (a ∷ ss) ((write_value s v).1 ∷ (write_parts (smaller_writes p) p (suc i) vs).1) ×
+            (head_size (a ∷ ss) + tail_size (a ∷ ss) ((write_value s v).1 ∷ (write_parts (smaller_writes p) p (suc i) vs).1) ≤ room (more_values v vs))) [
+        none ↦ λ e. let slot : a ≡ pointer = grind (at.0, found.1, e) in rw (slot) ((head.0, rest.0), rest.1, omega only (head.1, rest.2))
+      | some k ↦ λ e. let slot : a ≡ inline_bytes k = grind (at.0, found.1, e) in
+            let size : length (write_value s v).1 ≡ k = grind (head.2, e) in rw (slot) ((head.0, rest.0), (size, rest.1), omega only (head.1, rest.2, size)) ] refl)
+parts_room p ih native i vs ss at len nat ok small = absurd (grind (ok))
+
+sequence_room : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Roomy s) → NativeSchema p → Valid p → (vs : Value) →
+    Arity p (value_count vs) → NativeValue vs → Placed p 0 vs → room vs < 2 ^ 32 →
+    let w = write_sequence (smaller_writes p) p vs in w.0 × (length w.1 ≤ room vs) × Sized p w.1
+sequence_room p ih native valid vs count nat ok small =
+    let n = value_count vs in let ss = widths (field_widths p n) in
+    let len : length ss ≡ n = widths_count (field_widths p n) ∙ field_count_exact p n in
+    let parts = parts_room p ih native 0 vs ss (slots_all p n) len nat ok small in
+    let xs = (write_parts (smaller_writes p) p 0 vs).1 in
+    let fit = inline_fits ss xs (head_size ss) parts.1 (omega only (parts.2, small)) in
+    let size : length (serialize_fields ss xs) ≤ room vs = omega only (serialized_size ss xs fit, tail_payload ss xs, parts.2) in
+    let wrote : (write_sequence (smaller_writes p) p vs).0 = ((count, children_of_valid p n valid count, parts.0, fit), omega only (size, small)) in
+    (wrote, size, sequence_size p vs native wrote)
+
+roomy_step : (p : Schema) → ((s : Schema) → schema_size s < schema_size p → Roomy s) → Roomy p
+roomy_step (progressive_of s m) ih native valid v nat fit small =
+    let r = ih s omega native valid.1 v nat fit small in
+    rw (write_child (progressive_of s m) s omega) ((valid, r.0), r.1, r.2)
+roomy_step (container ss) ih native valid (sequence vs) nat fit small =
+    let p = container ss in let r = sequence_room p ih native valid vs (fields_counted ss vs fit) nat (sequence_placed p vs valid fit refl) small in
+    ((valid, r.0), r.1, r.2)
+roomy_step (list_of e n) ih native valid (sequence vs) nat fit small =
+    let p = list_of e n in let r = sequence_room p ih native valid vs (grind (fit)) nat (sequence_placed p vs valid fit refl) small in
+    ((valid, r.0), r.1, r.2)
+roomy_step (vector_of e n) ih native valid (sequence vs) nat fit small =
+    let p = vector_of e n in let r = sequence_room p ih native valid vs (grind (fit)) nat (sequence_placed p vs valid fit refl) small in
+    ((valid, r.0), r.1, r.2)
+roomy_step (union_of ss) ih native valid (selected tag v) nat fit small =
+    let t = option_picks ss tag v valid.1 fit in let lt : schema_size t.0 < schema_size (union_of ss) = omega only (selected_smaller ss tag t.0 t.1) in
+    let r = ih t.0 lt (native_option ss tag t.0 native t.1) t.2 v nat t.3 (omega only (small)) in
+    rw (t.1, write_child (union_of ss) t.0 lt) ((valid, (r.0, omega only (r.1, small))), omega only (r.1), tt)
+roomy_step (compatible_union ss) ih native valid (compat_selected tag v) nat fit small =
+    let t = option_picks ss tag v valid.1 fit in let lt : schema_size t.0 < schema_size (compatible_union ss) = omega only (selected_smaller ss tag t.0 t.1) in
+    let r = ih t.0 lt (native_option ss tag t.0 native t.1) t.2 v nat t.3 (omega only (small)) in
+    rw (t.1, write_child (compatible_union ss) t.0 lt) ((valid, (r.0, omega only (r.1, small))), omega only (r.1), tt)
+roomy_step boolean ih native valid (truth b) nat fit small = ((valid, (tt, omega)), omega, refl)
+roomy_step (unsigned n) ih native valid (number k x) nat fit small =
+    let same : n ≡ k = grind (fit) in let len = encoded_length n x in ((valid, (same, omega only (len, same, small))), omega only (len, same), len)
+roomy_step (unsigned n) ih native valid (wide b) nat fit small = let same : n ≡ 32 = grind (fit) in ((valid, (same, small)), omega, grind (nat, same))
+roomy_step (byte_vector n) ih native valid (octets b) nat fit small = let same : length b ≡ n = grind (fit) in ((valid, (same, small)), omega, same)
+roomy_step (byte_list n) ih native valid (octets b) nat fit small = let few : length b < suc n = grind (fit) in ((valid, (few, small)), omega, tt)
+roomy_step (bit_vector n) ih native valid (bits_value b) nat fit small =
+    let same : length b ≡ n = grind (fit) in let len = vector_wire_length b in
+    ((valid, (same, omega only (len, small))), omega only (len), omega only (len, same, valid.0))
+roomy_step (bit_list n) ih native valid (bits_value b) nat fit small =
+    let few : length b < suc n = grind (fit) in let len = (bitlist_length_inverse b).0 in ((valid, (few, omega only (len, small))), omega only (len), tt)
+roomy_step none_option ih native valid none_value nat fit small = ((valid, (tt, omega)), omega, grind)
+roomy_step p ih native valid v nat fit small = absurd (grind (fit))
+
+roomy_below : (n : ℕ) (s : Schema) → schema_size s < n → Roomy s
+roomy_below zero s bad = absurd (omega only bad)
+roomy_below (suc n) s lt = roomy_step s (λ t smaller. roomy_below n t (omega only (lt, smaller)))
+
+pub roomy : (s : Schema) → Roomy s
+roomy s = roomy_below (suc (schema_size s)) s omega

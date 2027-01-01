@@ -49,10 +49,10 @@ impl core::marker::Model for Ref {
 
 // A pair of rows to hash, and the row that takes the hash.
 #[derive(Clone, Copy)]
-struct Job {
-    left: usize,
-    right: usize,
-    out: usize,
+pub(crate) struct Job {
+    pub(crate) left: usize,
+    pub(crate) right: usize,
+    pub(crate) out: usize,
 }
 
 impl core::marker::Model for Job {
@@ -1036,7 +1036,7 @@ fn waiting(jobs: &[Job], base: usize, n: usize) -> (Vec<u32>, Vec<u32>, usize) {
 
 // Sixteen jobs of a level at a time, for a large plan: `join` knows each job's level, the length of the chain of jobs
 // that leads to it, so there is nothing left to work out.
-struct Order {
+pub(crate) struct Order {
     on: bool,
     // The batches, how many jobs each has, and for each the one before it at its level, one past its place.
     slots: Vec<[u32; 16]>,
@@ -1055,7 +1055,7 @@ impl core::marker::Model for Order {
 
 impl Order {
     #[total]
-    fn new(size: usize) -> Order {
+    pub(crate) fn new(size: usize) -> Order {
         let on = size >= LARGE;
         let room = if on && size < (1 << 30) { size / 128 } else { 0 };
         Order {
@@ -1067,7 +1067,7 @@ impl Order {
     // Puts job `k` into a batch, given its children's levels, and returns its row's level.
     #[inline(always)]
     #[total]
-    fn place(&mut self, k: usize, a: u32, b: u32) -> u32 {
+    pub(crate) fn place(&mut self, k: usize, a: u32, b: u32) -> u32 {
         let level = (if a > b { a } else { b }) as usize;
         if level >= self.latest.len() { return 0; }
         let at = self.latest[level] as usize;
@@ -1447,6 +1447,23 @@ fn hashed(plan: Plan, refs: &[Ref]) -> Vec<Root>
     run(&mut rows, &mut ready, &jobs, plan.order, crate::lanes::WIDE);
     if settled(&ready, refs) { return rows; }
     replay(rows, &jobs)
+}
+
+/// All the rows, once every job is hashed.
+#[total]
+pub(crate) fn hash_rows(rows: Vec<Root>, jobs: &[Job], order: Order) -> Vec<Root>
+    requires { specs.InOrder 0 (length rows) jobs.now }
+    ensures { result ≡ specs.runs rows jobs.now }
+{
+    let mut out = rows;
+    let mut ready = known(jobs, out.len());
+    run(&mut out, &mut ready, jobs, order, crate::lanes::WIDE);
+    let mut i = 0;
+    while i < ready.len() {
+        if !ready[i] { return replay(out, jobs); }
+        i += 1;
+    }
+    out
 }
 
 /// A plan's roots at `refs`, in their order, once hashed.
