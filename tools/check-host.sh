@@ -44,5 +44,5 @@ if [ -z "${2:-}" ]; then
     # Roots of long lists of small items, in 60 MB of address space.
     (ulimit -v 60000; MALLOC_ARENA_MAX=1 "$work/check" --quiet --test-threads=1 long_lists_of_ --skip in_a_tree --skip that_change)
     # A tree keeps 48 bytes for each of its nodes, so these two take 72 MB.
-    (ulimit -v 76000; MALLOC_ARENA_MAX=1 "$work/check" --quiet --test-threads=1 in_a_tree that_change)
+    for t in in_a_tree that_change; do (ulimit -v 76000; MALLOC_ARENA_MAX=1 "$work/check" --quiet "$t"); done
 fi
