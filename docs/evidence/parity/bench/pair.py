@@ -25,6 +25,7 @@ OP = {('values', o): 'Typed' + o for o in ('Unmarshal', 'Marshal', 'HashTreeRoot
 
 def kind(who, op):
     if who == 'packed' and op == 'Unmarshal': return 'packed unpack'          # checks and copies the bytes; no named fields
+    if who == 'packed' and op in ('UnmarshalReader', 'MarshalWriter'): return KIND[op] + ', packed'
     if who == 'packed' and op == 'Marshal': return 'packed encode'            # returns the bytes it kept, with new offsets
     if who == 'values' and op in ('Unmarshal', 'UnmarshalReader'): return KIND[op] + ', tree of values'
     return KIND[op]
@@ -33,7 +34,7 @@ def kind(who, op):
 DENEB = ['block-mainnet', 'block-minimal', 'state-mainnet', 'state-minimal']
 GLOAS = ['gloas-block-0', 'gloas-block-1', 'gloas-block-4', 'gloas-state-0', 'gloas-state-big']
 CORE = [(w, o) for o in ('Unmarshal', 'Marshal', 'HashTreeRoot') for w in ('structs', 'packed', 'generated', 'generated-140', 'reflection')]
-STREAM = [(w, o) for o in ('UnmarshalReader', 'MarshalWriter') for w in ('structs', 'values', 'generated', 'generated-140', 'reflection')]
+STREAM = [(w, o) for o in ('UnmarshalReader', 'MarshalWriter') for w in ('structs', 'packed', 'values', 'generated', 'generated-140', 'reflection')]
 PROOFS = [(w, o) for o in ('Tree', 'Prove', 'ProveMany', 'Verify', 'VerifyMany') for w in ('values', 'generated', 'generated-140')]
 TWO = CORE + [(w, 'PresetSchema') for w in ('packed', 'generated', 'reflection')]
 PLANS = {'deneb': (DENEB, CORE), 'gloas': (GLOAS, CORE), 'stream': (['block-mainnet', 'state-mainnet', 'gloas-block-1'], STREAM),

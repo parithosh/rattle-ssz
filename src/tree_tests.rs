@@ -2,7 +2,7 @@
 
 use crate::hashing::Sha256;
 use crate::merkle::ZERO_ROOTS;
-use crate::structs::flow::{Sink, Source};
+use crate::flow_toy::Pieces;
 use crate::{Error, Root, Schema, Value, pair};
 
 struct Rng(u64);
@@ -159,16 +159,6 @@ fn a_tree_refuses_what_encode_does() {
     assert!(Schema::Vector(Box::new(Schema::Uint8), 0).tree(&Value::Sequence(vec![])).is_err());
 }
 
-/// A sink that remembers the longest piece.
-struct Pieces(Vec<u8>, usize);
-
-impl Sink for Pieces {
-    fn put(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
-        self.1 = self.1.max(bytes.len());
-    }
-}
-
 #[test]
 fn packed_records_through_streams() {
     let schema = Schema::Container(vec![
@@ -190,16 +180,15 @@ fn packed_records_through_streams() {
     let record = schema.unpack_from(&mut source, wire.len()).unwrap();
     assert!(source == b"rest" && record.encode() == wire);
     assert_eq!(record.hash_tree_root(), schema.hash_tree_root(&value).unwrap());
-    let mut sink = Pieces(b"before".to_vec(), 0);
+    let mut sink = Pieces { seen: b"before".to_vec(), longest: 0 };
     record.write_to(&mut sink);
-    assert!(sink.0[..6] == *b"before" && sink.0[6..] == wire[..]);
+    assert!(sink.seen[..6] == *b"before" && sink.seen[6..] == wire[..]);
     // One field's bytes go past the buffer; the rest goes in pieces.
-    assert_eq!(sink.1, 240_000);
+    assert_eq!(sink.longest, 240_000);
     // A source that ends early, one byte too few, and a broken offset.
     assert_eq!(schema.unpack_from(&mut &wire[..wire.len() - 1], wire.len()).err(), Some(Error::Length));
     assert!(schema.unpack_from(&mut &wire[..], wire.len() - 1).is_err());
     let mut bad = wire.clone();
     bad[4] ^= 1;
     assert!(schema.unpack_from(&mut &bad[..], wire.len()).is_err());
-    let _ = <&[u8] as Source>::fetch(&mut &wire[..], 0, &mut Vec::new());
 }

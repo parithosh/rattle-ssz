@@ -102,6 +102,12 @@ the loops to the mathematical recurrences.
   that value. This also covers empty lists whose item type is never visited.
   A record of up to 1 MiB keeps the plan of its schema that `unpack` made, and
   `walk` follows it to the same root in less time.
+- `Schema::tree` puts all of a value's nodes in [one table](../src/flat.rt), a row for each with its hash and where its
+  children are, and hashes the table sixteen pairs at a time. `Steps` in [specs/Flat.antt](../specs/Flat.antt) says what
+  each step adds: every node that was there keeps its tree, and the new one has the tree that it should. A node that
+  comes again in the next item, or in the other half of a list, shares the row. The place to look for it is a guess,
+  which the code checks. `roomy` in [specs/Room.antt](../specs/Room.antt) proves that a value which fits its type and is
+  short enough encodes, so `tree` need not write the encoding to know.
 - The [tree contracts](../src/merkle.rt) show that `tree` and `hash_tree_root`
   accept exactly what `encode` accepts and match `build_tree`. This covers
   basic packing, composite children, selector and length mixing, zero padding,
@@ -196,6 +202,11 @@ the loops to the mathematical recurrences.
   64 KiB, or a fixed part, one item, a byte list or a bit list if that is longer. That bound is tested, not proved. The
   packaged crate's `io::ToWriter` and `io::FromReader` put these traits on `std::io`; they are tested, not proved.
   Cached states and structs with our derive macros don't stream.
+- [Packed records through a stream](../src/packed.rt): `record.write_to(&mut sink)` sends exactly the record's bytes, in
+  pieces of up to 64 KiB, or one field's bytes if they are more. `schema.unpack_from(&mut source, len)`, and the same on a
+  prepared schema, takes the next `len` bytes and gives the record that `unpack` gives of them. It refuses, for a schema
+  that `unpack` reads, only where `read_value` refuses or the source ends early. The record keeps the bytes that it took,
+  so they are in memory once. These are the faster streams for a schema known only at run time.
 - Progressive types (EIP-7916, EIP-7495): progressive lists, bit lists and
   byte lists, and progressive containers. An unbounded progressive type is a
   limit of `usize::MAX`; `unbounded_list`, `unbounded_bit_list` and
@@ -707,8 +718,8 @@ Bytes or values from a stranger can cause these under an ordinary schema:
   good field peak at as much, so a limit on the length of a stream bounds both.
 - `StreamDecoder` finds a list's bad offset only when it gets there: 54 MB for 2 MB of byte lists whose last offset is bad,
   against 13 MB in `decode`.
-- `tree` and `Rooted` keep the root of every node. A list of many tiny lists takes about 1 KB an item there: 32 bytes for
-  each level of an item's limit, and 300 more. `value_root`, `hash_tree_root_with` and `hash_tree_root_chunked` take less than 100 bytes an item.
+- `tree` and `Rooted` keep the root of every node. A list of many tiny lists takes about 1.4 KB an item there, 48 bytes for
+  each level of an item's limit, and 200 bytes more while it hashes. `value_root`, `hash_tree_root_with` and `hash_tree_root_chunked` take less than 100 bytes an item.
 
 These need an unusual schema, or thousands of names:
 

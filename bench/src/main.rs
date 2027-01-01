@@ -483,6 +483,21 @@ fn main() {
                 let result = measure(&operation, || black_box(&packed).encode());
                 assert_eq!(result, input);
             }
+            // A packed record to a buffer that every write reuses, and from a source of known length.
+            "MarshalWriter" => {
+                let mut all: Vec<u8> = Vec::with_capacity(input.len());
+                let sent = measure(&operation, || {
+                    all.clear();
+                    black_box(&packed).write_to(&mut all);
+                    black_box(&all).len()
+                });
+                assert!(sent == input.len() && all == input);
+            }
+            "UnmarshalReader" => {
+                let prepared = schema.prepare().unwrap();
+                let result = measure(&operation, || prepared.unpack_from(&mut black_box(&input[..]), input.len()).unwrap());
+                assert_eq!(root(&result, block), expected);
+            }
             "HashTreeRoot" => {
                 let result = measure(&operation, || root(black_box(&packed), block));
                 assert_eq!(result, expected);
