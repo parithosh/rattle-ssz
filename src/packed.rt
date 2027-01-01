@@ -5,6 +5,8 @@ ghost { from Rattle.ssz.types use Error };
 ghost { use Rattle.ssz.specs.Refusal };
 ghost { from native.List use get_elem?, replicate };
 
+ghost { use Rattle.ssz.specs.Flow };
+use crate::structs::flow::{HOLD, Sink, Source, flush, spill};
 use crate::{Error, Schema, Value, bitlist_length, codec::list_count};
 use std::sync::Arc;
 
@@ -179,10 +181,33 @@ impl<'a> Prepared<'a> {
         if bytes.len() > SHARED_LIMIT { return schema.unpack_valid(bytes, None, 0, None, Some(self.width), plan); }
         let mut copy = Vec::with_capacity(bytes.len());
         crate::append_bytes(&mut copy, bytes);
-        let wire = Arc::new(copy);
-        let mut record = match schema.unpack_valid(bytes, Some(&wire), 0, None, Some(self.width), plan) { Ok(r) => r, Err(e) => return Err(e) };
+        self.unpack_vec(copy)
+    }
+
+    /// `unpack` of bytes that the record keeps, and doesn't copy.
+    #[total]
+    pub fn unpack_vec(&self, bytes: Vec<u8>) -> Result<Packed<'a>, Error>
+        ensures { let ok = (specs.read_value self.now bytes).0 in let refusal = specs.pack_kind self.now bytes in let total = Refusal.pack_refusal self.now bytes in elim result [ Ok r ↦ ok × (r.kind ≡ self.now) × (r.wire ≡ bytes) × ((w : ℕ) → specs.fixed self.now ≡ Some w → specs.Packable self.now) × (refusal ≡ None) × (total ≡ None) | Err e ↦ (specs.Packable self.now → ok → ⊥) × (specs.Valid self.now → specs.Packable self.now → specs.decode_kind self.now bytes ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (specs.Valid self.now → refusal ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) × (total ≡ Some (elim e [ Error.Schema ↦ specs.err_schema | Error.Type ↦ specs.err_type | Error.Length ↦ specs.err_length | Error.Offset ↦ specs.err_offset | Error.Boolean ↦ specs.err_boolean | Error.Overflow ↦ specs.err_overflow ])) ] }
+    {
+        if let Err(e) = crate::add(0, bytes.len()) { return Err(e); }
+        let schema: &'a Schema = self.schema;
+        let plan = if self.planned { Some((self.plan.as_slice(), 0)) } else { None };
+        let wire = Arc::new(bytes);
+        let mut record = match schema.unpack_valid(wire.as_slice(), Some(&wire), 0, None, Some(self.width), plan) { Ok(r) => r, Err(e) => return Err(e) };
         if self.planned { record.tab = Some(self.plan.clone()); }
         Ok(record)
+    }
+
+    /// The record of the value whose bytes the next `len` bytes of a source are, if they are one. The record keeps those bytes,
+    /// so this holds them once. After an error nothing is promised of where the source stands.
+    #[total]
+    pub fn unpack_from<S: Source>(&self, source: &mut S, len: usize) -> Result<Packed<'a>, Error>
+        ensures { elim result [ Ok r ↦ (r.kind ≡ self.now) × (r.wire ≡ take len (S-Source.rest source.old)) × Flow.Pulled self.now len (S-Source.rest source.old) (S-Source.rest source.new) (specs.read_value self.now r.wire).1 | Err e ↦ specs.Packable self.now → Flow.Refused self.now len (S-Source.rest source.old) ] }
+    {
+        if len > u32::MAX as usize { return Err(Error::Overflow); }
+        let mut bytes = Vec::new();
+        if !source.fetch(len, &mut bytes) { return Err(Error::Length); }
+        self.unpack_vec(bytes)
     }
 }
 
@@ -208,6 +233,16 @@ impl Schema {
         let mut record = match self.unpack_valid(bytes, Some(&wire), 0, None, Some(width), plan) { Ok(r) => r, Err(e) => return Err(e) };
         if planned.is_some() { record.tab = Some(Arc::new(t)); }
         Ok(record)
+    }
+
+    /// The record of the value whose bytes the next `len` bytes of a source are, if they are one: `Prepared::unpack_from` for
+    /// a schema that isn't prepared.
+    #[total]
+    pub fn unpack_from<S: Source>(&self, source: &mut S, len: usize) -> Result<Packed<'_>, Error>
+        ensures { elim result [ Ok r ↦ (r.kind ≡ self.now) × (r.wire ≡ take len (S-Source.rest source.old)) × Flow.Pulled self.now len (S-Source.rest source.old) (S-Source.rest source.new) (specs.read_value self.now r.wire).1 | Err e ↦ specs.Packable self.now → Flow.Refused self.now len (S-Source.rest source.old) ] }
+    {
+        let ready = match self.prepare() { Ok(p) => p, Err(e) => return Err(e) };
+        ready.unpack_from(source, len)
     }
 
     /// Check this schema once and plan what `unpack` reads, for `Prepared::unpack`.
@@ -1101,6 +1136,21 @@ fn fields_prefix(fields: &[Schema], bytes: &[u8]) -> Option<usize>
     Some(w + k)
 }
 
+/// Bytes to a sink through the buffer, or past it if they would fill it.
+#[inline]
+#[total]
+fn give<S: Sink>(bytes: &[u8], out: &mut Vec<u8>, sink: &mut S)
+    ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ bytes.now }
+{
+    if bytes.len() < HOLD {
+        if !bytes.is_empty() { crate::append_bytes(out, bytes); }
+        spill(out, sink);
+    } else {
+        flush(out, sink);
+        sink.put(bytes);
+    }
+}
+
 impl Packed<'_> {
     /// Variable children, in declaration order, without the fixed runs.
     #[total]
@@ -1127,6 +1177,43 @@ impl Packed<'_> {
     {
         out.reserve(self.size);
         self.write(out);
+    }
+
+    /// The same bytes to a sink, without the whole of them in memory once more.
+    #[total]
+    pub fn write_to<S: Sink>(&self, sink: &mut S)
+        ensures { S-Sink.seen sink.new ≡ S-Sink.seen sink.old ++ self.now.wire }
+    {
+        let mut out = Vec::with_capacity(if self.size < HOLD { self.size } else { HOLD });
+        self.send(&mut out, sink);
+        flush(&mut out, sink);
+    }
+
+    /// `write` to a sink through the buffer.
+    #[total]
+    fn send<S: Sink>(&self, out: &mut Vec<u8>, sink: &mut S)
+        ensures { S-Sink.seen sink.new ++ out.new ≡ (S-Sink.seen sink.old ++ out.old) ++ self.now.wire }
+    {
+        let mut pos = 0;
+        let bs = self.fixed_bytes.as_slice();
+        let fields = self.fields.as_slice();
+        let mut offset = bs.len() + fields.len() * 4;
+        let mut slots = fields;
+        while !slots.is_empty() {
+            let ((at, child), rest) = slots.split_first().unwrap();
+            give(bs.split_at(pos).1.split_at(*at - pos).0, out, sink);
+            crate::append_bytes(out, &crate::encode_uint32(offset as u32));
+            pos = *at;
+            offset += child.size;
+            slots = rest;
+        }
+        give(bs.split_at(pos).1, out, sink);
+        let mut children = fields;
+        while !children.is_empty() {
+            let ((_, child), rest) = children.split_first().unwrap();
+            if child.fields.all.is_none() { give(child.fixed_bytes.as_slice(), out, sink); } else { child.send(out, sink); }
+            children = rest;
+        }
     }
 
     #[total]

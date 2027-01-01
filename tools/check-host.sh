@@ -18,7 +18,7 @@ strip_contracts codec.rt > "$work/codec.rs"
 strip_contracts deneb.rt > "$work/deneb.rs"
 strip_contracts forks.rt > "$work/forks.rs"
 strip_contracts sha256.rt > "$work/sha256.rs"
-for m in preset gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive overlap hashing hashing_toy flow_toy contract_tests compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
+for m in preset gindex paths stream typed defaults json streaming expr tags views chunked chunked_toy recursive overlap flat hashing hashing_toy flow_toy contract_tests compressed ext; do strip_contracts $m.rt | sed 's/std::lang::rust::native::BTreeMap/std::collections::BTreeMap/' > "$work/$m.rs"; done
 strip_contracts packed/hash.rt > "$work/hash.rs"
 for f in phase0 altair bellatrix capella deneb electra fulu gloas examples widths flow; do strip_contracts structs/$f.rt > "$work/structs_$f.rs"; done
 strip_contracts structs.rt | sed -E "s@^(pub|pub\(crate\)) mod (phase0|altair|bellatrix|capella|deneb|electra|fulu|gloas|examples|widths|flow);@#[path = \"$work/structs_\2.rs\"] \1 mod \2;@" > "$work/structs.rs"
@@ -30,7 +30,7 @@ strip_contracts packed.rt | sed "s@^mod hash;@#[path = \"$work/hash.rs\"] mod ha
 {
     echo '#![feature(portable_simd)]'
     echo "#[path = \"$POOL\"] mod pool;"
-    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|preset|gindex|paths|stream|typed|defaults|json|streaming|expr|tags|views|chunked|chunked_toy|recursive|overlap|hashing|hashing_toy|flow_toy|contract_tests|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@"
+    strip_contracts lib.rt | sed -E "s@^(pub )?mod (merkle|codec|deneb|forks|sha256|packed|preset|gindex|paths|stream|typed|defaults|json|streaming|expr|tags|views|chunked|chunked_toy|recursive|overlap|flat|hashing|hashing_toy|flow_toy|contract_tests|compressed|ext|structs|cached|borrowed);@#[path = \"$work/\2.rs\"] \1mod \2;@"
 } > "$work/lib.rs"
 case "${2:-}" in
     "") flags=() run=() ;;
@@ -42,5 +42,7 @@ rustc --edition 2024 --test --crate-name ssz "${flags[@]}" - -o "$work/check" < 
 "${run[@]}" "$work/check" --quiet
 if [ -z "${2:-}" ]; then
     # Roots of long lists of small items, in 60 MB of address space.
-    (ulimit -v 60000; MALLOC_ARENA_MAX=1 "$work/check" --quiet --test-threads=1 long_lists_of_)
+    (ulimit -v 60000; MALLOC_ARENA_MAX=1 "$work/check" --quiet --test-threads=1 long_lists_of_ --skip in_a_tree --skip that_change)
+    # A tree keeps 48 bytes for each of its nodes, so these two take 72 MB.
+    (ulimit -v 76000; MALLOC_ARENA_MAX=1 "$work/check" --quiet --test-threads=1 in_a_tree that_change)
 fi

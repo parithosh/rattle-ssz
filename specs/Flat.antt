@@ -2,7 +2,7 @@
 -- its rows sixteen pairs at a time. The first 65 rows are the zero subtrees of depth 0 to 64. A node whose children lie
 -- before it is a fork, and any other a leaf that holds its row.
 from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
-from native.Bool use ltb, eqb
+from native.Bool use ltb, eqb, leb
 from native.List use length, length-append, length-set, take, drop, get_or, get_or-append, get_or-append_right, get_or-set_same, get_or-set-ne, set, take_of_length-le
 from std.Bool use Bool, cond, true, false, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌, append-nil
@@ -159,10 +159,10 @@ stand_one p (i ∷ ids) (t ∷ ts) (u ∷ us) a b = ap₂ (◌∷◌) (sym a.1 �
 
 -- ---- hashing
 
--- The pairs to hash among the first `n` nodes.
-abbrev pub jobs_to : Kids → ℕ → Jobs
-jobs_to ks zero = []
-jobs_to ks (suc i) = jobs_to ks i ++ cond (forked ks i) [ ((kid ks i).0, (kid ks i).1, i) ] []
+-- The pairs to hash from node `d` on, among the first `n` nodes.
+abbrev pub jobs_to : Kids → ℕ → ℕ → Jobs
+jobs_to ks d zero = []
+jobs_to ks d (suc i) = jobs_to ks d i ++ cond (leb d i && forked ks i) [ ((kid ks i).0, (kid ks i).1, i) ] []
 
 ordered_more : (lo n m : ℕ) (js : Jobs) (j : Job) → InOrder lo n js → lo ≤ j.2 → n ≤ j.2 → j.2 < m → j.0 < j.2 → j.1 < j.2 → InOrder lo m (js ++ [ j ])
 ordered_more lo n m [] j ok a b c d e = (a, d, e, c, tt)
@@ -172,45 +172,52 @@ ordered_wider : (lo n m : ℕ) (js : Jobs) → InOrder lo n js → n ≤ m → I
 ordered_wider lo n m [] ok le = tt
 ordered_wider lo n m (i ∷ js) ok le = (ok.0, ok.1, ok.2, omega only (ok.3, le), ordered_wider (suc i.2) n m js ok.4 le)
 
-pub jobs_ordered : (ks : Kids) (n : ℕ) → InOrder 0 n (jobs_to ks n)
-jobs_ordered ks zero = tt
-jobs_ordered ks (suc i) = at (jobs_ordered ks i) (forked ks i) refl
+pub jobs_ordered : (ks : Kids) (d n : ℕ) → InOrder 0 n (jobs_to ks d n)
+jobs_ordered ks d zero = tt
+jobs_ordered ks d (suc i) = at (jobs_ordered ks d i) (leb d i && forked ks i) refl
   where
-    at : InOrder 0 i (jobs_to ks i) → (b : Bool) → forked ks i ≡ b → InOrder 0 (suc i) (jobs_to ks i ++ cond b [ ((kid ks i).0, (kid ks i).1, i) ] [])
-    at prev true is = ordered_more 0 i (suc i) (jobs_to ks i) ((kid ks i).0, (kid ks i).1, i) prev omega omega omega (grind (is)) (grind (is))
-    at prev false is = rw (append-nil (jobs_to ks i)) (ordered_wider 0 i (suc i) (jobs_to ks i) prev omega)
+    at : InOrder 0 i (jobs_to ks d i) → (b : Bool) → leb d i && forked ks i ≡ b → InOrder 0 (suc i) (jobs_to ks d i ++ cond b [ ((kid ks i).0, (kid ks i).1, i) ] [])
+    at prev true is = ordered_more 0 i (suc i) (jobs_to ks d i) ((kid ks i).0, (kid ks i).1, i) prev omega omega omega (grind (is)) (grind (is))
+    at prev false is = rw (append-nil (jobs_to ks d i)) (ordered_wider 0 i (suc i) (jobs_to ks d i) prev omega)
 
-pub jobs_within : (ks : Kids) (n m : ℕ) → n ≤ m → InOrder 0 m (jobs_to ks n)
-jobs_within ks n m le = ordered_wider 0 n m (jobs_to ks n) (jobs_ordered ks n) le
+-- None lie before `d`.
+pub jobs_none : (ks : Kids) (d n : ℕ) → n ≤ d → jobs_to ks d n ≡ []
+jobs_none ks d zero le = refl
+jobs_none ks d (suc i) le = let no : leb d i ≡ false = grind (le) in rw (no) (append-nil (jobs_to ks d i) ∙ jobs_none ks d i omega)
 
 pub runs_more : (vs : Table) (js : Jobs) (j : Job) → runs vs (js ++ [ j ]) ≡ set (runs vs js) j.2 (hashed (runs vs js) j)
 runs_more vs [] j = refl
 runs_more vs (i ∷ js) j = runs_more (set vs i.2 (hashed vs i)) js j
 
+-- The rows before `d` hold their trees' roots.
+abbrev pub Done : Plot → ℕ → Type 0
+Done p d = (64 < d) × (d ≤ length p.0) × ((i : ℕ) → i < d → row p.0 i ≡ root (tree_at p i))
+
 abbrev pub Hashed : Plot → ℕ → Table → Type 0
 Hashed p m ws = (length ws ≡ length p.0) × ((i : ℕ) → i < m → row ws i ≡ root (tree_at p i)) × ((i : ℕ) → m ≤ i → row ws i ≡ row p.0 i)
 
-pub runs_hash : (p : Plot) → Sound p → (m : ℕ) → m ≤ length p.0 → Hashed p m (runs p.0 (jobs_to p.1 m))
-runs_hash p ok zero le = (refl, (λ i lt. absurd omega), λ i ge. refl)
-runs_hash p ok (suc m) le = at (runs_hash p ok m omega) (forked p.1 m) refl
+pub runs_hash : (p : Plot) (d : ℕ) → Sound p → Done p d → (m : ℕ) → m ≤ length p.0 → Hashed p m (runs p.0 (jobs_to p.1 d m))
+runs_hash p d ok old zero le = (refl, (λ i lt. absurd omega), λ i ge. refl)
+runs_hash p d ok old (suc m) le = at (runs_hash p d ok old m omega) (leb d m && forked p.1 m) refl
   where
-    at : Hashed p m (runs p.0 (jobs_to p.1 m)) → (b : Bool) → forked p.1 m ≡ b → Hashed p (suc m) (runs p.0 (jobs_to p.1 m ++ cond b [ ((kid p.1 m).0, (kid p.1 m).1, m) ] []))
+    at : Hashed p m (runs p.0 (jobs_to p.1 d m)) → (b : Bool) → leb d m && forked p.1 m ≡ b → Hashed p (suc m) (runs p.0 (jobs_to p.1 d m ++ cond b [ ((kid p.1 m).0, (kid p.1 m).1, m) ] []))
     at prev true is =
-        let ws = runs p.0 (jobs_to p.1 m) in let j : Job = ((kid p.1 m).0, (kid p.1 m).1, m) in
-        let la : j.0 < m = grind (is) in let lb : j.1 < m = grind (is) in
-        let h : hashed ws j ≡ root (tree_at p m) = ap₂ pair (prev.1 j.0 la) (prev.1 j.1 lb) ∙ sym (ap root (at_fork p m is)) in
-        rw (runs_more p.0 (jobs_to p.1 m) j)
+        let ws = runs p.0 (jobs_to p.1 d m) in let j : Job = ((kid p.1 m).0, (kid p.1 m).1, m) in
+        let f : forked p.1 m ≡ true = grind (is) in
+        let la : j.0 < m = grind (f) in let lb : j.1 < m = grind (f) in
+        let h : hashed ws j ≡ root (tree_at p m) = ap₂ pair (prev.1 j.0 la) (prev.1 j.1 lb) ∙ sym (ap root (at_fork p m f)) in
+        rw (runs_more p.0 (jobs_to p.1 d m) j)
           (length-set ws m (hashed ws j) ∙ prev.0,
            (λ i lt. let split : (i ≡ m) ⊎ (i < m) = omega in elim split [
               inl same ↦ rw (same) (get_or-set_same ws m (hashed ws j) [] (omega only (prev.0, le)) ∙ h)
             | inr less ↦ get_or-set-ne ws m i (hashed ws j) [] (omega only (less)) ∙ prev.1 i less ]),
            λ i ge. get_or-set-ne ws m i (hashed ws j) [] (omega only (ge)) ∙ prev.2 i (omega only (ge)))
     at prev false is =
-        let side : (m < 65) ⊎ (64 < m) = omega in
+        let side : (m < d) ⊎ (d ≤ m) = omega in
         let own : row p.0 m ≡ root (tree_at p m) = elim side [
-            inl low ↦ ok.2 m low ∙ sym (ap root (at_zero p m low))
-          | inr high ↦ sym (ap root (at_leaf p m high is)) ] in
-        rw (append-nil (jobs_to p.1 m))
+            inl low ↦ old.2 m low
+          | inr high ↦ let no : forked p.1 m ≡ false = grind (is, high) in sym (ap root (at_leaf p m (omega only (high, old.0)) no)) ] in
+        rw (append-nil (jobs_to p.1 d m))
           (prev.0,
            (λ i lt. let split : (i ≡ m) ⊎ (i < m) = omega in elim split [
               inl same ↦ rw (same) (prev.2 m omega ∙ own)
@@ -221,15 +228,28 @@ runs_hash p ok (suc m) le = at (runs_hash p ok m omega) (forked p.1 m) refl
 abbrev pub Rooted : Plot → Type 0
 Rooted p = Sound p × ((i : ℕ) → i < length p.0 → row p.0 i ≡ root (tree_at p i))
 
-pub hashed_table : (p : Plot) → Sound p → let q : Plot = (runs p.0 (jobs_to p.1 (length p.0)), p.1) in
-    Rooted q × (length q.0 ≡ length p.0) × ((i : ℕ) → i < length p.0 → tree_at q i ≡ tree_at p i)
-hashed_table p ok =
-    let n = length p.0 in let ws = runs p.0 (jobs_to p.1 n) in let q : Plot = (ws, p.1) in
-    let all = runs_hash p ok n omega in
+pub hashed_table : (p : Plot) (d : ℕ) → Sound p → Done p d → let q : Plot = (runs p.0 (jobs_to p.1 d (length p.0)), p.1) in
+    Grew p q × (length q.0 ≡ length p.0) × ((i : ℕ) → i < length q.0 → row q.0 i ≡ root (tree_at q i))
+hashed_table p d ok old =
+    let n = length p.0 in let ws = runs p.0 (jobs_to p.1 d n) in let q : Plot = (ws, p.1) in
+    let all = runs_hash p d ok old n omega in
     let same : (i : ℕ) → i < n → tree_at q i ≡ tree_at p i = λ i lt.
         same_grown (suc i) n q p i (λ j less. refl) (λ j less past leaf. all.1 j less ∙ ap root (at_leaf p j past leaf)) lt in
-    (((omega only (all.0, ok.0), ok.1 ∙ sym all.0, λ i lt. all.1 i (omega only (lt, ok.0)) ∙ ap root (at_zero p i lt)),
-      λ i lt. let low : i < n = omega only (lt, all.0) in all.1 i low ∙ sym (ap root (same i low))), all.0, same)
+    (((omega only (all.0, ok.0), ok.1 ∙ sym all.0, λ i lt. all.1 i (omega only (lt, ok.0)) ∙ ap root (at_zero p i lt)), omega only (all.0), same), all.0,
+     λ i lt. let low : i < n = omega only (lt, all.0) in all.1 i low ∙ sym (ap root (same i low)))
+
+-- The first rows are roots from the start, and the rest stay so when a row is added.
+pub done_zeros : (p : Plot) → Sound p → Done p 65
+done_zeros p ok = (omega, omega only (ok.0), λ i lt. ok.2 i lt ∙ sym (ap root (at_zero p i lt)))
+
+pub done_more : (p : Plot) (d : ℕ) (r : List ℕ) (k : ℕ × ℕ) → length p.1 ≡ length p.0 → Done p d → Done (more p r k) d
+done_more p d r k len old =
+    let n = length p.0 in let q = more p r k in
+    let same : (j : ℕ) → j < n → row q.0 j ≡ row p.0 j = λ j lt. get_or-append p.0 [ r ] [] j lt in
+    let samek : (j : ℕ) → j < n → kid q.1 j ≡ kid p.1 j = λ j lt. get_or-append p.1 [ k ] (j, j) j (omega only (lt, len)) in
+    (old.0, omega only (old.1, length-append p.0 [ r ]), λ i lt.
+      let low : i < n = omega only (lt, old.1) in
+      same i low ∙ old.2 i lt ∙ ap root (same_grown (suc i) n p q i (λ j less. sym (samek j less)) (λ j less past leaf. sym (same j less)) low))
 
 -- ---- reading one
 

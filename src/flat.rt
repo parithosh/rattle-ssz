@@ -18,6 +18,9 @@ use crate::{Schema, Value};
 /// The first rows are the roots of zero subtrees of depth 0 to 64.
 pub(crate) const ZEROS: usize = 65;
 
+/// How many rows wait at least before they are hashed in the middle of a list.
+const PART: usize = 1 << 17;
+
 /// The places of the nodes that the last item of a list took, in order, and those of this item so far. A node that is the
 /// same as the one in its place in the last item needs no row of its own. Nothing here has to be right: `Flat` looks at
 /// the place before it takes it.
@@ -59,17 +62,20 @@ impl Echo {
     }
 }
 
-/// A table that grows. The row of a node with children is zero until `hashed`.
+/// A table that grows. The rows before `done` hold their nodes' hashes. After that the row of a node with children is zero.
 pub(crate) struct Flat {
     rows: Vec<Root>,
     // A node's children lie before it. A leaf has itself.
     kids: Vec<(usize, usize)>,
     echo: Echo,
+    done: usize,
+    ghost ahead: { Flat.Done (rows, kids) done },
 }
 
 impl core::marker::Model for Flat {
     ghost Value = { Flat.Plot };
-    ghost Flat = { λ rows kids echo. (rows, kids) };
+    ghost Flat = { λ rows kids echo done. (rows, kids) };
+    ghost any = { ([], []) };
 }
 
 impl Flat {
@@ -86,7 +92,7 @@ impl Flat {
             kids.push((i, i));
             i += 1;
         }
-        Flat { rows, kids, echo: Echo::new(false) }
+        Flat { rows, kids, echo: Echo::new(false), done: ZEROS }
     }
 
     /// Whether the node at `i` is a leaf of this root.
@@ -326,35 +332,68 @@ impl Flat {
             let (v, rest) = items.split_first().unwrap();
             let field = schema.child(ids.len()).unwrap();
             ids.push(self.grow(field, v, false, &[]));
-            if list { self.echo.turn(); }
+            if list { self.turn(); }
             items = rest;
         }
         ids
     }
 
+    /// The next item of a list starts.
+    #[total]
+    fn turn(&mut self)
+        requires { Flat.Sound self.old }
+        ensures { Flat.Grew self.old self.new }
+    {
+        self.echo.turn();
+        // So the lists that hashing takes are short of a part, whatever the items are.
+        let wait = self.rows.len() - self.done;
+        if wait > PART && wait > self.done / 4 { self.settle(); }
+    }
+
+    /// Hashes the pairs that wait.
+    #[total]
+    fn settle(&mut self)
+        requires { Flat.Sound self.old }
+        ensures { Flat.Grew self.old self.new × (length self.new.0 ≡ length self.old.0) × ((i : ℕ) → i < length self.new.0 → specs.row self.new.0 i ≡ specs.root (Flat.tree_at self.new i)) }
+    {
+        let n = self.rows.len();
+        let from = self.done;
+        let mut jobs = Vec::with_capacity(n - from);
+        // How long the chain of jobs is that leads to each row. It only orders the jobs.
+        let mut levels = Vec::with_capacity(n - from);
+        let mut order = Order::new((n - from).saturating_mul(32));
+        let mut i = from;
+        while i < n {
+            let (left, right) = self.kids[i];
+            let mut level = 0;
+            if i >= ZEROS && left < i && right < i {
+                level = order.place(jobs.len(), level_of(&levels, from, left), level_of(&levels, from, right));
+                jobs.push(Job { left, right, out: i });
+            }
+            levels.push(level);
+            i += 1;
+        }
+        let rows = core::mem::replace(&mut self.rows, Vec::new());
+        self.rows = hash_rows(rows, &jobs, order);
+        self.done = n;
+    }
+
     /// The table with every pair hashed.
     #[total]
-    pub(crate) fn hashed(self) -> Table
+    pub(crate) fn hashed(mut self) -> Table
         requires { Flat.Sound self }
         ensures { (length result.0 ≡ length self.0) × ((i : ℕ) → i < length self.0 → Flat.tree_at result i ≡ Flat.tree_at self i) }
     {
-        let Flat { rows, kids, echo: _ } = self;
-        let n = rows.len();
-        let mut jobs = Vec::with_capacity(n);
-        let mut levels = vec![0; n];
-        let mut order = Order::new(n.saturating_mul(32));
-        let mut i = 0;
-        while i < n {
-            let (left, right) = kids[i];
-            if i >= ZEROS && left < i && right < i {
-                levels[i] = order.place(jobs.len(), levels[left], levels[right]);
-                jobs.push(Job { left, right, out: i });
-            }
-            i += 1;
-        }
-        let rows = hash_rows(rows, &jobs, order);
+        self.settle();
+        let Flat { rows, kids, echo: _, done: _ } = self;
         Table { rows, kids }
     }
+}
+
+#[inline(always)]
+#[total]
+fn level_of(levels: &[u32], from: usize, i: usize) -> u32 {
+    if i >= from && i - from < levels.len() { levels[i - from] } else { 0 }
 }
 
 /// A table whose every row holds its node's hash.
