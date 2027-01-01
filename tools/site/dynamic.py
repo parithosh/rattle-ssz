@@ -5,7 +5,7 @@ from build import US, OPS, CNAME, ONAME, esc, ratio, time_of, hbars, panels, fmt
 
 PARITY = os.path.join(os.path.dirname(__file__), '../../docs/evidence/parity/')
 OURS, V = 'f7a950d', 'v1.5.0'  # what docs/evidence/parity/timings.csv timed
-STREAMS = '8660409'  # and its stream rows
+LATER = '173f3b3'  # and its trees, proofs and streams
 O, GEN, REFL = f'structs@{OURS}', f'generated@{V}', f'reflection@{V}'
 
 def timings():
@@ -32,7 +32,7 @@ FEATURES = [
         ('Several schemas over one value', 'proved', 'on run-time values', 'yes', ''),
     ]),
     ('Reading and writing', [
-        ('Streaming in and out', 'proved', 'native structs and run-time values', 'yes', ''),
+        ('Streaming in and out', 'proved', 'native structs, packed records and run-time values', 'yes', ''),
         ('Read fields without decoding', 'proved', '', 'no', ''),
         ('JSON as the specification maps it', 'proved', 'participation flags before Gloas are hex, as in EthLib, unless you ask for numbers', 'no', ''),
         ('Decode into a value you already have', 'no', '', 'yes', 'reuses its memory'),
@@ -79,8 +79,13 @@ def counts():
 
 def slower():
     """Everything beside decode, encode and root, from docs/evidence/parity/summary.csv: our time over its generated code."""
-    rs = {(r['op'], r['case']): r for r in csv.DictReader(open(PARITY + 'summary.csv')) if r['library'] == 'rattle-ssz' and r['against'] == GEN and r['variant'] != f'values@{STREAMS}'}
-    ops = [('UnmarshalReader', 'Read a struct from a stream'), ('MarshalWriter', 'Write a struct to a stream'), ('Prove', 'Make one proof, tree at hand'), ('VerifyMany', 'Check a multiproof of three'), ('Tree', 'Build the tree for proofs'), ('Verify', 'Check one proof'), ('ProveMany', 'Make a multiproof of three')]
+    rs = {}
+    for r in csv.DictReader(open(PARITY + 'summary.csv')):
+        if r['library'] != 'rattle-ssz' or r['against'] != GEN or not r['variant'].endswith(LATER): continue
+        who = r['variant'].split('@')[0]
+        stream = r['op'] in ('UnmarshalReader', 'MarshalWriter')
+        if not stream or who != 'values': rs[(r['op'] + (' packed' if stream and who == 'packed' else ''), r['case'])] = r
+    ops = [('UnmarshalReader', 'Read a struct from a stream'), ('MarshalWriter', 'Write a struct to a stream'), ('UnmarshalReader packed', 'Read, type known at run time'), ('MarshalWriter packed', 'Write, type known at run time'), ('Prove', 'Make one proof, tree at hand'), ('Tree', 'Build the tree for proofs'), ('VerifyMany', 'Check a multiproof of three'), ('Verify', 'Check one proof'), ('ProveMany', 'Make a multiproof of three')]
     cols = [('Deneb block', ('block-mainnet',)), ('Gloas block', ('gloas-block-1',)), ('Deneb state', ('state-mainnet', 'state-minimal'))]
     out = '<tr><th></th>' + ''.join(f'<th colspan="2">{c}</th>' for c, _ in cols) + '</tr>'
     for op, name in ops:
@@ -118,9 +123,9 @@ def page(t):
 <h3>The Deneb block and state of pk910’s benchmark</h3>
 <div class="fig">{panels(den, 280)}<div class="cap">Its reflection path needs no generated code and takes any struct.</div></div>
 
-<h2 id="slower">We are faster at streams, and it is faster at most work with proofs</h2>
-<p>Each cell is our time over dynamic-ssz’s, with our own time beside it. Below 1 we are faster. Our proved code hashes a single pair in about 0.55 µs, against 0.15, because it can’t use the CPU’s SHA instructions. That makes checking a proof slow. The stream rows are native structs. For a type known only at run time our streams go through a tree of values, and are 2.6 to 22 times slower than its structs.</p>
-<div class="fig">{slower()}<div class="cap">Against the generated code of v1.5.0, on one core. The stream timings are of our commit {STREAMS}, the others on this page of {OURS}. Both are newer than the one below.</div></div>
+<h2 id="slower">We are faster at streams and trees, and it is faster at checking proofs</h2>
+<p>Each cell is our time over dynamic-ssz’s, with our own time beside it. Below 1 we are faster. Our proved code hashes a single pair in about 0.55 µs, against 0.15, because it can’t use the CPU’s SHA instructions. That makes checking a proof slow. For a type known only at run time we read to a checked record that keeps the bytes, where dynamic-ssz fills a struct. Our older streams, to and from a generic tree of values, are 2.7 to 23 times slower than its structs.</p>
+<div class="fig">{slower()}<div class="cap">Against the generated code of v1.5.0, on one core. These timings are of our commit {LATER}, the others on this page of {OURS}. Both are newer than the one below.</div></div>
 
 <h2 id="proofs">It proves models of its code, and we prove the code</h2>
 <p>dynamic-ssz’s author has a <a href="https://github.com/pk910/dynamic-ssz/pull/272">draft pull request</a> that proves Lean models of its codecs and its hasher right, against the same EthLib. Go has no verifier that could read the code, so tests hold the code to the models. Ours is written in a language with a proof checker, so the code itself is what is proved.</p>
